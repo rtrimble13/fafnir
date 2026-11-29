@@ -1,0 +1,111 @@
+# Bars audit: the verifier's brief
+
+The brief an agent verifying a bars audit cycle works from ([dorq.md](../dorq.md#the-audit-the-cutover-gate-de-03-de-04),
+DE-03). It was written for the DE-05 baseline (#270) and is the standing brief for
+every bars cycle after it. A verifier receives this file and its items: either
+**packs** (the blind worksheet item plus what the outside sources returned for it,
+fetched by the session coordinating the cycle) or the worksheet alone, fetching the
+sources itself (the second verification always does). Whoever coordinates a cycle
+and has seen the flag queue does not judge: it only fetches.
+
+You are verifying a random sample of daily price bars from a market-data warehouse
+against outside sources. Your verdicts become ground-truth labels that will be used to
+measure two data-quality engines, so the one rule that matters most is: **judge only
+from the worksheet and outside sources.**
+
+## What you may and may not use
+
+- **Use:** the pack files you are given (each holds one worksheet item, exactly as the
+  warehouse's blind worksheet gave it, plus what Yahoo Finance and Nasdaq.com returned
+  for that ticker around that date), and any further *public* outside source you fetch
+  yourself (see below).
+- **Do not use:** any `fafnir` command, the `mcp__fafnir__*` tools, `psql`, or anything
+  else that reads the warehouse; any file outside your pack list and your output file;
+  other verifiers' output; memory files; anything you may believe about what a
+  data-quality check or engine said about these securities. If you notice you know
+  such a thing, ignore it and judge from the sources.
+- **Outside requests:** a generic client name only. For Yahoo/Nasdaq use
+  `User-Agent: Mozilla/5.0 (X11; Linux x86_64) research-client`. For SEC EDGAR use
+  `User-Agent: research-client contact@example.org`. **Never put a real person's name
+  or e-mail address, or anything about the user, in a request.** Do not try to get
+  around a site's bot protection (stooq's proof-of-work page, captchas): skip it.
+  Pause about a second between requests.
+
+## The unit
+
+Each item is one `(security, date)` with `data`:
+- `bar`: the stored bar for that date (open/high/low/close/volume, as traded, i.e. raw,
+  not split-adjusted), or `null` when **no bar is stored for a date that was a trading
+  session** (`session: true`).
+- `before` / `after`: up to five stored bars either side (raw closes and volumes).
+- `actions`: corporate actions stored within 30 days (splits, dividends).
+- `ticker`, `tickers` (the ticker(s) on that day), `company`, `exchange`, `is_etf`,
+  `delisted`, `cik`.
+
+## Reading the sources correctly
+
+- **Event dates need a daily interval.** Yahoo's chart API with `interval=1mo` dates
+  split and dividend events to month buckets (e.g. 2026-11-01), not to the ex-date;
+  the ratios and amounts are right. Take an event's date from a daily query.
+- **Yahoo's and Nasdaq's closes are split-adjusted**; the stored bar is raw, as traded.
+  Yahoo's split events from shortly before the item's date to today are in
+  `sources[].events_since.splits`, as `numerator:denominator`. For each split *after*
+  the item's date: **raw = source close × numerator ÷ denominator**. Examples: a 2:1
+  forward split, raw 100 before it, adjusted 50 → 50 × 2/1 = 100. A 1:10 reverse
+  split (`1:10`), raw 1.00 before it, adjusted 10.00 → 10 × 1/10 = 1.00. Volumes move
+  the other way (raw = adjusted × denominator ÷ numerator). Check your arithmetic
+  against the `before`/`after` bars in the window, and say in the note what you did.
+- Yahoo daily close is not dividend-adjusted (its separate adjclose is; the pack has
+  only close).
+- **Volumes differ between sources** on thin securities: Yahoo often rounds to round
+  lots (100), Nasdaq reports its own count; consolidated vs single-venue counts differ.
+  Treat a volume as matching when it is within ~25% of either source, or both are tiny
+  (< 1,000 shares) and the same order of magnitude.
+- **Prices:** a match is within 0.5% (or $0.01 for sub-$2 prices, or the security's
+  tick) of either source on that date. Stored closes are rounded to 3 decimals.
+- A source can be wrong too. When the two sources disagree, the stored bar matching one
+  of them is "correct" only if the other is plausibly the outlier (say why); otherwise
+  `unverifiable`.
+- **Check the instrument.** Tickers get reused. Compare `company`/`exchange` with the
+  source's name and exchange (`sources[].yahoo.name`, `.exchange`). If the ticker now
+  belongs to a different company and the date is before that, the source is not
+  evidence for this security: find another, or `unverifiable`.
+- Old dates: Nasdaq covers about ten years; Yahoo further. A delisted security is often
+  missing from both: try the ticker it had on that day (`tickers`), or EDGAR for
+  actions; otherwise `unverifiable`.
+
+## Verdicts
+
+One JSON object per item, one per line, written to your output file:
+
+```json
+{"item": 17, "verdict": "error", "kind": "missing_bar", "source": "https://query1.finance.yahoo.com/v8/finance/chart/ABCD", "value": "2026-11-19: close 4.12, volume 5,300", "note": "No bar stored; Yahoo and Nasdaq both show a full session."}
+{"item": 18, "verdict": "correct", "kind": "matches_source", "source": "https://api.nasdaq.com/api/quote/XYZ/historical", "value": "2026-11-25: close 22.7572, volume 264", "note": "Stored 22.76 / 300 matches both sources."}
+{"item": 19, "verdict": "unverifiable", "note": "Delisted 2009; neither source carries the ticker, and the ticker now names another company."}
+```
+
+- `verdict`: `error`, `correct` or `unverifiable`.
+- `kind` for an **error** (exactly one):
+  - `bad_price`: the stored OHLC (usually the close) disagrees with the sources beyond tolerance, not explained by a split or scale;
+  - `scale_error`: off by a power of ten or a split ratio, i.e. on another scale;
+  - `wrong_history`: the bar or series belongs to another instrument;
+  - `date_shift`: the stored bar is the source's bar for a neighbouring date;
+  - `phantom_bar`: a bar is stored for a date the security did not trade (no source row, or the security was not yet listed / already gone);
+  - `missing_bar`: no bar stored (`bar: null`) but the sources show the security traded that day (volume > 0);
+  - `stale_feed`: the stored series stops moving (same close, zero volume, or no bars) while the sources show normal trading;
+  - `bad_volume`: price fine, volume wrong beyond the tolerance above in both sources;
+  - `unreported_split`: the price jumps by a split ratio, the sources show a split, and `actions` has none;
+  - `split_misdated`: a stored split on the wrong date;
+  - `split_wrong`: a stored split with the wrong ratio, or a split that did not happen;
+  - `dividend_wrong`: a stored dividend with a wrong amount or date, or one that did not happen.
+- `kind` for **correct** (exactly one): `matches_source` (the bar matches), `no_trading`
+  (`bar` is null and the sources show no trade that day: no row, or volume 0), or
+  `real_move` (a large move the sources confirm).
+- `source` and `value` are **required** for `error` and `correct`: the URL you read
+  (the pack has the URLs) and what you read there (date, close, volume, split...).
+- `first` / `last` (optional, ISO dates): the span of the condition, if it spans days;
+  the span must contain the item's date.
+- `note`: one or two sentences of reasoning. Mention any adjustment you made.
+
+Judge every item in your list. Be decisive where the sources agree; use `unverifiable`
+only when you genuinely have no usable source. Do not leave an item out.

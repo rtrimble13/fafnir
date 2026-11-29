@@ -27,7 +27,8 @@ read through the `duk` CLI.
   reconciliation, recovery, backups
 - [dorq](dorq.md) — the Bayesian data-quality engine: install, configure, the
   shadow period, `dq compare`, labels (`dq export-labels`, `dq label`), calibration
-  ([ADR 0013](adr/0013-dorq-dq-engine.md))
+  ([ADR 0013](adr/0013-dorq-dq-engine.md)); the audit verifiers' briefs for
+  [bars](audit/verifier-bars.md) and [statements](audit/verifier-statements.md)
 - [duk CLI](duk.md) — reading the warehouse (`db`, the default) or a vendor's API
   directly (`fmp`, `sharadar`); also
   [from Claude Code on a laptop](duk.md#from-claude-code-on-a-laptop): the socket
