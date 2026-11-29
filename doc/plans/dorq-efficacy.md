@@ -129,6 +129,7 @@ Detail and file:line evidence are in the dorq plan.
 | | DE-03 | fafnir | An engine-independent audit sample, verified by Claude, with weights | [#268](https://github.com/rtrimble13/fafnir/issues/268) |
 | | DE-04 | fafnir | `dq compare --audit`: the gate as decided | [#269](https://github.com/rtrimble13/fafnir/issues/269) |
 | | DE-05 | fafnir | Baseline audit before any model change | [#270](https://github.com/rtrimble13/fafnir/issues/270) |
+| | DE-06 | fafnir | Pool audit cycles for the recall line (about 100 confirmed errors across nights) | [#295](https://github.com/rtrimble13/fafnir/issues/295) |
 | 1 Precision | DE-11 | dorq | A series-level model for identity and tie breaks; "unexplained" is not an error by default | [dorq#43](https://github.com/rtrimble13/dorq/issues/43) |
 | | DE-12 | dorq | One condition, one report | [dorq#44](https://github.com/rtrimble13/dorq/issues/44) |
 | | DE-13 | dorq | Provisional findings are pending | [dorq#45](https://github.com/rtrimble13/dorq/issues/45) |

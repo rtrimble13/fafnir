@@ -582,6 +582,17 @@ The verifier answers each unit with one JSON line:
 - On statements, `line_items` names the wrong items. Without it, the whole period is
   wrong (a missing period, a year to date stored as a quarter).
 
+**The verifier's briefs** are [audit/verifier-bars.md](audit/verifier-bars.md) and
+[audit/verifier-statements.md](audit/verifier-statements.md): how to read each source,
+the tolerances, and the rules decided on the DE-05 baseline (2026-11-29). On
+statements, four rules decide verdicts the kinds above leave open:
+`cash_and_equivalents` is the balance sheet's line, strictly, so cash that adds
+restricted cash or deposits is wrong; a null quarter is wrong only where the quarter
+can be derived from what was filed; a vendor's composite line matches when it sums to
+a line or subtotal the filing presents; and a Q4 built from a restated year less
+unrestated nine months is an error. Change a brief only between cycles, and say in the
+next cycle's `--note` which rules changed.
+
 A verdict becomes labels: verified, `source` `audit:<cycle>`, with `sample_id`,
 `sample_item` and `weight` = 1 / the inclusion probability. On bars an error expects
 the codes its kind names (`missing_bar`: DQ301, DQ302, DQ303, DQ305; the table is
@@ -628,6 +639,12 @@ is `met`, or `not met:` with the failing lines. With several `--audit` cycles it
 per domain, how many consecutive cycles met. The cutover needs two. The gate's
 precision lines take the point estimate against the bar; the interval is printed
 beside it.
+
+One night may not hold about 100 confirmed errors: the bars baseline found 39 in 199
+judged units, most of them thin-ETF missing sessions. DE-06
+([#295](https://github.com/rtrimble13/fafnir/issues/295)) pools the cycles named for
+the recall line only; until it lands, a bars cycle's verdict reads `not enough errors
+yet`.
 
 Not measured: a statements cohort row (DQ951) is verified as a load, not on a filing,
 and is left out; a report on an older version of a period is unjudged; and an error

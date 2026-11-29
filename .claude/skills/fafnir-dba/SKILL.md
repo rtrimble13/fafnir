@@ -252,7 +252,15 @@ The cycle is `dq sample --domain` → `dq audit worksheet` → `dq audit verdict
 `dq compare --audit` (doc/dorq.md, "The audit"). **A verifier works from the
 worksheet and outside sources only**: it does not read `ops.dq_audit_item.engines`
 or `strata`, the flag queue, or a shadow file for the units it judges, though the
-ops tier could. A label is derived on its own
+ops tier could. **A session that has seen the queue coordinates a cycle; it does not
+judge one.** It fetches the outside sources into packs, and fresh agents judge from
+the packs and the briefs, `doc/audit/verifier-bars.md` and
+`doc/audit/verifier-statements.md`. The second verification is a separate fresh
+agent with the `--second` worksheet only, which fetches for itself and reads nothing
+the first pass wrote (keep it out of the session scratchpad, where the first pass's
+working files are). Give every verifier the same written rules: on DE-05 two batches
+read `cash_and_equivalents` differently until the brief said which. A label is
+derived on its own
 only where the disposition is unambiguous: a repair (`reason` data_error), an
 outlier or `dorq_*` flag accepted or resolved. Everything else is stated, and the
 moment to state it is when you judge:
