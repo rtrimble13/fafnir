@@ -47,6 +47,14 @@ precision at warn and above and at error with Wilson intervals; recall on the
 cycle's confirmed errors, and the paired difference with its one-sided 95% lower
 bound (Newcombe's hybrid score method) and the exact McNemar test; dorq's
 expected calibration error; the volume as written. Then one verdict line.
+
+**Pooling** (:func:`pool`, ``dq compare --audit A --audit B --pool``, DE-06): the
+recall line on the confirmed errors of several cycles of one domain and one dorq
+together, each unit keeping its own weight, so the estimate is the recall over the
+union of the nights' frames. Precision, calibration, volume and agreement stay per
+cycle. A window of cycles is the consecutive ones by night: it may not skip a
+stored cycle of the domain between two it pools, except one on a pooled night (a
+cycle drawn again).
 """
 
 from __future__ import annotations
@@ -413,6 +421,9 @@ class Night:
     as_of: dt.date
     run_id: Optional[int] = None
     dorq_version: str = ""
+    # The fafnir that ran the night, whose SQL checks the cycle compares; recorded
+    # in the run's params since 3.9.0, so "" for a night before it.
+    fafnir_version: str = ""
     state_at: Optional[dt.datetime] = None
     previous_start: Optional[dt.datetime] = None
     since: Optional[dt.date] = None  # bars: the window reported
@@ -436,6 +447,7 @@ class Night:
             as_of=as_of,
             run_id=run.get("ingestion_run_id"),
             dorq_version=str(params.get("dorq_version") or ""),
+            fafnir_version=str(params.get("fafnir_version") or ""),
             state_at=run.get("started_at"),
             previous_start=engine.previous_night_start(db, endpoint, as_of),
             since=since,
@@ -1270,6 +1282,7 @@ class Cycle:
             "second_share": SECOND_SHARE,
             "slack_days": SLACK_DAYS,
             "hash": f"md5, {HASH_DIGITS} hex digits",
+            "night_fafnir_version": self.night.fafnir_version or None,
         }
 
 
@@ -1887,12 +1900,70 @@ class EnginePrecision:
         }
 
 
+@dataclass(frozen=True)
+class RecallUnit:
+    """One confirmed error and whether each engine found it: the recall line's
+    input, kept per unit so cycles can be pooled (DE-06)."""
+
+    weight: float
+    dorq: bool
+    sql: bool
+    dorq_any: bool
+    sql_any: bool
+
+
+def recall_of(units: Sequence[RecallUnit]) -> tuple[dict, dict, dict]:
+    """``(recall, recall_any, paired)`` over confirmed errors: weighted recall per
+    engine (a code the fault names; any code), and the paired test of dorq's
+    recall against SQL's."""
+    recall = {"dorq": Estimate(), "sql": Estimate()}
+    recall_any = {"dorq": Estimate(), "sql": Estimate()}
+    cells = {"a": 0.0, "b": 0.0, "c": 0.0, "d": 0.0}
+    discordant = {"dorq_only": 0, "sql_only": 0}
+    for u in units:
+        recall["dorq"].add(u.dorq, u.weight)
+        recall["sql"].add(u.sql, u.weight)
+        recall_any["dorq"].add(u.dorq_any, u.weight)
+        recall_any["sql"].add(u.sql_any, u.weight)
+        cell = "a" if u.dorq and u.sql else "b" if u.dorq else "c" if u.sql else "d"
+        cells[cell] += u.weight
+        if u.dorq and not u.sql:
+            discordant["dorq_only"] += 1
+        elif u.sql and not u.dorq:
+            discordant["sql_only"] += 1
+    result = newcombe_paired(
+        cells["a"], cells["b"], cells["c"], cells["d"], kish([u.weight for u in units])
+    )
+    paired = {
+        "cells_weighted": cells,
+        "discordant": discordant,
+        "difference": result[0] if result else None,
+        "lower_one_sided_95": result[1] if result else None,
+        "upper_one_sided_95": result[2] if result else None,
+        "mcnemar_p": mcnemar_one_sided(discordant["dorq_only"], discordant["sql_only"]),
+    }
+    return recall, recall_any, paired
+
+
+RECALL_LINE = "recall, dorq above SQL at one-sided 95%"
+
+
+def _recall_line(paired: dict) -> tuple[str, Optional[bool], str]:
+    lower = paired.get("lower_one_sided_95")
+    return (
+        RECALL_LINE,
+        None if lower is None else lower > 0,
+        f"difference {_fmt(paired.get('difference'))}, lower bound {_fmt(lower)}",
+    )
+
+
 @dataclass
 class Gate:
     cycle_id: str
     domain: str
     night: dt.date
     dorq_version: Optional[str]
+    fafnir_version: Optional[str] = None
     drawn: int = 0
     judged: int = 0
     unverifiable: int = 0
@@ -1912,6 +1983,11 @@ class Gate:
     second: dict = field(default_factory=dict)
     lines: list[tuple[str, Optional[bool], str]] = field(default_factory=list)
     verdict: str = ""
+    recall_units: list[RecallUnit] = field(default_factory=list)
+    # With --pool: the pool of this cycle and those before it in the window, and
+    # the verdict with its recall line and error count taken from it.
+    pooled: Optional["PooledRecall"] = None
+    pooled_verdict: Optional[str] = None
 
     def as_dict(self) -> dict:
         return {
@@ -1919,6 +1995,7 @@ class Gate:
             "domain": self.domain,
             "night": self.night,
             "dorq_version": self.dorq_version,
+            "fafnir_version": self.fafnir_version,
             "units": {
                 "drawn": self.drawn,
                 "judged": self.judged,
@@ -1946,6 +2023,11 @@ class Gate:
                 for m, ok, detail in self.lines
             ],
             "verdict": self.verdict,
+            **(
+                {"pooled_verdict": self.pooled_verdict}
+                if self.pooled_verdict is not None
+                else {}
+            ),
         }
 
 
@@ -1966,16 +2048,12 @@ def gate(cycle: dict, items: Sequence[dict], labels: dict[int, list[dict]]) -> G
         domain=domain,
         night=cycle["night"],
         dorq_version=cycle.get("dorq_version"),
+        fafnir_version=(cycle.get("design") or {}).get("night_fafnir_version"),
     )
     out.precision = {
         "dorq": {"warn": EnginePrecision(), "error": EnginePrecision()},
         "sql": {"warn": EnginePrecision(), "error": EnginePrecision()},
     }
-    out.recall = {"dorq": Estimate(), "sql": Estimate()}
-    out.recall_any = {"dorq": Estimate(), "sql": Estimate()}
-    cells = {"a": 0.0, "b": 0.0, "c": 0.0, "d": 0.0}
-    discordant = {"dorq_only": 0, "sql_only": 0}
-    error_weights: list[float] = []
     points: list[tuple[float, bool, float]] = []
     slack = SLACK_DAYS
     agreement = {"checked": 0, "agree": 0, "disagree": []}
@@ -2038,7 +2116,6 @@ def gate(cycle: dict, items: Sequence[dict], labels: dict[int, list[dict]]) -> G
         if not faults:
             continue
         out.confirmed_errors += 1
-        error_weights.append(w)
         found = {"dorq": False, "sql": False}
         found_any = {"dorq": False, "sql": False}
         for x in engines.get("dorq", ()):
@@ -2079,27 +2156,16 @@ def gate(cycle: dict, items: Sequence[dict], labels: dict[int, list[dict]]) -> G
                     )
                 found_any["sql"] = found_any["sql"] or near
                 found["sql"] = found["sql"] or strict
-        for name in ("dorq", "sql"):
-            out.recall[name].add(found[name], w)
-            out.recall_any[name].add(found_any[name], w)
-        d_hit, s_hit = found["dorq"], found["sql"]
-        cell = "a" if d_hit and s_hit else "b" if d_hit else "c" if s_hit else "d"
-        cells[cell] += w
-        if d_hit and not s_hit:
-            discordant["dorq_only"] += 1
-        elif s_hit and not d_hit:
-            discordant["sql_only"] += 1
-    paired = newcombe_paired(
-        cells["a"], cells["b"], cells["c"], cells["d"], kish(error_weights)
-    )
-    out.paired = {
-        "cells_weighted": cells,
-        "discordant": discordant,
-        "difference": paired[0] if paired else None,
-        "lower_one_sided_95": paired[1] if paired else None,
-        "upper_one_sided_95": paired[2] if paired else None,
-        "mcnemar_p": mcnemar_one_sided(discordant["dorq_only"], discordant["sql_only"]),
-    }
+        out.recall_units.append(
+            RecallUnit(
+                weight=w,
+                dorq=found["dorq"],
+                sql=found["sql"],
+                dorq_any=found_any["dorq"],
+                sql_any=found_any["sql"],
+            )
+        )
+    out.recall, out.recall_any, out.paired = recall_of(out.recall_units)
     out.ece = ece(points)
     out.ece_points = len(points)
     out.volume = (cycle.get("design") or {}).get("volume") or {}
@@ -2121,7 +2187,6 @@ def _verdict(g: Gate) -> None:
     """The verdict lines, then the verdict."""
     pw = g.precision["dorq"]["warn"].strict.value
     pe = g.precision["dorq"]["error"].strict.value
-    lower = g.paired.get("lower_one_sided_95")
     standing = (g.volume.get("standing") or {}).get("ratio")
     new = (g.volume.get("new") or {}).get("ratio")
 
@@ -2142,11 +2207,7 @@ def _verdict(g: Gate) -> None:
             at_least(pe, PRECISION_ERROR_BAR),
             f"{_fmt(pe)} (bar {PRECISION_ERROR_BAR})",
         ),
-        (
-            "recall, dorq above SQL at one-sided 95%",
-            None if lower is None else lower > 0,
-            f"difference {_fmt(g.paired.get('difference'))}, lower bound {_fmt(lower)}",
-        ),
+        _recall_line(g.paired),
         (
             "volume standing, as written",
             at_most(standing, VOLUME_BAR),
@@ -2163,25 +2224,215 @@ def _verdict(g: Gate) -> None:
             f"{_fmt(g.ece)} (bar {ECE_BAR})",
         ),
     ]
+    g.verdict = _usable(g) or _judged(g.lines, g.confirmed_errors)
+
+
+def _usable(g: Gate) -> Optional[str]:
+    """Why a cycle cannot be judged yet (pending units, the second verification
+    missing or below the bar), or None."""
     agreement = g.second.get("agreement")
     if g.pending:
-        g.verdict = f"incomplete: {g.pending} of {g.drawn} units not yet verified"
-    elif agreement is None:
-        g.verdict = "incomplete: the second verification is not recorded"
-    elif agreement < AGREEMENT_BAR:
-        g.verdict = (
+        return f"incomplete: {g.pending} of {g.drawn} units not yet verified"
+    if agreement is None:
+        return "incomplete: the second verification is not recorded"
+    if agreement < AGREEMENT_BAR:
+        return (
             f"not usable: second verification agreed on {agreement:.0%} (bar "
             f"{AGREEMENT_BAR:.0%}); re-verify items "
             + ", ".join(str(n) for n in g.second["disagree"])
         )
-    elif g.confirmed_errors < MIN_CONFIRMED_ERRORS:
-        g.verdict = (
-            f"not enough errors yet: {g.confirmed_errors} confirmed of about "
-            f"{MIN_CONFIRMED_ERRORS}"
+    return None
+
+
+def _judged(lines, confirmed_errors: int, across: str = "") -> str:
+    if confirmed_errors < MIN_CONFIRMED_ERRORS:
+        return (
+            f"not enough errors yet: {confirmed_errors} confirmed of about "
+            f"{MIN_CONFIRMED_ERRORS}{across}"
         )
+    failing = [m for m, ok, _ in lines if ok is not True]
+    return "met" if not failing else "not met: " + "; ".join(failing)
+
+
+# ---------------------------------------------------------------------------
+# Pooling cycles for the recall line (DE-06)
+# ---------------------------------------------------------------------------
+
+
+class PoolRefused(ValueError):
+    """Cycles that cannot be pooled, and why."""
+
+
+@dataclass
+class PooledRecall:
+    """The recall line over several cycles' confirmed errors (DE-06)."""
+
+    domain: str
+    dorq_version: Optional[str]
+    cycles: list[str]
+    nights: list[dt.date]
+    confirmed_errors: int = 0
+    recall: dict[str, Estimate] = field(default_factory=dict)
+    recall_any: dict[str, Estimate] = field(default_factory=dict)
+    paired: dict = field(default_factory=dict)
+    line: tuple[str, Optional[bool], str] = (RECALL_LINE, None, "")
+    warnings: list[str] = field(default_factory=list)
+    verdict: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "domain": self.domain,
+            "dorq_version": self.dorq_version,
+            "cycles": self.cycles,
+            "nights": self.nights,
+            "confirmed_errors": self.confirmed_errors,
+            "n_eff": self.recall["dorq"].n_eff if self.recall else 0.0,
+            "recall": {k: v.as_dict() for k, v in self.recall.items()},
+            "recall_any": {k: v.as_dict() for k, v in self.recall_any.items()},
+            "paired": self.paired,
+            "line": {
+                "measure": self.line[0],
+                "met": self.line[1],
+                "detail": self.line[2],
+            },
+            "warnings": self.warnings,
+            "verdict": self.verdict,
+        }
+
+
+def pool(gates: Sequence[Gate], stored: Sequence[dict] = ()) -> PooledRecall:
+    """Pool the recall line of ``gates`` (DE-06): one domain, one dorq.
+
+    ``stored`` is every stored cycle of the domain (``cycle_id``, ``night``): the
+    window, the named cycles by night, may skip none of them between its first and
+    last night, except one on a night a named cycle has (a cycle drawn again). That
+    keeps the window from being chosen around a bad cycle. Each cycle must be usable
+    on its own terms (no pending units, a second verification at the bar), or the
+    pooled verdict says which is not. Warns when the nights were run by different
+    fafnir releases, or by one not recorded: the SQL checks may differ (#285 changed
+    ``stale`` and ``gap`` in 3.7.0).
+    """
+    if not gates:
+        raise PoolRefused("Nothing to pool.")
+    domains = sorted({g.domain for g in gates})
+    if len(domains) > 1:
+        raise PoolRefused(
+            "Cycles of different domains cannot be pooled: "
+            + "; ".join(
+                f"{d}: {', '.join(g.cycle_id for g in gates if g.domain == d)}"
+                for d in domains
+            )
+        )
+    versions = sorted({g.dorq_version or "?" for g in gates})
+    if len(versions) > 1:
+        raise PoolRefused(
+            "Cycles of different dorq versions cannot be pooled: "
+            + "; ".join(
+                f"dorq {v}: "
+                + ", ".join(g.cycle_id for g in gates if (g.dorq_version or "?") == v)
+                for v in versions
+            )
+        )
+    ordered = sorted(gates, key=lambda g: (g.night, g.cycle_id))
+    named = {g.cycle_id for g in ordered}
+    nights = {g.night for g in ordered}
+    first, last = ordered[0].night, ordered[-1].night
+    skipped = sorted(
+        c["cycle_id"]
+        for c in stored
+        if first <= c["night"] <= last
+        and c["cycle_id"] not in named
+        and c["night"] not in nights
+    )
+    if skipped:
+        raise PoolRefused(
+            f"The window {first} to {last} skips cycle(s) {', '.join(skipped)}: pool "
+            "consecutive cycles, or name them too."
+        )
+    out = PooledRecall(
+        domain=domains[0],
+        dorq_version=ordered[0].dorq_version,
+        cycles=[g.cycle_id for g in ordered],
+        nights=[g.night for g in ordered],
+    )
+    units = [u for g in ordered for u in g.recall_units]
+    out.confirmed_errors = len(units)
+    out.recall, out.recall_any, out.paired = recall_of(units)
+    out.line = _recall_line(out.paired)
+    fafnirs = {g.fafnir_version for g in ordered}
+    unknown = [g.cycle_id for g in ordered if not g.fafnir_version]
+    if unknown:
+        out.warnings.append(
+            "the fafnir that ran the night is not recorded for "
+            + ", ".join(unknown)
+            + ": check its SQL checks match the other nights' (#285 changed stale "
+            "and gap in 3.7.0)"
+        )
+    known = sorted(v for v in fafnirs if v)
+    if len(known) > 1:
+        out.warnings.append(
+            "the nights were run by fafnir "
+            + ", ".join(known)
+            + ": the SQL side of the comparison may have moved between them"
+        )
+    blocked = [(g.cycle_id, _usable(g)) for g in ordered]
+    blocked = [(c, why) for c, why in blocked if why]
+    if blocked:
+        c, why = blocked[0]
+        out.verdict = f"{why.split(':')[0]}: cycle {c}: {why.split(': ', 1)[1]}"
     else:
-        failing = [m for m, ok, _ in g.lines if ok is not True]
-        g.verdict = "met" if not failing else "not met: " + "; ".join(failing)
+        out.verdict = _judged(
+            [out.line], out.confirmed_errors, f" across {len(ordered)} cycle(s)"
+        )
+    return out
+
+
+def pool_window(gates: Sequence[Gate], stored: Sequence[dict] = ()) -> PooledRecall:
+    """Pool ``gates`` and give each its pooled verdict: its own lines with the
+    recall line, and the error count, of the pool of it and the cycles before it
+    in the window (DE-06). The cutover rule (two consecutive cycles met) reads
+    these. Returns the pool of the whole window."""
+    whole = pool(gates, stored)
+    ordered = sorted(gates, key=lambda g: (g.night, g.cycle_id))
+    for i, g in enumerate(ordered):
+        prefix = pool(ordered[: i + 1], stored)
+        g.pooled = prefix
+        lines = [
+            prefix.line if m == RECALL_LINE else (m, ok, d) for m, ok, d in g.lines
+        ]
+        g.pooled_verdict = _usable(g) or (
+            prefix.verdict
+            if prefix.verdict.startswith(("incomplete", "not usable"))
+            else _judged(lines, prefix.confirmed_errors, f" across {i + 1} cycle(s)")
+        )
+    return whole
+
+
+def format_pool(p: PooledRecall) -> str:
+    lines = [
+        f"pooled recall: {p.domain}, dorq {p.dorq_version or '?'}, "
+        f"{len(p.cycles)} cycle(s): {', '.join(p.cycles)}",
+        f"  nights {', '.join(str(n) for n in p.nights)}; {p.confirmed_errors} "
+        f"confirmed errors (n_eff {p.recall['dorq'].n_eff:.1f})",
+        "",
+        "  recall on confirmed errors (a code the fault names), weighted:",
+    ]
+    for name in ("dorq", "sql"):
+        lines.append(_estimate_line(name, p.recall[name]))
+    d = p.paired
+    lines += [
+        f"    paired: dorq - sql {_fmt(d.get('difference'))}, one-sided 95% lower "
+        f"bound {_fmt(d.get('lower_one_sided_95'))} (Newcombe); discordant "
+        f"{d['discordant']['dorq_only']} dorq only, {d['discordant']['sql_only']} "
+        f"sql only, exact McNemar p {d['mcnemar_p']:.4f}",
+        "",
+    ]
+    measure, ok, detail = p.line
+    mark = "met" if ok else "not met" if ok is False else "n/a"
+    lines.append(f"  {measure:<42} {mark:<8} {detail}")
+    lines += [f"  warning: {w}" for w in p.warnings]
+    lines += ["", f"  pooled verdict: {p.verdict}"]
+    return "\n".join(lines)
 
 
 def _estimate_line(name: str, e: Estimate) -> str:

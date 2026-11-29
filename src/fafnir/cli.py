@@ -7710,6 +7710,13 @@ def _dq_run_statements(database, cfg, exchange, rerun, show_info=None):
     "recall with intervals, the paired test, calibration and volume, and the "
     "verdict. Give it more than once for consecutive cycles.",
 )
+@click.option(
+    "--pool",
+    is_flag=True,
+    help="With --audit: the recall line on the named cycles' confirmed errors "
+    "together (DE-06): one domain, one dorq, consecutive cycles by night. "
+    "Everything else stays per cycle.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
 @click.pass_context
 def dq_compare(
@@ -7723,6 +7730,7 @@ def dq_compare(
     dorq_eval,
     statements,
     audit_cycles,
+    pool,
     as_json,
 ):
     """Compare shadow nights of dorq with the SQL checks and the labels.
@@ -7762,12 +7770,14 @@ def dq_compare(
     from fafnir.dq import dorq as dorq_engine
 
     cfg = ctx.obj["config"]
+    if pool and not audit_cycles:
+        raise click.ClickException("--pool pools audit cycles: name them with --audit.")
     if audit_cycles:
         if shadow_files or labels or labels_from_db or statements or dorq_eval:
             raise click.ClickException(
                 "--audit reads its cycles' own nights and labels: give it alone."
             )
-        _dq_compare_audit(cfg, audit_cycles, as_json)
+        _dq_compare_audit(cfg, audit_cycles, as_json, pooled=pool)
         return
     if labels and labels_from_db:
         raise click.ClickException("--labels or --labels-from-db, not both.")
@@ -8318,14 +8328,16 @@ def dq_audit_verdicts(ctx, cycle_id, verdict_file, second, replace, by, dry_run)
     )
 
 
-def _dq_compare_audit(cfg, cycle_ids, as_json) -> None:
+def _dq_compare_audit(cfg, cycle_ids, as_json, *, pooled: bool = False) -> None:
     """`dq compare --audit`: the gate on each cycle, then, per domain, how many
-    consecutive cycles (by night) met it."""
+    consecutive cycles (by night) met it. With ``pooled`` (DE-06), the recall line
+    over the cycles' confirmed errors together, and each cycle's verdict with the
+    recall line of the pool of it and the cycles before it."""
     from fafnir.dq import audit
 
     gates = []
     with Database(cfg.dsn) as database:
-        for cycle_id in cycle_ids:
+        for cycle_id in dict.fromkeys(cycle_ids):
             cycle = audit.load_cycle(database, cycle_id)
             if cycle is None:
                 raise click.ClickException(f"No cycle {cycle_id}.")
@@ -8336,22 +8348,49 @@ def _dq_compare_audit(cfg, cycle_ids, as_json) -> None:
                     audit.cycle_labels(database, cycle_id),
                 )
             )
+        stored = (
+            database.fetchall(
+                "SELECT cycle_id, night FROM ops.dq_audit_cycle WHERE domain = %s",
+                (gates[0].domain,),
+            )
+            if pooled
+            else []
+        )
+    whole = None
+    if pooled:
+        try:
+            whole = audit.pool_window(gates, stored)
+        except audit.PoolRefused as exc:
+            raise click.ClickException(str(exc)) from exc
     streak: dict[str, int] = {}
     for g in sorted(gates, key=lambda g: (g.domain, g.night)):
-        streak[g.domain] = streak.get(g.domain, 0) + 1 if g.verdict == "met" else 0
+        verdict = g.pooled_verdict if pooled else g.verdict
+        streak[g.domain] = streak.get(g.domain, 0) + 1 if verdict == "met" else 0
     if as_json:
-        _dq_json({"cycles": [g.as_dict() for g in gates], "consecutive_met": streak})
+        _dq_json(
+            {
+                "cycles": [g.as_dict() for g in gates],
+                "consecutive_met": streak,
+                **({"pooled": whole.as_dict()} if whole is not None else {}),
+            }
+        )
         return
     for i, g in enumerate(gates):
         if i:
             click.echo("\n" + "=" * 78 + "\n")
         click.echo(audit.format_gate(g))
+        if pooled:
+            click.echo(f"  verdict with the pooled recall line: {g.pooled_verdict}")
+    if whole is not None:
+        click.echo("\n" + "=" * 78 + "\n")
+        click.echo(audit.format_pool(whole))
     if len(gates) > 1:
         click.echo("")
         for domain, n in sorted(streak.items()):
             click.echo(
-                f"{domain}: met on the last {n} consecutive cycle(s); the cutover "
-                "needs 2."
+                f"{domain}: met on the last {n} consecutive cycle(s)"
+                + (" with the pooled recall line" if pooled else "")
+                + "; the cutover needs 2."
             )
 
 

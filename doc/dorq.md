@@ -508,6 +508,7 @@ $F dq audit verdicts 2026-11-24-bars - --by claude < verdicts.jsonl
 $F dq audit worksheet 2026-11-24-bars --second > ws2.jsonl      # the second verifier's
 $F dq audit verdicts 2026-11-24-bars - --second --by claude-second < second.jsonl
 $F dq compare --audit 2026-11-24-bars [--audit <the next cycle>] [--json]
+$F dq compare --audit 2026-11-25-bars --audit 2026-11-28-bars --pool   # recall over both
 $F dq audit list
 ```
 
@@ -640,11 +641,42 @@ per domain, how many consecutive cycles met. The cutover needs two. The gate's
 precision lines take the point estimate against the bar; the interval is printed
 beside it.
 
-One night may not hold about 100 confirmed errors: the bars baseline found 39 in 199
-judged units, most of them thin-ETF missing sessions. DE-06
-([#295](https://github.com/rtrimble13/fafnir/issues/295)) pools the cycles named for
-the recall line only; until it lands, a bars cycle's verdict reads `not enough errors
-yet`.
+**Pooling the recall line** (`--pool`, DE-06,
+[#295](https://github.com/rtrimble13/fafnir/issues/295), since 3.9.0). One night may
+not hold about 100 confirmed errors: the bars baseline found 39 in 199 judged units,
+most of them thin-ETF missing sessions, and raising one night's targets buys more of
+those, not the errors the bar is about. With `--pool` the recall line is judged on
+the named cycles' confirmed errors together.
+
+- **Recall only.** Precision, calibration, volume, the second verification and each
+  cycle's own verdict stay per cycle, as without it.
+- **The estimate.** The cycles' judged units are stacked, each keeping its weight
+  (1 / its inclusion probability in its own night's frame), so the pooled recall is
+  the recall over the union of the nights' frames: Hájek's ratio, Wilson on Kish's
+  n_eff over the pooled weights, Newcombe's paired bound on that n_eff, and the exact
+  McNemar test on the pooled discordant units. `not enough errors yet` is judged on
+  the pooled count.
+- **Who may pool.** One domain and one dorq version; anything else is refused, naming
+  the cycles. It warns, without refusing, when the nights were run by different
+  fafnir releases, or by one not recorded: the SQL checks may have changed between
+  them (#285 changed `stale` and `gap` in 3.7.0). Each shadow run records the fafnir
+  that ran it since 3.9.0 (`params.fafnir_version`), and a cycle copies it into its
+  design (`night_fafnir_version`); a cycle drawn from an earlier night has none.
+- **Usable cycles only.** A pooled cycle with units pending, or its second
+  verification missing or below 90%, makes the pooled verdict `incomplete` or `not
+  usable`, naming the cycle.
+- **The window cannot be chosen.** The window is the cycles named, by night. It may
+  not skip a stored cycle of the domain between its first and last night, except one
+  on a night it pools (a cycle drawn again), so a bad cycle cannot be left out.
+- **The cutover rule is unchanged: two consecutive cycles met.** With `--pool`, a
+  cycle's verdict (`verdict with the pooled recall line`, `pooled_verdict` in
+  `--json`) takes its recall line and error count from the pool of itself and the
+  cycles before it in the window, and the consecutive count reads those verdicts.
+  `--json` adds a `pooled` object: the cycles, the pooled error count and n_eff,
+  both engines' recall, the paired test, the line, the warnings and the verdict.
+
+The bars baseline (`2026-11-25-bars`, dorq 0.14.0) pools only with another 0.14.0
+bars cycle: an earlier night's, if its shadow file is still on disk.
 
 Not measured: a statements cohort row (DQ951) is verified as a load, not on a filing,
 and is left out; a report on an older version of a period is unjudged; and an error

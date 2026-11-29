@@ -18,6 +18,7 @@ import sys
 import pytest
 from click.testing import CliRunner
 
+import fafnir
 from fafnir import cli
 from fafnir.config import FafnirConfig
 from fafnir.db import repository as repo
@@ -603,6 +604,8 @@ def test_a_run_records_its_hash_what_was_left_out_and_how_long_it_took(
     assert run["params"].pop("holding")["states"] == {}
     assert run["params"] == {
         "dorq_version": "9.9.9-fake",
+        # the fafnir whose SQL checks the night is compared with (DE-06)
+        "fafnir_version": fafnir.__version__,
         "dorq_config_hash": "x",
         "dropped": {"dorq_stale_feed": 1},
         "since": None,

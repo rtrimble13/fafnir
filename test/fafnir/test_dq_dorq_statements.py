@@ -533,6 +533,7 @@ def test_a_statements_night_in_shadow_writes_its_file_and_not_the_queue(
     assert (
         run["params"]["reports"] == 2 and run["params"]["dorq_version"] == "9.9.9-fake"
     )
+    assert run["params"]["fafnir_version"] == dorq.fafnir_version()
     assert dorq.read_watermark(db, dorq_statements.ENDPOINT_SHADOW) == days[-1]
     # The bars run's watermarks are untouched.
     assert dorq.read_watermark(db, dorq.WATERMARK_SHADOW) is None

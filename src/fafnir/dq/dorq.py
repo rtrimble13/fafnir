@@ -246,6 +246,14 @@ def require_supported(version: str) -> None:
         logger.warning("%s", message)
 
 
+def fafnir_version() -> str:
+    """The running fafnir's version, recorded on each shadow night's run: the audit
+    pools only nights whose SQL checks it can say were the same (DE-06)."""
+    from fafnir import __version__
+
+    return __version__
+
+
 def dorq_version(settings: DorqSettings) -> str:
     """The version the binary reports, e.g. ``0.6.0``. Raises :class:`DorqError`
     when it is missing or will not run."""
@@ -1923,6 +1931,8 @@ def run(
         flagged=sum(flagged.values()),
         params={
             "dorq_version": result.version,
+            # The fafnir whose SQL checks the night is compared with (DE-06).
+            "fafnir_version": fafnir_version(),
             "dorq_config_hash": result.config_hash,
             "dropped": result.dropped,
             **({"backfill": backfilled} if backfilled is not None else {}),
