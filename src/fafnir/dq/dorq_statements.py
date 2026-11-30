@@ -692,6 +692,7 @@ def run(
         flagged=sum(flagged.values()),
         params={
             "dorq_version": version,
+            "fafnir_version": engine.fafnir_version(),
             "dorq_config_hash": rows.config_hash,
             "reports": rows.count,
             "show_info": show_info,

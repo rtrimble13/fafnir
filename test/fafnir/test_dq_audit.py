@@ -640,6 +640,8 @@ def test_a_bars_cycle_is_drawn_with_its_strata_and_snapshot(db, tmp_path):
     ]
     assert [x["check"] for x in units[(b, days[-2], None)]["engines"]["sql"]] == ["gap"]
     assert cycle.design()["volume"]["standing"] == {"dorq": 1, "sql": 1, "ratio": 1.0}
+    # A night run before 3.9.0 does not say which fafnir ran it (DE-06).
+    assert cycle.design()["night_fafnir_version"] is None
     again = audit.draw_cycle(db, "bars", shadow, cycle_id="t1", seed=5, targets=targets)
     assert [it["unit"] for it in again.items] == [it["unit"] for it in cycle.items]
     small = audit.Targets(
