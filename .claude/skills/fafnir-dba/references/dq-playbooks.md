@@ -2224,7 +2224,7 @@ fails with `FMP returned no bars`. What repairs a wrong bar depends on whose it 
   ```
 
   `<TICKER>` is the vendor's, from `core.vendor_security`. The same bar: the repair
-  is the entry's own (`prices delete`, `prices shift|rescale`) or its accept.
+  is the entry's own (`prices delete`, `prices shift|rescale|set`) or its accept.
   Another bar: report it and leave the flag open. Re-reading the date is the
   operator's call: `prices delete`, then `override revoke`, leaves it unheld, and
   `ingest sharadar-prices --backfill --symbols <SYM>` then reads it from the
@@ -2254,3 +2254,19 @@ securities Sharadar does not feed, which since the cutover is normally none.
 
 **An operator-minted security** (`minted_by = 'operator'`, from `security
 split-history`) has no feed, and nothing re-fetches it.
+
+**When no re-fetch fixes it: `prices set`, not `prices delete`.** A session that
+traded, with a stored bar whose values are wrong (a close carried flat, a volume of
+0 on a day of trades, a price the sources do not show), is replaced from an outside
+source. Deleting it leaves a gap on a session that traded, which `gap` then flags.
+Propose the operator's run with the source and the values read in the note, dry run
+first (operations.md, "One wrong bar on a real session"):
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir prices set --security-id <id> --date <d> \
+    --open <O> --high <H> --low <L> --close <C> --volume <V> \
+    -m "<source>: O .. H .. L .. C .. V .." --dry-run
+```
+
+Read two outside sources where you can, and put both in the note. A bar on a day
+that was not a session is still `prices delete`.

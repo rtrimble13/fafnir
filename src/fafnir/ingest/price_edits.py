@@ -1,5 +1,6 @@
 """
-Re-date or re-scale a block of bars the vendor has wrong: `fafnir prices shift|rescale`.
+Re-date, re-scale or replace bars the vendor has wrong: `fafnir prices
+shift|rescale|set`.
 
 Both are for histories whose bars are real prices stored under the wrong key or at the
 wrong scale, where deleting them throws the history away and a re-fetch returns the
@@ -11,6 +12,11 @@ same thing (migration 0026 has the production cases):
 * **rescale** multiplies prices (and, separately, volume) in a range by a stated
   factor. EQC before 1997-10-17 is stored at 1/20 of the traded price; AKR, HUN and
   JKL carry pre-split eras multiplied by a split the vendor applied backwards.
+* **set** replaces one bar of a real session with values read off a cited outside
+  source (#297). The DE-05 audit found bars only this fits: DHR's 2012-08-01 carried
+  the prior close flat, BRZX's 2026-11-16/17 sat at 17.80 on no volume while it traded
+  at 16.38 and 16.42. Deleting one leaves a gap on a session that traded, and a
+  re-fetch returns the same bar.
 
 This module plans an edit and checks it; :func:`repository.replace_operator_bars`
 writes it. The plan is built from the stored bars alone, and every row it would write
@@ -279,6 +285,138 @@ def _add_rescaled(
             f"{len(dates)} bar(s) would not survive the price loader's validation "
             f"({reason}): {_listed(dates)}."
         )
+
+
+#: The fields `prices set` writes, and the ones it must be given.
+SET_FIELDS = ("open", "high", "low", "close", "volume")
+
+
+def plan_set(
+    db: Database, security_id: int, trade_date: date, values: dict
+) -> EditPlan:
+    """Replace the stored bar on ``trade_date`` with ``values`` (#297).
+
+    ``values`` holds open, high, low, close and volume, and optionally vwap: the bar
+    as an outside source shows it. The plan refuses a date with no stored bar (a
+    missing session is not a replacement), a day that is not a session on the
+    security's venue, a bar an operator already wrote there, a bar the price loader
+    would quarantine (an OHLC inconsistency, a price below resolution or out of
+    range), and a bar equal to the stored one. A vendor vwap is not carried over to
+    bars it did not describe: without ``vwap`` the new bar has none.
+    """
+    plan = EditPlan(
+        security_id=security_id,
+        symbol=_symbol(db, security_id),
+        kind="set",
+        from_date=trade_date,
+        to_date=trade_date,
+        params={},
+    )
+    missing = [f for f in SET_FIELDS if values.get(f) is None]
+    if missing:
+        plan.refusals.append(f"Give every field of the bar: {', '.join(missing)}.")
+        return plan
+    stored = repo.stored_bars(db, security_id, trade_date, trade_date)
+    if not stored:
+        plan.refusals.append(
+            f"No stored bar on {_day(trade_date)}. `prices set` replaces a bar a "
+            "session has; a session with no bar is a missing bar, not a wrong one."
+        )
+        return plan
+    exchange = (repo.security_price_profile(db, security_id) or {}).get("exchange_code")
+    if dp.non_session_dates(db, exchange, [trade_date]):
+        plan.refusals.append(
+            f"{_day(trade_date)} is not a session on the venue's calendar: a bar there "
+            "is deleted (`prices delete`), not set."
+        )
+    _refuse_operator_bars(db, plan, stored)
+    old = stored[0]
+    bar = {"date": trade_date.isoformat(), **{f: values[f] for f in SET_FIELDS}}
+    bar["vwap"] = values.get("vwap")
+    clean, reason = dp._validate_bar(bar)
+    if reason:
+        plan.refusals.append(
+            f"The bar would not survive the price loader's validation ({reason})."
+        )
+        return plan
+    if bar["vwap"] is not None and clean.get("vwap") is None:
+        plan.refusals.append("The vwap is out of the column's range.")
+        return plan
+    if all(_same(old.get(f), clean[f]) for f in (*SET_FIELDS, "vwap")):
+        plan.refusals.append("The bar is already stored with these values.")
+        return plan
+    if old.get("vwap") is not None and clean.get("vwap") is None:
+        plan.notes.append(
+            f"The stored vwap {_fmt(old['vwap'])} described the vendor's bar and is "
+            "not kept: give --vwap to store one."
+        )
+    plan.params = {
+        "values": {
+            f: (str(clean[f]) if clean[f] is not None else None)
+            for f in (*SET_FIELDS, "vwap")
+        }
+    }
+    plan.changes.append((old, clean))
+    return plan
+
+
+def _same(a, b) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return Decimal(str(a)) == Decimal(str(b))
+
+
+def set_lines(db: Database, plan: EditPlan) -> list[str]:
+    """The stored bar and the new one, and the closes either side: what the edit
+    changes, and whether the new close joins the sessions around it."""
+    if not plan.changes:
+        return []
+    old, new = plan.changes[0]
+    day = old["trade_date"]
+
+    def bar(b) -> str:
+        return (
+            f"O {_fmt(b['open'])} H {_fmt(b['high'])} L {_fmt(b['low'])} "
+            f"C {_fmt(b['close'])} V {int(b['volume'] or 0):,}"
+            + (f" vwap {_fmt(b['vwap'])}" if b.get("vwap") is not None else "")
+        )
+
+    lines = [
+        f"Stored {_day(day)} ({old.get('source') or '?'}): {bar(old)}",
+        f"New    {_day(day)} (operator): {bar(new)}",
+    ]
+    sid = plan.security_id
+    before = db.fetchone(
+        "SELECT trade_date, close FROM core.daily_price WHERE security_id = %s"
+        " AND trade_date < %s ORDER BY trade_date DESC LIMIT 1",
+        (sid, day),
+    )
+    after = db.fetchone(
+        "SELECT trade_date, close FROM core.daily_price WHERE security_id = %s"
+        " AND trade_date > %s ORDER BY trade_date LIMIT 1",
+        (sid, day),
+    )
+
+    def move(a, b) -> str:
+        return f"x{float(Decimal(str(b)) / Decimal(str(a))):.4g}" if a else "-"
+
+    if before:
+        lines.append(
+            f"From {before['trade_date']} close {_fmt(before['close'])}: stored "
+            f"{move(before['close'], old['close'])}, new "
+            f"{move(before['close'], new['close'])}."
+        )
+    else:
+        lines.append(f"No bar before {day}.")
+    if after:
+        lines.append(
+            f"To {after['trade_date']} close {_fmt(after['close'])}: stored "
+            f"{move(old['close'], after['close'])}, new "
+            f"{move(new['close'], after['close'])}."
+        )
+    else:
+        lines.append(f"No bar after {day}.")
+    return lines
 
 
 def plan_shift(

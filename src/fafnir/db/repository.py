@@ -4154,7 +4154,9 @@ def delete_operator_bars(
 # ---------------------------------------------------------------------------
 # Bar transforms: `fafnir prices shift|rescale` (migration 0026)
 # ---------------------------------------------------------------------------
-PRICE_TRANSFORM_KINDS = ("shift", "rescale")
+#: `prices shift`, `prices rescale`, and `prices set` (one bar replaced from a cited
+#: source, #297).
+PRICE_TRANSFORM_KINDS = ("shift", "rescale", "set")
 
 _BAR_COLUMNS = (
     "trade_date, open, high, low, close, volume, vwap, source, ingestion_run_id, "

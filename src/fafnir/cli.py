@@ -5326,6 +5326,132 @@ def prices_rescale(
     click.echo(f"Undo with `fafnir override revoke {edit_id}`. " + _BAR_EDIT_HINT)
 
 
+@prices.command("set")
+@click.option("--symbol", help="Security by ticker.")
+@click.option("--security-id", type=int, help="Security by id (unambiguous).")
+@click.option("--date", "trade_date", required=True, metavar="YYYY-MM-DD")
+@click.option("--open", "open_", required=True, metavar="O")
+@click.option("--high", required=True, metavar="H")
+@click.option("--low", required=True, metavar="L")
+@click.option("--close", required=True, metavar="C")
+@click.option("--volume", required=True, metavar="V", help="Shares traded.")
+@click.option("--vwap", metavar="W", help="The source's vwap, if it gives one.")
+@click.option(
+    "--note",
+    "-m",
+    required=True,
+    help="The outside source and the values read there. Required -- it is the "
+    "whole record.",
+)
+@click.option("--by", "created_by", help="Who  [default: the OS user]")
+@_reason_option
+@click.option(
+    "--dry-run", is_flag=True, help="Make the change, show it, and roll it back."
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def prices_set(
+    ctx,
+    symbol,
+    security_id,
+    trade_date,
+    open_,
+    high,
+    low,
+    close,
+    volume,
+    vwap,
+    note,
+    created_by,
+    reason,
+    dry_run,
+    yes,
+):
+    """Replace one wrong bar of a real session with values from a cited source.
+
+    \b
+      fafnir prices set --security-id 12325 --date 2012-08-01 --open 53.11 \\
+          --high 53.32 --low 52.71 --close 53.10 --volume 4012300 \\
+          -m "Yahoo chart v8 2012-08-01: O 53.11 H 53.32 L 52.71 C 53.10; the \\
+          stored bar is the prior close carried flat" --dry-run
+
+    For a session that traded and whose stored bar is wrong: a close carried flat, a
+    volume of 0 on a day of trades, a print the source does not show. Deleting it
+    would leave a gap on a session that traded, and a re-fetch returns the same bar.
+    The vendor's bar is kept whole in a delete override and the operator's is written
+    in its place, so `fafnir override revoke` restores the vendor's exactly; the
+    price loader sets the vendor's copy of the date aside from then on.
+
+    Refused: a date with no stored bar, a day that is not a session, a bar an
+    operator already wrote (revoke it first), and a bar the loader would quarantine.
+    The dry run prints the stored and the new bar, and the closes either side.
+    Adjustment factors are recomputed when the close changes.
+    """
+    from decimal import Decimal, InvalidOperation
+
+    from fafnir.db import repository as repo
+    from fafnir.ingest import adjustments, price_edits
+
+    day = _parse_date(trade_date)
+    values = {}
+    for name, raw in (
+        ("open", open_),
+        ("high", high),
+        ("low", low),
+        ("close", close),
+        ("volume", volume),
+        ("vwap", vwap),
+    ):
+        if raw is None:
+            continue
+        try:
+            values[name] = Decimal(str(raw).replace(",", ""))
+        except InvalidOperation:
+            raise click.BadParameter(
+                f"{raw!r} is not a number.", param_hint=f"--{name}"
+            )
+    created_by = created_by or _os_user()
+
+    with Database(ctx.obj["config"].dsn) as database:
+        sid, sym = _resolve_one_security(database, symbol, security_id)
+        plan = price_edits.plan_set(database, sid, day, values)
+        click.echo(f"{sym} (security {sid}): set the bar of {day}")
+        for line in price_edits.set_lines(database, plan):
+            click.echo(line)
+        _echo_plan_refusals(plan)
+        old, new = plan.changes[0]
+        refactor = Decimal(str(old["close"])) != new["close"] and _has_actions(
+            database, sid
+        )
+        before = _factor_summary(database, sid) if refactor else None
+        if not dry_run and not yes:
+            click.confirm("Replace the bar?", abort=True)
+        try:
+            edit_id, override_ids, _ = price_edits.apply_plan(
+                database, plan, note=note, created_by=created_by, reason=reason
+            )
+        except repo.OverrideRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+        if refactor:
+            adjustments.compute_for_security(database, sid)
+            after = _factor_summary(database, sid)
+        if dry_run:
+            database.rollback()
+            if refactor:
+                click.echo(f"Factors: {before} -> {after}.")
+            click.echo("Dry run: the bar would be replaced. Nothing changed.")
+            return
+        database.commit()
+
+    click.echo(
+        f"Replaced the bar of {day} as {created_by} (edit {edit_id}, "
+        f"{_plural(len(override_ids), 'override')})."
+    )
+    if refactor:
+        click.echo(f"Factors: {before} -> {after}.")
+    click.echo(f"Undo with `fafnir override revoke {edit_id}`. " + _BAR_EDIT_HINT)
+
+
 @prices.command("shift")
 @click.option("--symbol", help="Security by ticker.")
 @click.option("--security-id", type=int, help="Security by id (unambiguous).")

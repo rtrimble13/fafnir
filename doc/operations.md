@@ -972,6 +972,8 @@ fafnir prices delete --symbol OSCX --date 2026-09-08 -m "stale pre-split print" 
 fafnir prices shift --symbol WLL --from 2004-01-01 --to 2022-07-01 --days 1 -m "..." --dry-run
 fafnir prices rescale --symbol EQC --from 1990-01-02 --to 1997-10-16 --factor 20 \
     --volume-factor 1/20 -m "..." --dry-run
+fafnir prices set --security-id 12325 --date 2012-08-01 --open 53.11 --high 53.32 \
+    --low 52.71 --close 53.10 --volume 4012300 -m "<source>: <values read>" --dry-run
 fafnir override list                                          # the record
 fafnir override revoke 14 -m "FMP corrected it"               # undo one
 ```
@@ -990,7 +992,8 @@ fafnir override revoke 14 -m "FMP corrected it"               # undo one
 - **Deleting a bar on a real session** leaves a hole that `fafnir dq run` reports as a
   gap, and the loader will not refill it while the override stands. Do it only when
   no bar is better than the one stored; non-session bars (`--non-session`) have no
-  such cost.
+  such cost. A session that traded, with a bar whose values are wrong and an outside
+  source that has the right ones, is `prices set` instead (below).
 - **Revoking a delete does not write the row back** — run
   `fafnir ingest actions --symbols SYM` or `fafnir ingest prices --symbols SYM --from
   D --to D` to fetch the vendor's current version, with `--allow-secondary` in
@@ -1044,6 +1047,54 @@ traded price. The vendor's payload has the same defect, so a re-fetch changes no
 - **History only.** A security still trading whose vendor keeps misdating or
   mis-scaling *new* bars is not fixed by an edit of the past; those arrive on dates
   the edit does not cover.
+
+#### One wrong bar on a real session: `prices set`
+
+**Use `set`, not `delete`,** when the session traded, the stored bar's values are
+wrong, and an outside source has the right ones (since v3.10.0, #297). The DE-05
+audit's cases:
+
+- DHR 2012-08-01: the prior close was carried flat; Yahoo has 53.11 / 53.32 / 52.71 /
+  53.10.
+- BRZX 2026-11-16 and 11-17: stored at 17.80 on no volume, while it traded at 16.38
+  and 16.42.
+- TOVX 2026-11-23: volume stored as 0, against about 862k shares traded.
+- MERCQ 2026-11-20: a flat 0.18 on 4.0M shares, against 0.24 on 984k.
+
+Deleting any of these leaves a gap on a session that traded, which every return
+series and the `gap` check pay for, and a re-fetch returns the same bar.
+
+```bash
+fafnir prices set --security-id 12325 --date 2012-08-01 --open 53.11 --high 53.32 \
+    --low 52.71 --close 53.10 --volume 4012300 \
+    -m "Yahoo chart v8 2012-08-01: O 53.11 H 53.32 L 52.71 C 53.10 V 4,012,300" --dry-run
+```
+
+- **Give the whole bar** (`--open --high --low --close --volume`, and `--vwap` if the
+  source has one), as the source shows it. A vendor vwap is not carried over: it
+  described the vendor's bar.
+- **The note is the evidence.** Name the source and the values read there, as an
+  audit verdict does.
+- **The dry run** prints the stored and the new bar, and the closes either side, so
+  you see whether the new close joins its neighbours.
+- **Refused:**
+  - a date with no stored bar (a missing session is not a wrong bar);
+  - a day that is not a session on the venue's calendar (that bar is deleted);
+  - a bar an operator already wrote (revoke that edit first);
+  - a bar the price loader would quarantine (an OHLC inconsistency, a zero,
+    sub-resolution or out-of-range price, a negative volume);
+  - a bar equal to the stored one.
+- **Stored like a rescale.** The vendor's bar is kept whole in a `delete` override
+  and the operator's written in its place (`source = operator`), as one edit (`detail.transform.kind
+  = set`). The loader sets the vendor's copy of the date aside, and `fafnir override
+  revoke <edit>` writes the vendor's bar back exactly.
+- **Factors** are recomputed when the close changes and the security has corporate
+  actions: a dividend after the date is valued against it.
+- **A label.** With `--reason data_error` (the default) the edit is exported as a
+  `bar_corrected` label, expecting a wrong price's codes where a price changed and a
+  wrong volume's where the volume did.
+- **Follow with** `fafnir dq recheck --check outlier --check gap`, then `fafnir db
+  refresh-marts`.
 
 ### A spin-off is a split row
 
