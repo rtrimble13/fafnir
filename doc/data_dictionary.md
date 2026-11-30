@@ -926,6 +926,10 @@ as_of_date)`, unique (`ux_fundamental_panel`); also indexed on `(as_of_date)` an
 - **Created empty.** A read is refused until the first refresh, which runs plainly;
   later ones run concurrently.
 - **The standing invariant:** `count(*) WHERE known_from > as_of_date` is 0.
+- **Readers.** `duk fa --as-of` (one row) and `duk sc --as-of` / MCP `factor_screen`
+  (one month-end's cross-section, through `duk.datasource.db.cross_section`;
+  [duk.md](duk.md#sc--screen-the-universe-point-in-time)). Both resolve a date to
+  the last month-end on or before it.
 
 **`mart.fn_fundamental_panel(as_of_dates DATE[], extra_lag_days INTEGER DEFAULT 0)`**
 (FUNCTION) is the panel at any dates. Every factor is defined in it once; the
@@ -1101,8 +1105,8 @@ db refresh-marts`, after the panel (`maintenance.MATVIEWS`).
   `security_id` (the panel's, above).
 - **A row** is a security that traded in the week to the refresh and has a basis then.
 - **For screens, not backtests:** it is as of the last refresh. `mart.security_latest`
-  keeps its own columns (re-defined by 0039, #109): duk's screener reads it, and a screen
-  opts into the factors by joining this on `security_id`.
+  keeps its own columns (re-defined by 0039, #109): `duk ls`'s screener reads it.
+  `duk sc` without `--as-of`, and MCP `factor_screen` without `as_of`, read this.
 - **Created empty.** A read is refused until the first refresh, which runs plainly; later
   ones run concurrently. About 3 s on the synthetic thousand securities.
 

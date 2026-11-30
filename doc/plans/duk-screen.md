@@ -559,6 +559,29 @@ that carries one.
    once this release is deployed, through `duk sc --exact-date` over the API. Phase 1
    ships `--exact-date` on every surface; the restriction is the user's decision on that
    number.
+
+   The synthetic load: 1,000 securities, 1998-2026, 5.9M daily bars, 144,398 rows in
+   each statement table with a third of quarters restated, a third of issuers dying. Its
+   full mart refresh took 37 s (the data dictionary's comparable load: 45 s), giving
+   260,203 panel rows over 334 month-ends. PostgreSQL 16 on 4 cores; each path run three
+   times, through `cross_section`:
+
+   | Path | Rows | Median |
+   |---|---|---|
+   | latest snapshot (`mart.security_fundamentals_latest`) | 667 | 0.03 s |
+   | `--as-of 2015-06-30` (the panel's month-end) | 825 | 0.04 s |
+   | the same, with a sector, a cap floor, two filters, a rank and `-n 25` | 3 | 0.03 s |
+   | `--as-of 2015-06-30 --lag 45` (`fn_fundamental_panel`) | 825 | 2.57 s |
+   | `--as-of 2015-06-17 --exact-date` | 825 | 2.58 s |
+   | `--as-of 2026-11-13 --exact-date --lag 45` | 667 | 1.96 s |
+   | `fn_fundamental_snapshot` alone, in SQL | 667-825 | 2.0-2.7 s |
+
+   The screen adds nothing measurable to the function: the cost is the function's.
+   **`--lag` computes on read too**, so a restriction to DSN connections would have to
+   cover it as well as `--exact-date`, or serve `--lag` at month-ends only. Production's
+   panel held about 1.83M rows on 2026-10-31, about 5,500 per month-end against 825 here.
+   If the cost scales with the cross-section, that is 15-20 s a call, under a 30 s
+   `statement_timeout` but not by much. That is an extrapolation, not a measurement.
 2. **Phase 2 refresh cost.** Measure the full refresh on the synthetic load and on production
    before committing to a matview over all history. The alternative, keeping history and
    computing the newest month-end, needs its own decision under ADR 0009.

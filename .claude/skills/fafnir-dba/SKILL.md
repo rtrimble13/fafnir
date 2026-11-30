@@ -195,6 +195,7 @@ a revoke that in fact left the security with none.
 | A price series | `price_history` (say raw or adjusted) |
 | A statement as known on a date | `statements_as_of` (pass `as_of` for anything historical) |
 | A security's factors, now or at a month-end | `factor_row` |
+| Which securities pass a factor screen, as known on a date | `factor_screen` (`duk sc`) |
 | Live names FMP stopped serving (FMP-fed only) | `fafnir source vendor-gaps` (reads only) |
 | dorq against the SQL checks and the labels | `fafnir dq compare --labels-from-db` (reads only) |
 | Timers, journal, disk, backups | `scripts/monitor.sh` (changes nothing) |

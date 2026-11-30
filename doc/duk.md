@@ -52,9 +52,10 @@ listing, say) prints the candidates on stderr and exits 1. Pass the ticker inste
 | `ph` | ✅ | ✅ | ✅ |
 | `ph cik:` / `isin:` / `cusip:` | ✅ warehouse identifiers | ✅ FMP search | ✖ pass a ticker, or resolve with `-S db` / `-S fmp` |
 | `mc`, `ph --mcap` (market cap) | ✅ derived on read | ✖ FMP's is not read | ✅ DAILY's own figure, to compare |
-| `ls` (list, screen) | ✅ | ✅ | ✖ |
+| `ls` (list, screen) | ✅ | ✅ deprecated, removed in 4.0.0 | ✖ |
 | `ls SYMBOL` (company summary) | ✅ | ✖ | ✖ |
 | `fs`, `fa` (statements, factors) | ✅ | ✖ db mode only | ✖ db mode only |
+| `sc` (screen the universe on the factor panel) | ✅ | ✖ the warehouse only | ✖ the warehouse only |
 | `th`, `ca`, `tc` (ticker history, corporate actions, calendar) | ✅ | ✖ db mode only | ✖ db mode only |
 | `sid:` (a warehouse `security_id`) | ✅ | ✖ the warehouse's own key | ✖ |
 | `yc` | ⤳ falls back to FMP: the warehouse holds no treasury data | ✅ | ✖ no treasury data |
@@ -118,10 +119,11 @@ with no database connection at all through the host's HTTP API
 |---|---|---|---|
 | `ph SYMBOL` | price history (OHLCV, raw or `--adj`; `--mcap` adds the market cap) | ✅ warehouse | ✅ FMP (and ✅ `sharadar`) |
 | `mc SYMBOL...` | daily market cap, with the count, factor and filing behind it; several securities in one read | ✅ `mart.fn_daily_market_cap` | ✖ (✅ `sharadar`: DAILY) |
-| `ls` | list/screen securities, sectors, industries | ✅ `mart.security_latest` / `ref.*` | ✅ FMP |
+| `ls` | list/screen securities, sectors, industries | ✅ `mart.security_latest` / `ref.*` | ✅ FMP (deprecated; removed in 4.0.0) |
 | `ls SYMBOL\|NAME` | everything the warehouse holds on one company | ✅ `mart.v_security_*` | ✖ db only |
 | `fs SYMBOL` | a financial statement, point in time with `--as-of` | ✅ `mart.v_*_versions` | ✖ db only |
 | `fa SYMBOL` | one security's row of the factor panel | ✅ `mart.fundamental_panel` | ✖ db only |
+| `sc` | screen the whole universe on the factor panel, point in time, with a funnel | ✅ `mart.fundamental_panel` / `mart.security_fundamentals_latest` | ✖ db only |
 | `th SYMBOL` | which security a ticker named, and when | ✅ `mart.v_symbol_lookup` | ✖ db only |
 | `ca SYMBOL` | splits and cash dividends, one row per event | ✅ `mart.v_corporate_action` | ✖ db only |
 | `tc [EXCHANGE]` | a venue's sessions, or which venues have a calendar | ✅ `ref.trading_calendar` | ✖ db only |
@@ -405,9 +407,15 @@ duk ls --industry "furnishings, fixtures & appliances"
   `security_count` (and, for industries, `sector_name`) columns are there as
   explicit nulls with a note on stderr, and a screening flag on a list is
   refused there.
+- **`ls -S fmp` is deprecated** (3.11.0) and is removed in 4.0.0, with the
+  removals of `ti` and `yc` ([plan](plans/duk-screen.md#phase-4-retire-fmp-from-duk-ls)).
+  It warns on stderr and works as before; stdout is unchanged. duk reads the
+  warehouse; vendor reads stay for reconciliation only (`ph`, `mc`).
 - **`--dividend` is refused in the warehouse** (`-S db`):
   `mart.security_latest` holds no dividend, and the filter used to be dropped
-  silently, printing the unfiltered screen. It still screens with `-S fmp`.
+  silently, printing the unfiltered screen. The refusal names its replacement,
+  the factor panel's trailing yield: `duk sc --where "dividend_yield_ttm > 0.03"`.
+  It still screens with `-S fmp`, with a deprecation warning, until 4.0.0.
 
 ## `th`, `ca`, `tc` — identity, actions and sessions, as stored
 
@@ -675,6 +683,129 @@ several classes holding statements, there is no fallback.
 
 The MCP read profile has the same two reads as `statements_as_of` and `factor_row`
 ([agent.md](agent.md#the-tools)), and they return the same rows.
+
+## `sc` — screen the universe, point in time
+
+```bash
+duk sc --where "earnings_yield > 0.06" --where "roic > 0.12" -n 25
+duk sc --as-of 2015-06-30 --sector Technology,Industrials --min-mcap 2e9 \
+       --where "fcf_yield > 0.05" --sort fcf_yield:desc -o screen.csv
+duk sc --as-of 2026-11-14 --exact-date --lag 45 --where "piotroski_f >= 7"
+duk sc --pct roic,fcf_yield --within sector --where "roic_pct >= 0.8" --json
+duk sc --columns earnings_yield,book_to_price,net_debt_to_ebitda --sort market_cap:desc
+duk sc --as-of 2015-06-30 --where "fcf_yield > 0.05" --funnel   # only the funnel
+```
+
+`sc` answers "which securities, with which values, as known on D", and says how it got
+there. It reads the warehouse only. It is one served read, `cross_section`, so it
+answers the same over a DSN and over the [HTTP API](#without-a-tunnel-the-http-api);
+the MCP read profile has the same read as `factor_screen`
+([agent.md](agent.md#screening-the-universe)). The
+[plan](plans/duk-screen.md) has the design.
+
+**Which rows.** The universe is the source's rows: every security with statements that
+traded in the week to the date (a raw close > 0) and had a basis then, ending within two
+years. Funds, ETFs and secondary share classes have no statements, so no row. Dead issuers
+keep their rows for as long as they traded, so a historical screen is survivorship-free;
+a security whose feed froze ([ADR 0020](adr/0020-an-unfed-security-is-frozen-not-stale.md))
+stops having rows after its last session.
+
+| Invocation | Source | `as_of_date` reported |
+|---|---|---|
+| no `--as-of` | `mart.security_fundamentals_latest` | the day of the last `fafnir db refresh-marts` |
+| `--as-of D` | `mart.fundamental_panel` at the last month-end on or before `D`, as `fa --as-of` resolves it | that month-end |
+| `--as-of D --lag N` | `mart.fn_fundamental_panel(ARRAY[month_end], N)`: statements as known `N` days before, prices at the month-end | that month-end |
+| `--as-of D --exact-date [--lag N]` | `mart.fn_fundamental_snapshot(D, N)`, computed on read | `D` |
+
+**In order**, which fixes what a percentile means:
+
+1. **Universe filters:** `--sector`, `--industry` (comma-separated, any case, the nearest
+   names on a miss), `--exchange`, `--currency` (the trading currency), `--min-mcap`
+   and `--max-mcap` (inclusive, on the panel's market cap in the trading currency),
+   `--exclude-currency-mismatch`, `--exclude-estimated` (rows whose knowledge date
+   is inferred) and `--exclude-dq` (today's queue: latest snapshot only).
+2. **Ranks:** `--pct COL` adds `COL_pct`, the `percent_rank()` of the column over the
+   non-NULL values in its group, `--within sector` (the default), `industry` (sector and
+   industry, as `mart.v_industry_fundamentals` groups) or `universe`. Ascending: a
+   higher value is a higher rank, so invert a multiple or rank the yield. A NULL value,
+   a NULL group, or a group with fewer than three values gets a NULL rank.
+3. **Factor filters:** `--where "COL OP VALUE"`, repeatable and ANDed, with `OP` one of
+   `>`, `>=`, `<`, `<=`. `VALUE` is a number (`1e9`, `0.06`, `-0.2`), or a date for a
+   date column. A range is two filters; there is no OR (run two screens). **A NULL
+   never passes**, and the funnel counts NULL removals apart, so "fell to the filter"
+   and "n.m." can be told apart. `COL_pct` is filterable once `--pct` computes it.
+4. **Sort and limit:** `--sort COL[:asc|desc]`, repeatable; NULLs last in either
+   direction, and `security_id` breaks ties, so the order is deterministic. The default
+   is `market_cap:desc`. `-n` applies after the sort; there is no limit by default.
+
+**Columns.** Every row carries who it is (`security_id`; `symbol`, the ticker it traded
+under on `as_of_date`, so a 2015 screen shows the 2015 ticker; today's `primary_symbol`
+and `company_name`), what it was priced at (`as_of_date`, `price_date`, `close_raw`,
+`market_cap`, `trading_currency`), how it is classified (`sector_name`, `industry_name`,
+`exchange_code`: **today's**, as the [look-ahead rules](fundamentals.md#the-look-ahead-rules)
+say), which statements the factors came from and when they were known (`basis`,
+`fiscal_date`, `known_from`, `knowledge_source`, `days_since_filing`, `currency_mismatch`),
+and what is known about it today (`dq_open_flags`, `feed_frozen_on`). `--columns` adds
+any other column (`--columns all`: every factor), and a column filtered, sorted or ranked
+on is added too. The factors are the panel's, defined once in
+[fundamentals.md](fundamentals.md#definitions): a ratio is NULL where its denominator is
+missing, zero or negative, and nothing is winsorized.
+
+**The allowlist.** A column a screen can name is one of three kinds, held in code
+(`duk.datasource.db.SCREEN_COLUMNS`) and to the panel by a test that reads the
+function's columns from the catalog:
+
+- **identity:** shown, sorted and selected, never compared (`sector_name`, `basis`, …);
+- **filterable:** a factor or market-state number (`roic`, `market_cap`,
+  `days_since_filing`, …);
+- **context:** today's state (`dq_open_flags`, `feed_frozen_on`, `delisted_date`,
+  `is_actively_trading`), shown always and filtered or sorted on only in the latest
+  snapshot.
+
+Filters are structured: a column name never reaches SQL except from the allowlist, and
+every value is a bound parameter.
+
+**The funnel.** Every screen reports how it got its rows. It is counted in the same
+statement as the rows, in one pass:
+
+```text
+STEP                                         REMAINING  REMOVED  REMOVED NULL
+universe (mart.fundamental_panel 2015-06-30)     4,212
+sector in (Technology, Industrials)              1,108    3,104         0
+market_cap >= 2000000000                           611      497         0
+fcf_yield > 0.05                                   143      468        61
+matched                                            143
+returned (limit 25)                                 25
+```
+
+`matched` is the count before `-n`, so "25 rows" and "the first 25 of 143" differ. A
+table prints the funnel under the rows. CSV writes the rows to stdout and the funnel to
+stderr; `-o FILE.csv` writes the funnel beside it as `FILE.funnel.csv`. `--json` (and
+`-o` with it) is one object: `as_of_date`, `source`, `lag_days`, `exact_date`,
+`refreshed_as_of` (the materialized source's newest date; null when computed on read),
+`matched`, `funnel` and `rows`. CSV and JSON carry every column at full precision; `-p`
+sets the table's decimals (4).
+
+**Selection, not scoring.** duk filters, ranks within a group, sorts, limits and counts.
+Composite scores, z-scores, winsorizing and neutralizing are the caller's research
+decisions, made on these raw values.
+
+| Situation | Behaviour |
+|---|---|
+| `-S fmp` / `-S sharadar` | `sc reads the warehouse; re-run with -S db.`, exit 1 |
+| a column not on the allowlist | `filter 1: 'rioc' is not a column a screen can use. Did you mean: roic?`, exit 1 |
+| today's state with `--as-of` (`--where`, `--sort` or `--exclude-dq`) | `` `delisted_date` is today's state; filtering a screen as of 2015-06-30 on it is look-ahead ``, exit 1 |
+| `--as-of` before the panel | `--as-of 1997-12-31 is before the factor panel …`, exit 1 |
+| `--lag` or `--exact-date` without `--as-of` | `--lag needs --as-of: the latest snapshot is lag 0 by construction.`, exit 1 |
+| an unknown sector or industry | `Unknown sector 'tech'. Did you mean: …?`, exit 1 |
+| the source never refreshed | `… has not been refreshed yet: run fafnir db refresh-marts`, exit 1 |
+| no row survives | the empty table, its funnel, exit 0: an empty screen is an answer |
+
+**Cost.** A month-end, or the latest snapshot, reads a materialized view: 0.03-0.04 s on
+a synthetic thousand securities, filters and ranks included. `--exact-date` and `--lag`
+compute a whole cross-section on read through the panel's function: 2.0-2.6 s there, and
+more on production's universe, which the role's `statement_timeout` bounds (over the
+API, a `504 timeout`). A month-end is the case a screen usually wants.
 
 ## Reading dead issuers
 
