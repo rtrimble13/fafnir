@@ -383,9 +383,12 @@ def _price_overrides(db: Database, out: LabelExport) -> dict[int, list[tuple]]:
         adds = [h for h in halves if h["operation"] == "add"]
         dates = [h["key_date"] for h in halves]
         first, last = min(dates), max(dates)
-        expect, name = (
-            ("DQ206", "date_shift") if kind == "shift" else ("DQ202", "scale_era")
-        )
+        if kind == "set":
+            expect, name = _set_expect(halves), "bar_corrected"
+        else:
+            expect, name = (
+                ("DQ206", "date_shift") if kind == "shift" else ("DQ202", "scale_era")
+            )
         removed = {h["key_date"] for h in adds} - {h["key_date"] for h in deletes}
         made = min(halves, key=lambda h: h["created_at"])
         out.labels.append(
@@ -425,6 +428,43 @@ def _price_overrides(db: Database, out: LabelExport) -> dict[int, list[tuple]]:
                 out.restore.append(restored)
         repaired.setdefault(sid, []).append((first, last))
     return repaired
+
+
+def _set_expect(halves: Sequence[dict]) -> str:
+    """The codes a `prices set` edit (#297) answers: a wrong price's, where it changed
+    a price, and a wrong volume's, where it changed the volume (the audit's
+    ``bad_price`` and ``bad_volume``)."""
+    from fafnir.dq.audit import BAR_FAULTS
+
+    old = next(
+        (
+            (h["detail"] or {}).get("row") or {}
+            for h in halves
+            if h["operation"] == "delete"
+        ),
+        {},
+    )
+    new = next(
+        (
+            (h["detail"] or {}).get("row") or {}
+            for h in halves
+            if h["operation"] == "add"
+        ),
+        {},
+    )
+
+    def differs(f) -> bool:
+        a, b = old.get(f), new.get(f)
+        if a in (None, "") or b in (None, ""):
+            return a != b
+        return float(a) != float(b)
+
+    codes: list[str] = []
+    if any(differs(f) for f in ("open", "high", "low", "close")):
+        codes += BAR_FAULTS["bad_price"]
+    if differs("volume"):
+        codes += BAR_FAULTS["bad_volume"]
+    return "|".join(dict.fromkeys(codes))
 
 
 def _action_overrides(db: Database, out: LabelExport, repaired: dict) -> None:
