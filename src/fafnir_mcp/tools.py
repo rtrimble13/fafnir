@@ -520,6 +520,125 @@ def screen_securities(
     )
 
 
+#: ``factor_screen``'s limit when none is given: a screen's purpose is a shortlist,
+#: and context is finite. ``matched`` and ``truncated`` say when there were more.
+SCREEN_DEFAULT_LIMIT = 50
+
+
+def _plain_float(value: Any) -> Any:
+    """NaN is a missing value in a frame, and has no JSON literal: null."""
+    if isinstance(value, float) and value != value:
+        return None
+    return value
+
+
+def factor_screen(
+    *,
+    dsn: str,
+    as_of: Optional[str] = None,
+    exact_date: bool = False,
+    lag_days: int = 0,
+    sector: Optional[list[str]] = None,
+    industry: Optional[list[str]] = None,
+    exchange: Optional[str] = None,
+    currency: Optional[str] = None,
+    min_market_cap: Optional[float | str] = None,
+    max_market_cap: Optional[float | str] = None,
+    exclude_currency_mismatch: bool = False,
+    exclude_estimated: bool = False,
+    exclude_dq: bool = False,
+    where: Optional[list[dict]] = None,
+    pct: Optional[list[str]] = None,
+    within: str = "sector",
+    columns: Optional[list[str]] = None,
+    sort: Optional[list[dict]] = None,
+    limit: Optional[int] = None,
+) -> dict:
+    """Screen the whole universe on the factor panel, as known on a date.
+
+    ``duk sc``'s read (``duk.datasource.db.cross_section``), so an agent and a
+    person screening alike get the same rows: universe filters, then ranks
+    (``pct`` within ``within``), then ``where`` filters (``{column, op, value}``),
+    then ``sort`` (``{column, descending}``) and the limit. Arguments are checked
+    before any connection is opened.
+    """
+    from duk.datasource.db import cross_section
+
+    cap = clamp_limit(
+        SCREEN_DEFAULT_LIMIT if limit is None else limit, DEFAULT_MAX_ROWS
+    )
+    day = _parse_date(as_of, "as_of")
+    if where is not None and not isinstance(where, list):
+        raise ToolError("where must be a list of {column, op, value} objects")
+    if sort is not None and not isinstance(sort, list):
+        raise ToolError("sort must be a list of {column, descending} objects")
+    universe = {
+        "sector": sector,
+        "industry": industry,
+        "exchange": exchange,
+        "currency": currency,
+        "min_mcap": min_market_cap,
+        "max_mcap": max_market_cap,
+        "exclude_currency_mismatch": exclude_currency_mismatch,
+        "exclude_estimated": exclude_estimated,
+        "exclude_dq": exclude_dq,
+    }
+    try:
+        found = cross_section(
+            dsn=dsn,
+            as_of=day,
+            exact_date=bool(exact_date),
+            lag_days=lag_days,
+            universe={k: v for k, v in universe.items() if v not in (None, False)},
+            where=where,
+            pct=pct,
+            within=within,
+            columns=columns,
+            sort=sort,
+            limit=cap + 1,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+
+    rows = [
+        {k: _plain_float(v) for k, v in row.items()}
+        for row in _dataframe_rows(found["frame"])
+    ]
+    when = found["as_of_date"]
+    refreshed = found["refreshed_as_of"]
+    funnel = found["funnel"]
+    if len(rows) > cap:
+        # The read ran with cap + 1 to learn whether there were more; the funnel
+        # reports what this envelope returns.
+        funnel = [
+            (
+                {**f, "step": f"returned (limit {cap:,})", "remaining": cap}
+                if f["kind"] == "returned"
+                else f
+            )
+            for f in funnel
+        ]
+    note = (
+        "Every factor as known at as_of_date; a NULL never passes a filter and "
+        "ranks are within the universe filters only. Classification "
+        "(sector_name, industry_name) and the open DQ flags are today's, as are "
+        "feed_frozen_on and delisted_date. matched is the count before the "
+        "limit. Values are the panel's, unscored and unwinsorized (ADR 0019)."
+    )
+    return envelope(
+        rows,
+        max_rows=cap,
+        as_of_date=when.isoformat() if when else None,
+        source=found["source"],
+        lag_days=found["lag_days"],
+        exact_date=found["exact_date"],
+        refreshed_as_of=refreshed.isoformat() if refreshed else None,
+        matched=found["matched"],
+        funnel=funnel,
+        note=note,
+    )
+
+
 def list_sectors(*, dsn: str) -> dict:
     from duk.datasource.db import list_sectors as _duk
 
