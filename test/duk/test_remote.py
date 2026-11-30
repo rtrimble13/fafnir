@@ -146,6 +146,24 @@ def test_a_screen_posts_its_structured_arguments(address, monkeypatch):
     assert found["frame"]["market_cap"].iloc[0] == Decimal("2000.000000")
 
 
+@pytest.mark.parametrize(
+    "kwargs, what",
+    [
+        ({"as_of": "2015-06-17", "exact_date": True}, "An exact-date screen"),
+        ({"as_of": "2015-06-30", "lag_days": 45}, "A lagged screen"),
+    ],
+)
+def test_a_screen_computed_on_read_is_a_dsns_only(address, monkeypatch, kwargs, what):
+    # The client refuses before anything crosses the network...
+    monkeypatch.setattr(ds_db, "_connect", lambda dsn: pytest.fail("connected"))
+    with pytest.raises(DataSourceError, match=f"{what} computes the whole"):
+        ds_db.cross_section(dsn=address, **kwargs)
+    assert CALLS == []
+    # ...and the server's registry refuses it too, whoever sends it.
+    with pytest.raises(DataSourceError, match="direct database connection"):
+        ds_db.SERVED_READS["cross_section"](dsn="dbname=x", **kwargs)
+
+
 def test_every_whole_read_in_the_datasource_is_served():
     # A read added to duk.datasource.db without @_served works over a DSN and
     # fails over the API with psycopg trying to parse a URL. Decorating it is the

@@ -96,6 +96,7 @@ These did not hold, or were not specific enough, and phase 1 follows the code:
 | CSV output and the funnel | CSV has no place beside the rows | CSV writes the rows to stdout and the funnel to stderr; `-o FILE.csv` writes `FILE.funnel.csv` beside it |
 | `refreshed_as_of`: the snapshot's refresh | No refresh time is readable by a mart role | The materialized source's newest date: the refresh day for the latest snapshot, the panel's last month-end for a month-end; null for a function computed on read |
 | `--exact-date` with no `--as-of` | | Refused, like `--lag` |
+| `--exact-date` and `--lag` on every surface | Both compute on read: 2.0-2.6 s on the synthetic load | A DSN's only, by decision on open question 1: refused over the API, absent from MCP |
 | The text parsers in `db.py` | `test_remote.py` requires every public function there to be a served read | `--where` and `--sort` text is parsed in `cli.py`; `cross_section` takes the structured form only |
 
 ## Decisions
@@ -368,6 +369,7 @@ mirror `cross_section`, structured:
 | Behavior | Value |
 |---|---|
 | Default `limit` | 50. A screen's purpose is a shortlist, and context is finite. |
+| `exact_date`, `lag_days` | Not offered: computed on read, a DSN's only (open question 1, decided) |
 | Ceiling | `DEFAULT_MAX_ROWS` (5,000), clamped with `clamp_limit`. Fetch `cap + 1` to set `truncated`, as `screen_securities` does. |
 | Envelope extras | `as_of_date`, `source`, `lag_days`, `funnel`, `matched`, and a `note` naming today's classification and today's DQ queue |
 | `screen_securities` | **Unchanged.** alpha-tango's `equity-valuation` (peer selection, B.1) calls it by name and parameters. |
@@ -556,9 +558,14 @@ that carries one.
    served callers use month-ends, which is the case that matters for screens anyway.
    **Measured for phase 1** on a synthetic load (below); **not yet on production**: no
    read served before 3.11.0 calls the function, so production's time can only be taken
-   once this release is deployed, through `duk sc --exact-date` over the API. Phase 1
-   ships `--exact-date` on every surface; the restriction is the user's decision on that
-   number.
+   once this release is deployed, by timing `fn_fundamental_snapshot` on the host.
+
+   **Decided 2026-11-30: restrict.** `--exact-date` and `--lag` are a DSN's only.
+   `cross_section` is registered behind a guard (`_served(guard=...)`): the HTTP API
+   refuses an exact-date or lagged screen whoever sends it, duk's client refuses it before
+   posting, and MCP's `factor_screen` has no `exact_date` or `lag_days`. A served caller
+   screens a month-end or the latest snapshot, which read materialized views. Revisit with
+   production's number; lifting it is a one-line change and a minor release.
 
    The synthetic load: 1,000 securities, 1998-2026, 5.9M daily bars, 144,398 rows in
    each statement table with a third of quarters restated, a third of issuers dying. Its

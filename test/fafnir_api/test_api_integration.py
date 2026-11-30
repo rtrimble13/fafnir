@@ -189,7 +189,6 @@ def _cases(w) -> list[tuple[str, dict]]:
                 "limit": 5,
             },
         ),
-        ("cross_section", {"as_of": today - timedelta(days=1), "exact_date": True}),
         ("ticker_history", {"symbols": ["zzp", "ZZOLD"]}),
         ("ticker_history", {"security_ids": [sid], "start_date": "2016-01-01"}),
         ("corporate_actions", {"symbol": "ZZP"}),
@@ -215,6 +214,24 @@ def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(warehouse, addre
             empty.append(name)
     # The comparison means little if the seed left the reads with nothing to say.
     assert set(empty) <= {"price_history", "market_cap_history"}, empty
+
+
+def test_a_screen_computed_on_read_is_answered_over_a_dsn_only(warehouse, address):
+    # The decision on the plan's open question 1: an exact-date or lagged screen
+    # runs the panel's function over the whole universe, so the API refuses it.
+    yesterday = warehouse["today"] - timedelta(days=1)
+    exact = {"as_of": yesterday, "exact_date": True}
+    over_dsn = ds_db.cross_section(dsn=DSN, **exact)
+    assert over_dsn["source"] == "mart.fn_fundamental_snapshot"
+    assert over_dsn["matched"] >= 1
+    for kwargs in (exact, {"as_of": yesterday, "lag_days": 30}):
+        with pytest.raises(DataSourceError, match="direct database connection"):
+            ds_db.cross_section(dsn=address, **kwargs)
+    # The served registry refuses it on the host, not only duk's client.
+    from duk.datasource import remote
+
+    with pytest.raises(DataSourceError, match="direct database connection"):
+        remote.call(address, "cross_section", {"as_of": yesterday, "exact_date": True})
 
 
 def test_a_reads_refusal_is_the_same_refusal(warehouse, address):

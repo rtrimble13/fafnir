@@ -225,8 +225,9 @@ same reads ([duk.md](duk.md#fs-and-fa--statements-and-factors-point-in-time)).
 ([duk.md](duk.md#sc--screen-the-universe-point-in-time)), so an agent and a person
 screening alike get the same rows.
 - **Point in time.** With `as_of`, the panel's month-end on or before it, every input as
-  known then; without it, the latest snapshot. `exact_date` screens at `as_of` itself,
-  computed on read; `lag_days` reads the statements as known that many days earlier.
+  known then; without it, the latest snapshot. There is no exact-date or lagged screen
+  here: both compute the whole cross-section on read, seconds a call, so they are
+  `duk sc --exact-date` / `--lag` over a direct database connection only.
 - **Structured, never SQL.** `where` is a list of `{column, op, value}` (`>`, `>=`, `<`,
   `<=`), ANDed; `sort` is a list of `{column, descending}`. Every column is checked
   against an allowlist before a connection opens, with the nearest names on a miss.

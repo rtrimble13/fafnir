@@ -363,8 +363,6 @@ def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
     @_surfaced
     def factor_screen(
         as_of: Optional[str] = None,
-        exact_date: bool = False,
-        lag_days: int = 0,
         sector: Optional[list[str]] = None,
         industry: Optional[list[str]] = None,
         exchange: Optional[str] = None,
@@ -384,8 +382,7 @@ def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
         """Screen the whole universe on the factor panel, point in time.
 
         as_of (YYYY-MM-DD): the panel's month-end on or before it, every input as
-        known then; omit for the latest snapshot. exact_date screens at as_of
-        itself; lag_days reads statements as known that many days earlier.
+        known then; omit for the latest snapshot.
         where: [{"column": "roic", "op": ">", "value": "0.12"}], ANDed; op is
         >, >=, < or <=; a NULL never passes. pct: factors to rank (adds
         <col>_pct within sector, industry or universe), usable in where. sort:
@@ -397,8 +394,6 @@ def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
         return T.factor_screen(
             dsn=dsn,
             as_of=as_of,
-            exact_date=exact_date,
-            lag_days=lag_days,
             sector=sector,
             industry=industry,
             exchange=exchange,

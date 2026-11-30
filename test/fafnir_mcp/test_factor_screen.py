@@ -121,8 +121,6 @@ def test_arguments_pass_through_structured(seen):
     T.factor_screen(
         dsn="dbname=x",
         as_of="2015-06-30",
-        exact_date=True,
-        lag_days=30,
         sector=["Technology"],
         min_market_cap=2e9,
         exclude_estimated=True,
@@ -133,8 +131,9 @@ def test_arguments_pass_through_structured(seen):
         sort=[{"column": "roic", "descending": True}],
     )
     kw = seen[0]
-    assert kw["as_of"] == date(2015, 6, 30) and kw["exact_date"] is True
-    assert kw["lag_days"] == 30
+    assert kw["as_of"] == date(2015, 6, 30)
+    # A month-end: the tool never asks for an exact-date or a lagged screen.
+    assert "exact_date" not in kw and "lag_days" not in kw
     assert kw["universe"] == {
         "sector": ["Technology"],
         "min_mcap": 2e9,
@@ -142,6 +141,25 @@ def test_arguments_pass_through_structured(seen):
     }
     assert kw["where"] == [{"column": "roic", "op": ">", "value": 0.12}]
     assert kw["within"] == "industry"
+
+
+def test_no_exact_date_or_lag_for_an_agent():
+    # They compute the whole cross-section on read: a direct connection's only.
+    import inspect
+
+    from fafnir_mcp.server import build_server
+
+    params = inspect.signature(T.factor_screen).parameters
+    assert "exact_date" not in params and "lag_days" not in params
+    with pytest.raises(TypeError):
+        T.factor_screen(dsn="dbname=x", exact_date=True)
+    import asyncio
+
+    server = build_server(dsn="dbname=x", profile="read")
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    schema = tools["factor_screen"].input_schema["properties"]
+    assert "exact_date" not in schema and "lag_days" not in schema
+    assert "as_of" in schema and "where" in schema
 
 
 def test_a_bad_request_is_refused_before_connecting(monkeypatch):

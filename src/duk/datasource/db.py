@@ -37,7 +37,9 @@ from duk.date_utils import get_api_date_range
 SERVED_READS: dict[str, Callable] = {}
 
 
-def _served(fn: Callable) -> Callable:
+def _served(
+    fn: Optional[Callable] = None, *, guard: Optional[Callable[[dict], None]] = None
+) -> Callable:
     """Mark a read as one the warehouse answers over either transport.
 
     Called with a libpq DSN, the read runs here, against PostgreSQL. Called with
@@ -47,16 +49,35 @@ def _served(fn: Callable) -> Callable:
     read added to this module is served by decorating it: the server's surface is
     this registry, and cannot differ from what the client asks for.
 
+    ``guard``, given the call's arguments, raises DataSourceError for a call the
+    warehouse answers only over a direct connection. The registry holds the read
+    behind it, so the API refuses such a call whoever sends it; the client runs it
+    too, before anything crosses the network. A DSN call never meets it.
+
     Only whole reads are marked. The helpers that take a cursor stay local to
     whichever side is holding the connection.
     """
-    SERVED_READS[fn.__name__] = fn
+    if fn is None:
+        return lambda f: _served(f, guard=guard)
+
+    if guard is None:
+        SERVED_READS[fn.__name__] = fn
+    else:
+
+        @functools.wraps(fn)
+        def guarded(**kwargs):
+            guard(kwargs)
+            return fn(**kwargs)
+
+        SERVED_READS[fn.__name__] = guarded
 
     @functools.wraps(fn)
     def read(*, dsn: str, **kwargs):
         if isinstance(dsn, ApiAddress):
             from duk.datasource import remote
 
+            if guard is not None:
+                guard(kwargs)
             return remote.call(dsn, fn.__name__, kwargs)
         return fn(dsn=dsn, **kwargs)
 
@@ -2005,7 +2026,27 @@ def _funnel(row: dict, steps: list[dict], source: str, when, limit, returned) ->
     return out
 
 
-@_served
+#: Why a served screen cannot be exact-date or lagged. Both run the panel's
+#: function over the whole universe on read: 2.0-2.6 s on a synthetic thousand
+#: securities, an estimated 15-20 s on production's, against a 30 s
+#: statement_timeout (doc/plans/duk-screen.md, open question 1). A month-end and
+#: the latest snapshot read materialized views in milliseconds.
+_ON_DEMAND_REFUSAL = (
+    "{what} computes the whole cross-section on read, so the warehouse answers it "
+    "over a direct database connection (a DSN) only, not over its HTTP API or MCP. "
+    "Screen a month-end (as-of without it), or connect with a DSN."
+)
+
+
+def _refuse_on_demand(kwargs: dict) -> None:
+    """The served screen's guard: no exact-date and no lagged screens."""
+    if kwargs.get("exact_date"):
+        raise DataSourceError(_ON_DEMAND_REFUSAL.format(what="An exact-date screen"))
+    if kwargs.get("lag_days"):
+        raise DataSourceError(_ON_DEMAND_REFUSAL.format(what="A lagged screen"))
+
+
+@_served(guard=_refuse_on_demand)
 def cross_section(
     *,
     dsn: str,
@@ -2036,7 +2077,8 @@ def cross_section(
     ``security_id`` breaking ties; default market cap, largest first) and
     ``limit``. Columns come only from the allowlist (:data:`SCREEN_COLUMNS`);
     today's state (:data:`CONTEXT`) is refused as a filter or sort with ``as_of``.
-    Selection only: no scores.
+    Selection only: no scores. ``exact_date`` and ``lag_days`` compute on read and
+    are answered over a DSN only: the HTTP API refuses them.
 
     Returns ``as_of_date``, ``source``, ``lag_days``, ``exact_date``,
     ``refreshed_as_of`` (the materialized source's newest date, None for a

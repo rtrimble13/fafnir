@@ -536,8 +536,6 @@ def factor_screen(
     *,
     dsn: str,
     as_of: Optional[str] = None,
-    exact_date: bool = False,
-    lag_days: int = 0,
     sector: Optional[list[str]] = None,
     industry: Optional[list[str]] = None,
     exchange: Optional[str] = None,
@@ -561,6 +559,10 @@ def factor_screen(
     (``pct`` within ``within``), then ``where`` filters (``{column, op, value}``),
     then ``sort`` (``{column, descending}``) and the limit. Arguments are checked
     before any connection is opened.
+
+    No exact-date or lagged screens: they compute the whole cross-section on read,
+    so the warehouse answers them over a direct connection only (``duk sc`` with a
+    DSN). An agent screens the latest snapshot or a month-end.
     """
     from duk.datasource.db import cross_section
 
@@ -587,8 +589,6 @@ def factor_screen(
         found = cross_section(
             dsn=dsn,
             as_of=day,
-            exact_date=bool(exact_date),
-            lag_days=lag_days,
             universe={k: v for k, v in universe.items() if v not in (None, False)},
             where=where,
             pct=pct,

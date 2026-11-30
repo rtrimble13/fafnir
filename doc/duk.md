@@ -717,6 +717,10 @@ stops having rows after its last session.
 | `--as-of D --lag N` | `mart.fn_fundamental_panel(ARRAY[month_end], N)`: statements as known `N` days before, prices at the month-end | that month-end |
 | `--as-of D --exact-date [--lag N]` | `mart.fn_fundamental_snapshot(D, N)`, computed on read | `D` |
 
+`--exact-date` and `--lag` are answered over a direct database connection (a DSN) only.
+Over the HTTP API they are refused before anything is sent, and the API itself refuses
+them whoever asks; MCP's `factor_screen` has neither. See *Cost* below.
+
 **In order**, which fixes what a percentile means:
 
 1. **Universe filters:** `--sector`, `--industry` (comma-separated, any case, the nearest
@@ -797,6 +801,7 @@ decisions, made on these raw values.
 | today's state with `--as-of` (`--where`, `--sort` or `--exclude-dq`) | `` `delisted_date` is today's state; filtering a screen as of 2015-06-30 on it is look-ahead ``, exit 1 |
 | `--as-of` before the panel | `--as-of 1997-12-31 is before the factor panel …`, exit 1 |
 | `--lag` or `--exact-date` without `--as-of` | `--lag needs --as-of: the latest snapshot is lag 0 by construction.`, exit 1 |
+| `--lag` or `--exact-date` over the HTTP API | `An exact-date screen computes the whole cross-section on read, so the warehouse answers it over a direct database connection (a DSN) only …`, exit 1 |
 | an unknown sector or industry | `Unknown sector 'tech'. Did you mean: …?`, exit 1 |
 | the source never refreshed | `… has not been refreshed yet: run fafnir db refresh-marts`, exit 1 |
 | no row survives | the empty table, its funnel, exit 0: an empty screen is an answer |
@@ -804,8 +809,10 @@ decisions, made on these raw values.
 **Cost.** A month-end, or the latest snapshot, reads a materialized view: 0.03-0.04 s on
 a synthetic thousand securities, filters and ranks included. `--exact-date` and `--lag`
 compute a whole cross-section on read through the panel's function: 2.0-2.6 s there, and
-more on production's universe, which the role's `statement_timeout` bounds (over the
-API, a `504 timeout`). A month-end is the case a screen usually wants.
+an estimated 15-20 s on production's universe, close to a serving role's 30 s
+`statement_timeout`. So they are a DSN's only: the
+[plan](plans/duk-screen.md#risks-and-open-questions)'s open question 1, decided
+2026-11-30. A month-end is the case a screen usually wants.
 
 ## Reading dead issuers
 
