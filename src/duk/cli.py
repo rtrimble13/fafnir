@@ -10,6 +10,7 @@ import difflib
 import io
 import json
 import logging
+import re
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -1762,6 +1763,22 @@ def ls(
         )
         return
 
+    # FMP leaves `ls` in 4.0.0 (doc/plans/duk-screen.md, phase 4): duk reads the
+    # warehouse, and keeps vendor reads for reconciliation only (`ph`, `mc`).
+    # Said on stderr, so a pipe's stdout is unchanged until then.
+    if source == "fmp":
+        click.echo(
+            "Warning: `duk -S fmp ls` is deprecated and will be removed in duk "
+            "4.0.0; list and screen the warehouse with -S db (`duk ls`, `duk sc`).",
+            err=True,
+        )
+        if dividend:
+            click.echo(
+                "Warning: `ls --dividend` goes with it; screen the factor panel's "
+                'trailing yield instead: duk sc --where "dividend_yield_ttm > 0.03".',
+                err=True,
+            )
+
     if include_delisted and source != "db":
         click.echo(
             "Error: --include-delisted screens the warehouse; use -S db.", err=True
@@ -2771,6 +2788,421 @@ def fa(
                 color=tables.color_enabled(),
             )
         )
+
+
+# ---------------------------------------------------------------------------
+# `duk sc`: the cross-sectional screen (doc/plans/duk-screen.md)
+# ---------------------------------------------------------------------------
+
+#: What a screen's table shows of each row before the columns asked for: enough to
+#: recognise it. CSV and JSON carry every column.
+_SC_TABLE_IDENTITY = ("symbol", "company_name", "sector_name", "market_cap")
+
+
+# `--where`'s text. Equality and its negations are matched only to be refused by
+# name: the read's operators are the four orderings.
+_SC_FILTER_TEXT = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(>=|<=|>|<|==|=|!=|<>)\s*(\S(?:.*\S)?)\s*$"
+)
+
+
+def _parse_screen_filter(text):
+    """``"roic > 0.12"`` as ``{"column": "roic", "op": ">", "value": "0.12"}``.
+
+    Only the spelling is checked here; :func:`ds_db.cross_section` checks the
+    column, the operator and the value, for every surface alike.
+    """
+    found = _SC_FILTER_TEXT.match(str(text or ""))
+    if not found:
+        raise ValueError(
+            f"cannot read the filter {text!r}: expected COLUMN OP VALUE, such as "
+            '"roic > 0.12", with OP one of ' + ", ".join(ds_db.SCREEN_OPERATORS)
+        )
+    column, op, value = found.groups()
+    return {"column": column, "op": op, "value": value}
+
+
+def _parse_screen_sort(text):
+    """``"fcf_yield:desc"`` as ``{"column": "fcf_yield", "descending": True}``; no
+    direction is ascending."""
+    column, _, direction = str(text or "").strip().partition(":")
+    direction = direction.strip().lower()
+    if direction not in ("", "asc", "desc"):
+        raise ValueError(
+            f"cannot read the sort {text!r}: expected COLUMN or COLUMN:asc|desc"
+        )
+    return {"column": column.strip(), "descending": direction == "desc"}
+
+
+def _sc_cell(value):
+    """A screen value as CSV text: decimals in full, NULL (and NaN) empty."""
+    if value is None or (isinstance(value, float) and value != value):
+        return ""
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, (dt.date, dt.datetime)):
+        return value.isoformat()
+    return value
+
+
+def _sc_csv(records, columns):
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(columns)
+    for record in records:
+        writer.writerow([_sc_cell(record.get(c)) for c in columns])
+    return buffer.getvalue()
+
+
+_SC_FUNNEL_COLUMNS = ("step", "remaining", "removed", "removed_null")
+
+
+def _sc_meta(found):
+    return {
+        "as_of_date": _plain(found["as_of_date"]),
+        "source": found["source"],
+        "lag_days": found["lag_days"],
+        "exact_date": found["exact_date"],
+        "refreshed_as_of": _plain(found["refreshed_as_of"]),
+        "matched": found["matched"],
+        "funnel": found["funnel"],
+    }
+
+
+def _sc_footer(found):
+    """``25 of 143 matched · mart.fundamental_panel · as of 2015-06-30``."""
+    parts = [
+        f"{len(found['frame']):,} of {found['matched']:,} matched",
+        found["source"],
+        f"as of {_plain(found['as_of_date']) or '-'}",
+    ]
+    if found["lag_days"]:
+        parts.append(f"statements lagged {found['lag_days']} days")
+    parts.append("classification and DQ are today's")
+    return " · ".join(parts)
+
+
+@main.command()
+@click.option(
+    "-v",
+    "--verbose",
+    is_flag=True,
+    help="Print log output to the console (default: log file only)",
+)
+@click.option("-q", "--quiet", is_flag=True, help="Suppress printing to stdout")
+@click.option(
+    "--as-of",
+    "as_of",
+    metavar="YYYY-MM-DD",
+    help="The knowledge date: the panel's month-end on or before it, every input "
+    "as known then (default: the latest snapshot)",
+)
+@click.option(
+    "--exact-date",
+    is_flag=True,
+    help="Screen at --as-of itself (mart.fn_fundamental_snapshot, computed on "
+    "read) instead of the panel's month-end",
+)
+@click.option(
+    "--lag",
+    "lag_days",
+    type=int,
+    default=None,
+    metavar="DAYS",
+    help="Statements as known DAYS before the as-of date; prices stay at it",
+)
+@click.option(
+    "--sector", "sectors_filter", help="Sectors (comma-separated; case-insensitive)"
+)
+@click.option(
+    "--industry",
+    "industries_filter",
+    help="Industries (comma-separated; case-insensitive)",
+)
+@click.option("--exchange", help="Exchange code (e.g. NYSE; case-insensitive)")
+@click.option("--currency", help="Trading currency (e.g. USD)")
+@click.option(
+    "--min-mcap", metavar="AMOUNT", help="Market cap at least this (trading currency)"
+)
+@click.option(
+    "--max-mcap", metavar="AMOUNT", help="Market cap at most this (trading currency)"
+)
+@click.option(
+    "--exclude-currency-mismatch",
+    is_flag=True,
+    help="Drop rows whose statements are not in the trading currency (ADRs)",
+)
+@click.option(
+    "--exclude-estimated",
+    is_flag=True,
+    help="Drop rows whose knowledge date is estimated (the strict historical rule)",
+)
+@click.option(
+    "--exclude-dq",
+    is_flag=True,
+    help="Drop securities with an open DQ flag (today's queue: latest snapshot only)",
+)
+@click.option(
+    "--where",
+    "where",
+    multiple=True,
+    metavar='"COL OP VALUE"',
+    help='A factor filter, e.g. "roic > 0.12"; OP is >, >=, < or <=. Repeatable; '
+    "the filters are ANDed and a NULL never passes",
+)
+@click.option(
+    "--pct",
+    multiple=True,
+    metavar="COL[,COL]",
+    help="Add COL_pct, the percentile of COL within --within; --where may use it",
+)
+@click.option(
+    "--within",
+    type=click.Choice(ds_db.SCREEN_WITHIN),
+    default="sector",
+    show_default=True,
+    help="The group --pct ranks within",
+)
+@click.option(
+    "--columns",
+    metavar="COL[,COL]|all",
+    help="Columns to add to the identity and provenance columns ('all': every "
+    "factor)",
+)
+@click.option(
+    "--sort",
+    multiple=True,
+    metavar="COL[:asc|desc]",
+    help="Repeatable; NULLs last, security_id breaks ties (default: "
+    "market_cap:desc)",
+)
+@click.option(
+    "-n", "--limit", type=int, help="Rows to return after sorting (default: all)"
+)
+@click.option(
+    "-p",
+    "--precision",
+    type=int,
+    default=FACTOR_DECIMALS,
+    help=f"Decimal places in the table (default: {FACTOR_DECIMALS}); CSV and JSON "
+    "are full precision",
+)
+@table_option
+@click.option("--csv", "output_csv", is_flag=True, help=CSV_HELP)
+@click.option(
+    "--json",
+    "output_json",
+    is_flag=True,
+    help="Output one JSON object: the provenance, the funnel and the rows",
+)
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(),
+    help="Write to a file (CSV beside a FILE.funnel.csv, or one JSON object). A "
+    "directory gets screen_<as-of>.<ext>",
+)
+@click.option(
+    "--funnel", "funnel_only", is_flag=True, help="Print only the funnel (exit 0)"
+)
+@click.pass_context
+def sc(
+    ctx,
+    verbose,
+    quiet,
+    as_of,
+    exact_date,
+    lag_days,
+    sectors_filter,
+    industries_filter,
+    exchange,
+    currency,
+    min_mcap,
+    max_mcap,
+    exclude_currency_mismatch,
+    exclude_estimated,
+    exclude_dq,
+    where,
+    pct,
+    within,
+    columns,
+    sort,
+    limit,
+    precision,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    funnel_only,
+):
+    """
+    Screen the whole universe on the factor panel, point in time.
+
+    Every security with statements that traded in the week to the date, the dead
+    included. Without --as-of, the latest snapshot
+    (mart.security_fundamentals_latest); with it, the panel's month-end on or
+    before that date (mart.fundamental_panel), every input as known then.
+
+    In order: the universe filters (--sector ... --exclude-dq), then the ranks
+    (--pct, within that universe), then the factor filters (--where), then
+    --sort and -n. Every result says how it got there: the source, the resolved
+    as-of date, and a funnel of how many securities each step removed (and how
+    many for holding NULL). duk selects and ranks; scoring is the caller's.
+
+    Columns that are today's state (dq_open_flags, feed_frozen_on,
+    delisted_date) are shown always but refused as a filter or sort with
+    --as-of: that would be look-ahead. Classification is today's. The warehouse
+    only (-S db).
+
+    \b
+    Examples:
+      duk sc --where "earnings_yield > 0.06" --where "roic > 0.12" -n 25
+      duk sc --as-of 2015-06-30 --sector Technology --min-mcap 2e9 \\
+             --where "fcf_yield > 0.05" --sort fcf_yield:desc -o screen.csv
+      duk sc --pct roic --within sector --where "roic_pct >= 0.8" --json
+    """
+    logger = ctx.obj.get("logger", logging.getLogger("duk"))
+    if verbose:
+        enable_console_logging(logger)
+    if ctx.obj.get("source", "db") != "db":
+        click.echo("Error: sc reads the warehouse; re-run with -S db.", err=True)
+        sys.exit(1)
+    console = output_format(ctx, output_table, output_csv, output_json)
+    if lag_days is not None and not as_of:
+        click.echo(
+            "Error: --lag needs --as-of: the latest snapshot is lag 0 by "
+            "construction.",
+            err=True,
+        )
+        sys.exit(1)
+    require_source_credentials(ctx, "db")
+    cfg = ctx.obj["config"]
+
+    def listed(values):
+        return [v.strip() for value in values for v in value.split(",") if v.strip()]
+
+    try:
+        universe = {
+            "exchange": exchange,
+            "currency": currency,
+            "min_mcap": min_mcap,
+            "max_mcap": max_mcap,
+            "exclude_currency_mismatch": exclude_currency_mismatch,
+            "exclude_estimated": exclude_estimated,
+            "exclude_dq": exclude_dq,
+        }
+        if sectors_filter or industries_filter:
+            known_sectors, known_industries = _known_classification(
+                cfg,
+                "db",
+                None,
+                need_sectors=bool(sectors_filter),
+                need_industries=bool(industries_filter),
+            )
+            if sectors_filter:
+                universe["sector"] = canonical_names(
+                    sectors_filter, known_sectors, "sector"
+                )
+            if industries_filter:
+                universe["industry"] = canonical_names(
+                    industries_filter, known_industries, "industry"
+                )
+        found = ds_db.cross_section(
+            dsn=cfg.dsn,
+            as_of=as_of,
+            exact_date=exact_date,
+            lag_days=lag_days or 0,
+            universe={k: v for k, v in universe.items() if v},
+            where=[_parse_screen_filter(w) for w in where],
+            pct=listed(pct),
+            within=within,
+            columns=listed([columns]) if columns else None,
+            sort=[_parse_screen_sort(s) for s in sort] or None,
+            limit=limit,
+        )
+    except (ValueError, ds_base.DataSourceError) as exc:
+        logger.error(f"Invalid screen: {exc}")
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except Exception as exc:
+        logger.error(f"Failed to screen: {exc}")
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+
+    frame = found["frame"]
+    cols = list(found["columns"])
+    records = frame.to_dict(orient="records")
+    meta = _sc_meta(found)
+    file_format = "json" if console == "json" else "csv"
+    stem = f"screen_{meta['as_of_date'] or 'latest'}"
+
+    def as_json(with_rows):
+        body = dict(meta)
+        if with_rows:
+            body["rows"] = plain_records(records)
+        return json.dumps(body)
+
+    funnel_csv = _sc_csv(found["funnel"], list(_SC_FUNNEL_COLUMNS))
+
+    if output:
+        path = Path(output)
+        if path.is_dir():
+            path = path / f"{stem}.{file_format}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if file_format == "json":
+            path.write_text(as_json(not funnel_only) + "\n", encoding="utf-8")
+            written = [path]
+        elif funnel_only:
+            path.write_text(funnel_csv, encoding="utf-8")
+            written = [path]
+        else:
+            side = path.with_name(f"{path.stem}.funnel.csv")
+            path.write_text(_sc_csv(records, cols), encoding="utf-8")
+            side.write_text(funnel_csv, encoding="utf-8")
+            written = [path, side]
+        for p in written:
+            logger.info(f"Data written to {p}")
+            if not quiet:
+                click.echo(f"Data written to {p}")
+    if quiet:
+        return
+
+    if console == "json":
+        click.echo(as_json(not funnel_only))
+        return
+    if console == "csv":
+        if funnel_only:
+            click.echo(funnel_csv.rstrip("\n"))
+            return
+        # The rows are stdout's; the funnel is how they were reached, for the
+        # person running the pipe.
+        click.echo(_sc_csv(records, cols).rstrip("\n"))
+        click.echo(
+            f"# {_sc_footer(found)}\n" + funnel_csv.rstrip("\n"),
+            err=True,
+        )
+        return
+
+    if not funnel_only:
+        if records:
+            shown = [
+                *_SC_TABLE_IDENTITY,
+                *(c for c in cols if c not in ds_db.SCREEN_ALWAYS),
+            ]
+            echo_table(
+                [{c: r.get(c) for c in shown} for r in records],
+                shown,
+                decimals=precision,
+                footer=_sc_footer(found),
+            )
+        else:
+            click.echo(f"No security passed the screen. {_sc_footer(found)}")
+    echo_table(
+        [{c: f.get(c) for c in _SC_FUNNEL_COLUMNS} for f in found["funnel"]],
+        list(_SC_FUNNEL_COLUMNS),
+        title="Funnel",
+        decimals=0,
+    )
 
 
 # ---------------------------------------------------------------------------

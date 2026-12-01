@@ -98,6 +98,7 @@ Every point-in-time read in the mart applies it. Pick the read for the question:
 | One security's history, as known on D | the versions views (`mart.v_income_statement_versions`, `…_balance_sheet_…`, `…_cash_flow_statement_…`) with the rule above; `duk fs --as-of D` |
 | Trailing twelve months, as known on D | `mart.fn_fundamentals_ttm(D)`: four contiguous quarters, or NULL, never a partial sum |
 | The factors, as known on D | `mart.fundamental_panel` at a month-end; `mart.fn_fundamental_snapshot(D)` at any date |
+| Which securities pass a factor screen, as known on D | `duk sc --as-of D` (MCP `factor_screen`): the panel's month-end, or `--exact-date`, with a funnel ([duk.md](duk.md#sc--screen-the-universe-point-in-time)) |
 | The warehouse as it stood when a past run read it | `mart.fn_statements_as_of(D, load_as_of)`: rows loaded by then, a later correction ignored |
 
 ```sql
@@ -368,6 +369,21 @@ SELECT decile,
 
 Drop the dead ones, with `AND sp.delisted_date IS NULL` against `mart.v_security_profile`, and
 each decile loses its failures: the survivorship bias the panel exists to avoid.
+
+**The formation step from duk.** The cross-section the `formed` CTE builds is a `duk sc`
+invocation: the same month-end, the same universe (a NULL rank is a NULL yield, so the
+filter drops exactly those), and the funnel says how many fell out and why.
+
+```bash
+duk sc --as-of 2010-06-30 --pct earnings_yield --within universe \
+       --where "earnings_yield_pct >= 0" --sort earnings_yield --csv > formed.csv
+```
+
+A decile from `earnings_yield_pct` is the caller's: `min(10, floor(10 * pct) + 1)` is
+close to `ntile(10)` but not identical at the boundaries, which is why duk ranks and does
+not score. The returns stay with the SQL above, or with `duk ph --adj` per security.
+`duk sc` refuses today's state as a filter on that date (`delisted_date`, the DQ queue),
+so it cannot drop the dead by accident.
 
 ## How it is tested
 

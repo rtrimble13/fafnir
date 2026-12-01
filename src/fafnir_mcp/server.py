@@ -46,6 +46,12 @@ Fundamentals are point in time. `statements_as_of(as_of=...)` and
 with what is known today, which includes later restatements. A backtest passes
 as_of.
 
+`factor_screen` screens the whole universe on the factor panel, as known on a date
+(the panel's month-end on or before `as_of`; omit it for the latest snapshot). Filters
+are structured, never SQL. It returns a shortlist (limit 50 by default) and a funnel of
+how many securities each step removed; `matched` is the count before the limit.
+Classification and open DQ flags are today's.
+
 Market cap over time is `market_cap_history`: each day's raw close x the shares
 known that day x SF1's share factor, never adjusted. For a cap-weighted index, pair
 it with `price_history(adjusted=true)` for the returns.
@@ -352,6 +358,58 @@ def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
         known then.
         """
         return T.factor_row(dsn=dsn, symbol=symbol, as_of=as_of)
+
+    @server.tool()
+    @_surfaced
+    def factor_screen(
+        as_of: Optional[str] = None,
+        sector: Optional[list[str]] = None,
+        industry: Optional[list[str]] = None,
+        exchange: Optional[str] = None,
+        currency: Optional[str] = None,
+        min_market_cap: Optional[float] = None,
+        max_market_cap: Optional[float] = None,
+        exclude_currency_mismatch: bool = False,
+        exclude_estimated: bool = False,
+        exclude_dq: bool = False,
+        where: Optional[list[dict]] = None,
+        pct: Optional[list[str]] = None,
+        within: str = "sector",
+        columns: Optional[list[str]] = None,
+        sort: Optional[list[dict]] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Screen the whole universe on the factor panel, point in time.
+
+        as_of (YYYY-MM-DD): the panel's month-end on or before it, every input as
+        known then; omit for the latest snapshot.
+        where: [{"column": "roic", "op": ">", "value": "0.12"}], ANDed; op is
+        >, >=, < or <=; a NULL never passes. pct: factors to rank (adds
+        <col>_pct within sector, industry or universe), usable in where. sort:
+        [{"column": "fcf_yield", "descending": true}]. Returns a shortlist
+        (limit 50 by default), matched (the count before the limit) and a funnel
+        of what each step removed. Classification and DQ flags are today's;
+        filtering a historical screen on today's state is refused.
+        """
+        return T.factor_screen(
+            dsn=dsn,
+            as_of=as_of,
+            sector=sector,
+            industry=industry,
+            exchange=exchange,
+            currency=currency,
+            min_market_cap=min_market_cap,
+            max_market_cap=max_market_cap,
+            exclude_currency_mismatch=exclude_currency_mismatch,
+            exclude_estimated=exclude_estimated,
+            exclude_dq=exclude_dq,
+            where=where,
+            pct=pct,
+            within=within,
+            columns=columns,
+            sort=sort,
+            limit=limit,
+        )
 
     if profile == "ops":
         _register_ops_tools(server, dsn)

@@ -158,3 +158,44 @@ def test_an_uncarried_type_is_refused_not_stringified():
 def test_a_payload_not_in_the_format_is_a_wire_error(payload):
     with pytest.raises(wire.WireError):
         wire.decode(payload)
+
+
+def test_a_cross_section_result_round_trips():
+    # duk sc's read (doc/plans/duk-screen.md): plain values, the funnel, and a
+    # frame with Decimal money, float ratios (NULL as NaN) and dates.
+    frame = pd.DataFrame(
+        {
+            "security_id": [7, 8],
+            "symbol": ["ZZA", None],
+            "as_of_date": [dt.date(2015, 6, 30)] * 2,
+            "market_cap": [Decimal("2000000000.000000"), None],
+            "roic": [0.1534567, math.nan],
+            "currency_mismatch": [False, True],
+            "feed_frozen_on": [None, dt.date(2026, 1, 2)],
+        }
+    )
+    result = {
+        "as_of_date": dt.date(2015, 6, 30),
+        "source": "mart.fundamental_panel",
+        "lag_days": 0,
+        "exact_date": False,
+        "refreshed_as_of": None,
+        "funnel": [
+            {
+                "step": "roic > 0.12",
+                "kind": "filter",
+                "remaining": 1,
+                "removed": 1,
+                "removed_null": 1,
+            },
+        ],
+        "matched": 2,
+        "columns": list(frame.columns),
+        "frame": frame,
+    }
+    back = _round_trip(result)
+    pd.testing.assert_frame_equal(back.pop("frame"), frame)
+    expected = dict(result)
+    expected.pop("frame")
+    assert back == expected
+    assert str(_round_trip(frame)["market_cap"].iloc[0]) == "2000000000.000000"

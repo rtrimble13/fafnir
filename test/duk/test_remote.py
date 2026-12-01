@@ -55,6 +55,15 @@ def calendars(*, dsn):
     raise RuntimeError("boom")
 
 
+def cross_section(*, dsn, **kwargs):
+    CALLS.append(kwargs)
+    return {
+        "as_of_date": dt.date(2015, 6, 30),
+        "matched": 1,
+        "frame": pd.DataFrame({"market_cap": [Decimal("2000.000000")]}),
+    }
+
+
 READS = {
     f.__name__: f
     for f in (
@@ -64,6 +73,7 @@ READS = {
         resolve_company,
         company_summary,
         calendars,
+        cross_section,
     )
 }
 
@@ -110,6 +120,48 @@ def test_an_identifier_argument_crosses_the_wire(address):
         dsn=address, identifier=identifiers.parse("cik:0000051143")
     )
     assert found == [{"scheme": "cik", "value": "51143"}]
+
+
+def test_a_screen_posts_its_structured_arguments(address, monkeypatch):
+    monkeypatch.setattr(ds_db, "_connect", lambda dsn: pytest.fail("connected"))
+    assert "cross_section" in ds_db.SERVED_READS
+    found = ds_db.cross_section(
+        dsn=address,
+        as_of=dt.date(2015, 6, 30),
+        universe={"sector": ["Technology"], "min_mcap": "2e9"},
+        where=[{"column": "roic", "op": ">", "value": "0.12"}],
+        sort=[{"column": "roic", "descending": True}],
+        limit=25,
+    )
+    assert CALLS == [
+        {
+            "as_of": dt.date(2015, 6, 30),
+            "universe": {"sector": ["Technology"], "min_mcap": "2e9"},
+            "where": [{"column": "roic", "op": ">", "value": "0.12"}],
+            "sort": [{"column": "roic", "descending": True}],
+            "limit": 25,
+        }
+    ]
+    assert found["as_of_date"] == dt.date(2015, 6, 30)
+    assert found["frame"]["market_cap"].iloc[0] == Decimal("2000.000000")
+
+
+@pytest.mark.parametrize(
+    "kwargs, what",
+    [
+        ({"as_of": "2015-06-17", "exact_date": True}, "An exact-date screen"),
+        ({"as_of": "2015-06-30", "lag_days": 45}, "A lagged screen"),
+    ],
+)
+def test_a_screen_computed_on_read_is_a_dsns_only(address, monkeypatch, kwargs, what):
+    # The client refuses before anything crosses the network...
+    monkeypatch.setattr(ds_db, "_connect", lambda dsn: pytest.fail("connected"))
+    with pytest.raises(DataSourceError, match=f"{what} computes the whole"):
+        ds_db.cross_section(dsn=address, **kwargs)
+    assert CALLS == []
+    # ...and the server's registry refuses it too, whoever sends it.
+    with pytest.raises(DataSourceError, match="direct database connection"):
+        ds_db.SERVED_READS["cross_section"](dsn="dbname=x", **kwargs)
 
 
 def test_every_whole_read_in_the_datasource_is_served():

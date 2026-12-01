@@ -198,6 +198,7 @@ ADR 0008) only the first group. A tool the profile lacks does not exist on it
 | `dq_summary` | read | the open DQ flags of one security, without detail |
 | `statements_as_of` | read | one statement of one security, every period as known on `as_of` (#107) |
 | `factor_row` | read | one security's factor-panel row, latest or at a month-end (#107) |
+| `factor_screen` | read | the whole universe on the factor panel, as known on a date, with structured filters, ranks within a group, a sort and a funnel (`duk sc`; [below](#screening-the-universe)) |
 | `ticker_history` | read | which security a ticker named and when, or every ticker a security held (`duk th`) |
 | `corporate_actions` | read | one security's splits and cash dividends by ex-date, exact decimals (`duk ca`) |
 | `trading_calendar` | read | which venues have a calendar, or one venue's sessions over a range (`duk tc`) |
@@ -217,6 +218,28 @@ same reads ([duk.md](duk.md#fs-and-fa--statements-and-factors-point-in-time)).
   primary class, named in `statements_of`.
 - **Empty answers.** `factors: null` comes with a note saying why: the security did
   not trade in the week to that date, or the date is before 1998.
+
+### Screening the universe
+
+`factor_screen` is `duk sc`'s read, `cross_section`
+([duk.md](duk.md#sc--screen-the-universe-point-in-time)), so an agent and a person
+screening alike get the same rows.
+- **Point in time.** With `as_of`, the panel's month-end on or before it, every input as
+  known then; without it, the latest snapshot. There is no exact-date or lagged screen
+  here: both compute the whole cross-section on read, seconds a call, so they are
+  `duk sc --exact-date` / `--lag` over a direct database connection only.
+- **Structured, never SQL.** `where` is a list of `{column, op, value}` (`>`, `>=`, `<`,
+  `<=`), ANDed; `sort` is a list of `{column, descending}`. Every column is checked
+  against an allowlist before a connection opens, with the nearest names on a miss.
+- **A shortlist and a funnel.** The limit is 50 unless asked, up to 5,000. `matched` is
+  the count before the limit, and `funnel` says how many securities each step removed,
+  and how many of those for holding NULL.
+- **Today's state is refused historically.** Classification, `dq_open_flags`,
+  `feed_frozen_on` and `delisted_date` are today's. The last three are refused as a
+  filter or sort with `as_of`, since that would select on the future; classification
+  cannot be, and the `note` says so.
+- **No scores.** `pct` adds a percentile within the sector, the industry or the
+  universe; composites, z-scores and winsorizing are the caller's.
 
 ### Screens and dead issuers
 

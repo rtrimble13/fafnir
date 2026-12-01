@@ -39,6 +39,8 @@ READ_TOOLS = {
     # Fundamentals, point in time (#107).
     "statements_as_of",
     "factor_row",
+    # The cross-sectional screen (doc/plans/duk-screen.md).
+    "factor_screen",
     # Identity, actions and sessions as stored: what portable reads through duk.
     "ticker_history",
     "corporate_actions",

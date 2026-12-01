@@ -103,6 +103,7 @@ duk ca AAPL --exact --json                # splits and dividends as stored
 duk tc NYSE -s 2024-12-20 -e 2024-12-31   # a venue's sessions
 duk fs AAPL --as-of 2015-06-30            # a statement as known on a date
 duk fa AAPL                               # the security's factor row
+duk sc --as-of 2015-06-30 --where "fcf_yield > 0.05" -n 25   # screen the universe, point in time
 duk mc AAPL TSM -s 2024-01-01             # daily market cap, and the shares behind it
 duk ph AAPL --adj --close --mcap -f month # an index's inputs: returns and weights
 duk -S fmp ph AAPL                        # the same series straight from a vendor
@@ -134,7 +135,8 @@ from that window load the same night.
 `duk` keeps its full command surface (`ph`, `yc`, `ls`, `rc`, `ti`, `fs`, `fa`),
 reads the warehouse's ticker history, corporate actions and trading calendar
 (`th`, `ca`, `tc`) and daily market cap (`mc`, `ph --mcap`: derived on read, for
-custom index construction), and adds a global `--source/-S`:
+custom index construction), screens the whole universe on the factor panel at any
+date (`sc`), and adds a global `--source/-S`:
 
 - `-S db` (**the default**): reads the fafnir warehouse. Without a DSN configured,
   `duk` says so and names the vendor flags rather than silently reading a vendor.
