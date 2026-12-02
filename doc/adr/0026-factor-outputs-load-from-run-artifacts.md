@@ -2,7 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-02
-- Implemented by: not yet; milestones M2 and M6 of the
+- Implemented by: migration 0049, `fafnir factor registry sync` and the manifest
+  schema (fafnir 3.13.0); the loader not yet. Milestones M2 and M6 of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md)
 - Related: [ADR 0015](0015-multi-vendor-provenance-and-precedence.md) (provenance on
   every row), [ADR 0023](0023-factor-data-platform.md),

@@ -174,3 +174,17 @@ default_source = "db"
 # console_format = "auto"
 default_output_dir = "var/duk"
 default_output_type = "csv"
+
+# --- factor platform (ADR 0024, ADR 0026) -----------------------------------------
+[factor]
+# The factor store: Parquet files of security-level factor data (descriptors,
+# exposures, specific returns and risk). fafnir's loader is its only writer, and
+# every file is registered in factor.partition. Relative paths are inside the
+# checkout; the host sets the data volume.
+# store_dir = "/mnt/fafnir-data/factor"
+# Where fu writes a run's artifact directory and `fafnir factor load` reads it.
+# Beside the store, never inside it.
+# artifact_dir = "/mnt/fafnir-data/factor-artifacts"
+# Days a run's artifact is kept after its load, and a superseded run's Parquet
+# files after they were superseded.
+# artifact_retention_days = 30

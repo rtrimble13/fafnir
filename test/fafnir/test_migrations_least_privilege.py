@@ -227,6 +227,18 @@ CLIENT_MART_RELATIONS = (
     "mart.v_fundamentals_ttm",
     # SF1's share factor per income version (0042): the one key of extra mart reads.
     "mart.v_share_factor_versions",
+    # The factor platform's seam (0049, ADR 0024): the registry, the run record and
+    # the small results. `factor` itself is in FORBIDDEN_TO_APP.
+    "mart.v_factor_def",
+    "mart.v_factor_model",
+    "mart.v_factor_run",
+    "mart.v_factor_return",
+    "mart.v_factor_regression_stat",
+    "mart.v_factor_covariance",
+    "mart.v_factor_index_level",
+    "mart.v_factor_diagnostic",
+    "mart.v_factor_partition",
+    "mart.v_factor_current_run",
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -263,6 +275,14 @@ FORBIDDEN_TO_APP = (
     "core.income_statement",
     "core.balance_sheet",
     "core.cash_flow_statement",
+    # The factor schema (0049): mart.v_factor_* expose it, and factor.run's manifest
+    # and input lineage are the operations tier's alone.
+    "factor.factor_def",
+    "factor.model_def",
+    "factor.run",
+    "factor.partition",
+    "factor.factor_return",
+    "factor.factor_covariance",
 )
 
 
@@ -446,6 +466,12 @@ OPS_READABLE = (
     "core.cash_flow_statement",
     "ref.statement_line_item",
     "meta.schema_migration",
+    # The factor run record (0049): what a run read, and its manifest.
+    "factor.run",
+    "factor.partition",
+    "factor.current_run",
+    "factor.model_def",
+    "factor.diagnostic",
     # Everything fafnir_read reaches is included by design: triage starts from a
     # flag and ends in the bars and actions that explain it.
     "core.daily_price",
@@ -468,6 +494,13 @@ OPS_FORBIDDEN_WRITES = (
     ("CREATE ops", "CREATE TABLE ops.privilege_probe (i int)"),
     ("CREATE core", "CREATE TABLE core.privilege_probe (i int)"),
     ("CREATE mart", "CREATE TABLE mart.privilege_probe (i int)"),
+    (
+        "INSERT factor",
+        "INSERT INTO factor.factor_def (code, name, factor_family) "
+        "VALUES ('probe', 'probe', 'style')",
+    ),
+    ("DELETE factor", "DELETE FROM factor.run"),
+    ("CREATE factor", "CREATE TABLE factor.privilege_probe (i int)"),
 )
 
 
@@ -663,3 +696,122 @@ def test_ops_tier_did_not_widen_the_app_tier(least_privilege_dsn):
     with Database(_as_ops_dsn(least_privilege_dsn), autocommit=True) as ops:
         for relation in ops_only:
             assert ops.fetchval(f"SELECT count(*) FROM {relation}") is not None
+
+
+# ---------------------------------------------------------------------------
+# The factor schema (migration 0049, ADR 0024)
+#
+# A new schema starts with no privileges at all: 0001's defaults are per schema.
+# So each tier is asserted here, including the two that get nothing.
+# ---------------------------------------------------------------------------
+FACTOR_TABLES = (
+    "factor_def",
+    "model_def",
+    "model_factor",
+    "run",
+    "current_run",
+    "partition",
+    "factor_return",
+    "regression_stat",
+    "factor_covariance",
+    "index_def",
+    "index_level",
+    "diagnostic",
+)
+
+
+def test_the_factor_schema_is_written_by_ingest_and_read_by_ops_only(
+    least_privilege_dsn,
+):
+    """fafnir_ingest writes every factor table and cannot create in the schema;
+    fafnir_ops reads; fafnir_read and fafnir_app have no way in but mart."""
+    m.migrate(least_privilege_dsn)
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        tables = {
+            r["tablename"]
+            for r in owner.fetchall(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'factor'"
+            )
+        }
+        assert tables == set(FACTOR_TABLES)
+        usage = {
+            role: owner.fetchval(
+                "SELECT has_schema_privilege(%s, 'factor', 'USAGE')", (role,)
+            )
+            for role in FAFNIR_ROLES
+        }
+        assert usage == {
+            "fafnir_ingest": True,
+            "fafnir_ops": True,
+            "fafnir_read": False,
+            "fafnir_app": False,
+        }
+        assert not any(
+            owner.fetchval(
+                "SELECT has_schema_privilege(%s, 'factor', 'CREATE')", (role,)
+            )
+            for role in FAFNIR_ROLES
+        )
+        for table in FACTOR_TABLES:
+            relation = f"factor.{table}"
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert owner.fetchval(
+                    "SELECT has_table_privilege('fafnir_ingest', %s, %s)",
+                    (relation, privilege),
+                ), (relation, privilege)
+            assert owner.fetchval(
+                "SELECT has_table_privilege('fafnir_ops', %s, 'SELECT')", (relation,)
+            ), relation
+            for privilege in ("INSERT", "UPDATE", "DELETE"):
+                assert not owner.fetchval(
+                    "SELECT has_table_privilege('fafnir_ops', %s, %s)",
+                    (relation, privilege),
+                ), (relation, privilege)
+            for role in ("fafnir_read", "fafnir_app"):
+                assert not owner.fetchval(
+                    "SELECT has_table_privilege(%s, %s, 'SELECT')", (role, relation)
+                ), (role, relation)
+
+
+def test_the_factor_views_have_definer_rights_and_hide_the_manifest(
+    least_privilege_dsn,
+):
+    """A mart-only role has no USAGE on `factor`, so the views work only with their
+    owner's rights (ADR 0009): security_invoker on one would break it for every
+    reader but the migrator. And the run view carries no manifest or lineage."""
+    m.migrate(least_privilege_dsn)
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        views = owner.fetchall("""
+            SELECT c.relname, c.reloptions
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'mart' AND left(c.relname, 9) = 'v_factor_'
+            """)
+        assert len(views) == 10, views
+        assert not [
+            v["relname"]
+            for v in views
+            if any("security_invoker" in o for o in (v["reloptions"] or ()))
+        ]
+        columns = {
+            r["column_name"]
+            for r in owner.fetchall(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'mart' AND table_name = 'v_factor_run'"
+            )
+        }
+    assert "run_id" in columns, columns
+    assert not columns & {"manifest", "inputs", "host", "artifact_sha256"}, columns
+
+
+def test_the_factor_trigger_functions_are_not_callable(least_privilege_dsn):
+    """PostgreSQL grants EXECUTE on a new function to PUBLIC; 0049 takes it back."""
+    m.migrate(least_privilege_dsn)
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        rows = owner.fetchall("""
+            SELECT p.proname,
+                   has_function_privilege('public', p.oid, 'EXECUTE') AS public_can
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'factor'
+            """)
+    assert len(rows) == 2, rows
+    assert not any(r["public_can"] for r in rows), rows

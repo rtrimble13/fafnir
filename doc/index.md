@@ -107,6 +107,7 @@ read through the `duk` CLI.
   - [Factor platform: sizing report and performance budgets](plans/factor-platform-sizing.md)
     — the server as measured on 2026-12-02, the Parquet pilot, disk and memory
     estimates, growth, and what the backfill must measure
+  - [Schemas of the files exchanged with fu: the run manifest and the factor registry](schemas/README.md)
 - Architecture Decision Records:
   - [ADR 0001 — Raw prices + adjustment factors](adr/0001-raw-prices-plus-adjustment-factors.md)
   - [ADR 0002 — Surrogate security_id & bitemporal readiness](adr/0002-surrogate-security-id-and-bitemporal-readiness.md)

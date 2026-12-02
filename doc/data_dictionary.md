@@ -34,7 +34,7 @@ Conventions:
 
 ## Inventory
 
-Seven schemas: the six below plus `public`, which holds only the `pg_stat_statements`
+Eight schemas: the seven below plus `public`, which holds only the `pg_stat_statements`
 extension's two views and three functions (query statistics, no fafnir data). Row
 counts are as of 2026-10-31, to give the scale: exact where a section below quotes a
 count, the planner's estimate otherwise. They are not maintained.
@@ -88,6 +88,10 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`landing.fmp_raw`](#landingfmp_raw--raw-immutable-payloads-grain-raw_id) | table | `raw_id` | the FMP loaders | 915k (6.2 GB) |
 | [`landing.sharadar_file`](#landingsharadar_file--the-sharadar-file-ledger-grain-file_id) | table | `file_id` | `source sharadar-bulk\|delta\|prune` | 34 |
 | [`meta.schema_migration`](#metaschema_migration--migration-bookkeeping-grain-version) | table | `version` | `db migrate` | 40 |
+| [`factor.factor_def`, `factor.model_def`, `factor.model_factor`, `factor.index_def`](#the-registry-factorfactor_def-factormodel_def-factormodel_factor-factorindex_def) | tables | `factor_id`; `model_id`; `(model_id, factor_id)`; `index_id` | `factor registry sync` | 0 (0049; nothing loaded yet) |
+| [`factor.run`, `factor.current_run`, `factor.partition`](#the-run-record-factorrun-factorcurrent_run-factorpartition) | tables | `run_id`; `(model_id, trade_date)`; `partition_id` | `factor load` (M6) | 0 |
+| [`factor.factor_return`, `factor.regression_stat`, `factor.factor_covariance`, `factor.index_level`, `factor.diagnostic`](#the-results-factorfactor_return-factorregression_stat-factorfactor_covariance-factorindex_level-factordiagnostic) | tables | see the section | `factor load` (M6) | 0 |
+| [`mart.v_factor_*`](#the-factor-platforms-views-views) | views (10) | the factor table's | — | — |
 
 The mart functions are `mart.fn_statements_as_of` (two forms),
 `mart.fn_fundamentals_ttm`, `mart.fn_fundamental_panel`,
@@ -99,10 +103,10 @@ they serve.
 
 | Role | Schemas it can use | Reads | Writes |
 |---|---|---|---|
-| `fafnir_ingest` | all six | everything | `landing`, `core`, `ref`, `ops` (0001's default privileges). `meta` and the mart objects belong to the role that runs the migrations. |
+| `fafnir_ingest` | all seven | everything | `landing`, `core`, `ref`, `ops` (0001's default privileges) and `factor` (0049's). `meta` and the mart objects belong to the role that runs the migrations. |
 | `fafnir_read` | `core`, `mart`, `ref` | the same | — |
 | `fafnir_app` | `mart`, `ref` | the same | — |
-| `fafnir_ops` | all six | everything (SELECT only; the agent tier, migration 0021, ADR 0010) | — |
+| `fafnir_ops` | all seven | everything (SELECT only; the agent tier, migration 0021, ADR 0010) | — |
 
 - **`mart` is the read seam** ([ADR 0009](adr/0009-mart-is-the-read-seam.md)). Its
   views run with their owner's rights, so `fafnir_app` reads core-derived data without
@@ -111,6 +115,10 @@ they serve.
 - **The mart functions** run with their caller's rights. They read only mart views,
   so the same holds. EXECUTE is granted to `fafnir_read`, `fafnir_app` and
   `fafnir_ops`, and revoked from PUBLIC.
+- **`factor` is written by `fafnir_ingest` and read by `fafnir_ops`; nobody else
+  reads it directly** (migration 0049, [ADR 0024](adr/0024-factor-storage-postgres-and-parquet.md)).
+  `fafnir_read` and `fafnir_app` have no USAGE on the schema and read it through
+  `mart.v_factor_*`. `fafnir_ingest` cannot create objects in it.
 - **Login roles.** Per-person and per-agent login roles are members of these groups.
   They are deployment facts, not migrations.
 - **`ops.api_key` is the exception in `ops`.** `fafnir_ops` does not read it
@@ -1227,6 +1235,30 @@ Added by 0039 (#109); 0040 completes its industry aliases. **Grain:** one row pe
 
 ---
 
+### The factor platform's views (VIEWS)
+
+Migration 0049, [ADR 0024](adr/0024-factor-storage-postgres-and-parquet.md). The
+read seam over the [`factor` schema](#schema-factor): definer rights, never
+`security_invoker`. Nothing reads them yet; `duk factor ...` will (milestone M7).
+
+| View | One row per | Columns |
+|---|---|---|
+| `mart.v_factor_def` | factor | `factor_id`, `code`, `name`, `description`, `factor_family`, `definition_ref`, `definition_version`, `inputs`, `lookback_sessions`, `first_observed_date`, `status`, `created_at`, `retired_at` |
+| `mart.v_factor_model` | model version and factor, in `position` order (a version with no factors is one row of NULLs) | `model_id`, `model_name`, `model_version`, `model_family`, `model_status`, `config_hash`, `start_date`, `published_at`, `position`, `factor_id`, `factor_code`, `factor_name`, `factor_family`, `role`, `definition_version`, `orthogonalize_against`, `descriptor_weights`. The configuration itself is not here; `config_hash` identifies it. |
+| `mart.v_factor_run` | promoted run | `run_id`, `model_id`, `model_name`, `model_version`, `run_type`, `date_from`, `date_to`, `fu_version`, `fu_git_sha`, `config_hash`, `row_counts`, `status`, `started_at`, `finished_at`, `loaded_at`, `superseded_at`. **Not** `manifest`, `inputs`, `host` or `artifact_sha256`: they name relations, load ids and a machine, and are the operations tier's (`factor.run`). |
+| `mart.v_factor_return` | model version, factor and session | `model_id`, `model_name`, `model_version`, `factor_id`, `factor_code`, `trade_date`, `factor_return`, `std_error`, `t_stat`, `run_id` |
+| `mart.v_factor_regression_stat` | model version and session | `model_id`, `model_name`, `model_version`, `trade_date`, `n_obs`, `n_estu`, `r2`, `adj_r2`, `condition_number`, `run_id` |
+| `mart.v_factor_covariance` | model version and session | `model_id`, `model_name`, `model_version`, `trade_date`, `n_factors`, `packed_upper`, `half_life_sessions`, `run_id` |
+| `mart.v_factor_index_level` | index and session | `index_id`, `model_id`, `model_name`, `model_version`, `factor_id`, `factor_code`, `method`, `base_date`, `base_level`, `trade_date`, `level`, `index_return`, `run_id` |
+| `mart.v_factor_diagnostic` | diagnostic | `run_id`, `model_id`, `model_name`, `model_version`, `trade_date`, `scope`, `name`, `factor_id`, `factor_code`, `value`, `threshold`, `breached` |
+| `mart.v_factor_partition` | current Parquet file | `partition_id`, `run_id`, `dataset`, `model_id`, `year`, `path`, `sha256`, `row_count`, `date_from`, `date_to`, `columns`. Files with `is_current` false are left out. |
+| `mart.v_factor_current_run` | model version and session | `model_id` (NULL: raw descriptors), `trade_date`, `run_id` |
+
+Units are the tables': returns are decimal (0.01 is 1%), covariance is daily
+variance.
+
+---
+
 ## Schema: `ref`
 
 ### `ref.exchange` — **Grain:** `exchange_code`.
@@ -1785,6 +1817,140 @@ Indexed on `(vendor_table, kind, fetched_at DESC)`. On 2026-10-31: 34 rows. The
 current full file of each of `stocks`, `funds`, `fundamentals`, `tickers` and
 `actions`, older fulls `superseded` or `deleted`, and 22 nightly deltas (`stocks`,
 `funds`, `fundamentals`). MCP `sharadar_files` reads it.
+
+---
+
+## Schema: `factor`
+
+Migration 0049 ([ADR 0023](adr/0023-factor-data-platform.md),
+[ADR 0024](adr/0024-factor-storage-postgres-and-parquet.md),
+[ADR 0026](adr/0026-factor-outputs-load-from-run-artifacts.md); milestone M2 of the
+[factor platform roadmap](plans/factor-platform-roadmap.md)). The factor model's
+registry, run record and small results. `fu` computes the model and writes a run
+artifact; `fafnir factor load` (milestone M6) will promote it into these tables.
+Until then only the registry is written, by `fafnir factor registry sync`.
+
+- **Security-level data is not here.** Descriptors, exposures, specific returns and
+  specific risk are Parquet files under `[factor] store_dir`; `factor.partition` is
+  their register.
+- **Model outputs are `DOUBLE PRECISION`.** They are estimates, not money.
+- **Returns are decimal** (0.01 is 1%), for the session named by `trade_date`, on
+  exposures known at the prior close.
+- **Every result row carries `run_id`**, and `factor.run` ties it to the code, the
+  configuration and the state of each input.
+- **Readers use `mart.v_factor_*`**
+  ([above](#the-factor-platforms-views-views)). Only `fafnir_ingest` (writes) and
+  `fafnir_ops` (reads) reach the schema itself.
+
+### The registry: `factor.factor_def`, `factor.model_def`, `factor.model_factor`, `factor.index_def`
+
+**Grain:** `factor_id`; `model_id`; `(model_id, factor_id)`; `index_id`. Written by
+`fafnir factor registry sync` from the file `fu` exports
+([operations.md](operations.md#the-factor-registry)). Adding a factor is a row,
+never DDL.
+
+| Column | Type | Notes |
+|---|---|---|
+| `factor_def.factor_id` | BIGINT identity PK | |
+| `code` | TEXT UNIQUE CHECK | The factor's stable name: `size`, `momentum_12_1`, `ind_banks`, `market`. Lower case, digits, underscores. Never reused. |
+| `name`, `description` | TEXT | |
+| `factor_family` | TEXT CHECK | `market`, `industry`, `style`, `technical`, `fundamental`, `statistical`. A kind of factor, not a model family. |
+| `definition_ref` | TEXT | The `fu` module path of the implementation. |
+| `definition_version` | TEXT | The library's current version of the definition. What a model was published with is `model_factor.definition_version`. |
+| `inputs` | JSONB | The bulk reads and line items the definition depends on. |
+| `lookback_sessions` | INTEGER CHECK | Sessions of history needed before the first value. NULL: none stated. |
+| `first_observed_date` | DATE | First date the factor is fully observed, not imputed. NULL until measured. |
+| `status` | TEXT CHECK | `research`, `candidate`, `active`, `deprecated`, `retired`. Retirement is soft: the row stays. |
+| `created_at`, `updated_at`, `retired_at` | TIMESTAMPTZ | `retired_at` is set when `status` becomes `retired`. |
+| `model_def.model_id` | BIGINT identity PK | |
+| `name`, `version` | TEXT CHECK | Unique together: `us_equity_v1`, `1`. |
+| `model_family` | TEXT CHECK | `barra_xs`; `statistical_pca` is reserved and not built. |
+| `config` | JSONB | The full configuration: estimation-universe rule, weighting, constraints, transformation parameters, delisting rule, risk half-lives, industry map version. |
+| `config_hash` | TEXT UNIQUE CHECK | sha256 of the model document: family, start date, configuration and the factor list with each factor's definition version. The identity of the version. |
+| `start_date` | DATE | First date the model produces outputs for. |
+| `status` | TEXT CHECK | `draft` (may change), `published` (frozen), `production` (one per `name`: `ux_model_def_one_production`), `superseded`. |
+| `created_at`, `published_at` | TIMESTAMPTZ | `published_at` is NULL exactly while `draft`. |
+| `model_factor.model_id`, `factor_id` | BIGINT FK | PK together. |
+| `role` | TEXT CHECK | `market`, `industry`, `style`. |
+| `position` | INTEGER | The factor's column number in this model, from 0, unique per model: the order of `factor_covariance.packed_upper` and of the exposure columns in Parquet. |
+| `definition_version` | TEXT | The version of the factor's definition this model version was published with. |
+| `orthogonalize_against` | BIGINT[] | `factor_id`s this factor's exposure is orthogonalized against, in order. Empty: none, and neutralized equals transformed. |
+| `descriptor_weights` | JSONB | Descriptor code to weight. |
+| `index_def.index_id` | BIGINT identity PK | |
+| `model_id`, `factor_id`, `method` | BIGINT FK, BIGINT FK, TEXT | Unique together. `method` is `pure_factor` in v1; another construction on the same factor is another row. |
+| `base_date`, `base_level` | DATE, DOUBLE PRECISION | The index stands at `base_level` (100 in v1) on `base_date`. |
+
+**A model version that has left `draft` does not change**
+([ADR 0026 §5](adr/0026-factor-outputs-load-from-run-artifacts.md)). Triggers
+(`factor.tg_model_def_frozen`, `factor.tg_model_factor_frozen`) refuse a change to
+its name, version, family, configuration, hash or start date, any change to its
+`model_factor` rows, its deletion, and a return to `draft`. Its status may still
+move forward. `fafnir factor registry sync` refuses first, with a message.
+
+### The run record: `factor.run`, `factor.current_run`, `factor.partition`
+
+**Grain:** `run_id`; `(model_id, trade_date)`; `partition_id`. Written by
+`fafnir factor load` (M6).
+
+| Column | Type | Notes |
+|---|---|---|
+| `run.run_id` | UUID PK | Generated by `fu`; the key a load is idempotent on. |
+| `model_id` | BIGINT FK | The model version run. NULL: a descriptor-only run. |
+| `run_type` | TEXT CHECK | `daily`, `backfill`, `research`. |
+| `date_from`, `date_to` | DATE | Sessions computed, inclusive. |
+| `fu_version`, `fu_git_sha` | TEXT | The code that computed it. |
+| `config_hash` | TEXT CHECK | The model configuration it ran under; NULL exactly when `model_id` is. |
+| `inputs` | JSONB | The lineage block of every bulk read the run made ([ADR 0025](adr/0025-bulk-point-in-time-panel-reads.md)). |
+| `manifest` | JSONB | The run's `manifest.json` as loaded ([schema](schemas/factor-manifest.schema.json)). |
+| `artifact_sha256` | TEXT CHECK | sha256 of the manifest file. |
+| `row_counts` | JSONB | Rows loaded per output. |
+| `status` | TEXT CHECK | `promoted`, or `superseded` once every session it computed has been recomputed by a later run. |
+| `host` | TEXT | The machine `fu` ran on. |
+| `started_at`, `finished_at`, `loaded_at`, `superseded_at` | TIMESTAMPTZ | `fu`'s run; fafnir's load; `superseded_at` is set exactly when `status` is `superseded`. |
+| `ingestion_run_id` | BIGINT FK | The load that promoted it (`ops.ingestion_run`). |
+| `current_run.model_id` | BIGINT FK | NULL: the model-independent descriptor set. |
+| `trade_date` | DATE | The session. Unique with `model_id`, NULLs counting as equal. |
+| `run_id` | UUID FK | The run whose values are current for it. |
+| `partition.partition_id` | BIGINT identity PK | |
+| `run_id` | UUID FK | The run that wrote the file. |
+| `dataset` | TEXT CHECK | `descriptor` (model-independent) or `exposure` (per model). |
+| `model_id` | BIGINT FK | Set exactly for an `exposure` file. |
+| `year` | INTEGER | Calendar year of the file's dates. |
+| `path` | TEXT UNIQUE CHECK | The file, relative to `[factor] store_dir`; never absolute, never containing `..`. |
+| `sha256`, `row_count` | TEXT CHECK, BIGINT | Of the file. |
+| `date_from`, `date_to` | DATE | Dates in the file, inclusive. |
+| `columns` | JSONB | The file's columns: name and type, in order. |
+| `is_current` | BOOLEAN | True while `current_run` names the file's run for a date in it. False: nothing reads it, and retention may remove it. |
+
+`factor.run` rows are never deleted. **One run is current per model version and
+session**: `factor.current_run` holds one row per pair, and the unique key is the
+whole constraint. It is a row per session, not a date range, because forbidding
+overlapping ranges needs the `btree_gist` extension and this warehouse runs none
+(migration 0049's header).
+
+### The results: `factor.factor_return`, `factor.regression_stat`, `factor.factor_covariance`, `factor.index_level`, `factor.diagnostic`
+
+**Grain:** `(model_id, factor_id, trade_date)`; `(model_id, trade_date)`;
+`(model_id, trade_date)`; `(index_id, trade_date)`; `(run_id, model_id, trade_date,
+scope, name, factor_id)`. Written by `fafnir factor load` (M6). The first four hold
+current values: a recomputed run replaces the row. Diagnostics are kept per run.
+
+| Column | Type | Notes |
+|---|---|---|
+| `factor_return.factor_return` | DOUBLE PRECISION | The factor's return for the session, decimal. |
+| `std_error`, `t_stat` | DOUBLE PRECISION | Of the estimate. |
+| `regression_stat.n_obs`, `n_estu` | INTEGER CHECK | Securities in the regression; in the estimation universe. |
+| `r2`, `adj_r2`, `condition_number` | DOUBLE PRECISION | Weighted R-squared, adjusted, and the condition number of the weighted design matrix. |
+| `factor_covariance.n_factors` | INTEGER CHECK | The matrix's dimension. |
+| `packed_upper` | DOUBLE PRECISION[] CHECK | The upper triangle, row-major, in `model_factor.position` order: (0,0), (0,1) ... (0,n-1), (1,1) ... Exactly `n_factors x (n_factors + 1) / 2` values. Daily variance. |
+| `half_life_sessions` | INTEGER CHECK | The EWMA half-life used. |
+| `index_level.level` | DOUBLE PRECISION CHECK | The level at the session's close; positive. `level(t) = level(t-1) x (1 + index_return(t))`. |
+| `index_return` | DOUBLE PRECISION | The session's return, decimal. NULL on the base date. |
+| `diagnostic.diagnostic_id` | BIGINT identity PK | A surrogate: the natural key has optional parts. |
+| `run_id`, `model_id`, `trade_date`, `factor_id` | | `model_id`, `trade_date` and `factor_id` are NULL where the statistic has none. Unique together with `scope` and `name`, NULLs counting as equal. |
+| `scope`, `name` | TEXT CHECK | `exposure`, `return`, `risk` or `research`; the statistic (`coverage`, `vif`, `r2`, `bias_stat`). |
+| `value`, `threshold`, `breached` | DOUBLE PRECISION, DOUBLE PRECISION, BOOLEAN | `breached` is what the daily alert reads. |
+| `run_id` (every table) | UUID FK | The run that produced the row. |
 
 ---
 

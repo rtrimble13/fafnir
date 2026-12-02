@@ -8648,3 +8648,219 @@ def has_statements(db: Database, security_id: int) -> bool:
             (security_id,) * len(STATEMENT_TABLES),
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# The factor registry (0049; ADR 0024, ADR 0026)
+# ---------------------------------------------------------------------------
+def lock_factor_registry(db: Database) -> None:
+    """Serialise registry writers for the rest of the transaction.
+
+    A sync reads the stored registry, plans, then writes. Two at once would each
+    plan against a state the other is changing; the lock makes the second wait.
+    Readers are not blocked.
+    """
+    db.execute(
+        "LOCK TABLE factor.factor_def, factor.model_def, factor.index_def "
+        "IN SHARE ROW EXCLUSIVE MODE"
+    )
+
+
+def factor_registry_state(db: Database) -> dict:
+    """The stored registry, as :func:`fafnir.factor.registry.plan_sync` reads it:
+    factors by code, and model versions by (name, version) with their status,
+    hash and index definitions."""
+    factors = {row["code"]: row for row in db.fetchall("""
+            SELECT code, name, description, factor_family, definition_ref,
+                   definition_version, inputs, lookback_sessions,
+                   first_observed_date, status
+              FROM factor.factor_def
+            """)}
+    models: dict = {}
+    for row in db.fetchall(
+        "SELECT model_id, name, version, status, config_hash FROM factor.model_def"
+    ):
+        models[(row["name"], row["version"])] = {**row, "indices": {}}
+    indices = db.fetchall("""
+        SELECT m.name, m.version, f.code AS factor, d.method, d.base_date,
+               d.base_level
+          FROM factor.index_def d
+          JOIN factor.model_def m ON m.model_id = d.model_id
+          JOIN factor.factor_def f ON f.factor_id = d.factor_id
+        """)
+    for row in indices:
+        models[(row["name"], row["version"])]["indices"][
+            (row["factor"], row["method"])
+        ] = row
+    return {"factors": factors, "models": models}
+
+
+def _factor_def_params(factor: dict) -> tuple:
+    return (
+        factor["name"],
+        factor["description"],
+        factor["factor_family"],
+        factor["definition_ref"],
+        factor["definition_version"],
+        json.dumps(factor["inputs"]),
+        factor["lookback_sessions"],
+        factor["first_observed_date"],
+        factor["status"],
+    )
+
+
+def _factor_ids(db: Database) -> dict[str, int]:
+    return {
+        r["code"]: r["factor_id"]
+        for r in db.fetchall("SELECT code, factor_id FROM factor.factor_def")
+    }
+
+
+def _write_model_factors(db: Database, model_id: int, model: dict) -> None:
+    """Replace a draft model's factor rows with the file's. The model must be
+    draft: factor.tg_model_factor_frozen refuses otherwise."""
+    ids = _factor_ids(db)
+    db.execute("DELETE FROM factor.model_factor WHERE model_id = %s", (model_id,))
+    db.executemany(
+        """
+        INSERT INTO factor.model_factor
+               (model_id, factor_id, role, position, definition_version,
+                orthogonalize_against, descriptor_weights)
+        VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+        """,
+        [
+            (
+                model_id,
+                ids[f["code"]],
+                f["role"],
+                f["position"],
+                f["definition_version"],
+                [ids[c] for c in f["orthogonalize_against"]],
+                json.dumps(f["descriptor_weights"]),
+            )
+            for f in model["factors"]
+        ],
+    )
+
+
+def _publish_model(db: Database, model_id: int) -> None:
+    db.execute(
+        "UPDATE factor.model_def SET status = 'published', published_at = now() "
+        "WHERE model_id = %s AND status = 'draft'",
+        (model_id,),
+    )
+
+
+def _model_id(db: Database, model: dict) -> int:
+    return db.fetchval(
+        "SELECT model_id FROM factor.model_def WHERE name = %s AND version = %s",
+        (model["name"], model["version"]),
+    )
+
+
+def apply_factor_registry_sync(db: Database, plan: Any) -> None:
+    """Write a :class:`fafnir.factor.registry.SyncPlan`. The caller holds
+    :func:`lock_factor_registry`, planned against the state read under it, and
+    commits. A plan with refusals is never applied."""
+    if plan.refusals:
+        raise ValueError("a refused registry sync writes nothing")
+    for factor in plan.factors_add:
+        db.execute(
+            """
+            INSERT INTO factor.factor_def
+                   (code, name, description, factor_family, definition_ref,
+                    definition_version, inputs, lookback_sessions,
+                    first_observed_date, status, retired_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s,
+                    CASE WHEN %s = 'retired' THEN now() END)
+            """,
+            (factor["code"], *_factor_def_params(factor), factor["status"]),
+        )
+    for factor in plan.factors_update:
+        db.execute(
+            """
+            UPDATE factor.factor_def
+               SET name = %s, description = %s, factor_family = %s,
+                   definition_ref = %s, definition_version = %s,
+                   inputs = %s::jsonb, lookback_sessions = %s,
+                   first_observed_date = %s, status = %s,
+                   updated_at = now(),
+                   retired_at = CASE WHEN %s = 'retired'
+                                     THEN COALESCE(retired_at, now()) END
+             WHERE code = %s
+            """,
+            (*_factor_def_params(factor), factor["status"], factor["code"]),
+        )
+    for model in plan.models_add:
+        model_id = db.fetchval(
+            """
+            INSERT INTO factor.model_def
+                   (name, version, model_family, config, config_hash, start_date)
+            VALUES (%s, %s, %s, %s::jsonb, %s, %s)
+            RETURNING model_id
+            """,
+            (
+                model["name"],
+                model["version"],
+                model["model_family"],
+                json.dumps(model["config"]),
+                model["config_hash"],
+                model["start_date"],
+            ),
+        )
+        _write_model_factors(db, model_id, model)
+        if model["status"] == "published":
+            _publish_model(db, model_id)
+    for model in plan.models_update:
+        model_id = _model_id(db, model)
+        db.execute(
+            """
+            UPDATE factor.model_def
+               SET model_family = %s, config = %s::jsonb, config_hash = %s,
+                   start_date = %s
+             WHERE model_id = %s AND status = 'draft'
+            """,
+            (
+                model["model_family"],
+                json.dumps(model["config"]),
+                model["config_hash"],
+                model["start_date"],
+                model_id,
+            ),
+        )
+        _write_model_factors(db, model_id, model)
+        if model["status"] == "published":
+            _publish_model(db, model_id)
+    for model in plan.models_publish:
+        _publish_model(db, _model_id(db, model))
+    ids = _factor_ids(db)
+    for model, index in plan.indices_add:
+        db.execute(
+            """
+            INSERT INTO factor.index_def
+                   (model_id, factor_id, method, base_date, base_level)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (
+                _model_id(db, model),
+                ids[index["factor"]],
+                index["method"],
+                index["base_date"],
+                index["base_level"],
+            ),
+        )
+    for model, index in plan.indices_update:
+        db.execute(
+            """
+            UPDATE factor.index_def
+               SET base_date = %s, base_level = %s
+             WHERE model_id = %s AND factor_id = %s AND method = %s
+            """,
+            (
+                index["base_date"],
+                index["base_level"],
+                _model_id(db, model),
+                ids[index["factor"]],
+                index["method"],
+            ),
+        )

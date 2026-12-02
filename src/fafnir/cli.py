@@ -155,7 +155,8 @@ def config_get(ctx, key):
       fafnir config get fmp_secondary          # true | false
 
     KEY is one of primary_price_vendor, fmp_secondary, actions_mode, dq_engine,
-    log_dir, sharadar_bulk_dir. Booleans print as true or false. A value that does
+    log_dir, sharadar_bulk_dir, factor_store_dir, factor_artifact_dir. Booleans
+    print as true or false. A value that does
     not validate exits non-zero, so a script stops rather than guessing. Keys and
     passwords are never printed.
     """
@@ -10468,6 +10469,135 @@ def api_key_revoke(ctx, name, by):
     if row is None:
         raise click.ClickException(f"no live key named '{name}'")
     click.echo(f"Revoked '{row['name']}' ({row['key_id']}).")
+
+
+# ---------------------------------------------------------------------------
+# factor group (ADR 0023, ADR 0024, ADR 0026)
+# ---------------------------------------------------------------------------
+@main.group()
+def factor():
+    """The factor platform: the registry of factors and models."""
+
+
+@factor.group("registry")
+def factor_registry():
+    """The factor and model definitions fu exports."""
+
+
+@factor_registry.command("sync")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False, allow_dash=True))
+@click.option("--dry-run", is_flag=True, help="Say what would change; write nothing.")
+@click.option("--json", "as_json", is_flag=True, help="The plan as one JSON object.")
+@click.pass_context
+def factor_registry_sync(ctx, path, dry_run, as_json):
+    """Load factor and model definitions from a registry file fu exported.
+
+    \b
+      fafnir factor registry sync registry.json --dry-run
+      fafnir factor registry sync registry.json
+
+    Adds new factors and model versions and updates what may still change: any
+    factor's description and status, and a model version still in draft. A
+    model version that has left draft is frozen: a file that changes its
+    configuration or factors is refused, and nothing in it is written (a change
+    that alters outputs is a new model version, ADR 0026). Nothing is ever
+    deleted. Running it twice changes nothing the second time. The file's shape
+    is doc/schemas/factor-registry.schema.json.
+
+    Exits 0 when the file was applied or changed nothing, 1 when it was refused.
+    """
+    import json
+    import sys
+    from pathlib import Path
+
+    from fafnir.db import repository as repo
+    from fafnir.factor import registry as fr
+
+    name = "stdin" if path == "-" else Path(path).name
+    try:
+        text = sys.stdin.read() if path == "-" else Path(path).read_text("utf-8")
+        parsed = fr.load_registry(text)
+    except fr.RegistryRefused as exc:
+        raise click.ClickException(f"{name}: {exc}") from exc
+
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_factor_registry(database)
+        plan = fr.plan_sync(parsed, repo.factor_registry_state(database))
+        applied = not (dry_run or plan.refusals or not plan.changes)
+        if applied:
+            repo.apply_factor_registry_sync(database, plan)
+            # Commit before saying so: a line printed ahead of the commit is a
+            # claim, not a fact (see test_cli_commit_before_output).
+            database.commit()
+        else:
+            database.rollback()
+
+    summary = plan.summary()
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "file": name,
+                    "dry_run": dry_run,
+                    "applied": applied,
+                    "refused": bool(plan.refusals),
+                    **summary,
+                },
+                indent=2,
+            )
+        )
+    else:
+        f, m, x = summary["factors"], summary["models"], summary["indices"]
+        _echo_table(
+            ["", "ADDED", "UPDATED", "PUBLISHED", "UNCHANGED"],
+            [
+                [
+                    "factors",
+                    str(len(f["added"])),
+                    str(len(f["updated"])),
+                    "-",
+                    str(f["unchanged"]),
+                ],
+                [
+                    "model versions",
+                    str(len(m["added"])),
+                    str(len(m["updated"])),
+                    str(len(m["published"])),
+                    str(m["unchanged"]),
+                ],
+                ["indices", str(x["added"]), str(x["updated"]), "-", "-"],
+            ],
+            right=(1, 2, 3, 4),
+        )
+        for label, names in (
+            ("Factors added", f["added"]),
+            ("Factors updated", f["updated"]),
+            ("Model versions added", m["added"]),
+            ("Draft model versions updated", m["updated"]),
+            ("Model versions published", m["published"]),
+        ):
+            if names:
+                click.echo(f"{label}: {', '.join(names)}")
+        if f["not_in_file"]:
+            click.echo(
+                f"Stored and not in the file (left as they are): "
+                f"{', '.join(f['not_in_file'])}"
+            )
+    if plan.refusals:
+        for reason in plan.refusals:
+            click.echo(f"Refused: {reason}", err=True)
+        raise click.ClickException(
+            f"{name} was refused; nothing was written "
+            f"({_plural(len(plan.refusals), 'reason')} above)."
+        )
+    if as_json:
+        return
+    if dry_run:
+        click.echo("Dry run: nothing written.")
+    elif not plan.changes:
+        click.echo("Nothing to change: the registry already matches the file.")
+    else:
+        click.echo(f"Synced the factor registry from {name}.")
 
 
 if __name__ == "__main__":

@@ -40,6 +40,9 @@ dev = [
     "black==26.5.1",
     "isort==8.0.1",
     "flake8==7.3.0",
+    # The factor manifest and registry schemas (doc/schemas) are tested as JSON
+    # Schema. Test-only: nothing fafnir runs imports it.
+    "jsonschema>=4.18",
 ]
 
 # The MCP server (ADR 0008 §3, ADR 0010). Optional because the warehouse and duk

@@ -1,0 +1,229 @@
+{
+  "registry_version": 1,
+  "generated_by": {
+    "fu_version": "0.1.0",
+    "fu_git_sha": "0123abc"
+  },
+  "factors": [
+    {
+      "code": "market",
+      "name": "Market",
+      "description": "The market (country) factor: every security has exposure 1.",
+      "factor_family": "market",
+      "definition_ref": "fu.descriptors.market",
+      "definition_version": "1",
+      "inputs": {},
+      "lookback_sessions": 0,
+      "first_observed_date": "1999-01-04",
+      "status": "active"
+    },
+    {
+      "code": "ind_banks",
+      "name": "Banks",
+      "description": "Industry membership: banks.",
+      "factor_family": "industry",
+      "definition_ref": "fu.universe.industries",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_classification"
+        ]
+      },
+      "lookback_sessions": 0,
+      "first_observed_date": "1999-01-04",
+      "status": "active"
+    },
+    {
+      "code": "ind_software",
+      "name": "Software",
+      "description": "Industry membership: software.",
+      "factor_family": "industry",
+      "definition_ref": "fu.universe.industries",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_classification"
+        ]
+      },
+      "lookback_sessions": 0,
+      "first_observed_date": "1999-01-04",
+      "status": "active"
+    },
+    {
+      "code": "size",
+      "name": "Size",
+      "description": "Log of market capitalisation.",
+      "factor_family": "style",
+      "definition_ref": "fu.descriptors.size",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_prices"
+        ]
+      },
+      "lookback_sessions": 1,
+      "first_observed_date": "1999-01-04",
+      "status": "active"
+    },
+    {
+      "code": "beta",
+      "name": "Beta",
+      "description": "Sensitivity of excess return to the market's.",
+      "factor_family": "style",
+      "definition_ref": "fu.descriptors.beta",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates"
+        ]
+      },
+      "lookback_sessions": 252,
+      "first_observed_date": "1999-01-04",
+      "status": "active"
+    },
+    {
+      "code": "residual_volatility",
+      "name": "Residual Volatility",
+      "description": "Volatility not explained by beta.",
+      "factor_family": "style",
+      "definition_ref": "fu.descriptors.residual_volatility",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates"
+        ]
+      },
+      "lookback_sessions": 252,
+      "first_observed_date": "1999-01-04",
+      "status": "active"
+    },
+    {
+      "code": "quality_candidate",
+      "name": "Quality (candidate)",
+      "description": "A candidate under evaluation; in no model.",
+      "factor_family": "fundamental",
+      "definition_ref": "fu.descriptors.research.quality",
+      "definition_version": "0.1",
+      "inputs": {
+        "reads": [
+          "panel_statements"
+        ],
+        "line_items": [
+          "net_income",
+          "total_assets"
+        ]
+      },
+      "lookback_sessions": 0,
+      "first_observed_date": null,
+      "status": "candidate"
+    }
+  ],
+  "models": [
+    {
+      "name": "example_model",
+      "version": "1",
+      "model_family": "barra_xs",
+      "start_date": "1999-01-04",
+      "status": "published",
+      "config": {
+        "regression": {
+          "weights": "sqrt_market_cap",
+          "constraint": "cap_weighted_industry_returns_sum_to_zero"
+        },
+        "winsorize": {
+          "method": "median_mad",
+          "k": 5.0
+        },
+        "risk": {
+          "factor_covariance_half_life": 126,
+          "specific_variance_half_life": 84
+        },
+        "industry_map_version": "example-1"
+      },
+      "factors": [
+        {
+          "code": "market",
+          "role": "market",
+          "position": 0,
+          "definition_version": "1",
+          "orthogonalize_against": [],
+          "descriptor_weights": {}
+        },
+        {
+          "code": "ind_banks",
+          "role": "industry",
+          "position": 1,
+          "definition_version": "1",
+          "orthogonalize_against": [],
+          "descriptor_weights": {}
+        },
+        {
+          "code": "ind_software",
+          "role": "industry",
+          "position": 2,
+          "definition_version": "1",
+          "orthogonalize_against": [],
+          "descriptor_weights": {}
+        },
+        {
+          "code": "size",
+          "role": "style",
+          "position": 3,
+          "definition_version": "1",
+          "orthogonalize_against": [],
+          "descriptor_weights": {
+            "log_market_cap": 1.0
+          }
+        },
+        {
+          "code": "beta",
+          "role": "style",
+          "position": 4,
+          "definition_version": "1",
+          "orthogonalize_against": [],
+          "descriptor_weights": {
+            "beta_252d": 1.0
+          }
+        },
+        {
+          "code": "residual_volatility",
+          "role": "style",
+          "position": 5,
+          "definition_version": "1",
+          "orthogonalize_against": [
+            "beta",
+            "size"
+          ],
+          "descriptor_weights": {
+            "daily_std": 0.75,
+            "cumulative_range": 0.15,
+            "residual_sigma": 0.1
+          }
+        }
+      ],
+      "indices": [
+        {
+          "factor": "size",
+          "method": "pure_factor",
+          "base_date": "1999-01-04",
+          "base_level": 100.0
+        },
+        {
+          "factor": "beta",
+          "method": "pure_factor",
+          "base_date": "1999-01-04",
+          "base_level": 100.0
+        },
+        {
+          "factor": "residual_volatility",
+          "method": "pure_factor",
+          "base_date": "1999-01-04",
+          "base_level": 100.0
+        }
+      ],
+      "config_hash": "986b2c36a2efa3d98b72e3c0fae830020b0fcf05f9e5f159d2ec6c306d6b3270"
+    }
+  ]
+}
