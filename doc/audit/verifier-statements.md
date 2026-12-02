@@ -20,6 +20,15 @@ sample's most common SF1 fault. Each is in its place below:
   presents;
 - a Q4 built from a restated year less an unrestated nine months is an error.
 
+**Rules decided in the first Phase 1 cycle (`2026-11-30-st`, 2026-12-01).** The
+verifiers split on two composite lines. Each is settled by the majority reading and
+the clause on vendor definitions below. Each is in its place below:
+
+- `capital_expenditure` net of the proceeds from disposing of PP&E is the vendor's
+  net-capex convention and matches;
+- `property_plant_equipment_net` that adds right-of-use assets the balance sheet draws
+  as a separate line is wrong.
+
 You are verifying a random sample of financial-statement periods from a market-data
 warehouse against the company's SEC filings. Your verdicts become ground-truth labels
 used to measure two data-quality engines, so the rule that matters most is: **judge only
@@ -102,6 +111,16 @@ later version matches a restatement in a later filing, both are right.
   moves an amount across a line the filing draws: compensation the filing presents
   below operating loss counted in operating expenses, or the minority interest
   subtracted twice.
+  - **`capital_expenditure`** (decided 2026-12-01): purchases of property, plant and
+    equipment (and intangibles or capitalised costs) **net of the proceeds from
+    disposing of such assets**, both presented in investing activities, is the vendor's
+    net-capex convention and **matches**. This includes sale-and-leaseback proceeds that
+    the filing presents in investing. Capex is wrong when it nets anything else
+    (business acquisitions, investments, financing flows) or carries the wrong sign.
+  - **`property_plant_equipment_net`** (decided 2026-12-01): a stored value that adds
+    right-of-use (lease) assets to PP&E is **wrong** when the balance sheet presents
+    them as separate lines and no subtotal combines them. It matches when the filing
+    itself presents PP&E including leased assets as one line or subtotal.
 - **Tolerance:** a match is within 0.5% or rounding of the filing's own precision.
   Share counts: within 1%, or a split adjustment you can show (stored counts may be
   in the share terms of the version's knowledge date).

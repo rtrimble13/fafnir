@@ -73,6 +73,24 @@ Each item is one `(security, date)` with `data`:
 - Old dates: Nasdaq covers about ten years; Yahoo further. A delisted security is often
   missing from both: try the ticker it had on that day (`tickers`), or EDGAR for
   actions; otherwise `unverifiable`.
+- **Evidence of no trade** (decided 2026-12-01, Phase 1 cycle `2026-11-30-bars`). A
+  `no_trading` verdict needs a source that covers the date and can tell "no trade" from
+  "a small trade":
+  - *Coverage.* A source's "no row" counts only inside the span the source covers. A
+    series that starts after the item's date (Yahoo's `firstTradeDate` later, Nasdaq's
+    ~10-year window) says nothing about that date.
+  - *Rounded volumes.* A volume of 0 in a split-adjusted series is evidence of no trade
+    only when the adjustment cannot hide a trade. With an adjustment factor f, any raw
+    volume under f/2 rounds to 0, so at f = 250 a 100-share lot disappears. A zero counts
+    when f is small enough that a round lot would still show, or when the same source
+    shows non-zero volumes in the window on days of comparably small trades.
+  - The stored bars themselves (`before` / `after`) are never evidence for the item:
+    they are what is being verified.
+
+  When no source meets this, look for another: another venue's ticker, OTC history,
+  FINRA's daily short-sale volume files (a row proves a trade; no row rules out only
+  off-exchange trades), or filings that state trading dates or volumes. If none does,
+  the verdict is `unverifiable`.
 
 ## Verdicts
 
@@ -99,7 +117,8 @@ One JSON object per item, one per line, written to your output file:
   - `split_wrong`: a stored split with the wrong ratio, or a split that did not happen;
   - `dividend_wrong`: a stored dividend with a wrong amount or date, or one that did not happen.
 - `kind` for **correct** (exactly one): `matches_source` (the bar matches), `no_trading`
-  (`bar` is null and the sources show no trade that day: no row, or volume 0), or
+  (`bar` is null and a source that covers the date shows no trade that day: no row, or
+  a volume 0 that can resolve a small trade; see "Evidence of no trade"), or
   `real_move` (a large move the sources confirm).
 - `source` and `value` are **required** for `error` and `correct`: the URL you read
   (the pack has the URLs) and what you read there (date, close, volume, split...).
