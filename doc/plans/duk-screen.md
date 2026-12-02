@@ -386,6 +386,13 @@ Classification and open DQ flags are today's.
 
 ## Phase 2: the price-factor panel
 
+> **Superseded 2026-12-02** by [ADR 0023](../adr/0023-factor-data-platform.md) §4.
+> Momentum, volatility, beta and liquidity become descriptors of the factor model
+> that `fu` computes daily, read through `duk factor`
+> ([factor platform roadmap](factor-platform-roadmap.md), M7). This phase is not
+> built, and migration 0049 is no longer reserved for it. The text below is kept as
+> the record of what was proposed.
+
 The fundamental panel holds no price-based factors. Screens need momentum, volatility, beta
 and liquidity, and computing them per security through `price_history` takes thousands of
 calls. Phase 2 adds them in `mart`, keyed and dated like the fundamental panel.
