@@ -142,8 +142,10 @@ the warehouse's side (`fafnir source reconcile`, [operations.md](operations.md#r
 vendors return their own adjusted series — close, but a moving vendor snapshot
 rather than a reproducible one, so small differences on old dates are expected.
 
-> `yc` reads FMP in every mode: the warehouse holds no treasury data, and none is
-> planned (FRED was not adopted, 2026-10-30). In db mode it reads FMP (requires an
+> `yc` reads FMP in every mode: the warehouse holds no treasury data yet. Treasury
+> rates from FRED are planned as milestone M0a of the factor platform
+> ([ADR 0027](adr/0027-treasury-rates-from-fred.md), which reverses the 2026-10-30
+> decision not to adopt FRED); until that ships, in db mode it reads FMP (requires an
 > FMP key) and says so on stderr -- `Note: the warehouse holds no treasury data; yc
 > reads FMP's curve` -- so a vendor's curve never passes for the warehouse's.
 > stdout is unchanged. `-S fmp` asks for FMP explicitly and prints no note.

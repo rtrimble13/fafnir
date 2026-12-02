@@ -1,0 +1,181 @@
+# ADR 0026: Factor outputs are loaded from `fu`'s run artifacts; model versions are immutable
+
+- Status: Accepted
+- Date: 2026-12-02
+- Implemented by: not yet; milestones M2 and M6 of the
+  [factor platform roadmap](../plans/factor-platform-roadmap.md)
+- Related: [ADR 0015](0015-multi-vendor-provenance-and-precedence.md) (provenance on
+  every row), [ADR 0023](0023-factor-data-platform.md),
+  [ADR 0024](0024-factor-storage-postgres-and-parquet.md) (the store these land in),
+  [ADR 0025](0025-bulk-point-in-time-panel-reads.md) (the lineage blocks a manifest
+  carries)
+- R-IDs: R2, R3, R4, R6, R9, R11
+
+## Context
+
+`fu` computes the factor model and fafnir stores it (ADR 0023). Something has to
+carry the outputs from one to the other. Two shapes were possible: `fu` writes to
+the database itself, or `fu` writes files and a fafnir loader ingests them.
+
+fafnir's loaders already share a pattern ([ingestion.md](../ingestion.md)): land
+the input, validate at the boundary, stage with `COPY`, upsert on the natural key,
+and record the run. Sharadar's files follow it with a ledger of files on disk.
+Nothing outside `fafnir_ingest` writes to the warehouse.
+
+A model also changes. A factor is added, a methodology is revised, source data is
+restated. What happens to the stored outputs in each case has to be decided before
+the first row is loaded, because it fixes the keys.
+
+## Decision
+
+### 1. `fu` writes a run artifact; fafnir loads it
+
+A **run** is one execution of `fu` over a date range for one model version. Its
+**artifact** is a directory:
+
+```
+<run_id>/
+  manifest.json
+  descriptor/year=YYYY/*.parquet
+  exposure/model=<model_id>/year=YYYY/*.parquet
+  factor_return.parquet
+  regression_stat.parquet
+  factor_covariance.parquet
+  index_level.parquet
+  diagnostic.parquet
+```
+
+The file names and layout are the artifact contract, stated identically in `fu`'s
+ADR 0006 ("Data comes in through duk; results go out as run artifacts"). The two
+security-level datasets have the columns of ADR 0024 §2; the five small files map
+one to one onto the `factor` tables of the same names.
+
+`fu` has no write access to the database or the store. It writes the directory and
+exits. `fafnir factor load <dir>` does the rest.
+
+### 2. The manifest is the contract
+
+`manifest.json` carries:
+
+- `contract_version` (1 for this ADR), so the contract can change deliberately;
+- `run_id` (a UUID `fu` generates), the run type (`daily`, `backfill` or
+  `research`), and the date range;
+- the model: `model_id`, name, version, `model_family`, and the hash of its full
+  configuration;
+- the code: `fu` version and git commit;
+- the run's start and end times, and the host it ran on;
+- the inputs: the lineage block of every bulk read the run made (ADR 0025);
+- the outputs: for each file, its path, sha256, row count, date range and column
+  list with types;
+- summary counts the loader can check against the files: securities per day, the
+  size of the estimation universe, imputation counts.
+
+The loader and `fu` are tested against the same manifest schema, kept in this
+repository and vendored by `fu` (the contract test of the
+[test strategy](../plans/factor-platform-test-strategy.md)).
+
+### 3. Validate, stage, check, promote
+
+`fafnir factor load` runs four steps, and a failure in any of the first three
+changes nothing a reader can see.
+
+1. **Validate.** The manifest parses against its schema. Every file exists and
+   matches its sha256, row count and columns. The model and every factor are in
+   the registry with the same configuration hash. The date range holds only
+   sessions.
+2. **Stage.** Small outputs are `COPY`ed into temporary tables. Parquet files are
+   copied into the store's staging directory.
+3. **Check.** The factor DQ checks run against the staged data
+   ([ADR 0029](0029-factor-pipeline-operations.md)): standardization moments, the
+   industry constraint, coverage against the universe, index levels against factor
+   returns, row counts against the manifest.
+4. **Promote.** One transaction writes `factor.run`, upserts the small tables on
+   their natural keys, registers the Parquet files in `factor.partition`, and marks
+   this run current for its model and dates. The files are then renamed into place
+   (ADR 0024 §3).
+
+The run is recorded in `ops.ingestion_run` like any other load, with the
+`run_id` in its parameters.
+
+### 4. Loading is idempotent by `run_id`
+
+Loading an artifact whose `run_id` is already promoted does nothing and says so.
+Loading the same `run_id` with different content (a checksum that differs from the
+register) is refused: a run is immutable, and a different result is a different
+run.
+
+### 5. A model version is immutable
+
+Any change that alters a model's outputs creates a new model version: a change to
+its factor set, its methodology, its estimation-universe rule or its parameters.
+The configuration hash in `factor.model_def` is the test; two configurations with
+different hashes are different versions. A published version's definition is never
+edited.
+
+Exactly one version of a model is **production** at a time. Promoting a new
+version to production is an explicit command, after its backfill is loaded and its
+diagnostics reviewed.
+
+### 6. Revised source data: the latest run is current
+
+When a restatement or a vendor correction changes an input, the affected dates are
+recomputed as a new run under the same model version. The new run becomes current
+for those dates. `factor.run` keeps every run, with its manifest, so what was
+current when is always answerable. The superseded run's security-level files are
+removed after the retention period of §7; its small-table rows are replaced.
+
+fafnir does not keep a full bitemporal history of factor values. A report issued
+last quarter can be explained from the run record and reproduced from the
+manifest, given the inputs as they were. It cannot be re-read from the store after
+the dates are recomputed.
+
+### 7. Retention
+
+| What | Kept |
+|---|---|
+| `factor.run` rows and manifests | always |
+| Small tables (factor returns, covariance, indices, statistics, diagnostics) | every model version |
+| Security-level Parquet for the production version and the one before it | always |
+| Security-level Parquet for older versions | removed by `fafnir factor purge`, an explicit command with a dry run |
+| Security-level Parquet of a superseded run (its dates were recomputed under the same model version) | 30 days after it was superseded, then removed by the nightly; its `factor.run` row and manifest stay |
+| Run artifact directories after a successful load | 30 days, then deleted; the store holds the data |
+| Raw descriptors | one current set; they are model-independent |
+
+### 8. Reproducing a run
+
+`fu run reproduce <manifest>` recomputes a run from its manifest. The tolerance is
+`fu`'s (its ADR 0006) and is repeated here because the loader's tests and the
+Phase 4 validation use it: flags, counts and identifiers must be identical, and
+floating-point values must agree within 1e-9 relative, on the same library
+versions. A re-run whose input lineage differs from the manifest's reports the
+difference first; inputs that have changed are a different computation, not a
+failed reproduction.
+
+## Consequences
+
+- Compute and storage are separated. `fu` can run anywhere that can read through
+  `duk` and hand over a directory; only the loader holds a writable role.
+- A failed or interrupted load leaves the previous state intact, and the artifact
+  can be loaded again.
+- The artifact is an audit trail: what was computed is on disk before anything is
+  stored, and the manifest says from what.
+- Comparing a new model version with the current one is possible from the store,
+  because two versions are kept. Comparing with a version older than that means
+  recomputing it from its manifest.
+- The manifest schema is an interface between two repositories. A change to it is
+  a coordinated release of both, and `contract_version` is how each knows.
+
+## Alternatives considered
+
+- **`fu` writes through `duk`, or directly.** Fewer moving parts. `fu` would need
+  a writable role, there would be no staging gate between a computation and the
+  warehouse, and `duk` would stop being read-only.
+- **Full bitemporal factor history.** Every superseded value kept, so any past
+  report can be re-read exactly. It multiplies the largest dataset and complicates
+  every read, for a need (reproducing historical reports as issued) the owner does
+  not have.
+- **Keep security-level data for the production version only.** The smallest
+  footprint, about 4 to 6 GB less. A regression in a new version could then be
+  examined only by recomputing the old one.
+- **Edit a model version in place for "small" changes.** There is no small change:
+  one more factor in a multivariate regression moves every factor return.

@@ -92,6 +92,21 @@ read through the `duk` CLI.
     the operator's decisions of 2026-11-23, the audit, and phases DE-01 to DE-40;
     dorq stays general purpose; tracked in [#267](https://github.com/rtrimble13/fafnir/issues/267)
     (**approved**, not started)
+  - [Operation Fafnir: master roadmap for the factor expansion](plans/operation-fafnir-master-roadmap.md)
+    — the whole project across fafnir, `fu`, alpha-tango and portable: what was
+    decided, milestones P1 and M0a to M12, dependencies, gates, operator actions,
+    known limitations and the requirements traceability table (**decisions approved
+    2026-12-02**, build not started)
+  - [Factor platform: fafnir's roadmap](plans/factor-platform-roadmap.md) — fafnir's
+    milestones with tables, loaders, reads, checks and exit criteria: treasury rates
+    (M0a), point-in-time classification from EDGAR (M0b), the `factor` schema (M2),
+    bulk panel reads (M3), the loader and store (M6), `duk factor` (M7), the nightly
+    (M10)
+  - [Factor platform: test strategy](plans/factor-platform-test-strategy.md) — which
+    test lives in which repository, the golden fixture, and what nobody writes
+  - [Factor platform: sizing report and performance budgets](plans/factor-platform-sizing.md)
+    — the server as measured on 2026-12-02, the Parquet pilot, disk and memory
+    estimates, growth, and what the backfill must measure
 - Architecture Decision Records:
   - [ADR 0001 — Raw prices + adjustment factors](adr/0001-raw-prices-plus-adjustment-factors.md)
   - [ADR 0002 — Surrogate security_id & bitemporal readiness](adr/0002-surrogate-security-id-and-bitemporal-readiness.md)
@@ -113,6 +128,13 @@ read through the `duk` CLI.
   - [ADR 0018 — Bitemporal fundamentals on Sharadar SF1](adr/0018-bitemporal-fundamentals.md)
   - [ADR 0019 — fafnir derives its metrics; vendor metrics are not read](adr/0019-derived-metrics-not-vendor-metrics.md)
   - [ADR 0020 — a security nothing feeds is frozen, not stale](adr/0020-an-unfed-security-is-frozen-not-stale.md)
+  - [ADR 0023 — A factor data platform: a Barra-style daily cross-sectional model, stored with lineage](adr/0023-factor-data-platform.md)
+  - [ADR 0024 — Factor storage: a `factor` schema in Postgres, and a Parquet store for security-level panels](adr/0024-factor-storage-postgres-and-parquet.md)
+  - [ADR 0025 — Bulk point-in-time panel reads in `duk`, each with a lineage block](adr/0025-bulk-point-in-time-panel-reads.md)
+  - [ADR 0026 — Factor outputs are loaded from `fu`'s run artifacts; model versions are immutable](adr/0026-factor-outputs-load-from-run-artifacts.md)
+  - [ADR 0027 — Treasury rates from FRED, loaded through `dismal`](adr/0027-treasury-rates-from-fred.md)
+  - [ADR 0028 — Point-in-time industry classification from SEC EDGAR filing headers](adr/0028-point-in-time-classification-from-edgar.md)
+  - [ADR 0029 — Factor pipeline operations: on the warehouse host, after the nightly load, checked by the SQL DQ framework](adr/0029-factor-pipeline-operations.md)
 
 ## Reference
 

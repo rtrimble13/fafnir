@@ -1,0 +1,754 @@
+# Factor platform: fafnir's roadmap
+
+- Status: **approved in outline 2026-12-02; not started.** Each milestone is built
+  only after the planning set is approved, and ends with a reviewed pull request
+  and an update to the status column here.
+- Project: Operation Fafnir, the factor expansion. The whole project, across four
+  repositories, is in the [master roadmap](operation-fafnir-master-roadmap.md).
+  This document is fafnir's part.
+- Decisions: ADRs [0023](../adr/0023-factor-data-platform.md) to
+  [0029](../adr/0029-factor-pipeline-operations.md).
+- Companions: the [test strategy](factor-platform-test-strategy.md) and the
+  [sizing report](factor-platform-sizing.md).
+
+## Contents
+
+- [What fafnir builds](#what-fafnir-builds)
+- [Requirement IDs](#requirement-ids)
+- [Milestones](#milestones)
+- [P1 — Host readiness](#p1--host-readiness)
+- [M0a — Treasury rates in fafnir](#m0a--treasury-rates-in-fafnir)
+- [M0b — Point-in-time classification history](#m0b--point-in-time-classification-history)
+- [M2 — Factor schema foundations](#m2--factor-schema-foundations)
+- [M3 — Bulk point-in-time panel reads](#m3--bulk-point-in-time-panel-reads)
+- [M6 — Loader, store and DQ checks](#m6--loader-store-and-dq-checks)
+- [M7 — The duk factor API](#m7--the-duk-factor-api)
+- [M8 — Diagnostics storage](#m8--diagnostics-storage)
+- [M9 — Backfill](#m9--backfill)
+- [M10 — Daily automation and the operations skill](#m10--daily-automation-and-the-operations-skill)
+- [M12 — Documentation and handover](#m12--documentation-and-handover)
+- [Later](#later)
+
+## What fafnir builds
+
+`fu` (repository `rtrimble13/fu`) computes a Barra-style factor model: on each
+trading day it takes every stock's exposures to a set of factors as given and
+runs one regression across stocks to estimate that day's return to each factor.
+fafnir supplies the model's inputs, stores its outputs with lineage, checks them,
+and serves them through `duk`.
+
+Terms used below:
+
+- **Descriptor**: a raw characteristic of a security on a date (book-to-price,
+  twelve-month return), before any standardization.
+- **Exposure**: a descriptor after winsorizing and standardizing, the number the
+  regression uses. *Transformed* is the standardized value; *neutralized* is the
+  value after the model removes the part explained by other factors.
+- **Estimation universe (ESTU)**: the liquid common stocks the regression is run
+  on. The **coverage universe** is the wider set that gets exposures.
+- **Run**: one execution of `fu` for a model version over a date range. Its
+  **artifact** is the directory of Parquet files and a manifest it writes.
+- **Point in time (PIT)**: using only what was known on the date in question.
+
+## Requirement IDs
+
+The project's requirements, cited by ID in every milestone:
+
+| ID | Requirement |
+|---|---|
+| R1 | A Barra-style cross-sectional factor model |
+| R2 | fafnir stores security-level exposures: raw, transformed, neutralized, model version, point-in-time lineage |
+| R3 | fafnir stores factor returns |
+| R4 | fafnir stores factor-mimicking index levels |
+| R5 | `fu` is built |
+| R6 | Lineage from any stored value to its source rows, code version and configuration |
+| R7 | `duk` serves factor data |
+| R8 | Statistical diagnostics for the exposure model and the return model |
+| R9 | Factors can be added and removed at any time |
+| R10 | Complete documentation, including a data dictionary |
+| R11 | Automation; agents build and operate |
+| R12 | Tests designed thoughtfully, not excessively |
+| R13 | A roadmap and ADRs in every affected repository |
+| R14 | `fu` scaffolding as a standalone repository |
+| R15 | Skills: six analysis skills in alpha-tango; add-factor and retire-factor in `fu`; daily factor operations in fafnir |
+| R16 | Out of scope: options data, and the dorq validation |
+
+## Milestones
+
+| ID | Milestone | Depends on | R-IDs | Status |
+|---|---|---|---|---|
+| P1 | Host readiness (operator) | — | R11 | not started |
+| M0a | Treasury rates in fafnir | P1 | R1, R6, R10 | not started |
+| M0b | Point-in-time classification history | P1 | R1, R2, R6, R10 | not started |
+| M2 | Factor schema foundations | — | R2, R3, R4, R6, R9 | not started |
+| M3 | Bulk point-in-time panel reads | M0a, M0b | R5, R6, R7 | not started |
+| M6 | Loader, store and DQ checks | M2; the artifact contract from `fu` M5 | R2, R3, R4, R6, R11, R12 | not started |
+| M7 | The duk factor API | M6 | R7, R10 | not started |
+| M8 | Diagnostics storage (fafnir's part) | M6; `fu` M8 | R8 | not started |
+| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started |
+| M10 | Daily automation and the operations skill | M9 | R11, R15 | not started |
+| M12 | Documentation and handover (fafnir's part) | all | R10, R13 | not started |
+
+M1, M4, M5 and most of M8 are `fu`'s; M11 is alpha-tango's. They are in the
+master roadmap.
+
+Every milestone that adds a migration is at least a minor release
+([releasing.md](../releasing.md)). Migration numbers are taken when the pull
+request is opened; the next free one today is 0049.
+
+---
+
+## P1 — Host readiness
+
+**Scope.** Operator actions on the warehouse host that later milestones assume.
+None is code in this repository. R-IDs: R11.
+
+| Action | Why | Needed by |
+|---|---|---|
+| Rescale the server to 4 vCPU / 8 GB, disks unchanged | The host has 2 vCPU and 3.7 GiB and is swapping; PostgreSQL is configured for 8 GB (ADR 0029) | M9; advisable before M0b's backfill |
+| Restart the `fafnir-api` service | On 2026-12-02 the API answered as 3.10.0 while the installed CLI was 3.12.1, so it is serving older code | M3, M7 |
+| A FRED API key in `dismal`'s configuration; `dismal` installed, pinned by version | ADR 0027 | M0a |
+| Outbound HTTPS from the host to `api.stlouisfed.org` and `www.sec.gov` | ADR 0027, ADR 0028 | M0a, M0b |
+| Grow the backup volume from 80 GB to about 120 GB | It reaches about 80% once the factor store is copied beside the dumps ([sizing report](factor-platform-sizing.md)) | within a year of M9 |
+| Free space on the root disk (79% used) | Headroom for a second virtual environment (`fu`) | M10 |
+
+**Exit criteria.** `nproc` and `free -h` show the new size; `duk` over the API
+reports the installed version; `dismal fred data DTB3` returns rows on the host;
+`curl -I https://www.sec.gov/Archives/edgar/full-index/` succeeds from the host.
+
+---
+
+## M0a — Treasury rates in fafnir
+
+**Scope.** A stored Treasury curve and a daily risk-free return, loaded nightly
+from FRED through `dismal`, read by `duk yc -S db` and by `fu`. Decision:
+[ADR 0027](../adr/0027-treasury-rates-from-fred.md). R-IDs: R1, R6, R10, R11.
+Depends on: P1 (key, `dismal`, outbound access).
+
+### Tables (one migration)
+
+`core.economic_series` — one row per series.
+
+| Column | Type | Notes |
+|---|---|---|
+| `series_id` | BIGINT identity, PK | |
+| `source` | TEXT NOT NULL | `fred` |
+| `series_code` | TEXT NOT NULL | `DTB3`, `DGS10`, …; unique with `source` |
+| `title` | TEXT NOT NULL | as the source gives it |
+| `units` | TEXT NOT NULL | `percent_per_annum` |
+| `frequency` | TEXT NOT NULL | `daily` |
+| `quote_convention` | TEXT NOT NULL, CHECK | `bank_discount_act360` (bills, `DTB3`) or `cmt_bond_equivalent` (`DGS*`) |
+| `tenor_months` | INTEGER | 1, 3, 6, 12, … 360; NULL for a series with no tenor |
+| `yc_tenor` | TEXT | the name `duk yc` prints: `month1`, `month3`, `month6`, `year1`, … `year30`; NULL for `DTB3` |
+| `is_risk_free` | BOOLEAN NOT NULL DEFAULT false | exactly one row true (partial unique index); `DTB3` |
+
+`core.economic_observation` — one row per series, date and vintage.
+
+| Column | Type | Notes |
+|---|---|---|
+| `series_id` | BIGINT FK | |
+| `obs_date` | DATE NOT NULL | the day the rate describes |
+| `vintage_date` | DATE NOT NULL | the day the source first published this value |
+| `value` | NUMERIC | NULL where the source reports a non-trading day explicitly; such rows are not stored |
+| `source` | TEXT NOT NULL | |
+| `ingestion_run_id` | BIGINT FK → `ops.ingestion_run` | |
+| `loaded_at` | TIMESTAMPTZ NOT NULL DEFAULT now() | |
+| PK | `(series_id, obs_date, vintage_date)` | a revision is a new row, never an update |
+
+Seed (`sql/seeds/`): the twelve series of ADR 0027 with their conventions.
+
+Mart objects:
+
+- `mart.v_treasury_rate(series_code, yc_tenor, tenor_months, obs_date, value,
+  vintage_date)`: the latest vintage of each observation.
+- `mart.fn_treasury_rate_as_of(as_of date)`: the same, restricted to vintages
+  published on or before `as_of`.
+- `mart.fn_risk_free(start date, end date)`: one row per session of
+  `ref.trading_calendar`: `trade_date`, `rate_pct` (the latest `DTB3` observation
+  whose `vintage_date` is before `trade_date`), `rate_obs_date`, `vintage_date`,
+  `days` (calendar days from the previous session to this one) and
+  `rf_return = rate_pct / 100 / 360 × days`. Each session's return uses a rate
+  already published when the session opened.
+
+Grants follow migration 0001's pattern: `fafnir_ingest` writes `core`; the marts
+are readable by every read tier.
+
+### Loader
+
+1. `src/fafnir/sources/fred.py`: runs `dismal fred data <CODE> --start … --json`
+   (and its vintage option on a first load), parses rows into
+   `(obs_date, value, vintage_date)`. No database import (ADR 0017). A missing
+   `dismal` or key raises an error naming it.
+2. `src/fafnir/ingest/rates.py`, on the pattern of `ingest/daily_price.py`: for
+   each series in `core.economic_series`, read from the watermark (less a
+   ten-day overlap, to catch revisions), validate (a date, a finite number,
+   percent in a plausible range), `COPY` to a temporary table, insert rows whose
+   `(series_id, obs_date, value)` is new with today's vintage, record
+   `ops.ingestion_run` through `RunLog`, advance
+   `ops.load_watermark('fred', 'rates', 0)`.
+3. CLI: `fafnir ingest rates [--series CODE] [--since DATE] [--backfill]
+   [--dry-run]`. `--backfill` loads each series from its first observation.
+4. `scripts/daily_update.sh`: `upkeep fafnir ingest rates`, before
+   `db refresh-marts`. A failure is reported and does not stop the night.
+
+### Readers
+
+- `duk yc -S db`: reads `mart.v_treasury_rate` (and the as-of function with
+  `--as-of`), pivoted to the columns `yc` prints today. `--zero-rates`,
+  `--tenors`, `--key-rates` and `--interval` work on it as they do on FMP's.
+- `rates` in `duk.datasource.db`: the bulk read of ADR 0025, served by
+  `mart.fn_risk_free` and `mart.v_treasury_rate`, with a lineage block.
+- MCP: `treasury_rates` in the read profile.
+
+### DQ checks
+
+| Check | Flags |
+|---|---|
+| `rate_gap` | a session with no observation for a series once two business days have passed (bond-market holidays that are equity sessions are accepted by rule, listed in the playbook) |
+| `rate_out_of_range` | a value below −1 or above 25 percent, or a one-day change above 1.5 points |
+| `rate_stale` | a series whose latest observation is more than five sessions old |
+
+### Tests
+
+Integration tests on a seeded Postgres: a revision becomes a second vintage and
+the as-of function returns the first on the earlier date; `fn_risk_free` never
+uses a rate published on or after the session; the day-count over a weekend;
+`duk yc -S db` against the same fixture over a DSN and over the API. The client is
+tested on recorded `dismal` output.
+
+### Documentation
+
+Data dictionary (both tables, the views, the checks catalogue); `duk.md` (`yc`
+from the warehouse); `ingestion.md`; `operations.md` (first load, a missing key);
+`install_hetzner.md` (`dismal`, the FRED key); DQ playbooks for the three checks.
+
+### Exit criteria
+
+- The twelve series are loaded on the host from their first observation, and the
+  nightly has added to them for five consecutive sessions without a flag.
+- `duk yc -S db -n 5` prints the curve; `mart.fn_risk_free` returns a row for
+  every session from 1998-01-02.
+- The risk-free return for 2024 compounds to within 10 basis points of the
+  3-month bill's published annual average.
+
+---
+
+## M0b — Point-in-time classification history
+
+**Scope.** For every security with a CIK, the history of its SEC-assigned SIC
+code, read from EDGAR filing headers; a versioned map from SIC to model
+industries; a point-in-time read; a nightly step that keeps it current. Decision:
+[ADR 0028](../adr/0028-point-in-time-classification-from-edgar.md). R-IDs: R1, R2,
+R6, R10. Depends on: P1 (outbound access to `www.sec.gov`). **The factor backfill
+(M9) does not start until this milestone's review is signed off.**
+
+### Tables (one migration)
+
+`landing.edgar_filing_header` — what was read, kept so the history can be rebuilt
+without fetching again.
+
+| Column | Type | Notes |
+|---|---|---|
+| `cik` | TEXT NOT NULL | ten digits, zero-padded |
+| `accession_no` | TEXT NOT NULL | PK with `cik` |
+| `form_type` | TEXT NOT NULL | |
+| `filing_date` | DATE NOT NULL | from the index |
+| `sic_code` | TEXT | four digits; NULL when the header has none |
+| `sic_description` | TEXT | as written in the header |
+| `header_layout` | TEXT NOT NULL | `bracketed` (the code in `[nnnn]`) or `legacy` (mid-1990s headers, the code inside the description) |
+| `fetched_at` | TIMESTAMPTZ NOT NULL | |
+| `ingestion_run_id` | BIGINT FK | |
+
+`core.security_classification_history` — intervals.
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id` | BIGINT FK → `core.security` | |
+| `scheme` | TEXT NOT NULL, CHECK | `sic` |
+| `code` | TEXT NOT NULL | |
+| `valid_from` | DATE NOT NULL | inclusive: the filing date at which the code first appears, or the first trade date for a carried-back interval |
+| `valid_to` | DATE | inclusive; NULL = open |
+| `knowledge_source` | TEXT NOT NULL, CHECK | `filed` or `carried_back` |
+| `source` | TEXT NOT NULL | `edgar` |
+| `source_ref` | TEXT | the accession number that established the interval |
+| `ingestion_run_id` | BIGINT FK | |
+| PK | `(security_id, scheme, valid_from)` | plus an exclusion constraint: no overlapping intervals per security and scheme |
+
+`ref.industry_map` — SIC to model industries, versioned.
+
+| Column | Type | Notes |
+|---|---|---|
+| `map_version` | TEXT NOT NULL | e.g. `ff49-v1` |
+| `scheme` | TEXT NOT NULL | `sic` |
+| `code` | TEXT NOT NULL | PK with `map_version`, `scheme` |
+| `ff49_code` | SMALLINT NOT NULL | Fama-French 49-industry number, by the published SIC ranges |
+| `ff49_name` | TEXT NOT NULL | |
+| `model_industry` | TEXT NOT NULL | about 30 groups; the grouping is proposed by `fu` from ESTU counts in M4 and stored here as a new `map_version` |
+
+Mart objects: `mart.v_classification_history` (the intervals, without lineage
+columns); `mart.fn_classification_as_of(as_of date, map_version text)` returning
+`security_id, sic_code, ff49_code, model_industry, valid_from, knowledge_source`.
+
+### Loader
+
+`src/fafnir/sources/edgar.py` (no database import): a declared User-Agent from
+configuration (`[edgar] user_agent`, required; the SEC rejects requests without
+one), a throttle at 8 requests a second, retries with backoff on 429 and 5xx, and
+two calls: fetch a quarterly or daily form index; fetch the first 8 kB of a
+submission's `.txt` with a range request and parse the header.
+
+Header parsing handles both layouts found in the 2026-12-02 sample:
+`STANDARD INDUSTRIAL CLASSIFICATION:  SERVICES-PREPACKAGED SOFTWARE [7372]`, and
+the mid-1990s form where the field holds the code or description without
+brackets. A header that yields no four-digit code is stored with `sic_code` NULL
+and counted.
+
+`src/fafnir/ingest/classification.py`:
+
+1. **Select.** For each quarter from 1993 Q1, read `form.idx`. Keep filings whose
+   CIK belongs to a security in `core.security` or `core.vendor_security`. Per CIK
+   and quarter, choose the first 10-K or 10-Q (and their variants), else the first
+   filing of any form.
+2. **Fetch.** Read each chosen header; write `landing.edgar_filing_header`. The
+   watermark is `ops.load_watermark('edgar', 'filing-headers', 0)` holding the
+   last completed quarter, so the job resumes.
+3. **Build.** Per CIK, order headers by filing date; collapse runs of the same
+   code into intervals; a new code opens an interval on its filing date and closes
+   the previous one the day before. Map CIK to `security_id` (a CIK shared by
+   share classes gives each the same history). Carry the earliest code back to the
+   security's first trade date as a `carried_back` interval when trading precedes
+   the first filing. Upsert `core.security_classification_history`.
+4. **Nightly.** Read the day's `form.idx`, fetch headers for known CIKs, and
+   extend or split intervals. An `upkeep` step in `scripts/daily_update.sh`.
+
+CLI: `fafnir ingest classification --backfill [--from YYYYQn] [--to YYYYQn]`,
+`--nightly`, `--rebuild` (step 3 from landing only, no fetching), `--dry-run`.
+`fafnir classification show <SYMBOL>` prints one security's intervals.
+
+Seed: `ref.industry_map` version `ff49-v1` with the Fama-French 49 SIC ranges;
+`model_industry` equals the FF49 name until M4 supplies the grouped version.
+
+### DQ checks
+
+| Check | Flags |
+|---|---|
+| `classification_missing` | a security in the coverage universe with no interval covering today (info; the count is the coverage statistic) |
+| `classification_unmapped` | a stored code absent from the current map version |
+| `classification_flip` | a security whose code changes and changes back within four quarters (a likely header error; a person decides) |
+| `classification_stale` | a live security with a CIK and no header read in six quarters |
+
+### Tests
+
+The header parser on recorded headers of both layouts, including the seven
+companies in ADR 0028's table. Interval building on synthetic sequences: a change,
+a change and reversal, a gap in filings, a carried-back start, two share classes
+on one CIK. The no-overlap constraint. `fn_classification_as_of` on the day before
+and the day of a change. The client's throttle and retry on a fake server. No test
+calls the SEC.
+
+### Documentation
+
+Data dictionary; `ingestion.md` (the EDGAR source, fair-access rules);
+`operations.md` (running the backfill over several nights, resuming, a rebuild);
+`fundamentals.md` (a note that the panel's sector is still today's, and where the
+history is); playbooks for the four checks.
+
+### Review (the gate before M9)
+
+A report for the owner, produced from the loaded data:
+
+- coverage by year: securities in the coverage universe with a `filed` interval,
+  with a `carried_back` interval, and with none, by count and by market cap;
+- the number of code changes per year, and the 50 largest by market cap, for a
+  reading by eye;
+- headers with no parseable code, by year and layout;
+- unmapped codes;
+- twenty changes checked by hand against the companies' histories.
+
+### Exit criteria
+
+- The backfill has completed from 1993 Q1 to the current quarter; the nightly has
+  run for five sessions.
+- At least 95% of estimation-universe market cap on every month-end from 1999 has
+  a `filed` or `carried_back` interval. If the measured figure is lower, the
+  shortfall and its cause are reported to the owner before M9, not worked around.
+- The owner has signed off the review.
+
+---
+
+## M2 — Factor schema foundations
+
+**Scope.** The `factor` schema's tables, its roles and grants, the Parquet store's
+layout and configuration, and the manifest schema, on a development database
+first. No data. Decisions: ADRs 0023, 0024, 0026. R-IDs: R2, R3, R4, R6, R9.
+Depends on: nothing; it can run beside M0a and M0b.
+
+### Tables (one migration, with a `.down.sql`)
+
+All model outputs are `double precision`. Every table has a grain COMMENT.
+
+`factor.factor_def` — the factor library.
+
+| Column | Notes |
+|---|---|
+| `factor_id` BIGINT identity PK | |
+| `code` TEXT UNIQUE | `size`, `momentum_12_1`, `ind_banks`, `market` |
+| `name`, `description` TEXT | |
+| `factor_family` TEXT CHECK | `market`, `industry`, `style`, `technical`, `fundamental`, `statistical` |
+| `definition_ref` TEXT | the `fu` module path of the implementation |
+| `definition_version` TEXT | |
+| `inputs` JSONB | the bulk reads and line items it depends on |
+| `lookback_sessions` INTEGER | |
+| `first_observed_date` DATE | the first date the factor is fully observed, not imputed |
+| `status` TEXT CHECK | `research`, `candidate`, `active`, `deprecated`, `retired` |
+| `created_at`, `retired_at` TIMESTAMPTZ | |
+
+`factor.model_def` — one row per model version; immutable once published.
+
+| Column | Notes |
+|---|---|
+| `model_id` BIGINT identity PK | |
+| `name`, `version` TEXT | unique together; `us_equity_v1`, `1` |
+| `model_family` TEXT CHECK | `barra_xs`, `statistical_pca` (reserved) |
+| `config` JSONB | the full configuration: ESTU rule, weighting, constraints, transformation parameters, delisting rule, risk half-lives, industry `map_version` |
+| `config_hash` TEXT UNIQUE | sha256 of the canonical configuration |
+| `start_date` DATE | |
+| `status` TEXT CHECK | `draft`, `published`, `production`, `superseded`; a partial unique index allows one `production` per `name` |
+| `created_at`, `published_at` TIMESTAMPTZ | |
+
+`factor.model_factor` — `model_id`, `factor_id` (PK together), `role`
+(`market`, `industry`, `style`), `position` (the column order used in packed
+arrays and Parquet), `orthogonalize_against` (factor ids, ordered),
+`descriptor_weights` JSONB.
+
+`factor.run` — one row per promoted run.
+
+| Column | Notes |
+|---|---|
+| `run_id` UUID PK | generated by `fu` |
+| `model_id` FK | NULL for a descriptor-only run |
+| `run_type` TEXT CHECK | `daily`, `backfill`, `research` |
+| `date_from`, `date_to` DATE | |
+| `fu_version`, `fu_git_sha`, `config_hash` TEXT | |
+| `inputs` JSONB | the lineage blocks of the bulk reads (ADR 0025) |
+| `manifest` JSONB | the manifest as loaded |
+| `artifact_sha256` TEXT | of the manifest file |
+| `row_counts` JSONB | |
+| `status` TEXT CHECK | `promoted`, `superseded` |
+| `host` TEXT, `started_at`, `finished_at`, `loaded_at` TIMESTAMPTZ | |
+| `ingestion_run_id` FK → `ops.ingestion_run` | the load that promoted it |
+
+`factor.partition` — the register of Parquet files: `partition_id` PK,
+`run_id` FK, `dataset` (`descriptor`, `exposure`), `model_id` (NULL for
+descriptors), `year`, `path` (relative to the store), `sha256`, `row_count`,
+`date_from`, `date_to`, `columns` JSONB, `is_current` BOOLEAN.
+
+`factor.current_run` — which run is current for a model and date:
+`model_id`, `date_from`, `date_to`, `run_id`; an exclusion constraint forbids
+overlapping ranges per model.
+
+`factor.factor_return` — PK `(model_id, factor_id, trade_date)`: `factor_return`,
+`std_error`, `t_stat`, `run_id`.
+
+`factor.regression_stat` — PK `(model_id, trade_date)`: `n_obs`, `n_estu`, `r2`,
+`adj_r2`, `condition_number`, `run_id`.
+
+`factor.factor_covariance` — PK `(model_id, trade_date)`: `n_factors`,
+`packed_upper` DOUBLE PRECISION[] (row-major upper triangle in `model_factor`
+position order), `half_life_sessions`, `run_id`.
+
+`factor.index_def` — `index_id` PK, `model_id`, `factor_id`, `method`
+(`pure_factor` in v1), `base_date`, `base_level`.
+
+`factor.index_level` — PK `(index_id, trade_date)`: `level`, `index_return`,
+`run_id`.
+
+`factor.diagnostic` — PK `(run_id, model_id, trade_date, scope, name, factor_id)`
+with `trade_date` and `factor_id` nullable through a surrogate key: `scope`
+(`exposure`, `return`, `risk`, `research`), `name`, `value`, `threshold`,
+`breached` BOOLEAN.
+
+Mart views (definer rights, never `security_invoker`; ADR 0009):
+`mart.v_factor_def`, `mart.v_factor_model`, `mart.v_factor_run`,
+`mart.v_factor_return`, `mart.v_factor_regression_stat`,
+`mart.v_factor_covariance`, `mart.v_factor_index_level`,
+`mart.v_factor_diagnostic`, `mart.v_factor_partition` (current files only).
+
+### Other deliverables
+
+- Schema creation with grants and default privileges for the four roles, tested
+  by `test_migrations_least_privilege.py`.
+- Configuration: `[factor] store_dir`, `artifact_dir`, `artifact_retention_days`
+  in `etc/fafnirrc`.
+- `doc/schemas/factor-manifest.schema.json`: the manifest's JSON Schema
+  (ADR 0026 §2), version 1. `fu` vendors a copy; a test in each repository checks
+  a fixture manifest against it.
+- `fafnir factor registry sync <file>`: loads factor and model definitions from a
+  file `fu` exports, refusing a change to a published model's configuration.
+
+### Tests
+
+Migration up and down; least privilege; the one-production-model and
+non-overlapping-current-run constraints; the registry sync's refusal to edit a
+published model.
+
+### Exit criteria
+
+- The migration applies and rolls back on a development database, and CI's
+  migration tests pass.
+- The data dictionary documents every table and column, and the docs gate passes.
+- `fu`'s M1 scaffold validates a fixture manifest against the schema.
+
+---
+
+## M3 — Bulk point-in-time panel reads
+
+**Scope.** The five bulk reads of
+[ADR 0025](../adr/0025-bulk-point-in-time-panel-reads.md), each with a lineage
+block, as library functions and a `duk panel` command. R-IDs: R5, R6, R7, R11.
+Depends on: M0a (`rates`), M0b (`panel_classification`).
+
+### Deliverables
+
+| Read | New `mart` objects | Notes |
+|---|---|---|
+| `panel_prices(start, end, security_ids=None)` | `mart.fn_total_return_panel(start, end, ids[])`: per security and session, raw close, adjusted close, total return from the previous session's adjusted close, volume, and the market cap columns of `fn_daily_market_cap` | Set-based: the adjustment factor is joined by range, not looked up per row. Served a year at a time. A security's first session has a NULL return. The last trade of a delisted security is the last row; the delisting return is `fu`'s to impute. |
+| `panel_statements(items, start, end)` | `mart.v_statement_item_versions`: the three `v_*_versions` views unpivoted to `(security_id, period_type, fiscal_date, item, value, version_no, known_from, known_to, knowledge_source)` for the requested items | Returns every version whose knowledge interval overlaps the range. Share counts stay in the share terms of `known_from` (ADR 0019); the read returns the split factors needed to restate them. |
+| `panel_universe(start, end)` | `mart.v_security_universe`: lifecycle (first and last trade date, delisting date and reason, acquirer), exchange, issuer type and category from the feeding vendor, country, trading and reporting currency, share-class role | Columns that are today's state are named `*_current`. |
+| `panel_classification(map_version)` | from M0b | Intervals, not a daily panel. |
+| `rates(start, end)`, `calendar_days` | from M0a | |
+
+- Each function returns `(pyarrow.Table, lineage: dict)`. The lineage block is
+  built by one helper from a declared list of source relations per read.
+- `duk panel prices|statements|universe|classification|rates -s … -e … -o DIR`
+  writes Parquet and a `lineage.json` beside it; `--json` prints the lineage
+  block.
+- All five are registered as served reads. Over the HTTP API a request beyond a
+  row estimate is refused with a message to use a DSN.
+- `pyarrow` joins the runtime dependencies.
+
+### Tests
+
+Integration tests on the seeded Postgres: the total return across a split, a cash
+dividend and a spin factor equals the hand-computed figure; a statement version
+filed after the range's end is absent; the lineage block names the relations and
+the highest `ingestion_run_id` actually present; the same read over a DSN and over
+the API returns the same table. A timing test, not in CI, records the cost of one
+year of `panel_prices` on the host for the sizing report.
+
+### Exit criteria
+
+- On the host, one year of `panel_prices` for every security returns in under
+  60 seconds, and the three statements' key items for all history in under five
+  minutes. These are the I/O side of the budgets in the
+  [sizing report](factor-platform-sizing.md); if a read misses its figure, the
+  cause is reported before M4 depends on it.
+- `duk.md` documents the reads and the lineage block with runnable examples.
+
+---
+
+## M6 — Loader, store and DQ checks
+
+**Scope.** `fafnir factor load` and the commands around it, the Parquet store's
+management, and the factor DQ checks. Decisions: ADRs 0024, 0026, 0029. R-IDs:
+R2, R3, R4, R6, R11, R12. Depends on: M2, and a fixture artifact from `fu` M5.
+
+### Deliverables
+
+- `src/fafnir/ingest/factors.py` and `src/fafnir/factor/store.py`:
+  validate → stage → check → promote (ADR 0026 §3), with the rename and its
+  recovery (ADR 0024 §3).
+- CLI:
+  - `fafnir factor load <artifact-dir> [--dry-run] [--json]`
+  - `fafnir factor runs [--model M] [--since D] [--json]`
+  - `fafnir factor verify [--repair] [--json]`: the store against
+    `factor.partition`; staging leftovers; an unfinished rename.
+  - `fafnir factor purge --model M --version V [--dry-run] [--yes]`: removes a
+    non-production version's security-level files under the retention rule. An
+    operator command.
+  - `fafnir factor promote --model M --version V [--dry-run] [--yes]`: makes a
+    published version production. An operator command.
+- The nine factor checks of ADR 0029 §5 in `src/fafnir/dq/checks.py`, run by the
+  loader on staged data and by `fafnir dq run` on stored data; catalogue rows and
+  playbooks.
+- `scripts/backup_dump.sh` and `scripts/backup_offsite.sh` extended to copy
+  published store files.
+- Exit codes for `fafnir factor load`, with the same meanings as `fu`'s (its
+  ADR 0010) so the nightly script reads one table: `0` loaded, or already loaded;
+  `1` unexpected error, including a store or filesystem error; `2` usage error;
+  `3` the artifact failed validation (manifest, checksum, schema, registry);
+  `4` a DQ check failed on the staged data. `fu`'s own codes go on to `5`
+  (a diagnostic threshold was breached) and `6` (a reproduction did not match).
+- The artifact the loader accepts is exactly the contract of ADR 0026 §1:
+  `manifest.json` with `contract_version` 1, `descriptor/year=YYYY/*.parquet`,
+  `exposure/model=<model_id>/year=YYYY/*.parquet`, `factor_return.parquet`,
+  `regression_stat.parquet`, `factor_covariance.parquet`, `index_level.parquet`,
+  `diagnostic.parquet`.
+- The nightly removes the store files of runs superseded more than 30 days ago
+  (ADR 0026 §7), through `fafnir factor verify --prune-superseded`.
+
+### Tests (the loader tests of the test strategy)
+
+Idempotency (load twice, same state); atomicity (a failure injected at each step
+leaves no visible change, and after a crash between commit and rename `verify
+--repair` completes it); a tampered file is refused; a `run_id` reloaded with
+different content is refused; the manifest contract against the shared schema;
+each DQ check trips on a fixture built to trip it.
+
+### Exit criteria
+
+The golden fixture artifact from `fu` loads into the test database and store, a
+second load is a no-op, and every DQ check passes on it.
+
+---
+
+## M7 — The duk factor API
+
+**Scope.** Reads of factor data through `duk`, as library functions, a command
+group, served reads over the HTTP API, and MCP tools. R-IDs: R7, R10. Depends on:
+M6.
+
+### Deliverables
+
+`duk factor <noun>`, each with `--model NAME[@VERSION]` (default: the production
+version), `--json`/`--csv`/`--table`, `-o`, and a provenance header naming the
+model version, the as-of date and the run ids the rows came from:
+
+| Command | Returns |
+|---|---|
+| `duk factor models` | the registry: factors, model versions, status, first observed dates |
+| `duk factor exposures SYMBOL… \| --date D` | one or more securities across dates, or the whole cross-section on a date; raw descriptors with `--raw`; transformed and neutralized; industry; `in_estu`; imputation flags |
+| `duk factor returns [--factor F] -s -e` | factor returns with standard errors and t-statistics; `--cumulative` |
+| `duk factor specific SYMBOL… -s -e` | specific returns and specific risk |
+| `duk factor covariance --date D` | the matrix, labelled; `--correlation` |
+| `duk factor indices [--factor F] -s -e` | index levels and returns |
+| `duk factor runs` | run records and their lineage |
+| `duk factor diagnostics [--date D \| --run R]` | stored diagnostics and breaches |
+
+- Security-level reads resolve files through `mart.v_factor_partition` and read
+  them with pyarrow, pruning by year and by row-group statistics.
+- `--exact` is not offered: these are floating-point estimates, and the help says
+  so.
+- MCP tools in the read profile: `factor_models`, `factor_exposures`,
+  `factor_returns`, `factor_covariance`.
+- `duk.md` gains a section with runnable examples; the data dictionary documents
+  the Parquet columns as it does tables.
+
+### Tests (the duk contract tests)
+
+Against the golden fixture database and store, over a DSN and over the API: each
+command's columns and provenance header; a security with an imputed exposure
+shows its flag; a date before a factor's first observed date says so; an unknown
+model or version is refused with the nearest names.
+
+### Exit criteria
+
+Every command returns from the fixture in CI and from the host's development
+store; `portable` and alpha-tango can read exposures and factor returns for a
+list of `security_id`s with no access but `duk`.
+
+---
+
+## M8 — Diagnostics storage
+
+**Scope.** fafnir's part of diagnostics: storing the summaries `fu diagnose`
+produces and exposing them. The diagnostics themselves are `fu`'s. R-IDs: R8.
+Depends on: M6, `fu` M8.
+
+**Deliverables.** `diagnostic.parquet` loaded into `factor.diagnostic` by the
+loader; thresholds carried on each row so a breach is data;
+`duk factor diagnostics`; the `factor_imputation_rate` and `factor_return_outlier`
+checks reading them where they overlap.
+
+**Exit criteria.** A fixture run's diagnostics load, and a row built to breach its
+threshold appears in `duk factor diagnostics --breached`.
+
+---
+
+## M9 — Backfill
+
+**Scope.** fafnir's part of loading the history: the store on the host, the
+loads, and the measurements. The order is the master roadmap's: a one-year pilot,
+a review, an independent audit of `fu`'s estimation code, then the full history
+from 1999. R-IDs: R2, R3, R4, R6. Depends on: M0b signed off, M6, M8, P1's
+rescale.
+
+**Deliverables.**
+
+- The migration applied in production (an operator step, proposed with its dry
+  run); the store directory created with ownership and permissions.
+- The pilot year loaded to a development store, with the DQ checks and
+  diagnostics reviewed by the owner.
+- The full history loaded in yearly artifacts, each a separate load, resumable.
+  **A full-history load into production is confirmed by the owner in advance.**
+- A measurement report against the [sizing report](factor-platform-sizing.md):
+  bytes per security-date by dataset, total store size, database growth, load time
+  per year, peak memory of `fu` and of the loader.
+
+**Exit criteria.** `us_equity_v1` is production; every session from 1999-01-04
+has a promoted run; all factor DQ checks pass or are explained; measured disk and
+memory are reported against the estimates.
+
+---
+
+## M10 — Daily automation and the operations skill
+
+**Scope.** The nightly factor step, its alerting, the runbooks, and the
+`fafnir-factors` skill. Decision: ADR 0029. R-IDs: R11, R15. Depends on: M9.
+
+**Deliverables.**
+
+- `scripts/factor_update.sh`, which acts on exit codes: `fu compute` or the load
+  failing (`1` to `4`) stops the step and is an alert; `fu diagnose` exiting `5`
+  (a threshold breach) is reported in the summary and the morning email and does
+  not undo the load; `etc/systemd/fafnir-factors.{service,timer}.in`
+  with `MemoryMax=2G`, ordered after `fafnir-daily` and before `fafnir-dq`;
+  `scripts/install_timers.sh` and `etc/crontab.example` updated.
+- `scripts/monitor.sh` and the nightly report extended (ADR 0029 §4).
+- Runbooks in `operations.md`: a failed nightly factor run; a backfill of a date
+  range; a new model version (publish, backfill, compare, promote); restated
+  source data; disk pressure in the store; restoring the store from backup.
+  Adding and retiring a factor are `fu`'s runbooks, linked from here.
+- `.claude/skills/fafnir-factors/SKILL.md` with references: the daily check, the
+  triage tree, the commands and what each may be run without asking, the factor
+  DQ playbooks.
+- `releasing.md`: deploying a new `fu` version to the host.
+
+**Exit criteria.** Ten consecutive sessions run unattended and pass; a failure
+injected on a development host is reported by the morning email and recovered by
+an agent following the skill.
+
+---
+
+## M12 — Documentation and handover
+
+**Scope.** fafnir's share of the project's closing documentation. R-IDs: R10,
+R13.
+
+**Deliverables.**
+
+- The data dictionary covers the `factor` schema, the Parquet datasets, the rate
+  and classification tables, generated from the DDL and column comments where
+  possible, with a CI check that it matches the deployed schema.
+- A "Factor data" guide in `doc/`: what is stored, the conventions (timing,
+  units, signs), how to read it through `duk`, and the limitations of the inputs.
+  The methodology guide is `fu`'s and is linked.
+- `architecture.md` and `index.md` updated; this roadmap's status column final.
+- fafnir's rows of the traceability matrix in the master roadmap, each with its
+  evidence.
+
+**Exit criteria.** The docs gate and the dictionary check pass; the master
+roadmap's traceability table has no empty fafnir cell.
+
+## Later
+
+Not part of this project; recorded so they are not lost.
+
+| Item | Depends on |
+|---|---|
+| Port the factor DQ checks to dorq | the outcome of dorq's validation ([dorq-efficacy.md](dorq-efficacy.md)), and dorq taking derived data into scope |
+| Make the fundamental panel's sector point-in-time | M0b |
+| Advanced risk adjustments: Newey-West, volatility regime, eigenfactor, Bayesian shrinkage | `fu` |
+| A statistical (principal-components) model family | `fu`; the `model_family` field exists |
+| Options data | the next expansion |
+| Observed delisting returns, float-adjusted share counts, a licensed industry classification | each needs a vendor purchase; documented as limitations |
