@@ -18,8 +18,8 @@ illustrative: no such run exists, and the column names of the Parquet files are
 fixed when `fu` writes them (its milestone M5), not here.
 
 The manifest's paths are relative to the artifact directory. An exposure file's
-`model=` path segment is whatever `fu` uses to tell models apart inside one
-artifact; the loader identifies the model by the manifest's `model` object (name,
+`model=` path segment is `<name>.<version>` (`model=us_equity_v1.1`; ADR 0026,
+amendment); the loader identifies the model by the manifest's `model` object (name,
 version and `config_hash`) and stores the file under fafnir's own `model_id`.
 
 How the registry file's `config_hash` is computed is in

@@ -120,7 +120,7 @@
       ]
     },
     {
-      "path": "exposure/model=example_model-1/year=2026/6f1c2a9e-4b7d-4c1e-9a35-0d2f8e7b6c41.parquet",
+      "path": "exposure/model=example_model.1/year=2026/6f1c2a9e-4b7d-4c1e-9a35-0d2f8e7b6c41.parquet",
       "dataset": "exposure",
       "sha256": "791796f1c1d23b7959da4dcc9b30bd4e78ac45053a95299b90dadd361a64d935",
       "row_count": 5312,
