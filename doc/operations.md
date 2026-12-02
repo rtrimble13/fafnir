@@ -1839,6 +1839,147 @@ list` shows them; `fafnir vendor corrections revert ID -m "why"` puts the replac
 back exactly and recomputes the security's factors. See
 [ingestion.md](ingestion.md#who-may-write-a-row-precedence-adr-0015).
 
+## The factor registry
+
+The factor platform ([master roadmap](plans/operation-fafnir-master-roadmap.md)) is
+being built in milestones. What exists so far is the `factor` schema (migration
+0049, [data dictionary](data_dictionary.md#schema-factor)) and one command. Nothing
+computes or loads factor data yet: the loader, the Parquet store and the nightly
+unit arrive with milestones M6 and M10.
+
+### Applying migration 0049
+
+`0049_factor_schema` creates the `factor` schema, its tables, its grants and the
+ten `mart.v_factor_*` views. It changes no existing object and reads no data, so
+it takes seconds. It is applied like every migration, by the operator, after the
+pull that brings it:
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0049 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
+```
+
+It needs no extension and no new role. The down migration drops the schema with
+everything in it; its header says how to keep a copy first.
+
+### Settings
+
+`[factor]` in the rc file ([etc/fafnirrc](../etc/fafnirrc)):
+
+| Setting | Default | What it is |
+|---|---|---|
+| `store_dir` | `var/fafnir/factor` | The factor store: Parquet files of security-level data. On the host, `/mnt/fafnir-data/factor`. |
+| `artifact_dir` | `var/fafnir/factor-artifacts` | Where `fu` writes a run's artifact and the loader reads it. Beside the store, never inside it. |
+| `artifact_retention_days` | 30 | Days an artifact is kept after its load, and a superseded run's files after they were superseded. |
+
+`fafnir config get factor_store_dir` and `fafnir config get factor_artifact_dir`
+print the first two for scripts. Nothing reads the directories until M6.
+
+### `fafnir factor registry sync`
+
+`fu` owns the definitions of factors and models. fafnir stores them so that a run
+can be checked against them and a reader can see what a model is. `fu` exports its
+registry as one JSON file, and this command loads it:
+
+```bash
+fafnir factor registry sync registry.json --dry-run    # say what would change
+fafnir factor registry sync registry.json
+fafnir factor registry sync registry.json --json       # the plan as one JSON object
+```
+
+What it does:
+
+- **Adds** factors, model versions and index definitions the warehouse does not hold.
+- **Updates** what may still change: any factor's name, description, definition
+  reference and version, inputs, lookback and status; and a model version that is
+  still `draft`.
+- **Publishes** a draft model version when the file says `published`.
+- **Refuses the whole file** when it would change a model version that has left
+  `draft`: a different configuration, a different factor set, a re-based index, or
+  a return to `draft`. A change that alters outputs is a new model version
+  ([ADR 0026](adr/0026-factor-outputs-load-from-run-artifacts.md)). Nothing in a
+  refused file is written, including its harmless parts.
+- **Never deletes.** A stored factor the file no longer lists is left as it is and
+  named in the output. Retiring a factor is `"status": "retired"`: the row, its
+  history and its lineage stay.
+- **Never sets `production`.** That is fafnir's own command, with the loader (M6).
+
+Running it twice changes nothing the second time. It exits 0 when the file was
+applied or changed nothing, and 1 when the file was malformed or refused, with one
+`Refused:` line per reason.
+
+### The registry file
+
+The shape is [`doc/schemas/factor-registry.schema.json`](schemas/factor-registry.schema.json),
+and [`doc/schemas/examples/factor-registry.example.json`](schemas/examples/factor-registry.example.json)
+is a small valid file. In outline:
+
+```json
+{
+  "registry_version": 1,
+  "factors": [
+    {"code": "size", "name": "Size", "factor_family": "style",
+     "definition_ref": "fu.descriptors.size", "definition_version": "1",
+     "inputs": {"reads": ["panel_prices"]}, "lookback_sessions": 1,
+     "first_observed_date": "1999-01-04", "status": "active"}
+  ],
+  "models": [
+    {"name": "us_equity_v1", "version": "1", "model_family": "barra_xs",
+     "start_date": "1999-01-04", "status": "published",
+     "config": {"...": "the full configuration"},
+     "config_hash": "<sha256>",
+     "factors": [
+       {"code": "size", "role": "style", "position": 0, "definition_version": "1",
+        "orthogonalize_against": [], "descriptor_weights": {"log_market_cap": 1.0}}
+     ],
+     "indices": [
+       {"factor": "size", "method": "pure_factor",
+        "base_date": "1999-01-04", "base_level": 100.0}
+     ]}
+  ]
+}
+```
+
+Three rules the schema cannot state, which the command enforces:
+
+- A model's factor `position`s are exactly 0 to n-1, each once. They are the column
+  numbers of the packed covariance matrix and of the exposure columns in Parquet.
+- Every code a model names is in the file's `factors`.
+- `config_hash` is the hash of the model document, below. A file whose hash does
+  not match what it says is refused.
+
+### The model hash
+
+`config_hash` identifies a model version: two versions with different hashes are
+different models, and the same hash under another name is refused as a duplicate.
+`fu` writes it into every run's manifest, and the loader refuses a run whose hash
+is not the stored one. Both sides compute it the same way:
+
+1. Build the **model document**: an object with exactly four keys.
+   - `model_family`
+   - `start_date` (`YYYY-MM-DD`)
+   - `config`
+   - `factors`: the model's factors in `position` order, each an object with
+     exactly `code`, `role`, `position`, `definition_version` (empty string when
+     absent or null), `orthogonalize_against` (a list of codes, in order; empty
+     when absent or null) and `descriptor_weights` (an object; empty when absent
+     or null). The hash function applies these defaults itself.
+2. Serialise it as JSON with object keys sorted, no whitespace between tokens
+   (`,` and `:` as separators) and non-ASCII characters written as themselves.
+   A number with an integral value is written as an integer, so `5.0` and `5`
+   are one number with one hash; any other number is written in its shortest
+   form that reads back to the same value (Python's `repr` of the float). NaN
+   and infinities are refused.
+3. Take the sha256 of the UTF-8 bytes, as lower-case hex.
+
+The name, the version label, the status and the index definitions are not in the
+document: none of them changes a number. `fafnir.factor.registry.config_hash` is
+the implementation, and the example file's model hashes to
+`96a1667afc6f0701f16651c7d8b9e21f3890043ac97a227310d192ff585a6eda`, which a test
+pins on this side and `fu` reproduces on its own.
+
+---
+
 ## Maintenance tasks
 
 - **Partitions & calendar horizon** — kept rolling automatically by

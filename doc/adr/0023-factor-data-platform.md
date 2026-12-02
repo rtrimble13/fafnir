@@ -2,7 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-02
-- Implemented by: not yet; milestones M2, M6 and M7 of the
+- Implemented by: migration 0049 (the `factor` schema, fafnir 3.13.0); the rest not
+  yet. Milestones M2, M6 and M7 of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md)
 - Supersedes: phase 2 of [duk-screen.md](../plans/duk-screen.md) (`mart.fn_price_factors`
   and `mart.price_factor_panel`), which is not built. Migration number 0049 is no

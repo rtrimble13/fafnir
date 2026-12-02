@@ -378,6 +378,27 @@ A report for the owner, produced from the loaded data:
 
 ## M2 — Factor schema foundations
 
+**Status: built** (migration 0049, fafnir 3.13.0). The migration is applied to
+production by the operator with `fafnir db migrate`, as every migration is
+([operations.md](../operations.md#applying-migration-0049)). What was built departs
+from the sketch below in four places, each recorded where it was decided:
+
+- `factor.current_run` is one row per model and session, unique on the pair, not a
+  date range with an exclusion constraint. A range constraint needs the
+  `btree_gist` extension and the warehouse runs none (migration 0049's header).
+  `model_id` NULL is the descriptor set.
+- `factor.model_factor` gained `definition_version`: the factor definition a model
+  version was published with. `factor_def` carries only the library's current one.
+- `config_hash` is the hash of the model document (family, start date,
+  configuration and the factor list), not of `config` alone, so that a changed
+  factor set is a changed hash ([operations.md](../operations.md#the-model-hash)).
+- Triggers freeze a model version once it leaves `draft`; `model_def.status` and
+  `run.superseded_at`, `factor_def.updated_at` and `index_def.created_at` were
+  added; `mart.v_factor_current_run` joins the nine views listed.
+
+The registry file's shape and the manifest's are in
+[`doc/schemas/`](../schemas/README.md).
+
 **Scope.** The `factor` schema's tables, its roles and grants, the Parquet store's
 layout and configuration, and the manifest schema, on a development database
 first. No data. Decisions: ADRs 0023, 0024, 0026. R-IDs: R2, R3, R4, R6, R9.
@@ -581,7 +602,7 @@ R2, R3, R4, R6, R11, R12. Depends on: M2, and a fixture artifact from `fu` M5.
   (a diagnostic threshold was breached) and `6` (a reproduction did not match).
 - The artifact the loader accepts is exactly the contract of ADR 0026 §1:
   `manifest.json` with `contract_version` 1, `descriptor/year=YYYY/*.parquet`,
-  `exposure/model=<model_id>/year=YYYY/*.parquet`, `factor_return.parquet`,
+  `exposure/model=<name>.<version>/year=YYYY/*.parquet` (ADR 0026, amendment; the store keeps `model=<model_id>`), `factor_return.parquet`,
   `regression_stat.parquet`, `factor_covariance.parquet`, `index_level.parquet`,
   `diagnostic.parquet`.
 - The nightly removes the store files of runs superseded more than 30 days ago

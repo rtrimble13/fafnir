@@ -1,0 +1,357 @@
+{
+  "contract_version": 1,
+  "run_id": "6f1c2a9e-4b7d-4c1e-9a35-0d2f8e7b6c41",
+  "run_type": "daily",
+  "date_from": "2026-12-02",
+  "date_to": "2026-12-02",
+  "model": {
+    "name": "example_model",
+    "version": "1",
+    "model_family": "barra_xs",
+    "config_hash": "96a1667afc6f0701f16651c7d8b9e21f3890043ac97a227310d192ff585a6eda"
+  },
+  "code": {
+    "fu_version": "0.1.0",
+    "fu_git_sha": "0123abc"
+  },
+  "started_at": "2026-12-03T03:41:05Z",
+  "finished_at": "2026-12-03T03:43:52Z",
+  "host": "fafnir-db",
+  "inputs": [
+    {
+      "read": "panel_prices",
+      "relations": [
+        "mart.v_daily_price_adjusted",
+        "mart.v_daily_price_raw"
+      ],
+      "sources": [
+        {
+          "relation": "core.daily_price",
+          "max_ingestion_run_id": 48213,
+          "latest_loaded_at": "2026-12-03T03:31:44Z"
+        },
+        {
+          "relation": "core.corporate_action",
+          "max_ingestion_run_id": 48209,
+          "latest_loaded_at": "2026-12-03T03:12:02Z"
+        }
+      ],
+      "read_at": "2026-12-03T03:41:07Z",
+      "fafnir_version": "3.13.0",
+      "args": {
+        "start": "2026-12-02",
+        "end": "2026-12-02"
+      }
+    },
+    {
+      "read": "panel_statements",
+      "relations": [
+        "mart.v_income_statement_versions",
+        "mart.v_balance_sheet_versions",
+        "mart.v_cash_flow_statement_versions"
+      ],
+      "sources": [
+        {
+          "relation": "core.income_statement",
+          "max_ingestion_run_id": 48210,
+          "latest_loaded_at": "2026-12-03T03:20:18Z"
+        }
+      ],
+      "read_at": "2026-12-03T03:41:07Z",
+      "fafnir_version": "3.13.0",
+      "args": {
+        "start": "2026-12-02",
+        "end": "2026-12-02"
+      }
+    },
+    {
+      "read": "rates",
+      "relations": [
+        "mart.v_treasury_rate"
+      ],
+      "sources": [
+        {
+          "relation": "core.economic_observation",
+          "max_ingestion_run_id": null,
+          "latest_loaded_at": null
+        }
+      ],
+      "read_at": "2026-12-03T03:41:07Z",
+      "fafnir_version": "3.13.0",
+      "args": {
+        "start": "2026-12-02",
+        "end": "2026-12-02"
+      }
+    }
+  ],
+  "outputs": [
+    {
+      "path": "descriptor/year=2026/6f1c2a9e-4b7d-4c1e-9a35-0d2f8e7b6c41.parquet",
+      "dataset": "descriptor",
+      "sha256": "9406785b2b4dfaa3ea2a1af8ce574024927904b5c4e78fae63d1597ad520f435",
+      "row_count": 5312,
+      "date_from": "2026-12-02",
+      "date_to": "2026-12-02",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64"
+        },
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "log_market_cap",
+          "type": "float"
+        },
+        {
+          "name": "beta_252d",
+          "type": "float"
+        },
+        {
+          "name": "daily_std",
+          "type": "float"
+        },
+        {
+          "name": "run_id",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "path": "exposure/model=example_model.1/year=2026/6f1c2a9e-4b7d-4c1e-9a35-0d2f8e7b6c41.parquet",
+      "dataset": "exposure",
+      "sha256": "791796f1c1d23b7959da4dcc9b30bd4e78ac45053a95299b90dadd361a64d935",
+      "row_count": 5312,
+      "date_from": "2026-12-02",
+      "date_to": "2026-12-02",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64"
+        },
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "size",
+          "type": "float"
+        },
+        {
+          "name": "beta",
+          "type": "float"
+        },
+        {
+          "name": "residual_volatility",
+          "type": "float"
+        },
+        {
+          "name": "residual_volatility__neutralized",
+          "type": "float"
+        },
+        {
+          "name": "industry_code",
+          "type": "string"
+        },
+        {
+          "name": "in_estu",
+          "type": "bool"
+        },
+        {
+          "name": "imputed",
+          "type": "int64"
+        },
+        {
+          "name": "regression_weight",
+          "type": "float"
+        },
+        {
+          "name": "specific_return",
+          "type": "float"
+        },
+        {
+          "name": "specific_risk",
+          "type": "float"
+        },
+        {
+          "name": "run_id",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "path": "factor_return.parquet",
+      "dataset": "factor_return",
+      "sha256": "d5c0335f583f1adfeaad29767c440eeca9f5916a7611c41ce3193d3695794ff4",
+      "row_count": 6,
+      "date_from": "2026-12-02",
+      "date_to": "2026-12-02",
+      "columns": [
+        {
+          "name": "factor_code",
+          "type": "string"
+        },
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "factor_return",
+          "type": "double"
+        },
+        {
+          "name": "std_error",
+          "type": "double"
+        },
+        {
+          "name": "t_stat",
+          "type": "double"
+        }
+      ]
+    },
+    {
+      "path": "regression_stat.parquet",
+      "dataset": "regression_stat",
+      "sha256": "020449f8435f8ed12b10ca37020f42384c6eda044754f64dfb7f2e86f7a2aadd",
+      "row_count": 1,
+      "date_from": "2026-12-02",
+      "date_to": "2026-12-02",
+      "columns": [
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "n_obs",
+          "type": "int64"
+        },
+        {
+          "name": "n_estu",
+          "type": "int64"
+        },
+        {
+          "name": "r2",
+          "type": "double"
+        },
+        {
+          "name": "adj_r2",
+          "type": "double"
+        },
+        {
+          "name": "condition_number",
+          "type": "double"
+        }
+      ]
+    },
+    {
+      "path": "factor_covariance.parquet",
+      "dataset": "factor_covariance",
+      "sha256": "a4c5eaa457893583f6acd11672ab614e83b415e2e5c641e021fd50d16e12a94b",
+      "row_count": 1,
+      "date_from": "2026-12-02",
+      "date_to": "2026-12-02",
+      "columns": [
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "n_factors",
+          "type": "int64"
+        },
+        {
+          "name": "packed_upper",
+          "type": "list<item: double>"
+        },
+        {
+          "name": "half_life_sessions",
+          "type": "int64"
+        }
+      ]
+    },
+    {
+      "path": "index_level.parquet",
+      "dataset": "index_level",
+      "sha256": "06830634444ab2696133a069ef2a06b3ff9d2c59e45b5d0cc8426fb05ce53b49",
+      "row_count": 3,
+      "date_from": "2026-12-02",
+      "date_to": "2026-12-02",
+      "columns": [
+        {
+          "name": "factor_code",
+          "type": "string"
+        },
+        {
+          "name": "method",
+          "type": "string"
+        },
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "level",
+          "type": "double"
+        },
+        {
+          "name": "index_return",
+          "type": "double"
+        }
+      ]
+    },
+    {
+      "path": "diagnostic.parquet",
+      "dataset": "diagnostic",
+      "sha256": "7d7893d42bb7af30b059ce48410e0a2cfb9e179a68e65109365475220531731e",
+      "row_count": 42,
+      "date_from": "2026-12-02",
+      "date_to": "2026-12-02",
+      "columns": [
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "scope",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "factor_code",
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "type": "double"
+        },
+        {
+          "name": "threshold",
+          "type": "double"
+        },
+        {
+          "name": "breached",
+          "type": "bool"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "sessions": 1,
+    "security_dates": 5312,
+    "estu_security_dates": 2987,
+    "imputed_values": 214,
+    "securities_per_day": {
+      "min": 5312,
+      "max": 5312
+    },
+    "estu_per_day": {
+      "min": 2987,
+      "max": 2987
+    }
+  }
+}

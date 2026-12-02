@@ -29,6 +29,9 @@ Config sections
     :mod:`fafnir.dq.dorq`; dorq_statements, dorq_statements_config,
     dorq_statements_shadow, dorq_statements_info -- see
     :mod:`fafnir.dq.dorq_statements`
+``[factor]``
+    store_dir, artifact_dir, artifact_retention_days -- the factor store and the
+    run artifacts ``fu`` writes (ADR 0024, ADR 0026)
 
 Environment overrides
 ---------------------
@@ -65,6 +68,8 @@ SCRIPT_KEYS = (
     "dq_engine",
     "log_dir",
     "sharadar_bulk_dir",
+    "factor_store_dir",
+    "factor_artifact_dir",
 )
 
 
@@ -206,6 +211,40 @@ class FafnirConfig:
         value = int(self._get("sharadar", "keep_days", 7))
         if value < 0:
             raise ValueError(f"[sharadar] keep_days must be 0 or more, not {value}")
+        return value
+
+    # -- factor platform ----------------------------------------------------
+    @property
+    def factor_store_dir(self) -> str:
+        """The factor store: the directory of Parquet files fafnir owns, registered
+        in ``factor.partition`` (ADR 0024 §2).
+
+        Relative by default, like ``sharadar_bulk_dir``, so a checkout writes inside
+        the tree; the host sets ``/mnt/fafnir-data/factor``.
+        """
+        return str(
+            self._get("factor", "store_dir", "var/fafnir/factor") or "var/fafnir/factor"
+        )
+
+    @property
+    def factor_artifact_dir(self) -> str:
+        """Where ``fu`` writes a run's artifact directory and ``fafnir factor load``
+        reads it (ADR 0026 §1). Beside the store by default, never inside it: the
+        store holds only what a load has promoted."""
+        return str(
+            self._get("factor", "artifact_dir", "var/fafnir/factor-artifacts")
+            or "var/fafnir/factor-artifacts"
+        )
+
+    @property
+    def factor_artifact_retention_days(self) -> int:
+        """Days a run's artifact directory is kept after its load, and a superseded
+        run's Parquet files after they were superseded (ADR 0026 §7)."""
+        value = int(self._get("factor", "artifact_retention_days", 30))
+        if value < 0:
+            raise ValueError(
+                f"[factor] artifact_retention_days must be 0 or more, not {value}"
+            )
         return value
 
     @property
