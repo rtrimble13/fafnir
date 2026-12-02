@@ -10,7 +10,7 @@
   | `rtrimble13/fafnir` (this one) | [factor-platform-roadmap.md](factor-platform-roadmap.md) | [0023](../adr/0023-factor-data-platform.md) to [0029](../adr/0029-factor-pipeline-operations.md) |
   | `rtrimble13/fu` | `ROADMAP.md` | `docs/adr/` 0001 to 0010 |
   | `rtrimble13/alpha-tango` | `docs/roadmap.md` | `docs/adr/` (its first ADR log) |
-  | `rtrimble13/portable` | `docs/roadmap.md` | `docs/adr/0055` |
+  | `rtrimble13/portable` | `docs/roadmap.md` | `docs/adr/0058` |
 
 - Companions here: the [test strategy](factor-platform-test-strategy.md) and the
   [sizing report](factor-platform-sizing.md).
@@ -71,7 +71,7 @@ repository it binds.
 | Diagnostics | Inside `fu`, in two layers: a generic regression layer and a factor-specific one | fu 0008 |
 | Versioning | Any output-changing change is a new, immutable model version; the latest run is current; the production version and one prior keep security-level data | fafnir 0026; fu 0009 |
 | Skills | Six analysis skills in alpha-tango; add-factor and retire-factor in `fu`; daily factor operations in fafnir. Shared attribution and risk arithmetic lives in `fu` | alpha-tango ADRs; fu 0008, 0010; fafnir 0029 |
-| portable | No code in this project. Its roadmap records that factor attribution and risk depend on fafnir's factor data | portable 0055 |
+| portable | No code in this project. Its roadmap records that factor attribution and risk depend on fafnir's factor data | portable 0058 |
 | Compute and scheduling | `fu` runs on the warehouse host, rescaled to 4 vCPU / 8 GB, in a systemd unit chained after the nightly load | fafnir 0029 |
 | Data quality | Factor checks in fafnir's SQL check framework, with a later item to port them to dorq | fafnir 0029 |
 
@@ -100,7 +100,7 @@ skills one at a time and does not fit a Python package.
 | M11 | alpha-tango's `factor-analysis` domain: six analysis skills, released through its automation | alpha-tango | M7, M8 | R15 |
 | M12 | Documentation complete, the data dictionary gate, the traceability matrix, handover; Phase 4 validation | all | all | R10, R13 |
 
-portable has no milestone. Its roadmap and ADR 0055 record how it will read factor
+portable has no milestone. Its roadmap and ADR 0058 record how it will read factor
 data (through `duk`, after M7) when its own attribution and risk work begins.
 
 ## Dependencies
