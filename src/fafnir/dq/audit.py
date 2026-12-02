@@ -2263,12 +2263,13 @@ def gate(
                     )
                     strict = near and cmp._sql_code_expected(f["check"], lab)
                 else:
-                    scope = {
+                    # the flag's own scope; not the night's (``scope``)
+                    flag_scope = {
                         k: f.get(k)
                         for k in ("statement", "period_type", "version_no", "item")
                     }
                     strict, near = cst._flag_finds(
-                        (f["code"], scope, _day(f["first"]), _day(f["last"])),
+                        (f["code"], flag_scope, _day(f["first"]), _day(f["last"])),
                         lab,
                         slack,
                     )

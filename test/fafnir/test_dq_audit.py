@@ -418,6 +418,40 @@ def test_night_scope_reads_the_runs_window_and_backfill():
     assert audit.night_scope(Db({}), {"domain": "statements"}).full
 
 
+def test_a_statements_gate_with_the_nights_scope_judges_every_unit():
+    """3.12.0 crashed here: the recall loop's flag scope overwrote the night's, so
+    the second statements unit with an SQL flag met a dict (fixed in 3.12.1)."""
+    flag = {
+        "code": "DQ911",
+        "check": "x",
+        "severity": "warn",
+        "first": D.isoformat(),
+        "last": D.isoformat(),
+        "statement": "income",
+        "period_type": "annual",
+        "version_no": 1,
+        "item": "revenue",
+        "keyed": False,
+        "open": True,
+    }
+    items, labels = [], {}
+    for no in (1, 2, 3):
+        items.append(_item(no, no, 1.0, sql=[flag]))
+        labels[no] = [
+            {
+                **_lab(no, no, "data_error", "wrong_value"),
+                "statement": "income",
+                "period_type": "annual",
+                "version_no": 1,
+                "item": "revenue",
+            }
+        ]
+    cycle = {"cycle_id": "s", "domain": "statements", "night": D}
+    g = audit.gate(cycle, items, labels, scope=audit.Scope(full=True))
+    assert (g.judged, g.confirmed_errors, g.outside) == (3, 3, 0)
+    assert g.recall["sql"].value == 1.0 and g.whole is None
+
+
 def test_a_stale_feed_report_on_a_missing_bar_is_right_whatever_was_stored():
     """DQ304 names a missing bar (2026-12-02): the gate reads a label's codes from
     its kind now, so a label stored before the map changed is judged the same."""
