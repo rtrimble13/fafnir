@@ -326,6 +326,111 @@ def test_a_second_verification_below_the_bar_makes_the_cycle_unusable():
     assert "re-verify items 1" in g.verdict
 
 
+def _scoped_fixture():
+    """The fixture, plus two old units the SQL checks keyed: one on a security the
+    night's backfill pass took (in scope), one on a security it did not (out)."""
+    cycle, items, labels = _fixture(pending=False)
+    old = D - dt.timedelta(days=400)
+    for no, sid in ((9, 9), (10, 10)):
+        it = _item(no, sid, 1.0, sql=[{**_sql("outlier"), "date": old.isoformat()}])
+        it["unit_date"] = old
+        items.append(it)
+        labels[no] = [
+            {
+                **_lab(
+                    no,
+                    sid,
+                    "data_error",
+                    "bad_price",
+                    expect="|".join(audit.BAR_FAULTS["bad_price"]),
+                ),
+                "first_date": old,
+                "last_date": old,
+            }
+        ]
+    scope = audit.Scope(since=D - dt.timedelta(days=7), backfill=frozenset({9}))
+    return cycle, items, labels, scope
+
+
+def test_the_gate_judges_the_nights_scope_and_keeps_the_whole_frame_apart():
+    cycle, items, labels, scope = _scoped_fixture()
+    g = audit.gate(cycle, items, labels, scope=scope)
+    # unit 10: old, and its security was not backfilled -- outside the verdict
+    assert (g.judged, g.outside, g.outside_errors) == (7, 1, 1)
+    assert g.confirmed_errors == 5  # the fixture's 4 and the backfilled unit 9
+    assert g.whole is not None and g.whole.judged == 8
+    assert g.whole.confirmed_errors == 6
+    # the SQL outlier found both old errors; only unit 9's counts in scope
+    assert g.recall["sql"].value == pytest.approx(6 / 16)
+    assert g.whole.recall["sql"].value == pytest.approx(7 / 17)
+    text = audit.format_gate(g)
+    assert "1 judged units outside it (1 confirmed errors)" in text
+    assert "for information, every judged unit" in text
+    assert g.as_dict()["scope"]["outside_judged"] == 1
+    # no scope: every unit, as before
+    assert audit.gate(cycle, items, labels).judged == 8
+
+
+def test_a_full_run_scopes_everything():
+    cycle, items, labels, _ = _scoped_fixture()
+    g = audit.gate(cycle, items, labels, scope=audit.Scope(full=True))
+    assert (g.judged, g.outside) == (8, 0) and g.whole is None
+    assert audit.Scope().covers(1, D - dt.timedelta(days=9999))
+
+
+def test_scope_reaches_back_by_the_slack_and_by_a_condition_into_the_window():
+    scope = audit.Scope(since=D, slack_days=3)
+    assert scope.covers(1, D - dt.timedelta(days=3))
+    assert not scope.covers(1, D - dt.timedelta(days=4))
+    # a stale feed that began before the window and holds into it: its label's
+    # last date is what decides
+    cycle, items, labels = _fixture(pending=False)
+    it = _item(11, 11, 1.0, dorq=[_dorq("DQ304")])
+    it["unit_date"] = D - dt.timedelta(days=20)
+    items.append(it)
+    labels[11] = [
+        {
+            **_lab(11, 11, "data_error", "stale_feed"),
+            "first_date": D - dt.timedelta(days=20),
+            "last_date": D,
+        }
+    ]
+    g = audit.gate(cycle, items, labels, scope=scope)
+    assert g.outside == 0
+
+
+def test_night_scope_reads_the_runs_window_and_backfill():
+    class Db:
+        def __init__(self, params):
+            self.params = params
+
+        def fetchone(self, sql, args):
+            return {"params": self.params}
+
+    cycle = {"domain": "bars", "dorq_run_id": 7}
+    s = audit.night_scope(
+        Db({"since": "2026-11-20", "backfill": {"security_ids": [3, 4]}}), cycle
+    )
+    assert s.since == dt.date(2026, 11, 20) and s.backfill == frozenset({3, 4})
+    assert not s.full
+    assert audit.night_scope(Db({"since": "2026-11-20", "full": True}), cycle).full
+    assert audit.night_scope(Db({}), cycle).full
+    assert audit.night_scope(Db({}), {"domain": "statements"}).full
+
+
+def test_a_stale_feed_report_on_a_missing_bar_is_right_whatever_was_stored():
+    """DQ304 names a missing bar (2026-12-02): the gate reads a label's codes from
+    its kind now, so a label stored before the map changed is judged the same."""
+    cycle, items, labels = _fixture(pending=False)
+    items.append(_item(12, 12, 1.0, dorq=[_dorq("DQ304")]))
+    labels[12] = [
+        _lab(12, 12, "data_error", "missing_bar", expect="DQ301|DQ302|DQ303|DQ305")
+    ]
+    g = audit.gate(cycle, items, labels)
+    assert g.precision_by_code["DQ304"].strict.value == 1.0
+    assert "DQ304" in audit.BAR_FAULTS["missing_bar"]
+
+
 # ---------------------------------------------------------------------------
 # The worksheet and the verdicts
 # ---------------------------------------------------------------------------
@@ -466,7 +571,10 @@ def test_a_bars_verdict_states_the_codes_its_fault_names():
         },
     )
     (row,) = audit.verdict_labels(cycle, item, v, by="claude")
-    assert row["class"] == "data_error" and row["expect"] == "DQ301|DQ302|DQ303|DQ305"
+    assert (
+        row["class"] == "data_error"
+        and row["expect"] == "DQ301|DQ302|DQ303|DQ304|DQ305"
+    )
     assert row["weight"] == pytest.approx(5.0)
     (v,) = _verdicts(
         "bars",
@@ -763,6 +871,9 @@ def test_cli_draws_verifies_and_gates_a_cycle(db, tmp_path):
     assert gate["recall"]["dorq"]["value"] == 0.0
     assert gate["precision"]["dorq"]["warn"]["strict"]["value"] == 0.0
     assert gate["second"]["agreement"] == 1.0
+    # the night's scope, from the run: every unit is in its window
+    assert gate["scope"]["since"] == days[-5].isoformat()
+    assert gate["scope"]["outside_judged"] == 0
 
     out = tmp_path / "labels.jsonl"
     result = run("dq", "export-labels", "--out", str(out))

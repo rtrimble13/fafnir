@@ -583,6 +583,10 @@ The verifier answers each unit with one JSON line:
 - On statements, `line_items` names the wrong items. Without it, the whole period is
   wrong (a missing period, a year to date stored as a quarter).
 
+**Running a cycle**: [audit/coordinator.md](audit/coordinator.md) is the runbook for
+the session that coordinates one (which night, the freeze, the packs, the verifiers,
+rulings, import, the gate). Follow it.
+
 **The verifier's briefs** are [audit/verifier-bars.md](audit/verifier-bars.md) and
 [audit/verifier-statements.md](audit/verifier-statements.md): how to read each source,
 the tolerances, and the rules decided on the DE-05 baseline (2026-11-29). On
@@ -596,8 +600,13 @@ next cycle's `--note` which rules changed.
 
 A verdict becomes labels: verified, `source` `audit:<cycle>`, with `sample_id`,
 `sample_item` and `weight` = 1 / the inclusion probability. On bars an error expects
-the codes its kind names (`missing_bar`: DQ301, DQ302, DQ303, DQ305; the table is
-`BAR_FAULTS` in `fafnir.dq.audit`), and a correct bar is a market fact on every code.
+the codes its kind names (`missing_bar`: DQ301, DQ302, DQ303, DQ304, DQ305; the
+table is `BAR_FAULTS` in `fafnir.dq.audit`), and a correct bar is a market fact on
+every code. The gate reads a bars fault's codes from its kind as the table stands, not
+as stored at import, so a change to the table applies to every cycle alike. DQ304 (a
+stale feed) names a missing bar since 2026-12-02: a feed that stops while the
+security trades leaves each session after it a missing bar, and verifiers judging one
+session named it either way (#267).
 On statements any code whose scope names the wrong item or period is right, and the
 statements verified right are market facts at their current version. A report on an
 older version stays unjudged. `--replace` re-verifies units already judged; their
@@ -611,7 +620,27 @@ on error or not. Below 90%, the cycle is not usable until the units named are
 re-verified.
 
 **The gate** (`dq compare --audit`), per cycle. It uses only the cycle's judged
-units, each weighted by 1 / its inclusion probability:
+units **in the night's scope**, each weighted by 1 / its inclusion probability.
+
+**The night's scope** (decided 2026-12-02, #267). The gate judges what a nightly
+dorq run is built to judge, read from the run's record (`params.since`,
+`params.backfill.security_ids`, `params.full`):
+
+- the bars of the night's window, from the run's `since` less the slack (3 days),
+  or a condition whose label reaches into it (a stale feed that began before it);
+- every bar of each security the run's backfill pass took (minted, or an override
+  before the window, since the previous night);
+- everything, when the run was `--full`, and on statements (every statements run
+  reads the whole history).
+
+The SQL checks rescan every history each night, so their standing flags put old
+bars in the frame that no nightly dorq run reads. Those units stay drawn, verified
+and labelled, but outside the verdict: the report counts them (`N judged units
+outside it`) and closes with the gate on every unit, for information (`whole` in
+`--json`). Finding defects in old history is a separate job with its own measure,
+not the nightly engine's. The second verification's agreement is on every unit
+either way: it measures the verification, not an engine. Pooling (`--pool`) pools
+the scoped units.
 
 - **Precision**, strict (right / judged) and fault (right or another fault), at warn
   and above and at error, for both engines, over what each keyed at the unit: dorq's

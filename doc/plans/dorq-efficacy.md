@@ -33,6 +33,9 @@ Per domain, on the audit sample (DE-03, DE-04):
 | Queue volume, as written, new per night and standing | ≤ 30% of SQL's, both after the queue's guards and withholding |
 | Calibration (expected calibration error of `p_error`) | ≤ 0.05 |
 
+Every measure is taken on **the night's scope** (decision 9): the bars a nightly dorq
+run judges, not the old history only the SQL checks rescan.
+
 The recall line's ~100 confirmed errors may be pooled over consecutive cycles of one
 domain and one dorq version (DE-06, `dq compare --audit ... --pool`; doc/dorq.md,
 "The audit"). Only that line is pooled: every other measure, and each cycle's
@@ -71,6 +74,39 @@ there. **The statements cutover (#221, PR #241) waits for the gate (#276).**
    repository (contents, issues, pull requests) on 2026-11-23.
 8. **Order.** Measurement, then precision, then recall, then depth. Re-measure on the
    audit after each phase.
+
+## Decisions (operator, 2026-12-02)
+
+Taken on the first two Phase 1 bars cycles (`2026-11-30-bars`, `2026-12-01-bars`).
+Scored on every judged unit, dorq trailed SQL on recall. Split by where the units sit,
+dorq led on the night's own bars: weighted precision 0.41 against 0.21, and 12
+weighted errors found against 8. It lost on old history, which the SQL checks rescan
+every night and a nightly dorq run reads only for the securities its backfill pass
+takes. Strict precision also scored DQ304 0 of 7 on 2026-12-01 where 5 of the 7 were
+real errors, because verifiers named a stopped feed `missing_bar` on one night and
+`stale_feed` on the other.
+
+9. **The gate judges the night's scope.** Precision, recall and calibration are on
+   the units a nightly dorq run is built to judge: the run's window (from its `since`,
+   less the 3-day slack, or a condition reaching into it), and the whole history of
+   the securities its backfill pass took; everything when the run was `--full`, and
+   on statements. Units outside it stay drawn, verified and labelled, and are
+   reported beside the verdict for information. Finding defects in old history is a
+   separate job with its own owner and measure (a periodic `dq run --engine dorq
+   --full`, or an SQL history sweep), not the nightly engine's cutover test.
+10. **How a cycle is run** is [audit/coordinator.md](../audit/coordinator.md),
+    which every audit session follows. Among its rules:
+    - draw from an *ordinary* night, not the night after a repair day;
+    - a ruling the coordinator makes where the brief reads two ways follows the
+      brief's wording, prefers `unverifiable` where the evidence is one-sided, is
+      applied to every unit by a fresh agent (never by editing a verdict), and goes
+      into the brief by a pull request before the next cycle;
+    - the six rules from `2026-12-01-bars` are in [verifier-bars.md](../audit/verifier-bars.md);
+    - DQ304 names a missing bar as well as a stale feed (`BAR_FAULTS`), and the gate
+      reads a bars fault's codes from its kind as the table stands, for every cycle.
+
+    dorq's own share of the gap is DE-17 (dorq#66): `p_error` is overconfident
+    (ECE 0.52-0.57) and five codes were mostly wrong on the judged units.
 
 ## What the review found
 
@@ -141,6 +177,7 @@ Detail and file:line evidence are in the dorq plan.
 | | DE-14 | dorq | The heuristic bar checks (DQ403, DQ107, DQ705) become models or info | [dorq#46](https://github.com/rtrimble13/dorq/issues/46) |
 | | DE-15 | fafnir | Statements nightly input | [#271](https://github.com/rtrimble13/fafnir/issues/271) |
 | | DE-16 | fafnir | Adopt dorq's per-condition record keys | [#272](https://github.com/rtrimble13/fafnir/issues/272) |
+| | DE-17 | dorq | Bars: calibrated `p_error`; the codes the Phase 1 audit found weak (DQ501, DQ401, DQ202, DQ205, DQ703) | [dorq#66](https://github.com/rtrimble13/dorq/issues/66) |
 | 2 Recall | DE-21 | dorq | Cross-sectional evidence in both directions, with configurable group keys | [dorq#47](https://github.com/rtrimble13/dorq/issues/47) |
 | | DE-22 | dorq | Optional per-bar `source` and load-date columns: seams and load cohorts | [dorq#48](https://github.com/rtrimble13/dorq/issues/48) |
 | | DE-23 | dorq | DQ916's recall on quarters stored year to date (17/821) | [dorq#49](https://github.com/rtrimble13/dorq/issues/49) |
@@ -168,6 +205,7 @@ Detail and file:line evidence are in the dorq plan.
 | 2026-11-25 | DE-16 merged (#289), fafnir 3.5.0. DE-15 (#271) implemented on `claude/wizardly-einstein-pgcegr`, the last of Phase 1: the statements nightly runs at warn and above (no `--show-info`: about 283k info reports a night, 87k of them DQ919's, that nothing at warn and above reads), `[dq] dorq_statements_info` or `dq run --statements-info` adding them on demand and `dq recheck` always; its `--actions` are the splits SF1's share counts were stored by, the ledger's current Sharadar ACTIONS file, not `core.corporate_action` and its spin-as-split rows (#283); and `dq export-labels --drop-unverified` keeps the by-rule labels out of a calibration with a dorq before 0.16.0, which does not read `verified`. Phase 1's items are all in: the next step is the Phase 1 audit cycle on the host (decision 4), after DE-05's baseline |
 | 2026-11-29 | **DE-05, the baseline** (#270): one cycle per domain on the 2026-11-25 night, the newest run by dorq 0.14.0, by fafnir 3.4.0 (before 3.6.0's statements input and 3.7.0's `stale`/`gap`; the host went from 3.4.0 to 3.8.0 on 11-27). Verified blind by fresh agents on outside sources, with the rules then decided in `doc/audit/` (#296). **Bars** (`2026-11-25-bars`): 206 drawn, 199 judged, 39 confirmed errors (29 missing sessions, mostly thin ETFs), agreement 1.000. dorq: precision 0.050 at warn and above, 0.095 at error; recall 0.076; ECE 0.802; volume 0.192 standing, 1.531 new. SQL: precision 0.097, recall 0.461. Paired difference −0.385 (lower bound −0.578). Verdict: not enough errors yet. **Statements** (`2026-11-25-st`): 191 drawn and judged, 109 confirmed errors, agreement 0.900. dorq: precision 0.270 at warn and above (0.343 before withholding), 0.326 at error; recall 0.044; ECE 0.386; volume 1707 times SQL's standing, 3.3 times new. SQL: precision 0.437, 0.700 at error, recall 0.266. Paired difference −0.222 (lower bound −0.366). Verdict: not met on all six lines. The bars frame of one night holds too few errors for the recall line: DE-06 (#295) pools it over cycles, and the baseline pools only with another 0.14.0 night |
 | 2026-11-29 | DE-06 (#295) implemented on `claude/wizardly-einstein-pgcegr`, fafnir 3.9.0: `dq compare --audit ... --pool` judges the recall line on the named cycles' confirmed errors together, each unit keeping its weight; one domain and one dorq version, a window that skips no stored cycle; each night's run records the fafnir that ran it (`params.fafnir_version`), and pooling warns when the nights' differ or one is unknown. The next step is the Phase 1 audit cycle on a night run by dorq 0.18.0 and fafnir 3.8.0 or later (2026-11-27 on), then Phase 2 (decision 8) |
+| 2026-12-02 | Phase 1 bars cycles `2026-11-30-bars` (154 drawn, 135 judged, 24 errors) and `2026-12-01-bars` (199 drawn, 146 judged, 26 errors) verified, both with second agreement 1.000. The statements cycle `2026-11-30-st` was posted on #267. Decisions 9 and 10: the gate judges the night's scope, DQ304 names a missing bar, and [audit/coordinator.md](../audit/coordinator.md) is the runbook. Six brief rules came from `2026-12-01-bars`. dorq's calibration and weak codes are DE-17 (dorq#66). The third bars cycle comes from an ordinary night, then `--pool` |
 
 ## For agents working an item
 
@@ -179,5 +217,7 @@ Detail and file:line evidence are in the dorq plan.
   fafnir, it is a fafnir item, a configuration, or a profile.
 - **Never judge a label from either engine's output.** Labels follow DE-03's protocol,
   and the audit is the only evidence the gate (#276) accepts.
+- **Running an audit cycle?** Follow [audit/coordinator.md](../audit/coordinator.md)
+  step by step: night choice, the freeze, packs, verifiers, rulings, import, the gate.
 - **After each phase,** run an audit cycle and record the result in the status table
   above and on #267.
