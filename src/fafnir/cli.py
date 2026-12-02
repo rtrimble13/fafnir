@@ -8472,6 +8472,7 @@ def _dq_compare_audit(cfg, cycle_ids, as_json, *, pooled: bool = False) -> None:
                     cycle,
                     audit.load_items(database, cycle_id),
                     audit.cycle_labels(database, cycle_id),
+                    scope=audit.night_scope(database, cycle),
                 )
             )
         stored = (

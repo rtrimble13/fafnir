@@ -250,7 +250,10 @@ checks is decided by an audit, not by these labels: `doc/plans/dorq-efficacy.md`
 (#267). An audit label is verified by Claude on an outside source, cited in its note,
 and never judged from either engine's output; read that plan before labelling for it.
 The cycle is `dq sample --domain` → `dq audit worksheet` → `dq audit verdicts` →
-`dq compare --audit` (doc/dorq.md, "The audit"). **A verifier works from the
+`dq compare --audit` (doc/dorq.md, "The audit"). **A session coordinating a cycle
+follows `doc/audit/coordinator.md` step by step**: an ordinary night, the freeze,
+packs, verifiers, rulings by fresh agents, import, and a gate judged on the night's
+scope (plan decisions 9 and 10). **A verifier works from the
 worksheet and outside sources only**: it does not read `ops.dq_audit_item.engines`
 or `strata`, the flag queue, or a shadow file for the units it judges, though the
 ops tier could. **A session that has seen the queue coordinates a cycle; it does not

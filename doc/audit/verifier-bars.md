@@ -92,6 +92,42 @@ Each item is one `(security, date)` with `data`:
   off-exchange trades), or filings that state trading dates or volumes. If none does,
   the verdict is `unverifiable`.
 
+The rules below were decided on Phase 1 cycle `2026-12-01-bars` (2026-12-02, #267),
+where verifiers read the brief two ways. They follow its wording.
+
+- **A volume that disagrees with only one source.** `bad_volume` needs the volume
+  wrong in both sources. When only one source covers the date (Yahoo alone before
+  Nasdaq's ~10-year window, say) and the price matches but the volume does not, the
+  verdict is `unverifiable`, unless a second independent source settles it (another
+  venue's history, FINRA's files, a filing that states the volume). Give the ratio in
+  the note ("stored volume exactly 2x Yahoo's raw on every day of the window"): a
+  constant factor across a window, on unrelated issuers, is a counting convention one
+  source cannot rule on.
+- **A price that disagrees with only one source.** On a day that source shows trading
+  (a volume its adjustment can resolve), a stored price outside tolerance of the only
+  covering source is an error (`bad_price`, or the kind that fits). On a day it shows
+  no trade (volume 0, or a volume its adjustment factor cannot resolve), its close is
+  a carried quote, not a trade: a stored close that differs from it is `unverifiable`.
+  Give both values in the note.
+- **A stored zero-volume bar matching a zero-volume source row** at the same price is
+  `correct` / `matches_source`. `phantom_bar` is for a stored bar with no source row on
+  a date the source covers, or a date before listing or after the security was gone.
+- **Which corporate actions belong to the unit.** The unit is one (security, date). A
+  stored split or dividend is the unit's defect (`split_wrong`, `split_misdated`,
+  `dividend_wrong`) only when its ex-date is the item's date, or when it makes the
+  stored bar on the item's date wrong. An action elsewhere in the 30-day `actions`
+  window is context: name it in the note if it looks wrong, and judge the unit on its
+  own bar.
+- **Two defects on one unit.** `kind` takes one value: the defect the evidence settles
+  most firmly (a split that never happened, shown by the source's split list and an
+  unbroken price, before a volume only one source covers). Name the other in the note.
+- **A feed that stopped.** When no bar is stored on the item's date and none on any
+  session from some earlier date up to the night, while the sources show the security
+  trading throughout, the kind is `stale_feed`, with `first` the first missing session
+  and `last` the night's. `missing_bar` is for a session missing among stored bars.
+  The gate credits a stale-feed report on either kind (DQ304 names both), so this
+  is about the label's span, not the score.
+
 ## Verdicts
 
 One JSON object per item, one per line, written to your output file:

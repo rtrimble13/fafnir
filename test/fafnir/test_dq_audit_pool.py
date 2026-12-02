@@ -163,7 +163,7 @@ def test_cli_pools_and_counts_the_streak_on_pooled_verdicts(db, monkeypatch):
     monkeypatch.setattr(audit, "load_cycle", lambda _db, c: {"cycle_id": c})
     monkeypatch.setattr(audit, "load_items", lambda _db, c: [])
     monkeypatch.setattr(audit, "cycle_labels", lambda _db, c: {})
-    monkeypatch.setattr(audit, "gate", lambda cycle, *_: gates[cycle["cycle_id"]])
+    monkeypatch.setattr(audit, "gate", lambda cycle, *_, **__: gates[cycle["cycle_id"]])
 
     def run(*args):
         return CliRunner().invoke(

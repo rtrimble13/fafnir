@@ -48,6 +48,15 @@ cycle's confirmed errors, and the paired difference with its one-sided 95% lower
 bound (Newcombe's hybrid score method) and the exact McNemar test; dorq's
 expected calibration error; the volume as written. Then one verdict line.
 
+**The night's scope** (:class:`Scope`, decided 2026-12-02 on #267). The gate
+judges what a nightly dorq run is built to judge: the bars of the night's window
+(from the run's ``since``, less the slack) and the whole history of each security
+its backfill pass took. A ``--full`` run, and every statements run, takes
+everything. The SQL checks rescan every history each night, so their standing
+flags put old bars in the frame that no nightly dorq run reads; those units stay
+drawn and judged, and are reported apart (``whole``), outside the verdict.
+Finding old defects is a separate job with its own measure.
+
 **Pooling** (:func:`pool`, ``dq compare --audit A --audit B --pool``, DE-06): the
 recall line on the confirmed errors of several cycles of one domain and one dorq
 together, each unit keeping its own weight, so the estimate is the recall over the
@@ -63,7 +72,7 @@ import datetime as dt
 import hashlib
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, Iterable, Optional, Sequence
 
@@ -132,8 +141,10 @@ BAR_FAULTS: dict[str, tuple[str, ...]] = {
     "date_shift": ("DQ105", "DQ206"),
     # a bar for a day the security did not trade: a carry, a repeat, a non-session
     "phantom_bar": ("DQ103", "DQ105", "DQ501", "DQ502"),
-    # a session it traded with no bar
-    "missing_bar": ("DQ301", "DQ302", "DQ303", "DQ305"),
+    # a session it traded with no bar. DQ304 too: a feed that stopped while the
+    # security trades leaves each session after it a missing bar, and a verifier
+    # judging one session may name either (decided 2026-12-02, #267).
+    "missing_bar": ("DQ301", "DQ302", "DQ303", "DQ304", "DQ305"),
     # the feed stopped or repeats while the security trades
     "stale_feed": ("DQ301", "DQ303", "DQ304", "DQ501", "DQ502"),
     # the volume differs from the outside source
@@ -1988,10 +1999,26 @@ class Gate:
     # the verdict with its recall line and error count taken from it.
     pooled: Optional["PooledRecall"] = None
     pooled_verdict: Optional[str] = None
+    # The night's scope the verdict is on (None: the whole frame), the judged units
+    # it left out and the confirmed errors among them, and the gate on the whole
+    # frame, for information.
+    scope: Optional["Scope"] = None
+    outside: int = 0
+    outside_errors: int = 0
+    whole: Optional["Gate"] = None
 
     def as_dict(self) -> dict:
         return {
             "cycle": self.cycle_id,
+            "scope": (
+                {
+                    **self.scope.as_dict(),
+                    "outside_judged": self.outside,
+                    "outside_confirmed_errors": self.outside_errors,
+                }
+                if self.scope is not None
+                else None
+            ),
             "domain": self.domain,
             "night": self.night,
             "dorq_version": self.dorq_version,
@@ -2028,7 +2055,80 @@ class Gate:
                 if self.pooled_verdict is not None
                 else {}
             ),
+            **({"whole": self.whole.as_dict()} if self.whole is not None else {}),
         }
+
+
+@dataclass(frozen=True)
+class Scope:
+    """What the night's dorq run judged (decided 2026-12-02, #267): the bars from
+    its window's start (``since``, less the slack) to the night, and every bar of
+    the securities its backfill pass took. ``full``: everything (a ``--full`` run,
+    every statements run, or a run that recorded no window)."""
+
+    since: Optional[dt.date] = None
+    backfill: frozenset[int] = frozenset()
+    full: bool = False
+    slack_days: int = SLACK_DAYS
+
+    @property
+    def start(self) -> Optional[dt.date]:
+        if self.full or self.since is None:
+            return None
+        return self.since - dt.timedelta(days=self.slack_days)
+
+    def covers(self, security_id: int, last: dt.date) -> bool:
+        """Whether a unit (or a condition) on ``security_id`` ending ``last`` is in
+        the night's scope."""
+        start = self.start
+        return start is None or security_id in self.backfill or last >= start
+
+    def as_dict(self) -> dict:
+        return {
+            "since": self.since,
+            "start": self.start,
+            "backfill_securities": len(self.backfill),
+            "full": self.full or self.since is None,
+            "slack_days": self.slack_days,
+        }
+
+
+def night_scope(db: Database, cycle: dict) -> Scope:
+    """The scope of the dorq run a cycle sampled, from its run record."""
+    if cycle.get("domain") != "bars":
+        return Scope(full=True)
+    run = (
+        db.fetchone(
+            "SELECT params FROM ops.ingestion_run WHERE ingestion_run_id = %s",
+            (cycle["dorq_run_id"],),
+        )
+        if cycle.get("dorq_run_id")
+        else None
+    )
+    params = (run or {}).get("params") or {}
+    since = cmp._date(params.get("since"))
+    if params.get("full") or since is None:
+        return Scope(full=True)
+    backfill = params.get("backfill") or {}
+    return Scope(
+        since=since,
+        backfill=frozenset(int(x) for x in backfill.get("security_ids") or ()),
+    )
+
+
+def _gate_label(row: dict, domain: str) -> cmp.Label:
+    """A label as the gate reads it. A bars audit fault names the codes its kind
+    names *now* (:data:`BAR_FAULTS`), not those stored at import, so a change to
+    the map applies to every cycle alike."""
+    lab = _label(row)
+    if (
+        domain == "bars"
+        and row.get("sample_item") is not None
+        and row["class"] == "data_error"
+        and row.get("kind") in BAR_FAULTS
+    ):
+        lab = replace(lab, expect=BAR_FAULTS[row["kind"]])
+    return lab
 
 
 def _agrees(first: Sequence[dict], second: dict) -> Optional[bool]:
@@ -2040,8 +2140,19 @@ def _agrees(first: Sequence[dict], second: dict) -> Optional[bool]:
     return first_error == (second["verdict"] == "error")
 
 
-def gate(cycle: dict, items: Sequence[dict], labels: dict[int, list[dict]]) -> Gate:
-    """The cutover gate on one cycle (#269): pure, over what the database holds."""
+def gate(
+    cycle: dict,
+    items: Sequence[dict],
+    labels: dict[int, list[dict]],
+    scope: Optional[Scope] = None,
+) -> Gate:
+    """The cutover gate on one cycle (#269): pure, over what the database holds.
+
+    With ``scope`` (:func:`night_scope`), precision, recall and calibration are on
+    the judged units in the night's scope; the rest are counted (``outside``) and
+    the gate on every unit is kept in ``whole``. Without it, on every unit. The
+    second verification's agreement is on every unit either way: it measures the
+    verification, not an engine."""
     domain = cycle["domain"]
     out = Gate(
         cycle_id=cycle["cycle_id"],
@@ -2049,6 +2160,7 @@ def gate(cycle: dict, items: Sequence[dict], labels: dict[int, list[dict]]) -> G
         night=cycle["night"],
         dorq_version=cycle.get("dorq_version"),
         fafnir_version=(cycle.get("design") or {}).get("night_fafnir_version"),
+        scope=scope,
     )
     out.precision = {
         "dorq": {"warn": EnginePrecision(), "error": EnginePrecision()},
@@ -2074,11 +2186,17 @@ def gate(cycle: dict, items: Sequence[dict], labels: dict[int, list[dict]]) -> G
         if status != "judged" or not own:
             out.pending += 1
             continue
-        out.judged += 1
-        w = 1.0 / float(it["inclusion_p"])
-        labs = [_label(r) for r in own]
+        labs = [_gate_label(r, domain) for r in own]
         faults = [lab for lab in labs if lab.is_fault]
         sid = int(it["security_id"])
+        if scope is not None and not scope.covers(
+            sid, max([it["unit_date"], *(lab.last for lab in labs)])
+        ):
+            out.outside += 1
+            out.outside_errors += bool(faults)
+            continue
+        out.judged += 1
+        w = 1.0 / float(it["inclusion_p"])
         engines = it["engines"] or {}
         # precision: what each engine keyed at the unit
         for x in engines.get("dorq", ()):
@@ -2180,6 +2298,8 @@ def gate(cycle: dict, items: Sequence[dict], labels: dict[int, list[dict]]) -> G
     }
     out.precision_by_code = dict(sorted(out.precision_by_code.items()))
     _verdict(out)
+    if scope is not None and not scope.as_dict()["full"]:
+        out.whole = gate(cycle, items, labels)
     return out
 
 
@@ -2413,7 +2533,7 @@ def format_pool(p: PooledRecall) -> str:
         f"pooled recall: {p.domain}, dorq {p.dorq_version or '?'}, "
         f"{len(p.cycles)} cycle(s): {', '.join(p.cycles)}",
         f"  nights {', '.join(str(n) for n in p.nights)}; {p.confirmed_errors} "
-        f"confirmed errors (n_eff {p.recall['dorq'].n_eff:.1f})",
+        f"confirmed errors in the nights' scope (n_eff {p.recall['dorq'].n_eff:.1f})",
         "",
         "  recall on confirmed errors (a code the fault names), weighted:",
     ]
@@ -2450,6 +2570,7 @@ def format_gate(g: Gate) -> str:
         f"{g.dorq_version or '?'}",
         f"  units: {g.drawn} drawn, {g.judged} judged, {g.unverifiable} unverifiable, "
         f"{g.pending} pending; {g.confirmed_errors} confirmed errors",
+        *_scope_lines(g),
         "",
         "  precision, strict (right / judged), weighted, 95% Wilson on Kish's n:",
     ]
@@ -2503,4 +2624,35 @@ def format_gate(g: Gate) -> str:
         mark = "met" if ok else "not met" if ok is False else "n/a"
         lines.append(f"  {measure:<42} {mark:<8} {detail}")
     lines += ["", f"  verdict: {g.verdict}"]
+    if g.whole is not None:
+        lines += ["", *_whole_lines(g.whole)]
     return "\n".join(lines)
+
+
+def _scope_lines(g: Gate) -> list[str]:
+    if g.scope is None:
+        return ["  scope: every unit (no night scope given)"]
+    sc = g.scope.as_dict()
+    if sc["full"]:
+        return ["  scope: the whole history (the run judged everything)"]
+    return [
+        f"  scope: the night's window from {sc['start']} (since {sc['since']} less "
+        f"{sc['slack_days']} days' slack) and the whole history of "
+        f"{sc['backfill_securities']} backfilled securities;",
+        f"         {g.outside} judged units outside it ({g.outside_errors} confirmed "
+        "errors) are reported below, outside the verdict",
+    ]
+
+
+def _whole_lines(w: Gate) -> list[str]:
+    """The gate on every unit, in short: for information, never the verdict."""
+    pr, rc = w.precision, w.recall
+    return [
+        "  for information, every judged unit (the night's scope and the history "
+        "only the SQL checks rescan):",
+        f"    {w.judged} judged, {w.confirmed_errors} confirmed errors",
+        f"    precision warn and above: dorq {_fmt(pr['dorq']['warn'].strict.value)}, "
+        f"sql {_fmt(pr['sql']['warn'].strict.value)}",
+        f"    recall: dorq {_fmt(rc['dorq'].value)}, sql {_fmt(rc['sql'].value)}; "
+        f"paired difference {_fmt(w.paired.get('difference'))}",
+    ]
