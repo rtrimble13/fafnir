@@ -38,7 +38,7 @@ A **run** is one execution of `fu` over a date range for one model version. Its
 <run_id>/
   manifest.json
   descriptor/year=YYYY/*.parquet
-  exposure/model=<model_id>/year=YYYY/*.parquet
+  exposure/model=<name>.<version>/year=YYYY/*.parquet   (see the amendment below)
   factor_return.parquet
   regression_stat.parquet
   factor_covariance.parquet
@@ -180,3 +180,23 @@ failed reproduction.
   examined only by recomputing the old one.
 - **Edit a model version in place for "small" changes.** There is no small change:
   one more factor in a multivariate regression moves every factor return.
+
+## Amendment (2026-12-02): how a run names its model
+
+Found while building M2. `fu` cannot know fafnir's `model_id` when it writes a
+run: the id is assigned by `fafnir factor registry sync`. So:
+
+- The manifest identifies the model by `name`, `version` and `config_hash`;
+  `model.model_id` is optional (`doc/schemas/factor-manifest.schema.json`).
+- `config_hash` is the sha256 of the model document (family, start date,
+  configuration and the factor list with each factor's role, position, definition
+  version, orthogonalization and weights), in the canonical form
+  [operations.md](../operations.md#the-factor-registry) states. A changed factor
+  set is therefore a changed hash.
+- In a run artifact the exposure path is `exposure/model=<name>.<version>/year=YYYY/`
+  (for example `model=us_equity_v1.1`). The loader resolves name, version and hash
+  to `model_id`, refuses a run whose hash is not a registered model version, and
+  stores the files in the warehouse's store under `model=<model_id>`, as ADR 0024
+  lays out.
+- `doc/schemas/` is the authoritative home of the manifest and registry schemas;
+  `fu` vendors copies and both repositories validate the same example documents.
