@@ -602,7 +602,7 @@ R2, R3, R4, R6, R11, R12. Depends on: M2, and a fixture artifact from `fu` M5.
   (a diagnostic threshold was breached) and `6` (a reproduction did not match).
 - The artifact the loader accepts is exactly the contract of ADR 0026 §1:
   `manifest.json` with `contract_version` 1, `descriptor/year=YYYY/*.parquet`,
-  `exposure/model=<name>.<version>/year=YYYY/*.parquet` (ADR 0026, amendment; the store keeps `model=<model_id>`)`, `factor_return.parquet`,
+  `exposure/model=<name>.<version>/year=YYYY/*.parquet` (ADR 0026, amendment; the store keeps `model=<model_id>`), `factor_return.parquet`,
   `regression_stat.parquet`, `factor_covariance.parquet`, `index_level.parquet`,
   `diagnostic.parquet`.
 - The nightly removes the store files of runs superseded more than 30 days ago
