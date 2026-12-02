@@ -83,7 +83,7 @@
         "securities_per_day": { "$ref": "#/$defs/min_max" },
         "estu_per_day": { "$ref": "#/$defs/min_max" }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   "$defs": {

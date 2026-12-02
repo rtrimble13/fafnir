@@ -95,6 +95,7 @@ def test_a_descriptor_only_run_has_no_model(validator, manifest):
         lambda m: m["outputs"][2].update(path="returns.parquet"),
         lambda m: m["inputs"][0].pop("sources"),
         lambda m: m["summary"].pop("sessions"),
+        lambda m: m["summary"].update(sesions=3),  # a misspelled key is refused
     ],
 )
 def test_a_manifest_outside_the_contract_is_invalid(validator, manifest, mutate):

@@ -1961,17 +1961,21 @@ is not the stored one. Both sides compute it the same way:
    - `config`
    - `factors`: the model's factors in `position` order, each an object with
      exactly `code`, `role`, `position`, `definition_version` (empty string when
-     absent), `orthogonalize_against` (a list of codes, in order; empty when
-     absent) and `descriptor_weights` (an object; empty when absent).
+     absent or null), `orthogonalize_against` (a list of codes, in order; empty
+     when absent or null) and `descriptor_weights` (an object; empty when absent
+     or null). The hash function applies these defaults itself.
 2. Serialise it as JSON with object keys sorted, no whitespace between tokens
-   (`,` and `:` as separators), non-ASCII characters written as themselves, and
-   numbers as Python's `json` module writes them. NaN and infinities are refused.
+   (`,` and `:` as separators) and non-ASCII characters written as themselves.
+   A number with an integral value is written as an integer, so `5.0` and `5`
+   are one number with one hash; any other number is written in its shortest
+   form that reads back to the same value (Python's `repr` of the float). NaN
+   and infinities are refused.
 3. Take the sha256 of the UTF-8 bytes, as lower-case hex.
 
 The name, the version label, the status and the index definitions are not in the
 document: none of them changes a number. `fafnir.factor.registry.config_hash` is
 the implementation, and the example file's model hashes to
-`986b2c36a2efa3d98b72e3c0fae830020b0fcf05f9e5f159d2ec6c306d6b3270`, which a test
+`96a1667afc6f0701f16651c7d8b9e21f3890043ac97a227310d192ff585a6eda`, which a test
 pins on this side and `fu` reproduces on its own.
 
 ---

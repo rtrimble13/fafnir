@@ -20,7 +20,7 @@ EXAMPLE = SCHEMAS / "examples" / "factor-registry.example.json"
 
 #: The example model's hash. Pinned: ``fu`` computes the same hash from the same
 #: file, so a change here is a change to the contract between the two.
-EXAMPLE_HASH = "986b2c36a2efa3d98b72e3c0fae830020b0fcf05f9e5f159d2ec6c306d6b3270"
+EXAMPLE_HASH = "96a1667afc6f0701f16651c7d8b9e21f3890043ac97a227310d192ff585a6eda"
 
 
 @pytest.fixture()
@@ -76,6 +76,41 @@ def test_canonical_json_is_sorted_compact_and_refuses_nan():
     assert fr.canonical_json({"b": 1, "a": [1.5, "é"]}) == '{"a":[1.5,"é"],"b":1}'
     with pytest.raises(ValueError):
         fr.canonical_json({"x": float("nan")})
+
+
+def test_a_number_has_one_spelling_whatever_wrote_it(doc):
+    # 5.0 and 5 are one number: a config that went through JSONB, YAML or another
+    # language's JSON writer must keep its hash.
+    assert fr.canonical_json({"k": 5.0, "w": [1.0, 0.25]}) == '{"k":5,"w":[1,0.25]}'
+    assert fr.canonical_json({"flag": True}) == '{"flag":true}'
+    with pytest.raises(ValueError):
+        fr.canonical_json({"x": float("inf")})
+    model = fr.parse_registry(doc)["models"][0]
+    respelled = json.loads(
+        json.dumps(model),
+        parse_float=lambda t: int(float(t)) if float(t).is_integer() else float(t),
+    )
+    assert fr.config_hash(respelled) == fr.config_hash(model) == EXAMPLE_HASH
+
+
+def test_a_factors_absent_or_null_optional_fields_hash_as_their_defaults():
+    def model(**factor):
+        return {
+            "model_family": "barra_xs",
+            "start_date": "1999-01-04",
+            "config": {"k": 5},
+            "factors": [{"code": "size", "role": "style", "position": 1, **factor}],
+        }
+
+    spelled = model(
+        definition_version="", orthogonalize_against=[], descriptor_weights={}
+    )
+    absent = model()
+    null = model(
+        definition_version=None, orthogonalize_against=None, descriptor_weights=None
+    )
+    assert fr.config_hash(absent) == fr.config_hash(null) == fr.config_hash(spelled)
+    assert fr.config_hash(model(definition_version="2")) != fr.config_hash(spelled)
 
 
 def test_the_hash_covers_what_changes_outputs_and_nothing_else(doc):

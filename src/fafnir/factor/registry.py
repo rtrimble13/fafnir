@@ -70,16 +70,40 @@ class RegistryRefused(ValueError):
 # ---------------------------------------------------------------------------
 # The model hash
 # ---------------------------------------------------------------------------
+def _canonical_number(value: Any) -> Any:
+    """One spelling per number: ``5.0`` and ``5`` are the same number.
+
+    A float with an integral value becomes an int, so a configuration that passes
+    through a tool that drops or adds a trailing ``.0`` (JSONB, a YAML reader,
+    another language's JSON writer) keeps its hash. Other floats are left for
+    ``json`` to write in their shortest round-trip form. Booleans are not numbers.
+    """
+    if isinstance(value, bool) or not isinstance(value, float):
+        return value
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ValueError("NaN and infinities have no canonical JSON form")
+    return int(value) if value.is_integer() else value
+
+
+def _canonical_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _canonical_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_value(item) for item in value]
+    return _canonical_number(value)
+
+
 def canonical_json(value: Any) -> str:
     """``value`` as the one JSON text its hash is taken over.
 
     Keys sorted, no insignificant whitespace, non-ASCII characters as themselves,
+    a number with an integral value written without a fraction (``5.0`` as ``5``),
     NaN and infinities refused. ``fu`` computes the same text: this function and
     its counterpart there are the contract, and each repository's fixture model
     carries a hash both must reproduce.
     """
     return json.dumps(
-        value,
+        _canonical_value(value),
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
@@ -94,6 +118,10 @@ def model_document(model: dict) -> dict:
     position order with each factor's role, definition version,
     orthogonalization and descriptor weights. Not the name, the version label,
     the status or the index definitions: none of those changes a number.
+
+    A factor's optional fields take their defaults here, so a model whose file
+    leaves one out, or writes it as null, hashes as the model that spells the
+    default: the hash does not depend on a caller having normalised first.
     """
     return {
         "model_family": model["model_family"],
@@ -104,9 +132,9 @@ def model_document(model: dict) -> dict:
                 "code": f["code"],
                 "role": f["role"],
                 "position": f["position"],
-                "definition_version": f["definition_version"],
-                "orthogonalize_against": list(f["orthogonalize_against"]),
-                "descriptor_weights": f["descriptor_weights"],
+                "definition_version": f.get("definition_version") or "",
+                "orthogonalize_against": list(f.get("orthogonalize_against") or []),
+                "descriptor_weights": f.get("descriptor_weights") or {},
             }
             for f in sorted(model["factors"], key=lambda f: f["position"])
         ],
