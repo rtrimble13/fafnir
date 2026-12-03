@@ -2004,12 +2004,309 @@ RATE_CHECKS = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Classification history (core.security_classification_history; ADR 0028,
+# migration 0052)
+#
+# Six conditions of the history as it stands, each a query, so `dq recheck` closes
+# a flag its query no longer selects. Overlapping intervals are not a check: the
+# table's deferred constraint trigger refuses them at commit.
+# ---------------------------------------------------------------------------
+#: Below this share of the coverage universe classified today, coverage is low.
+CLASSIFICATION_COVERAGE_MIN = 0.90
+#: A code that changes and changes back within this many days is a likely header
+#: error (four quarters).
+CLASSIFICATION_FLIP_DAYS = 366
+#: A live security whose latest landed header is older than this many days is
+#: stale (six quarters).
+CLASSIFICATION_STALE_DAYS = 549
+
+#: The coverage universe of the classification checks: securities trading today
+#: whose Sharadar key has statements (a `fundamentals` row), as the factor model's
+#: coverage universe is defined (fu ADR 0003).
+_CLASSIFICATION_UNIVERSE = """
+        SELECT s.security_id
+          FROM core.security s
+         WHERE s.is_actively_trading
+           AND EXISTS (
+                SELECT 1 FROM core.security_vendor_xref x
+                  JOIN core.vendor_security v
+                    ON v.vendor = x.vendor AND v.vendor_key = x.vendor_key
+                 WHERE x.security_id = s.security_id AND x.vendor = 'sharadar'
+                   AND x.valid_to IS NULL AND v.vendor_table = 'fundamentals')
+"""
+_CLASSIFICATION_TODAY = """
+        SELECT h.security_id, h.code, h.valid_from, h.knowledge_source
+          FROM core.security_classification_history h
+         WHERE h.scheme = 'sic' AND h.valid_from <= CURRENT_DATE
+           AND (h.valid_to IS NULL OR h.valid_to >= CURRENT_DATE)
+"""
+
+
+def classification_tables_exist(db: Database) -> bool:
+    """Whether the classification tables exist (migration 0052)."""
+    return bool(
+        db.fetchval(
+            "SELECT to_regclass('core.security_classification_history') IS NOT NULL "
+            "AND to_regclass('ref.industry_map') IS NOT NULL"
+        )
+    )
+
+
+def detect_classification_missing() -> str:
+    """A security in the coverage universe with no interval covering today
+    (``info``): no CIK, no header landed for its CIK, or a CIK whose every header
+    gave no code. The count of these flags is the coverage statistic."""
+    return f"""
+        WITH universe AS ({_CLASSIFICATION_UNIVERSE}),
+        today AS ({_CLASSIFICATION_TODAY})
+        SELECT u.security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('scheme', 'sic') AS record_key,
+               'info' AS severity,
+               '{{}}'::jsonb AS detail
+          FROM universe u
+         WHERE NOT EXISTS (SELECT 1 FROM today t WHERE t.security_id = u.security_id)
+        """
+
+
+def detect_classification_coverage_low() -> str:
+    """The share of the coverage universe with an interval covering today is
+    below ``CLASSIFICATION_COVERAGE_MIN`` (``warn``, one flag, no security). Not
+    judged while the history is empty: that is a backfill not run yet."""
+    return f"""
+        WITH universe AS ({_CLASSIFICATION_UNIVERSE}),
+        today AS ({_CLASSIFICATION_TODAY}),
+        counts AS (
+            SELECT count(*) AS securities,
+                   count(*) FILTER (WHERE EXISTS (
+                        SELECT 1 FROM today t
+                         WHERE t.security_id = u.security_id)) AS classified
+              FROM universe u
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('scheme', 'sic', 'universe', 'active_with_statements')
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('securities', c.securities,
+                                  'classified', c.classified,
+                                  'minimum', {CLASSIFICATION_COVERAGE_MIN}) AS detail
+          FROM counts c
+         WHERE c.securities > 0
+           AND EXISTS (SELECT 1 FROM core.security_classification_history)
+           AND c.classified < c.securities * {CLASSIFICATION_COVERAGE_MIN}
+        """
+
+
+def detect_classification_unmapped() -> str:
+    """A code in the history that the latest published or grouped map version
+    does not map (``warn``, one flag per version and code, no security). Not
+    judged while no such version is loaded: a draft map is not a reference."""
+    return """
+        WITH current_map AS (
+            SELECT map_version FROM ref.industry_map_version
+             WHERE provenance IN ('published', 'grouped')
+             ORDER BY loaded_at DESC, map_version DESC
+             LIMIT 1
+        ),
+        codes AS (
+            SELECT h.code, count(DISTINCT h.security_id) AS securities
+              FROM core.security_classification_history h
+             WHERE h.scheme = 'sic'
+             GROUP BY h.code
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('map_version', m.map_version, 'code', c.code)
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('securities', c.securities) AS detail
+          FROM codes c CROSS JOIN current_map m
+         WHERE NOT EXISTS (SELECT 1 FROM ref.industry_map im
+                            WHERE im.map_version = m.map_version
+                              AND im.scheme = 'sic' AND im.code = c.code)
+        """
+
+
+def detect_classification_flip() -> str:
+    """A security whose code changes and changes back within
+    ``CLASSIFICATION_FLIP_DAYS`` (``warn``): A, then B, then A again. Usually a
+    header error; sometimes a real reassignment undone. A person decides."""
+    return f"""
+        WITH filed AS (
+            SELECT security_id, code, valid_from, source_ref,
+                   lead(code) OVER w AS next_code,
+                   lead(valid_from) OVER w AS next_from,
+                   lag(code) OVER w AS prev_code
+              FROM core.security_classification_history
+             WHERE scheme = 'sic' AND knowledge_source = 'filed'
+            WINDOW w AS (PARTITION BY security_id ORDER BY valid_from)
+        )
+        SELECT f.security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('scheme', 'sic', 'valid_from', f.valid_from::text)
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('code', f.code, 'around', f.prev_code,
+                                  'until', f.next_from::text,
+                                  'filing', f.source_ref) AS detail
+          FROM filed f
+         WHERE f.prev_code IS NOT NULL AND f.prev_code = f.next_code
+           AND f.next_from - f.valid_from <= {CLASSIFICATION_FLIP_DAYS}
+        """
+
+
+def detect_classification_stale() -> str:
+    """A security trading today with a CIK and landed headers, none filed in the
+    last ``CLASSIFICATION_STALE_DAYS`` (``warn``): the nightly is not reaching it,
+    or the company has stopped filing. A CIK never read is
+    ``classification_missing``'s, not this."""
+    return f"""
+        WITH cik AS (
+            SELECT s.security_id,
+                   lpad(ltrim(btrim(coalesce(
+                        (SELECT v.cik FROM core.security_vendor_xref x
+                           JOIN core.vendor_security v
+                             ON v.vendor = x.vendor AND v.vendor_key = x.vendor_key
+                          WHERE x.security_id = s.security_id
+                            AND x.vendor = 'sharadar'
+                            AND btrim(v.cik) ~ '^[0-9]{{1,10}}$'
+                          ORDER BY (x.valid_to IS NULL) DESC, x.valid_from DESC
+                          LIMIT 1),
+                        CASE WHEN btrim(s.cik) ~ '^[0-9]{{1,10}}$' THEN s.cik END)),
+                        '0'), 10, '0') AS cik
+              FROM core.security s
+             WHERE s.is_actively_trading
+        ),
+        last AS (
+            SELECT c.security_id, c.cik, max(h.filing_date) AS last_filed
+              FROM cik c
+              JOIN landing.edgar_filing_header h ON h.cik = c.cik
+             WHERE c.cik <> '0000000000'
+             GROUP BY c.security_id, c.cik
+        )
+        SELECT l.security_id,
+               'landing.edgar_filing_header' AS table_name,
+               jsonb_build_object('cik', l.cik) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('last_filed', l.last_filed::text) AS detail
+          FROM last l
+         WHERE l.last_filed < CURRENT_DATE - {CLASSIFICATION_STALE_DAYS}
+        """
+
+
+def detect_classification_disagrees() -> str:
+    """A security whose SIC code in force today, from a filing, differs from
+    the code on its Sharadar row today (``info``). Disagreement is expected
+    sometimes (the vendor's code is its own reading, or newer or older than the
+    last header); many at once says something changed in one source."""
+    return f"""
+        WITH today AS ({_CLASSIFICATION_TODAY}),
+        vendor AS (
+            SELECT DISTINCT ON (x.security_id)
+                   x.security_id, lpad(btrim(v.sic_code), 4, '0') AS sic_code
+              FROM core.security_vendor_xref x
+              JOIN core.vendor_security v
+                ON v.vendor = x.vendor AND v.vendor_key = x.vendor_key
+             WHERE x.vendor = 'sharadar' AND x.valid_to IS NULL
+               AND btrim(v.sic_code) ~ '^[0-9]{{1,4}}$'
+             ORDER BY x.security_id, v.vendor_table
+        )
+        SELECT t.security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('scheme', 'sic', 'edgar', t.code,
+                                  'sharadar', v.sic_code) AS record_key,
+               'info' AS severity,
+               jsonb_build_object('valid_from', t.valid_from::text) AS detail
+          FROM today t
+          JOIN vendor v USING (security_id)
+         WHERE t.knowledge_source = 'filed' AND t.code <> v.sic_code
+        """
+
+
+def check_classification_missing(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_missing",
+        detect_classification_missing(),
+        what="securities without a classification today",
+    )
+
+
+def check_classification_coverage_low(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_coverage_low",
+        detect_classification_coverage_low(),
+        what="coverage below the minimum",
+    )
+
+
+def check_classification_unmapped(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_unmapped",
+        detect_classification_unmapped(),
+        what="codes the current map does not map",
+    )
+
+
+def check_classification_flip(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_flip",
+        detect_classification_flip(),
+        what="codes changed and changed back",
+    )
+
+
+def check_classification_stale(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_stale",
+        detect_classification_stale(),
+        what="securities with no recent header",
+    )
+
+
+def check_classification_disagrees(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_disagrees",
+        detect_classification_disagrees(),
+        what="codes that differ from Sharadar's",
+    )
+
+
+#: The classification checks with the query that detects each, for ``dq recheck``.
+CLASSIFICATION_DETECTORS = {
+    "classification_missing": detect_classification_missing,
+    "classification_coverage_low": detect_classification_coverage_low,
+    "classification_unmapped": detect_classification_unmapped,
+    "classification_flip": detect_classification_flip,
+    "classification_stale": detect_classification_stale,
+    "classification_disagrees": detect_classification_disagrees,
+}
+
+#: The classification checks, in the order ``run_all`` runs them: its last keys.
+CLASSIFICATION_CHECKS = {
+    "classification_missing": check_classification_missing,
+    "classification_coverage_low": check_classification_coverage_low,
+    "classification_unmapped": check_classification_unmapped,
+    "classification_flip": check_classification_flip,
+    "classification_stale": check_classification_stale,
+    "classification_disagrees": check_classification_disagrees,
+}
+
+
 def run_all(
     db: Database,
     exchange_code: str = "NASDAQ",
     outlier_threshold: float = DEFAULT_OUTLIER_THRESHOLD,
     include_fundamentals: bool = True,
     include_rates: bool = True,
+    include_classification: bool = True,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -2022,8 +2319,9 @@ def run_all(
     the fundamentals checks' keys follow, one per check. They are 0 without
     ``include_fundamentals`` or without the statement tables (a database
     mid-migration), and then nothing runs against them.
-    The Treasury rate checks' keys come last, on the same terms
-    (``include_rates``, the tables of migration 0050).
+    The Treasury rate checks' keys follow, on the same terms (``include_rates``,
+    the tables of migration 0050), and the classification checks' come last
+    (``include_classification``, migration 0052).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -2042,4 +2340,8 @@ def run_all(
     run_rates = include_rates and rate_tables_exist(db)
     for key, check in RATE_CHECKS.items():
         out[key] = check(db) if run_rates else 0
+    # The classification checks' keys come after them (0052), on the same terms.
+    run_cls = include_classification and classification_tables_exist(db)
+    for key, check in CLASSIFICATION_CHECKS.items():
+        out[key] = check(db) if run_cls else 0
     return out

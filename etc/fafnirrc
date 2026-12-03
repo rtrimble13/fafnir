@@ -194,3 +194,13 @@ default_output_type = "csv"
 # ADR 0027). A bare name is looked up on PATH. The FRED API key is dismal's: it
 # reads FRED_API_KEY from the environment (/etc/fafnir/fafnir.env on the host).
 # dismal_path = "/opt/dismal/bin/dismal"   # or FAFNIR_DISMAL_PATH
+
+[edgar]
+# Point-in-time industry classification is read from SEC EDGAR filing headers
+# (ADR 0028; `fafnir ingest classification`). The SEC requires automated clients
+# to declare who they are: a name and a contact address the SEC can write to.
+# Set your own; the loader refuses to start without one. FAFNIR_EDGAR_USER_AGENT
+# overrides it. The example address below is a placeholder, not a contact.
+# user_agent = "fafnir-warehouse admin@example.invalid"
+# Requests a second; the SEC's fair-access limit is 10.
+# rate_per_sec = 8

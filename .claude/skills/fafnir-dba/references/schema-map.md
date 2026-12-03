@@ -50,6 +50,9 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `landing.sharadar_file` | `file_id`; one row per downloaded file (sha256 unique), the file itself on disk under `[sharadar] bulk_dir` |
 | `core.economic_series` | `series_id`; one row per FRED series, with its quote convention and `duk yc` tenor (0050) |
 | `core.economic_observation` | `(series_id, obs_date, vintage_date)`; a revision is a new vintage, never an update. `vintage_source`: `observed` (fafnir saw it published) or `estimated` (the next weekday, for a backfill) |
+| `landing.edgar_filing_header` | `(cik, accession_no)`; one SEC filing header read, with the SIC code it gives that CIK (0052) |
+| `core.security_classification_history` | `(security_id, scheme, valid_from)`; SIC intervals, inclusive, never overlapping. `knowledge_source`: `filed` or `carried_back` (before the first matched filing; look-ahead, marked) |
+| `ref.industry_map_version`, `ref.industry_map` | `map_version`; `(map_version, scheme, code)`. SIC to Fama-French 49 and model industries; a version never changes |
 | `meta.schema_migration` | `version` |
 
 **What landing actually keeps.** `landing.fmp_raw` holds the payloads for prices,
@@ -103,6 +106,9 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.fn_treasury_rate_as_of(as_of)` | the curve as known on a date: nothing published after it | live — **the backtest read** |
 | `mart.fn_risk_free(start, end)` | per NYSE session, the 3-month bill rate published before it and the session's return; `rate_carried` marks an old rate, NULL means none was published | live |
 | `mart.v_treasury_rate_state` | per series, what it holds and the load behind it | live |
+| `mart.v_classification_history` | each security's SIC intervals (0052, ADR 0028) | live |
+| `mart.fn_classification_as_of(as_of, map_version)` | per security, the code in force on a date, and its industries in a map version; no `valid_to` (known only later) | live — **the backtest read** |
+| `mart.v_classification_state`, `mart.v_industry_map_version` | the history's size and last load; the map versions and their provenance | live |
 
 **`core.daily_price` is partitioned by year.** A per-security probe of it —
 `min`/`max(trade_date)`, a bar count, a median — touches every partition and hits

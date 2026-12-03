@@ -1201,6 +1201,45 @@ loaded, 1 when one failed, and 75 when every failure was FRED being unreachable.
 `daily_update.sh` it is an upkeep step: a failure is reported and the marts are
 still refreshed. `rate_stale` flags a series that stops advancing.
 
+## Industry classification from SEC EDGAR
+
+`fafnir ingest classification` reads the SIC code the SEC assigned each filer from
+the headers of its filings on EDGAR, and builds each security's classification
+history in `core.security_classification_history`
+([ADR 0028](adr/0028-point-in-time-classification-from-edgar.md),
+[data dictionary](data_dictionary.md#classification-history-migration-0052-adr-0028)).
+It is neither vendor's step: every night runs `--nightly`, after the rates and before
+the marts.
+
+| | |
+|---|---|
+| Source | SEC EDGAR's public files (`fafnir.sources.edgar`): `full-index/YYYY/QTRn/form.gz` (every filing of a quarter), `daily-index/YYYY/QTRn/form.YYYYMMDD.idx` (one day's), and the header of each chosen submission, `data/<cik>/<accession>.txt`, read by range request and cut at the header's end tag. |
+| Which filings | Of CIKs fafnir knows: a security's (its Sharadar row's CIK, else `core.security.cik`) and every Sharadar common-stock or fundamentals row's. Per CIK and quarter, the first 10-K or 10-Q (or a variant: 10-K405, 10-KSB, 10-QSB, 10-KT, /A), else the first filing of any form. The nightly reads a filing when its CIK has no header for the quarter yet, or it is a report and the quarter has none. |
+| Target | `landing.edgar_filing_header` (one row per header read), then `core.security_classification_history` |
+| Idempotent | A header already landed is not read again, so a stopped run resumes. A security's intervals are replaced only when they differ from what is built. `--rebuild` builds from the landed headers alone. |
+| Lineage | `ops.ingestion_run` (`source = 'edgar'`, `endpoint = 'filing-headers'` for a backfill or rebuild, `'daily-index'` for the nightly); `params.result` holds the counts. `ops.load_watermark('edgar', 'filing-headers', 0)` is the last day of the last quarter read whole; `('edgar', 'daily-index', 0)` the last day whose index was read. Every interval names the filing that established it (`source_ref`). |
+| Validation | An index that does not parse is refused whole. A header is read at the block of the CIK the index listed the filing under, never the first block: a Form 144 names the issuer and an individual. A header with no code for that CIK (or `0000`) is landed with `sic_code` NULL and counted. |
+
+**Fair access.** The SEC requires automated clients to declare who they are: set
+`[edgar] user_agent` (or `FAFNIR_EDGAR_USER_AGENT`) to a name and a contact address;
+the command refuses to start without one. It reads at most `[edgar] rate_per_sec`
+requests a second (8; at most 10, the SEC's limit), and retries a 429 or a 5xx with
+backoff, honouring Retry-After. It needs outbound HTTPS to `www.sec.gov`.
+
+**How long.** A backfill from 1993 reads one quarterly index per quarter (about
+135, 1 to 6 MB each compressed) and one header per known CIK per quarter in which it
+filed: on the order of 20,000 to 25,000 CIKs over up to 135 quarters, which ADR 0028
+puts at about a million headers. At 8 a second that is about 35 hours, so it is run
+over several nights in `--from`/`--to` slices or with `--limit`; it resumes from what
+is landed. The nightly reads a day's index and a few hundred headers.
+
+**Points in time.** A code takes effect on the filing date at which it first
+appears, and never earlier. Before a security's first matched filing the earliest
+code is carried back to its first trade date and marked `carried_back`.
+
+The command exits 0 when it finished, 1 on a refusal (a bad index, no user agent),
+and 75 when EDGAR could not be reached. In `daily_update.sh` it is an upkeep step.
+
 ## Order of operations (daily)
 
 In Sharadar mode, production's since the cutover:
@@ -1208,7 +1247,7 @@ In Sharadar mode, production's since the cutover:
 ```
 ensure-horizon → ingest sharadar → ingest fundamentals
   → [fmp_secondary] ingest tracked, prices, actions --allow-secondary → adjust --changed
-  → ingest rates → db refresh-marts → status
+  → ingest rates → ingest classification --nightly → db refresh-marts → status
 ```
 
 then, as its own job after the load, `dq run` (`fafnir-dq`). `ingest sharadar`
@@ -1238,6 +1277,8 @@ feed that is not fetched one security at a time. Corporate actions use both halv
 | `('fmp', 'corporate-actions', <id>)` | this security's full history has been pulled |
 | `('fmp', 'corporate-actions-calendar', 0)` | the market-wide calendar has been read through this date |
 | `('sharadar', 'SF1:<dimension>', <id>)` | the latest `reportperiod` of this SF1 dimension (ARQ, ARY, MRQ, MRY) applied to this security (#90) |
+| `('edgar', 'filing-headers', 0)` | EDGAR's quarterly indexes and their headers have been read whole through this quarter's last day |
+| `('edgar', 'daily-index', 0)` | EDGAR's daily indexes have been read through this date |
 
 The per-security row is a *presence* flag as much as a date — its absence is what puts
 a newly minted security on the full-history path — so it is stamped with the run date

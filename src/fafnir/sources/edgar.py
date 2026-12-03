@@ -1,0 +1,394 @@
+"""
+SEC EDGAR: form indexes and filing headers, for the SIC code history (ADR 0028).
+
+Two kinds of read, both public files under ``https://www.sec.gov/Archives/edgar/``:
+
+``full-index/YYYY/QTRn/form.gz``
+    Every filing of a quarter, by form type: form, company, CIK, filing date and
+    the path of the full submission. The gzip of ``form.idx`` (5.7 MB against
+    57 MB for 2024 Q1, measured 2026-12-03).
+``daily-index/YYYY/QTRn/form.YYYYMMDD.idx``
+    The same for one day, the date written ``YYYYMMDD``. Absent (404) for a day
+    EDGAR did not open.
+``data/<cik>/<accession>.txt``
+    A full submission. Only its SGML header is wanted, which ends within the
+    first few kilobytes: the client asks for a byte range and stops reading at
+    the header's end tag either way, so a server that ignores the range costs a
+    connection closed early, not the file.
+
+A header names one or more parties (``FILER``, ``SUBJECT COMPANY``, ``FILED BY``,
+``REPORTING-OWNER``), each a ``COMPANY DATA`` block with its own CIK and, for a
+company, its ``STANDARD INDUSTRIAL CLASSIFICATION``. The code read is the one in
+the block of the CIK the index listed the filing under, never the first block's:
+a Form 144 lists the issuer, and its header carries the issuer's code beside an
+individual who has none. Two layouts, both seen on 2026-12-03:
+
+``bracketed``   ``STANDARD INDUSTRIAL CLASSIFICATION:  ELECTRONIC COMPUTERS [3571]``
+``legacy``      ``STANDARD INDUSTRIAL CLASSIFICATION:  3571`` (1994 headers)
+
+FAIR ACCESS. The SEC asks automated clients to declare who they are in the
+User-Agent (a name and a contact address) and to stay under ten requests a second.
+The client refuses to start without a User-Agent and throttles to ``rate_per_sec``
+(8 by default). A 429 or a 5xx is retried with backoff, honouring Retry-After.
+
+Nothing here imports the warehouse (ADR 0017).
+"""
+
+from __future__ import annotations
+
+import gzip
+import re
+import time
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Optional
+
+import requests
+
+from fafnir.logging_config import get_logger
+from fafnir.sources.base import (
+    MAX_RETRY_AFTER_SECONDS,
+    RateLimiter,
+    SourceError,
+    TransientSourceError,
+)
+
+logger = get_logger("sources.edgar")
+
+BASE_URL = "https://www.sec.gov/Archives/edgar"
+#: The SEC's stated ceiling is 10 a second; the default keeps under it.
+DEFAULT_RATE_PER_SEC = 8
+MAX_RATE_PER_SEC = 10
+#: Bytes of a submission read at most, looking for the header's end tag. Headers
+#: of filings with many parties run longer than the usual 2-4 kB.
+HEADER_READ_LIMIT = 64 * 1024
+_HEADER_END = re.compile(rb"</(?:SEC|IMS)-HEADER>", re.IGNORECASE)
+
+#: The forms that make a filing the quarter's choice (ADR 0028 §1): annual and
+#: quarterly reports and their variants (10-K405, 10-KSB, 10-QSB, 10-KT, /A).
+REPORT_FORMS = re.compile(r"^10-?[KQ]")
+
+
+class EdgarNotFound(SourceError):
+    """The file is not on EDGAR (404): a day with no index, a withdrawn filing."""
+
+
+@dataclass(frozen=True)
+class IndexEntry:
+    """One filing as a form index lists it."""
+
+    form_type: str
+    company: str
+    cik: str  # ten digits, zero-padded
+    filing_date: date
+    path: str  # edgar/data/<cik>/<accession>.txt
+
+    @property
+    def accession_no(self) -> str:
+        return accession_from_path(self.path)
+
+    @property
+    def is_report(self) -> bool:
+        return bool(REPORT_FORMS.match(self.form_type))
+
+
+@dataclass(frozen=True)
+class ParsedHeader:
+    """What a header says about one CIK's industry."""
+
+    sic_code: Optional[str]  # four digits, or None
+    sic_description: Optional[str]
+    layout: str  # bracketed | legacy | none
+    cik_found: bool  # a COMPANY DATA block carried the CIK asked about
+
+
+def pad_cik(value: str | int) -> str:
+    """A CIK as ten digits, zero-padded; refuses anything else."""
+    text = str(value).strip()
+    if not text.isdigit() or len(text) > 10:
+        raise ValueError(f"not a CIK: {value!r}")
+    return text.zfill(10)
+
+
+_ACCESSION = re.compile(r"(\d{10}-\d{2}-\d{6})\.txt$")
+
+
+def accession_from_path(path: str) -> str:
+    """``edgar/data/40545/0000040545-94-000003.txt`` -> ``0000040545-94-000003``."""
+    match = _ACCESSION.search(path.strip())
+    if not match:
+        raise ValueError(f"no accession number in {path!r}")
+    return match.group(1)
+
+
+def _index_date(text: str) -> date:
+    text = text.strip()
+    fmt = "%Y%m%d" if len(text) == 8 else "%Y-%m-%d"
+    return datetime.strptime(text, fmt).date()
+
+
+def parse_form_index(text: str) -> list[IndexEntry]:
+    """Read a quarterly or daily ``form.idx``.
+
+    Lines after the dashed rule are fixed-width, but the columns move between
+    the quarterly and daily files and a form type can hold a space (``SC 13D``),
+    so a line is read from the right: path, date, CIK; what is left is the form
+    type and the company, which two or more spaces separate.
+
+    Raises :class:`SourceError` when the text has no dashed rule, or a line does
+    not read: an index that does not parse is not read partly.
+    """
+    lines = text.splitlines()
+    try:
+        start = next(i for i, line in enumerate(lines) if line.startswith("-----"))
+    except StopIteration:
+        raise SourceError("not an EDGAR form index: no dashed rule") from None
+    entries: list[IndexEntry] = []
+    for number, line in enumerate(lines[start + 1 :], start=start + 2):
+        if not line.strip():
+            continue
+        tokens = line.split()
+        if len(tokens) < 4 or not tokens[-3].isdigit():
+            raise SourceError(f"form index line {number} does not read: {line!r}")
+        path, when, cik = tokens[-1], tokens[-2], tokens[-3]
+        head = line[: line.rindex(path)]
+        head = head[: head.rstrip().rindex(when)]
+        head = head[: head.rstrip().rindex(cik)].strip()
+        parts = re.split(r"\s{2,}", head, maxsplit=1)
+        form = parts[0].strip()
+        company = parts[1].strip() if len(parts) > 1 else ""
+        try:
+            entries.append(
+                IndexEntry(
+                    form_type=form,
+                    company=company,
+                    cik=pad_cik(cik),
+                    filing_date=_index_date(when),
+                    path=path,
+                )
+            )
+        except ValueError as exc:
+            raise SourceError(f"form index line {number}: {exc}") from None
+    return entries
+
+
+def choose_per_cik(
+    entries: list[IndexEntry], ciks: Optional[set[str]] = None
+) -> dict[str, IndexEntry]:
+    """The quarter's choice per CIK (ADR 0028 §1): the first 10-K or 10-Q (or a
+    variant) of the quarter, else the first filing of any form. "First" is the
+    earliest filing date, then the lowest accession number, so the choice does
+    not depend on the order of the index. ``ciks`` limits the CIKs considered."""
+    best: dict[str, IndexEntry] = {}
+    for entry in entries:
+        if ciks is not None and entry.cik not in ciks:
+            continue
+        held = best.get(entry.cik)
+        if held is None or _rank(entry) < _rank(held):
+            best[entry.cik] = entry
+    return best
+
+
+def _rank(entry: IndexEntry) -> tuple:
+    return (not entry.is_report, entry.filing_date, entry.accession_no)
+
+
+_BLOCK = re.compile(r"COMPANY DATA:", re.IGNORECASE)
+_CIK_LINE = re.compile(r"CENTRAL INDEX KEY:\s*(\d{1,10})", re.IGNORECASE)
+_SIC_LINE = re.compile(r"STANDARD INDUSTRIAL CLASSIFICATION:[ \t]*([^\r\n]*)", re.I)
+_BRACKETED = re.compile(r"\[\s*(\d{1,4})\s*\]")
+
+
+def parse_sic_value(value: str) -> tuple[Optional[str], Optional[str], str]:
+    """``(code, description, layout)`` from the classification field's text.
+
+    ``DESCRIPTION [nnnn]`` is bracketed; a field of the code alone is legacy. A
+    code of fewer than four digits is zero-padded (``[100]`` is 0100). 0000 is
+    not a classification and reads as none, as does a field with no code.
+    """
+    text = value.strip()
+    match = _BRACKETED.search(text)
+    if match:
+        code = match.group(1).zfill(4)
+        description = text[: match.start()].strip() or None
+        layout = "bracketed"
+    elif re.fullmatch(r"\d{1,4}", text):
+        code, description, layout = text.zfill(4), None, "legacy"
+    else:
+        return None, text or None, "none"
+    if code == "0000":
+        return None, description, "none"
+    return code, description, layout
+
+
+def parse_header(text: str, cik: str) -> ParsedHeader:
+    """The SIC code a filing header gives ``cik``.
+
+    The header is split into its ``COMPANY DATA`` blocks; the block whose
+    ``CENTRAL INDEX KEY`` is ``cik`` is read. A header with no such block (an
+    individual's filing, or a CIK the header does not name) gives nothing:
+    ``cik_found`` False, layout ``none``.
+    """
+    wanted = int(pad_cik(cik))
+    end = re.search(r"</(?:SEC|IMS)-HEADER>", text, re.IGNORECASE)
+    header = text[: end.start()] if end else text
+    starts = [m.start() for m in _BLOCK.finditer(header)]
+    blocks = (
+        [header[a:b] for a, b in zip(starts, starts[1:] + [len(header)])]
+        if starts
+        else [header]
+    )
+    for block in blocks:
+        found = _CIK_LINE.search(block)
+        if not found or int(found.group(1)) != wanted:
+            continue
+        sic = _SIC_LINE.search(block)
+        if not sic:
+            return ParsedHeader(None, None, "none", True)
+        code, description, layout = parse_sic_value(sic.group(1))
+        return ParsedHeader(code, description, layout, True)
+    return ParsedHeader(None, None, "none", False)
+
+
+class EdgarClient:
+    """Throttled, retrying reads of EDGAR's public files."""
+
+    name = "edgar"
+
+    def __init__(
+        self,
+        user_agent: str,
+        *,
+        rate_per_sec: int = DEFAULT_RATE_PER_SEC,
+        timeout: int = 30,
+        max_retries: int = 4,
+        session: Optional[requests.Session] = None,
+        base_url: str = BASE_URL,
+        sleep=time.sleep,
+    ) -> None:
+        if not (user_agent or "").strip():
+            raise ValueError(
+                "EDGAR needs a declared User-Agent (a name and a contact address): "
+                "set [edgar] user_agent, or FAFNIR_EDGAR_USER_AGENT"
+            )
+        if not 1 <= rate_per_sec <= MAX_RATE_PER_SEC:
+            raise ValueError(
+                f"[edgar] rate_per_sec must be 1 to {MAX_RATE_PER_SEC} (the SEC's "
+                f"fair-access limit), not {rate_per_sec}"
+            )
+        self.user_agent = user_agent.strip()
+        self.limiter = RateLimiter(rate_per_sec, period=1.0)
+        self.timeout = timeout
+        self.max_retries = max(1, max_retries)
+        self.base_url = base_url.rstrip("/")
+        self._session = session or requests.Session()
+        self._sleep = sleep
+        self.request_count = 0
+        self.bytes_downloaded = 0
+
+    # -- the three reads ------------------------------------------------------
+    def quarterly_index(self, year: int, quarter: int) -> list[IndexEntry]:
+        """Every filing of a quarter (``form.gz``). Raises EdgarNotFound for a
+        quarter EDGAR has no index for."""
+        url = f"{self.base_url}/full-index/{year}/QTR{quarter}/form.gz"
+        raw = self._get(url)
+        try:
+            text = gzip.decompress(raw).decode("latin-1")
+        except (OSError, EOFError) as exc:
+            raise SourceError(f"{url}: not a gzip file ({exc})") from None
+        return parse_form_index(text)
+
+    def daily_index(self, day: date) -> Optional[list[IndexEntry]]:
+        """Every filing of one day, or None when EDGAR has no index for it (a
+        weekend, a holiday, or a day not yet published)."""
+        quarter = (day.month - 1) // 3 + 1
+        url = (
+            f"{self.base_url}/daily-index/{day.year}/QTR{quarter}/"
+            f"form.{day:%Y%m%d}.idx"
+        )
+        try:
+            raw = self._get(url)
+        except EdgarNotFound:
+            return None
+        return parse_form_index(raw.decode("latin-1"))
+
+    def filing_header(self, entry: IndexEntry) -> Optional[ParsedHeader]:
+        """The SIC code ``entry``'s header gives its CIK, or None when the
+        submission is not on EDGAR."""
+        url = f"{self.base_url}/{entry.path.removeprefix('edgar/')}"
+        try:
+            raw = self._get(url, header_only=True)
+        except EdgarNotFound:
+            return None
+        return parse_header(raw.decode("latin-1"), entry.cik)
+
+    # -- transport ------------------------------------------------------------
+    def _get(self, url: str, *, header_only: bool = False) -> bytes:
+        headers = {"User-Agent": self.user_agent}
+        if header_only:
+            headers["Range"] = f"bytes=0-{HEADER_READ_LIMIT - 1}"
+        last: Optional[str] = None
+        for attempt in range(self.max_retries):
+            is_last = attempt == self.max_retries - 1
+            self.limiter.acquire()
+            try:
+                resp = self._session.get(
+                    url, headers=headers, timeout=self.timeout, stream=header_only
+                )
+            except requests.RequestException as exc:
+                last = f"{type(exc).__name__}: {exc}"
+                if not is_last:
+                    self._backoff(attempt)
+                continue
+            self.request_count += 1
+            try:
+                status = resp.status_code
+                if status == 404:
+                    raise EdgarNotFound(f"{url}: not on EDGAR (404)")
+                if status == 429 or status >= 500:
+                    last = f"HTTP {status}"
+                    if not is_last:
+                        wait = _retry_after(resp.headers.get("Retry-After"))
+                        if wait is not None:
+                            self._sleep(wait)
+                        else:
+                            self._backoff(attempt)
+                    continue
+                if status not in (200, 206):
+                    raise SourceError(f"{url}: HTTP {status}")
+                body = _read_header(resp) if header_only else resp.content
+            finally:
+                resp.close()
+            self.bytes_downloaded += len(body)
+            return body
+        raise TransientSourceError(f"{url}: no answer after retries ({last})")
+
+    def _backoff(self, attempt: int) -> None:
+        self._sleep(min(60.0, 2.0**attempt))
+
+
+def _retry_after(value: Optional[str]) -> Optional[int]:
+    if not value:
+        return None
+    try:
+        return max(0, min(int(float(value)), MAX_RETRY_AFTER_SECONDS))
+    except ValueError:
+        return None
+
+
+def _read_header(resp) -> bytes:
+    """Read a streamed submission until its header ends, at most
+    ``HEADER_READ_LIMIT`` bytes. A body cut by the range request, or by stopping
+    early, ends a compressed stream mid-way: what was decoded is kept."""
+    body = bytearray()
+    try:
+        for chunk in resp.iter_content(chunk_size=4096):
+            body.extend(chunk)
+            if _HEADER_END.search(body) or len(body) >= HEADER_READ_LIMIT:
+                break
+    except requests.RequestException as exc:
+        if not body:
+            raise TransientSourceError(
+                f"the submission broke off before its header: {type(exc).__name__}"
+            ) from None
+    return bytes(body[:HEADER_READ_LIMIT])

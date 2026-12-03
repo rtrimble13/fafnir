@@ -8987,3 +8987,281 @@ def write_economic_observations(
     # means the date was new, anything else that it was revised.
     new = sum(1 for r in written if r["vintages_before"] == 0)
     return ObservationCounts(new, len(written) - new, staged - len(written))
+
+
+# ---------------------------------------------------------------------------
+# Classification history from SEC EDGAR (ADR 0028, migration 0052)
+# ---------------------------------------------------------------------------
+#: A CIK as fafnir stores it on the security master or a vendor row, made the
+#: ten-digit, zero-padded form EDGAR writes; NULL when the text is not one.
+_CIK10 = (
+    "CASE WHEN btrim({c}) ~ '^[0-9]{{1,10}}$' "
+    "THEN lpad(ltrim(btrim({c}), '0'), 10, '0') END"
+)
+
+
+def classification_securities(db: Database) -> list[dict]:
+    """Every security with a CIK, and which one: ``security_id``, ``cik`` (ten
+    digits) and ``cik_conflict``.
+
+    The CIK of the security's Sharadar row wins, through its open link or else its
+    latest (ADR 0016: Sharadar is the identity authority); the master's
+    ``core.security.cik`` stands in for a security Sharadar does not describe.
+    ``cik_conflict`` is True where both exist and differ.
+    """
+    vendor = _CIK10.format(c="v.cik")
+    master = _CIK10.format(c="s.cik")
+    return db.fetchall(f"""
+        SELECT security_id, coalesce(vendor_cik, master_cik) AS cik,
+               (vendor_cik IS NOT NULL AND master_cik IS NOT NULL
+                AND vendor_cik <> master_cik) AS cik_conflict
+          FROM (
+            SELECT s.security_id,
+                   {master} AS master_cik,
+                   (SELECT {vendor}
+                      FROM core.security_vendor_xref x
+                      JOIN core.vendor_security v
+                        ON v.vendor = x.vendor AND v.vendor_key = x.vendor_key
+                     WHERE x.security_id = s.security_id
+                       AND x.vendor = 'sharadar'
+                       AND {vendor} IS NOT NULL
+                     ORDER BY (x.valid_to IS NULL) DESC, x.valid_from DESC,
+                              v.vendor_table
+                     LIMIT 1) AS vendor_cik
+              FROM core.security s
+          ) c
+         WHERE coalesce(vendor_cik, master_cik) IS NOT NULL
+         ORDER BY security_id
+        """)
+
+
+def classification_vendor_ciks(db: Database) -> set[str]:
+    """CIKs of Sharadar's common-stock and fundamentals rows, linked to a fafnir
+    security or not: the filers whose headers are worth reading (ADR 0028 §1)."""
+    rows = db.fetchall(f"""
+        SELECT DISTINCT {_CIK10.format(c="cik")} AS cik
+          FROM core.vendor_security
+         WHERE vendor = 'sharadar' AND vendor_table IN ('stocks', 'fundamentals')
+           AND {_CIK10.format(c="cik")} IS NOT NULL
+        """)
+    return {r["cik"] for r in rows}
+
+
+def first_trade_dates(db: Database, security_ids: Sequence[int]) -> dict[int, date]:
+    """Each security's first stored bar, where it has one. One index probe per
+    security and partition (``min`` over ``core.daily_price``'s key)."""
+    if not security_ids:
+        return {}
+    rows = db.fetchall(
+        """
+        SELECT ids.security_id,
+               (SELECT min(p.trade_date) FROM core.daily_price p
+                 WHERE p.security_id = ids.security_id) AS first_trade_date
+          FROM unnest(%s::bigint[]) AS ids(security_id)
+        """,
+        (list(security_ids),),
+    )
+    return {
+        r["security_id"]: r["first_trade_date"] for r in rows if r["first_trade_date"]
+    }
+
+
+def landed_edgar_accessions(db: Database, keys: Iterable[tuple[str, str]]) -> set:
+    """Which ``(cik, accession_no)`` pairs are already in the landing table."""
+    keys = list(keys)
+    if not keys:
+        return set()
+    rows = db.fetchall(
+        """
+        SELECT h.cik, h.accession_no
+          FROM landing.edgar_filing_header h
+          JOIN unnest(%s::text[], %s::text[]) AS k(cik, accession_no)
+            USING (cik, accession_no)
+        """,
+        ([k[0] for k in keys], [k[1] for k in keys]),
+    )
+    return {(r["cik"], r["accession_no"]) for r in rows}
+
+
+def land_edgar_headers(
+    db: Database, rows: Iterable[dict], *, ingestion_run_id: Optional[int]
+) -> int:
+    """Store read headers. A header is a fact about a filing that does not change,
+    so one already landed is left as it is. Returns how many were new."""
+    written = 0
+    for row in rows:
+        written += db.execute(
+            """
+            INSERT INTO landing.edgar_filing_header
+                (cik, accession_no, form_type, filing_date, sic_code,
+                 sic_description, header_layout, ingestion_run_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (cik, accession_no) DO NOTHING
+            """,
+            (
+                row["cik"],
+                row["accession_no"],
+                row["form_type"],
+                row["filing_date"],
+                row["sic_code"],
+                row["sic_description"],
+                row["header_layout"],
+                ingestion_run_id,
+            ),
+        )
+    return written
+
+
+def edgar_headers(db: Database, ciks: Optional[Sequence[str]] = None) -> list[dict]:
+    """The landed headers of ``ciks`` (every CIK when None), ordered by CIK,
+    filing date and accession number."""
+    return db.fetchall(
+        """
+        SELECT cik, accession_no, form_type, filing_date, sic_code, header_layout
+          FROM landing.edgar_filing_header
+         WHERE %s::text[] IS NULL OR cik = ANY(%s::text[])
+         ORDER BY cik, filing_date, accession_no
+        """,
+        (list(ciks) if ciks is not None else None,) * 2,
+    )
+
+
+def edgar_quarter_headers(
+    db: Database, ciks: Sequence[str], quarter_start: date, quarter_end: date
+) -> dict[str, list[str]]:
+    """Per CIK, the form types of the headers landed for filings in a quarter."""
+    if not ciks:
+        return {}
+    rows = db.fetchall(
+        """
+        SELECT cik, array_agg(form_type ORDER BY form_type) AS forms
+          FROM landing.edgar_filing_header
+         WHERE cik = ANY(%s::text[]) AND filing_date BETWEEN %s AND %s
+         GROUP BY cik
+        """,
+        (list(ciks), quarter_start, quarter_end),
+    )
+    return {r["cik"]: list(r["forms"]) for r in rows}
+
+
+def classification_rows(db: Database, security_ids: Sequence[int]) -> dict[int, list]:
+    """The stored ``sic`` intervals of ``security_ids``, as comparable tuples
+    ``(code, valid_from, valid_to, knowledge_source, source_ref)`` in date order."""
+    out: dict[int, list] = {sid: [] for sid in security_ids}
+    if not security_ids:
+        return out
+    rows = db.fetchall(
+        """
+        SELECT security_id, code, valid_from, valid_to, knowledge_source, source_ref
+          FROM core.security_classification_history
+         WHERE scheme = 'sic' AND security_id = ANY(%s::bigint[])
+         ORDER BY security_id, valid_from
+        """,
+        (list(security_ids),),
+    )
+    for r in rows:
+        out[r["security_id"]].append(
+            (
+                r["code"],
+                r["valid_from"],
+                r["valid_to"],
+                r["knowledge_source"],
+                r["source_ref"],
+            )
+        )
+    return out
+
+
+def replace_classification(
+    db: Database,
+    security_id: int,
+    intervals: Sequence[tuple],
+    *,
+    ingestion_run_id: Optional[int],
+) -> None:
+    """Make ``intervals`` (as :func:`classification_rows` gives them) the
+    security's ``sic`` history. The no-overlap rule is judged at commit."""
+    db.execute(
+        "DELETE FROM core.security_classification_history "
+        "WHERE security_id = %s AND scheme = 'sic'",
+        (security_id,),
+    )
+    for code, valid_from, valid_to, knowledge, source_ref in intervals:
+        db.execute(
+            """
+            INSERT INTO core.security_classification_history
+                (security_id, scheme, code, valid_from, valid_to, knowledge_source,
+                 source, source_ref, ingestion_run_id)
+            VALUES (%s, 'sic', %s, %s, %s, %s, 'edgar', %s, %s)
+            """,
+            (
+                security_id,
+                code,
+                valid_from,
+                valid_to,
+                knowledge,
+                source_ref,
+                ingestion_run_id,
+            ),
+        )
+
+
+def classification_intervals_for(db: Database, security_id: int) -> list[dict]:
+    """One security's ``sic`` intervals with how each is known, for display."""
+    return db.fetchall(
+        """
+        SELECT code, valid_from, valid_to, knowledge_source, source_ref,
+               ingestion_run_id
+          FROM core.security_classification_history
+         WHERE security_id = %s AND scheme = 'sic'
+         ORDER BY valid_from
+        """,
+        (security_id,),
+    )
+
+
+def industry_map_version(db: Database, map_version: str) -> Optional[dict]:
+    return db.fetchone(
+        "SELECT * FROM ref.industry_map_version WHERE map_version = %s",
+        (map_version,),
+    )
+
+
+def write_industry_map(
+    db: Database,
+    *,
+    map_version: str,
+    provenance: str,
+    source_file: str,
+    source_sha256: str,
+    description: str,
+    rows: Sequence[tuple[str, int, str, str]],
+    ingestion_run_id: Optional[int],
+) -> None:
+    """Store a new map version: ``rows`` of ``(code, ff49_code, ff49_name,
+    model_industry)``, every code a SIC code."""
+    db.execute(
+        """
+        INSERT INTO ref.industry_map_version
+            (map_version, scheme, provenance, source_file, source_sha256,
+             description, codes, ingestion_run_id)
+        VALUES (%s, 'sic', %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            map_version,
+            provenance,
+            source_file,
+            source_sha256,
+            description,
+            len(rows),
+            ingestion_run_id,
+        ),
+    )
+    db.executemany(
+        """
+        INSERT INTO ref.industry_map
+            (map_version, scheme, code, ff49_code, ff49_name, model_industry)
+        VALUES (%s, 'sic', %s, %s, %s, %s)
+        """,
+        [(map_version, *row) for row in rows],
+    )

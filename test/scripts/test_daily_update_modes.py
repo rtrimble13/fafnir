@@ -61,6 +61,8 @@ FMP_NIGHT = [
     "adjust --changed",
     # Treasury rates are neither vendor's: every night loads them (ADR 0027).
     "ingest rates",
+    # Nor is the SEC's classification (ADR 0028).
+    "ingest classification --nightly",
     "db refresh-marts",
     "status",
 ]
@@ -77,6 +79,8 @@ SHARADAR_NIGHT = [
     "adjust --changed",
     # Treasury rates are neither vendor's: every night loads them (ADR 0027).
     "ingest rates",
+    # Nor is the SEC's classification (ADR 0028).
+    "ingest classification --nightly",
     "db refresh-marts",
     "status",
 ]
@@ -153,6 +157,7 @@ def test_sharadar_mode_without_fmp(tmp_path):
         # What FMP alone fed is frozen, not stale (ADR 0020); FMP's loaders do not run.
         "security freeze --unfed --yes",
         "ingest rates",
+        "ingest classification --nightly",
         "db refresh-marts",
         "status",
     ]
@@ -443,5 +448,29 @@ def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
     for code in (1, 75):
         done, calls = _night(tmp_path, "sharadar", fail="ingest rates", fail_code=code)
         assert done.returncode == 0, done.stderr
-        assert calls[-3:] == ["ingest rates", "db refresh-marts", "status"]
+        assert calls[-4:] == [
+            "ingest rates",
+            "ingest classification --nightly",
+            "db refresh-marts",
+            "status",
+        ]
         assert "'fafnir ingest rates' failed" in done.stdout
+
+
+def test_a_failed_classification_load_does_not_cost_the_night_its_marts(tmp_path):
+    """EDGAR down, or no [edgar] user_agent: the classification is a day older and
+    the marts are still refreshed over the night's bars (ADR 0028)."""
+    for code in (1, 75):
+        done, calls = _night(
+            tmp_path,
+            "sharadar",
+            fail="ingest classification --nightly",
+            fail_code=code,
+        )
+        assert done.returncode == 0, done.stderr
+        assert calls[-3:] == [
+            "ingest classification --nightly",
+            "db refresh-marts",
+            "status",
+        ]
+        assert "'fafnir ingest classification --nightly' failed" in done.stdout

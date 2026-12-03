@@ -131,6 +131,17 @@ def warehouse(db):
                 "FROM core.economic_series WHERE series_code = %s",
                 (obs, obs, value, code),
             )
+    # Synthetic classification intervals (0052): a change of code in 2024.
+    for start, end, code in (
+        ("2023-01-02", "2024-03-31", "2731"),
+        ("2024-04-01", None, "5961"),
+    ):
+        db.execute(
+            "INSERT INTO core.security_classification_history (security_id, scheme, "
+            "code, valid_from, valid_to, knowledge_source, source, source_ref) VALUES "
+            "(%s, 'sic', %s, %s, %s, 'filed', 'edgar', '0000900107-24-000001')",
+            (sid, code, start, end),
+        )
     maintenance.refresh_marts(db)
     return {"sid": sid, "secondary": secondary, "today": today}
 
@@ -212,6 +223,8 @@ def _cases(w) -> list[tuple[str, dict]]:
         ("treasury_rates", {"start_date": "2024-01-02", "limit": 2}),
         ("treasury_rates", {"as_of": date(2024, 1, 3)}),
         ("rates", {"start_date": "2024-01-02", "end_date": "2024-01-05"}),
+        ("classification", {}),
+        ("classification", {"as_of": date(2024, 3, 31), "security_ids": [sid]}),
     ]
 
 
@@ -226,7 +239,7 @@ def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(warehouse, addre
         read = getattr(ds_db, name)
         over_dsn = read(dsn=DSN, **kwargs)
         over_api = read(dsn=address, **kwargs)
-        if name == "rates":
+        if name in ("rates", "classification"):
             # A lineage block is stamped with the time of its own read: the two
             # reads differ there by construction, and nowhere else.
             for answer in (over_dsn, over_api):
