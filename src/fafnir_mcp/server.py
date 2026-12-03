@@ -323,6 +323,32 @@ def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
 
     @server.tool()
     @_surfaced
+    def treasury_rates(
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        as_of: Optional[str] = None,
+        risk_free: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """US Treasury rates the warehouse stores, from FRED.
+
+        Default: the par curve, one row per date and tenor (month1 to year30),
+        percent per annum; as_of reads it as known on a date. risk_free=true:
+        one row per NYSE session from start_date to end_date with the 3-month
+        bill rate published before the session and the session's risk-free
+        return, plus a lineage block naming the load behind it.
+        """
+        return T.treasury_rates(
+            dsn=dsn,
+            start_date=start_date,
+            end_date=end_date,
+            as_of=as_of,
+            risk_free=risk_free,
+            limit=limit,
+        )
+
+    @server.tool()
+    @_surfaced
     def statements_as_of(
         symbol: str,
         statement: str = "income",

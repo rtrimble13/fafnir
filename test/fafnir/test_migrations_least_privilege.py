@@ -239,6 +239,11 @@ CLIENT_MART_RELATIONS = (
     "mart.v_factor_diagnostic",
     "mart.v_factor_partition",
     "mart.v_factor_current_run",
+    # Treasury rates (0050, ADR 0027): the curve duk yc reads, every vintage of it,
+    # and the state a bulk read's lineage block reports.
+    "mart.v_treasury_rate",
+    "mart.v_treasury_rate_vintage",
+    "mart.v_treasury_rate_state",
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -254,6 +259,13 @@ STATEMENT_FUNCTIONS = (
     "mart.fn_growth(2, 1)",
     # Daily market cap (0042): duk mc, ph --mcap and the MCP tool call it.
     "mart.fn_daily_market_cap(ARRAY[1]::bigint[], current_date - 30, current_date)",
+)
+
+# The Treasury rate functions (0050): the curve as known on a date, and the
+# risk-free return. On the same terms as the statement functions.
+RATE_FUNCTIONS = (
+    "mart.fn_treasury_rate_as_of(current_date)",
+    "mart.fn_risk_free(current_date - 30, current_date)",
 )
 
 # What the seam must NOT reach. core.daily_price is the one that matters most: it
@@ -283,6 +295,9 @@ FORBIDDEN_TO_APP = (
     "factor.partition",
     "factor.factor_return",
     "factor.factor_covariance",
+    # The economic series (0050): mart.v_treasury_rate* expose the rates.
+    "core.economic_series",
+    "core.economic_observation",
 )
 
 
@@ -363,6 +378,57 @@ def test_fafnir_app_can_call_the_statement_functions(least_privilege_dsn):
             except Exception as exc:  # noqa: BLE001 -- the message is the report
                 failures.append(f"{call}: {type(exc).__name__}: {exc}")
     assert not failures, "fafnir_app cannot call:\n  " + "\n  ".join(failures)
+
+
+def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
+    least_privilege_dsn,
+):
+    """The curve as of a date and the risk-free return are plain functions over
+    definer-rights mart views and ref (0050): a mart-only role calls them, PUBLIC
+    does not, and the views beneath them are not security_invoker."""
+    failures = []
+    with _migrate_and_open_as_app(least_privilege_dsn) as app:
+        for call in RATE_FUNCTIONS:
+            try:
+                app.fetchval(f"SELECT count(*) FROM {call}")
+            except Exception as exc:  # noqa: BLE001 -- the message is the report
+                failures.append(f"{call}: {type(exc).__name__}: {exc}")
+    assert not failures, "fafnir_app cannot call:\n  " + "\n  ".join(failures)
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        rows = owner.fetchall("""
+            SELECT p.proname,
+                   has_function_privilege('public', p.oid, 'EXECUTE') AS public_can,
+                   has_function_privilege('fafnir_app', p.oid, 'EXECUTE') AS app_can,
+                   p.prosecdef AS definer
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'mart'
+               AND p.proname IN ('fn_treasury_rate_as_of', 'fn_risk_free')
+            """)
+        assert len(rows) == len(RATE_FUNCTIONS)
+        assert all(r["app_can"] and not r["public_can"] for r in rows), rows
+        assert not any(r["definer"] for r in rows), rows
+        invoker = owner.fetchall("""
+            SELECT c.relname FROM pg_class c
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'mart' AND left(c.relname, 15) = 'v_treasury_rate'
+               AND coalesce(c.reloptions::text, '') LIKE '%security_invoker=true%'
+            """)
+        assert not invoker, invoker
+        # fafnir_ingest writes the two tables and fafnir_read reads them (0001's
+        # default privileges); neither is granted anything by name.
+        for role, privilege, expected in (
+            ("fafnir_ingest", "INSERT", True),
+            ("fafnir_read", "SELECT", True),
+            ("fafnir_read", "INSERT", False),
+            ("fafnir_app", "SELECT", False),
+        ):
+            for table in ("core.economic_series", "core.economic_observation"):
+                usable = owner.fetchval(
+                    "SELECT has_table_privilege(%s, %s, %s) "
+                    "AND has_schema_privilege(%s, 'core', 'USAGE')",
+                    (role, table, privilege, role),
+                )
+                assert usable is expected, (role, privilege, table)
 
 
 def test_fafnir_app_can_read_the_factor_panel(least_privilege_dsn):

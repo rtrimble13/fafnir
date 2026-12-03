@@ -2,8 +2,12 @@
 
 - Status: Accepted
 - Date: 2026-12-02
-- Implemented by: not yet; milestone M0a of the
-  [factor platform roadmap](../plans/factor-platform-roadmap.md#m0a--treasury-rates-in-fafnir)
+- Implemented by: migration 0050, `fafnir.sources.fred`, `fafnir.ingest.rates`
+  (`fafnir ingest rates`), `duk yc -S db`, the `rates` read and the MCP tool
+  `treasury_rates` (v3.14.0; milestone M0a of the
+  [factor platform roadmap](../plans/factor-platform-roadmap.md#m0a--treasury-rates-in-fafnir)).
+  Built and tested against synthetic `dismal` output; the first load on the host
+  has not run. See the [amendment](#amendment-2026-12-02-what-m0a-built)
 - Reverses: the roadmap entry of 2026-10-30 that left economic series unplanned and
   `duk yc` on FMP's treasury rates ([extending.md](../extending.md#roadmap))
 - Related: [ADR 0017](0017-vendor-access-is-one-library-not-a-distribution-per-vendor.md)
@@ -125,3 +129,63 @@ plausible band, and a series that has stopped advancing.
   would be a second FRED client beside the one the owner maintains.
 - **A dedicated `core.treasury_rate` table.** Simpler names. The general pair costs
   the same and was already the documented shape for economic series.
+
+## Amendment (2026-12-02): what M0a built
+
+Building the milestone changed four things in this decision. Each is the rule now.
+
+### 1. The risk-free return is the bill's holding return, not the simple form
+
+§3 stated `(d / 100) / 360 × days`. `mart.fn_risk_free` computes instead the return
+of holding the bill: a 3-month bill at bank discount *d* percent is taken as a
+91-day bill priced at `P = 1 − d/100 × 91/360`, and the return for *n* calendar days
+is `(1/P)^(n/91) − 1`. The simple form reads a discount on face value as if it
+were a yield on the price paid, and so understates what the bill returns: at 5.22
+percent the two differ by about 0.7 percent of the return (0.00014598 against
+0.00014500 a day), roughly 3.5 basis points a year. Stated approximations: every bill is treated as having 91 days to run,
+and the yield as flat over the days a return covers.
+
+### 2. When a rate became known is recorded with how it is known
+
+FRED's API returns today's value of a past date, not the day it was first
+published, and `dismal`'s `--as-of` asks for one date's view, not every vintage.
+"The vintage FRED reports" (§2) is therefore not available for a backfill. Each
+row of `core.economic_observation` carries `vintage_source`:
+
+- `observed`: the load saw the value within seven days of the day it describes;
+  the vintage is the load's date in US Eastern time. Every revision is `observed`
+  on the day it was seen.
+- `estimated`: the value was older when first seen (a backfill, a catch-up); the
+  vintage is the next weekday after the day it describes, which is when the
+  Federal Reserve's release carries it. A holiday on that weekday is not modelled,
+  so the estimate can be one day early.
+
+A rebuilt warehouse therefore dates its history by the rule, where the original
+dated recent values by observation. The two agree except where a nightly load ran
+late.
+
+### 3. The series rows are in the migration, not in `sql/seeds`
+
+A host is upgraded with `fafnir db migrate` alone, and a rollback of 0050 drops the
+table: the rows have to come back on the way up. Adding a series is a later
+migration's `INSERT`, still data and not a design.
+
+### 4. A missing stretch is one flag, and a never-loaded series is not stale
+
+`rate_gap` flags a stretch of consecutive sessions with no observation once, keyed
+by its first and last session: `warn` up to five sessions, `info` beyond, because a
+long stretch is the source not publishing a tenor (the Treasury has stopped and
+restarted issuing some), not a missed load. Only sessions before a series' latest
+observation are judged. `rate_stale` judges only a series that holds observations;
+one that has never been loaded is a step not taken, recorded by the failed run.
+A value that is not a rate at all is quarantined by the loader as `rate_rejected`.
+
+### Not verified
+
+No request has reached FRED from this code: the build environment had neither
+network access to it nor a key. What the first `fafnir ingest rates --backfill
+--dry-run` on the host must confirm: that `dismal fred data --raw --meta` answers
+in the shape tested; each series' title, units and first observation (the "From"
+column in §1 is from memory, and `DTB3`, `DGS3`, `DGS7` and `DGS20` are not in
+`dismal`'s bundled catalogue); and the roadmap's exit check that the 2024 return
+compounds to within 10 basis points of the bill's published annual average.

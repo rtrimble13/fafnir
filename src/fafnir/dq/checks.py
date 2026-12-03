@@ -1786,11 +1786,230 @@ FUNDAMENTALS_CHECKS = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Treasury rates (core.economic_observation; ADR 0027, migration 0050)
+#
+# Three conditions of the stored series, each a query over the latest vintage of
+# every observation. Their flags carry no security_id: the series is in the
+# record_key. All three are functions of the data as it stands, so `dq recheck`
+# closes a flag its query no longer selects (a late observation arrived, a value
+# was revised).
+# ---------------------------------------------------------------------------
+#: Percent per annum. A Treasury rate outside this band is worth a look: the lowest
+#: constant-maturity yields on record are slightly negative, the highest about 17.
+RATE_RANGE = (-1.0, 25.0)
+#: A one-day change this large, in percentage points, is worth a look.
+RATE_MAX_DAILY_CHANGE = 1.5
+#: A series whose latest observation is more than this many sessions old is stale.
+RATE_STALE_SESSIONS = 5
+#: A stretch of missing sessions longer than this is the source not publishing the
+#: series (a tenor not issued for some years), not a missed day.
+RATE_GAP_LONG_SESSIONS = 5
+#: The bond market closes on these days and the stock market does not, so a
+#: session with no rate on one of them is expected (SIFMA's holiday schedule):
+#: Columbus Day, the second Monday of October, and Veterans Day, 11 November
+#: (observed on the Friday before or the Monday after when it falls on a weekend).
+#: Other closures (a day of mourning, a storm) are flagged and accepted by hand.
+RATE_BOND_HOLIDAY_SQL = """(
+        (extract(month FROM {d}) = 10 AND extract(isodow FROM {d}) = 1
+         AND extract(day FROM {d}) BETWEEN 8 AND 14)
+     OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 11)
+     OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 10
+         AND extract(isodow FROM {d}) = 5)
+     OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 12
+         AND extract(isodow FROM {d}) = 1)
+    )"""
+#: The venue whose sessions the rate checks count by.
+RATE_CALENDAR = "NYSE"
+
+_RATE_LATEST = """
+        SELECT DISTINCT ON (o.series_id, o.obs_date)
+               o.series_id, s.series_code, o.obs_date, o.value
+          FROM core.economic_observation o
+          JOIN core.economic_series s USING (series_id)
+         ORDER BY o.series_id, o.obs_date, o.vintage_date DESC
+"""
+_RATE_SESSIONS = f"""
+        SELECT trade_date,
+               row_number() OVER (ORDER BY trade_date DESC) AS sessions_ago
+          FROM ref.trading_calendar
+         WHERE exchange_code = '{RATE_CALENDAR}' AND is_open
+           AND trade_date <= CURRENT_DATE
+"""
+
+
+def rate_tables_exist(db: Database) -> bool:
+    """Whether the economic series tables exist (migration 0050)."""
+    return bool(
+        db.fetchval(
+            "SELECT to_regclass('core.economic_observation') IS NOT NULL "
+            "AND to_regclass('core.economic_series') IS NOT NULL"
+        )
+    )
+
+
+def detect_rate_gap() -> str:
+    """A stretch of sessions inside a series' span with no observation for it:
+    one flag per stretch, keyed by its first and last session.
+
+    ``warn`` for a stretch of up to ``RATE_GAP_LONG_SESSIONS`` sessions (a missed
+    day: the source skipped it, or a closure nobody predicted); ``info`` for a
+    longer one, which is the source not publishing the series at all for a while
+    (a tenor the Treasury stopped issuing) and no fault of a load. The two
+    bond-market holidays that are stock-market sessions are expected and are not
+    part of any stretch. Only sessions before the series' latest observation are
+    judged: after it, the series is late or stale, which ``rate_stale`` reports.
+    Sessions before the calendar's first day are not known and not judged.
+    """
+    return f"""
+        WITH latest AS ({_RATE_LATEST}),
+        span AS (
+            SELECT series_id, series_code, min(obs_date) AS first_d,
+                   max(obs_date) AS last_d
+              FROM latest GROUP BY series_id, series_code
+        ),
+        sessions AS (
+            SELECT trade_date,
+                   row_number() OVER (ORDER BY trade_date) AS n
+              FROM ref.trading_calendar
+             WHERE exchange_code = '{RATE_CALENDAR}' AND is_open
+               AND NOT {RATE_BOND_HOLIDAY_SQL.format(d="trade_date")}
+        ),
+        missing AS (
+            SELECT sp.series_code, c.trade_date, c.n,
+                   c.n - row_number() OVER (PARTITION BY sp.series_id
+                                            ORDER BY c.trade_date) AS stretch
+              FROM span sp
+              JOIN sessions c
+                ON c.trade_date > sp.first_d AND c.trade_date < sp.last_d
+             WHERE NOT EXISTS (SELECT 1 FROM latest l
+                                WHERE l.series_id = sp.series_id
+                                  AND l.obs_date = c.trade_date)
+        ),
+        stretches AS (
+            SELECT series_code, min(trade_date) AS from_d, max(trade_date) AS to_d,
+                   count(*) AS sessions
+              FROM missing GROUP BY series_code, stretch
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.economic_observation' AS table_name,
+               jsonb_build_object('series_code', g.series_code,
+                                  'from', g.from_d::text,
+                                  'to', g.to_d::text) AS record_key,
+               CASE WHEN g.sessions > {RATE_GAP_LONG_SESSIONS}
+                    THEN 'info' ELSE 'warn' END AS severity,
+               jsonb_build_object('sessions', g.sessions) AS detail
+          FROM stretches g
+        """
+
+
+def detect_rate_out_of_range() -> str:
+    """A rate outside ``RATE_RANGE``, or one that moved more than
+    ``RATE_MAX_DAILY_CHANGE`` points from the series' previous observation
+    (``warn``). Judged on the latest vintage of each observation."""
+    low, high = RATE_RANGE
+    return f"""
+        WITH latest AS ({_RATE_LATEST}),
+        moved AS (
+            SELECT series_code, obs_date, value,
+                   lag(value) OVER (PARTITION BY series_id ORDER BY obs_date)
+                       AS prev_value
+              FROM latest
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.economic_observation' AS table_name,
+               jsonb_build_object('series_code', m.series_code,
+                                  'obs_date', m.obs_date::text) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object(
+                   'value', m.value, 'prev_value', m.prev_value,
+                   'reason', CASE WHEN m.value < {low} OR m.value > {high}
+                                  THEN 'range' ELSE 'change' END) AS detail
+          FROM moved m
+         WHERE m.value < {low} OR m.value > {high}
+            OR abs(m.value - m.prev_value) > {RATE_MAX_DAILY_CHANGE}
+        """
+
+
+def detect_rate_stale() -> str:
+    """A series whose latest observation is more than ``RATE_STALE_SESSIONS``
+    sessions old (``error``): the loader has stopped reaching it, and for the
+    risk-free series the return is being carried.
+
+    A series that holds nothing is not judged: it has not been loaded yet, which
+    is a step not taken (``fafnir ingest rates --backfill``), not a series gone
+    quiet. The failed run the loader leaves is that condition's record.
+    """
+    return f"""
+        WITH sessions AS ({_RATE_SESSIONS}),
+        last AS (
+            SELECT s.series_code, max(o.obs_date) AS last_d
+              FROM core.economic_series s
+              JOIN core.economic_observation o USING (series_id)
+             GROUP BY s.series_code
+        ),
+        behind AS (
+            SELECT l.series_code, l.last_d,
+                   (SELECT count(*) FROM sessions c
+                     WHERE c.trade_date > l.last_d) AS sessions_behind
+              FROM last l
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.economic_observation' AS table_name,
+               jsonb_build_object('series_code', b.series_code) AS record_key,
+               'error' AS severity,
+               jsonb_build_object('last_obs_date', b.last_d::text,
+                                  'sessions_behind', b.sessions_behind) AS detail
+          FROM behind b
+         WHERE b.sessions_behind > {RATE_STALE_SESSIONS}
+        """
+
+
+def check_rate_gap(db: Database) -> int:
+    """:func:`detect_rate_gap`, written once per open condition."""
+    return _write_flags(
+        db, "rate_gap", detect_rate_gap(), what="sessions without a rate"
+    )
+
+
+def check_rate_out_of_range(db: Database) -> int:
+    """:func:`detect_rate_out_of_range`, written once per open condition."""
+    return _write_flags(
+        db,
+        "rate_out_of_range",
+        detect_rate_out_of_range(),
+        what="rates outside the band or the daily move",
+    )
+
+
+def check_rate_stale(db: Database) -> int:
+    """:func:`detect_rate_stale`, written once per open condition."""
+    return _write_flags(
+        db, "rate_stale", detect_rate_stale(), what="series no longer advancing"
+    )
+
+
+#: The rate checks with the query that detects each, for ``dq recheck``.
+RATE_DETECTORS = {
+    "rate_gap": detect_rate_gap,
+    "rate_out_of_range": detect_rate_out_of_range,
+    "rate_stale": detect_rate_stale,
+}
+
+#: The rate checks, in the order ``run_all`` runs them: its last keys.
+RATE_CHECKS = {
+    "rate_gap": check_rate_gap,
+    "rate_out_of_range": check_rate_out_of_range,
+    "rate_stale": check_rate_stale,
+}
+
+
 def run_all(
     db: Database,
     exchange_code: str = "NASDAQ",
     outlier_threshold: float = DEFAULT_OUTLIER_THRESHOLD,
     include_fundamentals: bool = True,
+    include_rates: bool = True,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -1803,6 +2022,8 @@ def run_all(
     the fundamentals checks' keys follow, one per check. They are 0 without
     ``include_fundamentals`` or without the statement tables (a database
     mid-migration), and then nothing runs against them.
+    The Treasury rate checks' keys come last, on the same terms
+    (``include_rates``, the tables of migration 0050).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -1816,4 +2037,9 @@ def run_all(
         logger.info("fundamentals checks skipped: no statement tables")
     for key, check in FUNDAMENTALS_CHECKS.items():
         out[key] = check(db) if run else 0
+    # The rate checks' keys come last (0050). 0 without ``include_rates`` or the
+    # tables, and then nothing runs against them.
+    run_rates = include_rates and rate_tables_exist(db)
+    for key, check in RATE_CHECKS.items():
+        out[key] = check(db) if run_rates else 0
     return out
