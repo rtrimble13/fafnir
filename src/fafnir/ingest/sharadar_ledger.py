@@ -12,11 +12,12 @@ a new host, or one replaced under the same name is refused the same way everywhe
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Collection, Iterator, Mapping, Optional
+from typing import Collection, Iterator, Mapping, Optional, Sequence
 
 from fafnir.sources.sharadar_files import (
     SharadarFileError,
     group_by_ticker,
+    group_merged_by_ticker,
     iter_rows,
     select_rows,
 )
@@ -88,5 +89,30 @@ def select_by_ticker(
         entry["vendor_table"],
         wanted,
         member=entry["member"],
+        scratch_dir=scratch_dir or bulk_dir,
+    )
+
+
+def merged_by_ticker(
+    db,
+    sources: Sequence[tuple[int, Mapping[str, Collection[str]]]],
+    bulk_dir: str | Path,
+    *,
+    scratch_dir: Optional[str | Path] = None,
+) -> Iterator[tuple[str, dict]]:
+    """``(ticker, {date: row})`` across ledger files of one table, each source a
+    ``(file_id, wanted)``, oldest first; a later stamp wins, and on the same stamp
+    the later file's. Every file is checked before any is read, and the buckets go
+    under ``scratch_dir``, by default ``bulk_dir`` (see
+    :func:`~fafnir.sources.sharadar_files.group_merged_by_ticker`)."""
+    checked = [(checked_path(db, file_id, bulk_dir), w) for file_id, w in sources]
+    tables = {entry["vendor_table"] for (entry, _), _ in checked}
+    if len(tables) > 1:
+        raise SharadarFileError(f"files of more than one table: {sorted(tables)}")
+    if not checked:
+        return iter(())
+    return group_merged_by_ticker(
+        [(path, entry["member"], w) for (entry, path), w in checked],
+        tables.pop(),
         scratch_dir=scratch_dir or bulk_dir,
     )
