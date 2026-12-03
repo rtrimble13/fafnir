@@ -202,6 +202,7 @@ ADR 0008) only the first group. A tool the profile lacks does not exist on it
 | `ticker_history` | read | which security a ticker named and when, or every ticker a security held (`duk th`) |
 | `corporate_actions` | read | one security's splits and cash dividends by ex-date, exact decimals (`duk ca`) |
 | `trading_calendar` | read | which venues have a calendar, or one venue's sessions over a range (`duk tc`) |
+| `treasury_rates` | read | the stored Treasury curve by date and tenor, as of a date if asked (`duk yc -S db`); with `risk_free`, the 3-month bill rate published before each session and the session's risk-free return, with a lineage block (ADR 0027) |
 | `dq_queue`, `dq_triage`, `dq_totals` | ops | the DQ queue with detail and history |
 | `ingestion_runs`, `watermarks`, `landing_payload`, `sharadar_files` | ops | the operational record |
 | `schema_state`, `sql_read` | ops | migrations; free-form read-only SQL |

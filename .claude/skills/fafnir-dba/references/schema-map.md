@@ -48,6 +48,8 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `ops.dq_label` | `label_id`; a label a person stated (`dq label`, `--label`); `security_id` NULL for a cohort (`members`) |
 | `landing.fmp_raw` | `raw_id` — endpoint + symbol + `fetched_at` |
 | `landing.sharadar_file` | `file_id`; one row per downloaded file (sha256 unique), the file itself on disk under `[sharadar] bulk_dir` |
+| `core.economic_series` | `series_id`; one row per FRED series, with its quote convention and `duk yc` tenor (0050) |
+| `core.economic_observation` | `(series_id, obs_date, vintage_date)`; a revision is a new vintage, never an update. `vintage_source`: `observed` (fafnir saw it published) or `estimated` (the next weekday, for a backfill) |
 | `meta.schema_migration` | `version` |
 
 **What landing actually keeps.** `landing.fmp_raw` holds the payloads for prices,
@@ -97,6 +99,10 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_industry_fundamentals` | the panel by sector and by industry per month-end: counts and quartiles; groups under three suppressed (#101) | live over the panel, so **as lagged as it** |
 | `mart.security_fundamentals_latest` | each security's factors as of the last refresh, with symbol and name; screens opt into it by joining on `security_id` (#101) | **materialized, lagged** |
 | `mart.v_security_dq_open` | open flags: counts, keys, dates — **never `detail`** | live |
+| `mart.v_treasury_rate`, `mart.v_treasury_rate_vintage` | Treasury rates from FRED, percent per annum: the latest vintage of each observation, and every vintage (0050, ADR 0027) | live |
+| `mart.fn_treasury_rate_as_of(as_of)` | the curve as known on a date: nothing published after it | live — **the backtest read** |
+| `mart.fn_risk_free(start, end)` | per NYSE session, the 3-month bill rate published before it and the session's return; `rate_carried` marks an old rate, NULL means none was published | live |
+| `mart.v_treasury_rate_state` | per series, what it holds and the load behind it | live |
 
 **`core.daily_price` is partitioned by year.** A per-security probe of it —
 `min`/`max(trade_date)`, a bar count, a median — touches every partition and hits

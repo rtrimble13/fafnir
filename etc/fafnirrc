@@ -188,3 +188,9 @@ default_output_type = "csv"
 # Days a run's artifact is kept after its load, and a superseded run's Parquet
 # files after they were superseded.
 # artifact_retention_days = 30
+
+[fred]
+# Treasury rates come from FRED through the dismal command (rtrimble13/dismal;
+# ADR 0027). A bare name is looked up on PATH. The FRED API key is dismal's: it
+# reads FRED_API_KEY from the environment (/etc/fafnir/fafnir.env on the host).
+# dismal_path = "/opt/dismal/bin/dismal"   # or FAFNIR_DISMAL_PATH
