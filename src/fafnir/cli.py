@@ -7103,7 +7103,8 @@ def source_sharadar_prune(ctx, keep_days, dry_run):
 
     Decided from the file ledger (landing.sharadar_file). Kept: each table's
     current full file; the deltas the nightly has not applied, and those within
-    the universe step's window (45 days), which a new listing reads; superseded
+    the universe step's window (30 days before its last run, and 3 more), which a
+    new listing reads; superseded
     files for --keep-days, and the newest superseded file of each table whatever
     its age. A deleted file's ledger row stays, marked deleted. Also removed: a
     download (.*.part) or sort scratch (.sharadar-sort-*) a killed run left, after

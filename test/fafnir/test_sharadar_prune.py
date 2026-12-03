@@ -22,6 +22,7 @@ from fafnir.db import repository as repo
 from fafnir.ingest import fundamentals as fu
 from fafnir.ingest import sharadar_prices as sp
 from fafnir.ingest import sharadar_prune as pr
+from fafnir.ingest import sharadar_universe as su
 
 pytestmark = pytest.mark.integration
 
@@ -134,6 +135,49 @@ def test_what_is_kept_and_what_goes(db, tmp_path):
         f["file_id"] for f in repo.sharadar_deltas_after(db, "stocks", 0)
     ]
     assert pr.prune(db, bulk, keep_days=7, now=NOW).removals == []
+
+
+def _universe_ran(db, *, days_ago):
+    db.execute(
+        "INSERT INTO ops.ingestion_run (source, endpoint, status, started_at) "
+        "VALUES ('sharadar', %s, 'success', %s)",
+        (su.ENDPOINT, NOW - timedelta(days=days_ago)),
+    )
+
+
+def test_the_delta_window_is_the_universe_steps_own(db, tmp_path):
+    # Kept: the deltas fetched since the universe step's window opened, 30 days
+    # before its last successful run, less the margin of 3. Not a fixed 45 days.
+    bulk = tmp_path
+    _file(db, bulk, "stocks", "full", days_ago=100, tag="S")
+    deltas = {
+        d: _file(db, bulk, "stocks", "delta", days_ago=d, tag=f"D{d}")
+        for d in (44, 40, 34, 32, 1)
+    }
+    _nightly_through(db, stocks=deltas[1]["file_id"])
+
+    # An ordinary night: the step ran tonight, so the window opens 33 days back.
+    _universe_ran(db, days_ago=0)
+    assert pr.delta_window_opens(db, NOW).date() == (NOW - timedelta(days=33)).date()
+    plan = pr.plan(db, bulk, keep_days=7, now=NOW)
+    assert sorted(r.file_id for r in plan.removals) == sorted(
+        deltas[d]["file_id"] for d in (44, 40, 34)
+    )
+    assert plan.kept["window"] == 2
+
+    # Eight nights failed before the step ran: the window stretches with them, so a
+    # listing minted on the next good night still finds its first days.
+    db.execute(
+        "DELETE FROM ops.ingestion_run WHERE source = 'sharadar' AND endpoint = %s",
+        (su.ENDPOINT,),
+    )
+    _universe_ran(db, days_ago=8)
+    plan = pr.plan(db, bulk, keep_days=7, now=NOW)
+    assert [r.file_id for r in plan.removals] == [deltas[44]["file_id"]]
+    assert plan.kept["window"] == 4
+
+    # Never shorter than keep_days.
+    assert pr.plan(db, bulk, keep_days=60, now=NOW).removals == []
 
 
 def test_without_a_nightly_the_deltas_since_the_full_are_kept(db, tmp_path):
