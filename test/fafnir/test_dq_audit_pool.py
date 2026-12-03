@@ -33,6 +33,7 @@ def _cycle(
     fafnir="3.9.0",
     domain="bars",
     agree=True,
+    withdrawn=None,
 ):
     """A cycle of ``errors`` missing bars, drawn at ``p``: dorq finds the first
     ``dorq_finds``, SQL's gap check the first ``sql_finds``. Two units carry the
@@ -66,6 +67,11 @@ def _cycle(
             },
             "night_fafnir_version": fafnir,
         },
+        **(
+            {"withdrawn_at": dt.datetime(2026, 12, 3, 16), "withdrawn_reason": withdrawn}
+            if withdrawn
+            else {}
+        ),
     }
     g = audit.gate(cycle, items, labels)
     g.domain = domain  # the pool reads only the domain
@@ -187,3 +193,130 @@ def test_cli_pools_and_counts_the_streak_on_pooled_verdicts(db, monkeypatch):
     assert doc["pooled"]["line"]["met"] is True
     assert [c["pooled_verdict"][:3] for c in doc["cycles"]] == ["not", "met"]
     assert CliRunner().invoke(cli.main, ["dq", "compare", "--pool"]).exit_code != 0
+
+
+def test_a_withdrawn_cycle_keeps_its_gate_for_information_but_no_verdict():
+    w = _cycle(
+        "w-bars", N2, errors=60, p=0.5, dorq_finds=55, sql_finds=20,
+        withdrawn="the night's load was OOM-killed",
+    )
+    assert w.verdict == "withdrawn from the gate: the night's load was OOM-killed"
+    assert w.confirmed_errors == 60  # still computed
+    assert w.as_dict()["withdrawn"]["reason"] == "the night's load was OOM-killed"
+    text = audit.format_gate(w)
+    assert "WITHDRAWN from the gate on 2026-12-03: the night's load" in text
+
+
+def test_the_window_steps_over_a_withdrawn_cycle_and_names_it():
+    a = _cycle("a-bars", N1, errors=5, p=1.0, dorq_finds=1, sql_finds=1)
+    c = _cycle("c-bars", N3, errors=5, p=1.0, dorq_finds=1, sql_finds=1)
+    stored = [
+        {"cycle_id": "a-bars", "night": N1, "withdrawn": None},
+        {"cycle_id": "b-bars", "night": N2, "withdrawn": "load OOM-killed"},
+        {"cycle_id": "c-bars", "night": N3, "withdrawn": None},
+    ]
+    pooled = audit.pool([a, c], stored)
+    assert pooled.cycles == ["a-bars", "c-bars"]
+    assert pooled.withdrawn == [("b-bars", "load OOM-killed")]
+    assert "stepped over, withdrawn from the gate: b-bars (load OOM-killed)" in (
+        audit.format_pool(pooled)
+    )
+    assert pooled.as_dict()["withdrawn"] == [
+        {"cycle": "b-bars", "reason": "load OOM-killed"}
+    ]
+    # A cycle left out without a recorded withdrawal is still refused.
+    stored[1]["withdrawn"] = None
+    with pytest.raises(audit.PoolRefused, match="skips cycle\\(s\\) b-bars"):
+        audit.pool([a, c], stored)
+
+
+def test_a_withdrawn_cycle_is_refused_by_name():
+    a = _cycle("a-bars", N1, errors=5, p=1.0, dorq_finds=1, sql_finds=1)
+    w = _cycle(
+        "w-bars", N2, errors=5, p=1.0, dorq_finds=1, sql_finds=1, withdrawn="bad night"
+    )
+    with pytest.raises(audit.PoolRefused, match="Withdrawn from the gate.*w-bars"):
+        audit.pool_window([a, w])
+
+
+def test_cli_withdraws_a_cycle_and_takes_it_back(db, monkeypatch):
+    monkeypatch.setenv("FAFNIR_DSN", db.dsn)
+    db.execute(
+        "INSERT INTO ops.dq_audit_cycle (cycle_id, domain, seed, night, shadow_file, "
+        "design, created_by) VALUES ('w-bars', 'bars', 1, %s, 'x.jsonl', '{}', 't')",
+        (N2,),
+    )
+
+    def run(*args):
+        return CliRunner().invoke(cli.main, ["dq", "audit", *args])
+
+    assert run("withdraw", "w-bars").exit_code != 0  # a reason or --undo
+    assert run("withdraw", "w-bars", "--undo").exit_code != 0  # not withdrawn
+    assert run("withdraw", "nope", "-m", "x").exit_code != 0
+    dry = run("withdraw", "w-bars", "-m", "load OOM-killed", "--dry-run")
+    assert dry.exit_code == 0, dry.output
+    assert "Dry run: w-bars would be withdrawn from the gate: load OOM-killed" in (
+        dry.output
+    )
+    assert db.fetchval(
+        "SELECT withdrawn_at FROM ops.dq_audit_cycle WHERE cycle_id = 'w-bars'"
+    ) is None
+    out = run("withdraw", "w-bars", "-m", "load OOM-killed", "--by", "op")
+    assert out.exit_code == 0, out.output
+    row = db.fetchone(
+        "SELECT withdrawn_at, withdrawn_by, withdrawn_reason FROM ops.dq_audit_cycle "
+        "WHERE cycle_id = 'w-bars'"
+    )
+    assert row["withdrawn_at"] and row["withdrawn_by"] == "op"
+    assert row["withdrawn_reason"] == "load OOM-killed"
+    again = run("withdraw", "w-bars", "-m", "twice")
+    assert again.exit_code != 0 and "was withdrawn on" in again.output
+    listed = run("list")
+    assert listed.exit_code == 0, listed.output
+    assert "withdrawn 20" in listed.output
+    back = run("withdraw", "w-bars", "--undo")
+    assert back.exit_code == 0, back.output
+    assert db.fetchval(
+        "SELECT withdrawn_at FROM ops.dq_audit_cycle WHERE cycle_id = 'w-bars'"
+    ) is None
+
+
+def test_the_table_refuses_a_withdrawal_without_its_reason(db):
+    import psycopg
+
+    db.execute(
+        "INSERT INTO ops.dq_audit_cycle (cycle_id, domain, seed, night, shadow_file, "
+        "design, created_by) VALUES ('w-bars', 'bars', 1, %s, 'x.jsonl', '{}', 't')",
+        (N2,),
+    )
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db.execute(
+            "UPDATE ops.dq_audit_cycle SET withdrawn_at = now(), withdrawn_by = 'x', "
+            "withdrawn_reason = '  ' WHERE cycle_id = 'w-bars'"
+        )
+
+
+def test_cli_streak_neither_counts_nor_breaks_on_a_withdrawn_cycle(db, monkeypatch):
+    gates = {
+        "a-bars": _cycle("a-bars", N1, errors=110, p=1.0, dorq_finds=100, sql_finds=5),
+        "w-bars": _cycle(
+            "w-bars", N2, errors=5, p=1.0, dorq_finds=1, sql_finds=1, withdrawn="bad"
+        ),
+        "c-bars": _cycle("c-bars", N3, errors=110, p=1.0, dorq_finds=100, sql_finds=5),
+    }
+    monkeypatch.setenv("FAFNIR_DSN", db.dsn)
+    monkeypatch.setattr(audit, "load_cycle", lambda _db, c: {"cycle_id": c})
+    monkeypatch.setattr(audit, "load_items", lambda _db, c: [])
+    monkeypatch.setattr(audit, "cycle_labels", lambda _db, c: {})
+    monkeypatch.setattr(audit, "gate", lambda cycle, *_, **__: gates[cycle["cycle_id"]])
+    out = CliRunner().invoke(
+        cli.main,
+        ["dq", "compare", "--audit", "a-bars", "--audit", "w-bars", "--audit", "c-bars"],
+    )
+    assert out.exit_code == 0, out.output
+    assert gates["a-bars"].verdict == "met" and gates["c-bars"].verdict == "met"
+    assert "bars: met on the last 2 consecutive cycle(s)" in out.output
+    pooled = CliRunner().invoke(
+        cli.main, ["dq", "compare", "--audit", "w-bars", "--audit", "c-bars", "--pool"]
+    )
+    assert pooled.exit_code != 0 and "Withdrawn from the gate" in pooled.output
