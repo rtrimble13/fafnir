@@ -67,6 +67,13 @@ SELECT ingestion_run_id, endpoint, status, started_at,
 ```
 
 If the night is not ordinary, skip it and say why in the next cycle's note.
+If that is found only after the cycle was drawn, withdraw it: its labels stay, and
+the pool steps over it, naming it and the reason.
+
+```bash
+$F dq audit withdraw <cycle> -m "<why the night was not ordinary>" --dry-run
+$F dq audit withdraw <cycle> -m "<why the night was not ordinary>"
+```
 
 **Nothing may have changed since the shadow.** Before drawing, confirm that no flag was
 resolved or accepted, no override made or revoked, and no load ran after the night's

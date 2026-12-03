@@ -1469,6 +1469,32 @@ def load_cycle(db: Database, cycle_id: str) -> Optional[dict]:
     )
 
 
+def withdraw_cycle(
+    db: Database, cycle_id: str, *, reason: Optional[str], by: str
+) -> Optional[dict]:
+    """Withdraw a cycle from the cutover gate, or with ``reason`` None take the
+    withdrawal back. Its units and labels are untouched. Returns the cycle as it
+    stood before, or None when there is no such cycle."""
+    before = load_cycle(db, cycle_id)
+    if before is None:
+        return None
+    if reason is None:
+        db.execute(
+            "UPDATE ops.dq_audit_cycle SET withdrawn_at = NULL, withdrawn_by = NULL, "
+            "withdrawn_reason = NULL WHERE cycle_id = %s",
+            (cycle_id,),
+        )
+    else:
+        if not reason.strip():
+            raise ValueError("A withdrawal needs its reason.")
+        db.execute(
+            "UPDATE ops.dq_audit_cycle SET withdrawn_at = now(), withdrawn_by = %s, "
+            "withdrawn_reason = %s WHERE cycle_id = %s",
+            (by, reason.strip(), cycle_id),
+        )
+    return before
+
+
 def load_items(db: Database, cycle_id: str) -> list[dict]:
     return db.fetchall(
         "SELECT * FROM ops.dq_audit_item WHERE cycle_id = %s ORDER BY item_no",
@@ -2006,6 +2032,11 @@ class Gate:
     outside: int = 0
     outside_errors: int = 0
     whole: Optional["Gate"] = None
+    # Withdrawn from the gate (`dq audit withdraw`): why, and when. Its gate is still
+    # computed, for information; its verdict says it is withdrawn, the pool refuses
+    # it by name and steps over it in a window, and no streak counts it.
+    withdrawn: Optional[str] = None
+    withdrawn_at: Optional[dt.datetime] = None
 
     def as_dict(self) -> dict:
         return {
@@ -2050,6 +2081,11 @@ class Gate:
                 for m, ok, detail in self.lines
             ],
             "verdict": self.verdict,
+            "withdrawn": (
+                {"reason": self.withdrawn, "at": self.withdrawn_at}
+                if self.withdrawn
+                else None
+            ),
             **(
                 {"pooled_verdict": self.pooled_verdict}
                 if self.pooled_verdict is not None
@@ -2161,6 +2197,8 @@ def gate(
         dorq_version=cycle.get("dorq_version"),
         fafnir_version=(cycle.get("design") or {}).get("night_fafnir_version"),
         scope=scope,
+        withdrawn=cycle.get("withdrawn_reason") if cycle.get("withdrawn_at") else None,
+        withdrawn_at=cycle.get("withdrawn_at"),
     )
     out.precision = {
         "dorq": {"warn": EnginePrecision(), "error": EnginePrecision()},
@@ -2350,7 +2388,9 @@ def _verdict(g: Gate) -> None:
 
 def _usable(g: Gate) -> Optional[str]:
     """Why a cycle cannot be judged yet (pending units, the second verification
-    missing or below the bar), or None."""
+    missing or below the bar; withdrawn from the gate), or None."""
+    if g.withdrawn:
+        return f"withdrawn from the gate: {g.withdrawn}"
     agreement = g.second.get("agreement")
     if g.pending:
         return f"incomplete: {g.pending} of {g.drawn} units not yet verified"
@@ -2399,6 +2439,8 @@ class PooledRecall:
     line: tuple[str, Optional[bool], str] = (RECALL_LINE, None, "")
     warnings: list[str] = field(default_factory=list)
     verdict: str = ""
+    # Stored cycles in the window withdrawn from the gate, stepped over: (cycle, why).
+    withdrawn: list[tuple[str, str]] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {
@@ -2417,6 +2459,7 @@ class PooledRecall:
                 "detail": self.line[2],
             },
             "warnings": self.warnings,
+            "withdrawn": [{"cycle": c, "reason": why} for c, why in self.withdrawn],
             "verdict": self.verdict,
         }
 
@@ -2426,8 +2469,11 @@ def pool(gates: Sequence[Gate], stored: Sequence[dict] = ()) -> PooledRecall:
 
     ``stored`` is every stored cycle of the domain (``cycle_id``, ``night``): the
     window, the named cycles by night, may skip none of them between its first and
-    last night, except one on a night a named cycle has (a cycle drawn again). That
-    keeps the window from being chosen around a bad cycle. Each cycle must be usable
+    last night, except one on a night a named cycle has (a cycle drawn again) or one
+    withdrawn from the gate (``withdrawn``: its reason; `dq audit withdraw`), which
+    the pool names. That keeps the window from being chosen around a bad cycle: a
+    cycle is left out only by a recorded decision, and a withdrawn one is refused
+    by name. Each cycle must be usable
     on its own terms (no pending units, a second verification at the bar), or the
     pooled verdict says which is not. Warns when the nights were run by different
     fafnir releases, or by one not recorded: the SQL checks may differ (#285 changed
@@ -2454,6 +2500,13 @@ def pool(gates: Sequence[Gate], stored: Sequence[dict] = ()) -> PooledRecall:
                 for v in versions
             )
         )
+    out_of_gate = [g for g in gates if g.withdrawn]
+    if out_of_gate:
+        raise PoolRefused(
+            "Withdrawn from the gate, so not pooled: "
+            + "; ".join(f"{g.cycle_id} ({g.withdrawn})" for g in out_of_gate)
+            + ". Leave it out: the window steps over it."
+        )
     ordered = sorted(gates, key=lambda g: (g.night, g.cycle_id))
     named = {g.cycle_id for g in ordered}
     nights = {g.night for g in ordered}
@@ -2464,6 +2517,14 @@ def pool(gates: Sequence[Gate], stored: Sequence[dict] = ()) -> PooledRecall:
         if first <= c["night"] <= last
         and c["cycle_id"] not in named
         and c["night"] not in nights
+        and not c.get("withdrawn")
+    )
+    stepped = sorted(
+        (c["night"], c["cycle_id"], c["withdrawn"])
+        for c in stored
+        if first <= c["night"] <= last
+        and c["cycle_id"] not in named
+        and c.get("withdrawn")
     )
     if skipped:
         raise PoolRefused(
@@ -2475,6 +2536,7 @@ def pool(gates: Sequence[Gate], stored: Sequence[dict] = ()) -> PooledRecall:
         dorq_version=ordered[0].dorq_version,
         cycles=[g.cycle_id for g in ordered],
         nights=[g.night for g in ordered],
+        withdrawn=[(c, why) for _, c, why in stepped],
     )
     units = [u for g in ordered for u in g.recall_units]
     out.confirmed_errors = len(units)
@@ -2535,6 +2597,10 @@ def format_pool(p: PooledRecall) -> str:
         f"{len(p.cycles)} cycle(s): {', '.join(p.cycles)}",
         f"  nights {', '.join(str(n) for n in p.nights)}; {p.confirmed_errors} "
         f"confirmed errors in the nights' scope (n_eff {p.recall['dorq'].n_eff:.1f})",
+        *(
+            f"  stepped over, withdrawn from the gate: {c} ({why})"
+            for c, why in p.withdrawn
+        ),
         "",
         "  recall on confirmed errors (a code the fault names), weighted:",
     ]
@@ -2569,6 +2635,16 @@ def format_gate(g: Gate) -> str:
     lines = [
         f"audit cycle {g.cycle_id}: {g.domain}, night {g.night}, dorq "
         f"{g.dorq_version or '?'}",
+        *(
+            [
+                "  WITHDRAWN from the gate"
+                + (f" on {g.withdrawn_at:%Y-%m-%d}" if g.withdrawn_at else "")
+                + f": {g.withdrawn}. Shown for information; no verdict or streak "
+                "counts it."
+            ]
+            if g.withdrawn
+            else []
+        ),
         f"  units: {g.drawn} drawn, {g.judged} judged, {g.unverifiable} unverifiable, "
         f"{g.pending} pending; {g.confirmed_errors} confirmed errors",
         *_scope_lines(g),
