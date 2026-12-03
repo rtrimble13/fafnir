@@ -171,12 +171,18 @@ def test_every_whole_read_in_the_datasource_is_served():
     import ast
     import inspect
 
-    tree = ast.parse(inspect.getsource(ds_db))
-    public = {
-        node.name
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")
-    }
+    from duk.datasource import panels
+
+    public = set()
+    # The bulk reads (ADR 0025) are this module's too: duk.datasource.panels
+    # registers them here, and only its reads are public there.
+    for module in (ds_db, panels):
+        tree = ast.parse(inspect.getsource(module))
+        public |= {
+            node.name
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")
+        }
     assert public == set(ds_db.SERVED_READS)
 
 

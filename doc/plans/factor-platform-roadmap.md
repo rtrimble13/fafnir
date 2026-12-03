@@ -597,6 +597,16 @@ published model.
 
 ## M3 — Bulk point-in-time panel reads
 
+**Status (2026-12-03): built in v3.18.0, not yet measured on the host.** Migration
+0053, `duk.datasource.panels` and `duk panel`. The factor is read per row through
+`mart.v_daily_price_adjusted`, not joined by range (migration 0020's rule on its
+columns; measured at about 2 seconds a year). Departures and choices are
+[ADR 0025's amendment](../adr/0025-bulk-point-in-time-panel-reads.md#amendment-2026-12-03-what-m3-built).
+On a synthetic year, locally: one year of `panel_prices` for 5,300 securities in
+34 to 36 seconds (450 MB peak), one session in 0.9 seconds; statements over four years
+of quarterly versions in 6 to 7 seconds. Open: both exit-criteria timings on the host
+(`scripts/time_panel_reads.py`).
+
 **Scope.** The five bulk reads of
 [ADR 0025](../adr/0025-bulk-point-in-time-panel-reads.md), each with a lineage
 block, as library functions and a `duk panel` command. R-IDs: R5, R6, R7, R11.

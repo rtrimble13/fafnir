@@ -2367,6 +2367,75 @@ _TREASURY_STATE_SQL = """
 """
 
 
+# ---------------------------------------------------------------------------
+# The lineage block of a bulk read (ADR 0025 §3)
+#
+# Every bulk read builds its block here, from a declared list of relations and
+# the state of the fact tables behind them, so the block has one shape: the one
+# doc/schemas/factor-manifest.schema.json's lineage_block validates, and the one
+# fu copies into a run manifest.
+# ---------------------------------------------------------------------------
+_INPUT_STATE_SQL = """
+    SELECT relation, max_ingestion_run_id, latest_loaded_at, row_count
+      FROM mart.v_panel_input_state
+     WHERE relation = ANY(%(relations)s)
+     ORDER BY relation
+"""
+
+
+def _lineage_source(
+    relation: str, max_ingestion_run_id, latest_loaded_at, **counts
+) -> dict:
+    """One fact table's state: its highest ingestion run and latest load (either
+    may be None: a table that records no run, or holds nothing), and any counts."""
+    return {
+        "relation": relation,
+        "max_ingestion_run_id": (
+            None if max_ingestion_run_id is None else int(max_ingestion_run_id)
+        ),
+        "latest_loaded_at": (
+            None if latest_loaded_at is None else latest_loaded_at.isoformat()
+        ),
+        **{k: (None if v is None else int(v)) for k, v in counts.items()},
+    }
+
+
+def _input_state(cur, relations: list[str]) -> list[dict]:
+    """The state of fact tables a read depends on as a whole, from
+    ``mart.v_panel_input_state`` (migration 0053), as lineage sources."""
+    cur.execute(_INPUT_STATE_SQL, {"relations": list(relations)})
+    return [
+        _lineage_source(
+            r["relation"],
+            r["max_ingestion_run_id"],
+            r["latest_loaded_at"],
+            rows=r["row_count"],
+        )
+        for r in cur.fetchall()
+    ]
+
+
+def _lineage(
+    read: str, relations: list[str], sources: list[dict], args: dict, **extra
+) -> dict:
+    """A bulk read's lineage block: the relations it read, the state of each fact
+    table behind them, when it ran, the fafnir that served it and its arguments.
+    ``extra`` adds read-specific keys (the classification read's map version)."""
+    from datetime import timezone
+
+    from fafnir import __version__ as fafnir_version
+
+    return {
+        "read": read,
+        "relations": list(relations),
+        "sources": list(sources),
+        **extra,
+        "read_at": datetime.now(timezone.utc).isoformat(),
+        "fafnir_version": fafnir_version,
+        "args": args,
+    }
+
+
 def _no_treasury_rates(exc: Exception) -> Optional[DataSourceError]:
     """A warehouse older than migration 0050 has none of these relations."""
     if getattr(exc, "sqlstate", None) in ("42P01", "42883"):
@@ -2459,10 +2528,6 @@ def rates(
     stored observations (their highest ingestion run and latest load), the time of
     the read, the fafnir that served it and the arguments.
     """
-    from datetime import timezone
-
-    from fafnir import __version__ as fafnir_version
-
     start = _parse_date(start_date, "start date")
     end = _parse_date(end_date, "end date")
     if start is None or end is None:
@@ -2482,9 +2547,9 @@ def rates(
             raise
     return {
         "rows": rows,
-        "lineage": {
-            "read": "rates",
-            "relations": [
+        "lineage": _lineage(
+            "rates",
+            [
                 "mart.fn_risk_free",
                 "mart.v_treasury_rate_vintage",
                 "mart.v_treasury_rate_state",
@@ -2492,23 +2557,17 @@ def rates(
             ],
             # The fact tables behind the read, as the warehouse names them: this
             # module connects as a mart-only role and reads their state from mart.
-            "sources": [
-                {
-                    "relation": s["relation"],
-                    "max_ingestion_run_id": s["max_ingestion_run_id"],
-                    "latest_loaded_at": (
-                        None
-                        if s["latest_loaded_at"] is None
-                        else s["latest_loaded_at"].isoformat()
-                    ),
-                    "observations": int(s["observations"]),
-                }
+            [
+                _lineage_source(
+                    s["relation"],
+                    s["max_ingestion_run_id"],
+                    s["latest_loaded_at"],
+                    observations=s["observations"],
+                )
                 for s in state
             ],
-            "read_at": datetime.now(timezone.utc).isoformat(),
-            "fafnir_version": fafnir_version,
-            "args": {"start_date": start.isoformat(), "end_date": end.isoformat()},
-        },
+            {"start_date": start.isoformat(), "end_date": end.isoformat()},
+        ),
     }
 
 
@@ -2587,10 +2646,6 @@ def classification(
     that served it and the arguments. A map version that is not loaded is refused,
     never read as all-unmapped.
     """
-    from datetime import timezone
-
-    from fafnir import __version__ as fafnir_version
-
     known = _parse_date(as_of, "as-of date")
     ids = None
     if security_ids is not None:
@@ -2632,24 +2687,25 @@ def classification(
         relations += ["ref.industry_map", "mart.v_industry_map_version"]
     return {
         "rows": rows,
-        "lineage": {
-            "read": "classification",
-            "relations": relations,
-            "sources": [
-                {
-                    "relation": s["relation"],
-                    "max_ingestion_run_id": s["max_ingestion_run_id"],
-                    "latest_loaded_at": (
-                        None
-                        if s["latest_loaded_at"] is None
-                        else s["latest_loaded_at"].isoformat()
-                    ),
-                    "intervals": int(s["intervals"]),
-                    "securities": int(s["securities"]),
-                }
+        "lineage": _lineage(
+            "classification",
+            relations,
+            [
+                _lineage_source(
+                    s["relation"],
+                    s["max_ingestion_run_id"],
+                    s["latest_loaded_at"],
+                    intervals=s["intervals"],
+                    securities=s["securities"],
+                )
                 for s in state
             ],
-            "map": (
+            {
+                "as_of": None if known is None else known.isoformat(),
+                "security_ids": ids,
+                "map_version": map_version,
+            },
+            map=(
                 None
                 if mapping is None
                 else {
@@ -2659,12 +2715,20 @@ def classification(
                     "codes": int(mapping["codes"]),
                 }
             ),
-            "read_at": datetime.now(timezone.utc).isoformat(),
-            "fafnir_version": fafnir_version,
-            "args": {
-                "as_of": None if known is None else known.isoformat(),
-                "security_ids": ids,
-                "map_version": map_version,
-            },
-        },
+        ),
     }
+
+
+# The bulk panel reads (ADR 0025) live in their own module and register themselves
+# in SERVED_READS when it loads. Loaded here, last, so that every importer of this
+# module, the HTTP API's server among them, serves them.
+from duk.datasource import panels as _panels  # noqa: E402
+
+
+def __getattr__(name: str):
+    """``db.panel_prices`` and the other bulk reads, as every served read is
+    reached here (``getattr(db, name)`` for a name in :data:`SERVED_READS`).
+    Looked up on use: ``panels`` may still be loading when this module finishes."""
+    if name.startswith("panel_") and name in SERVED_READS:
+        return getattr(_panels, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

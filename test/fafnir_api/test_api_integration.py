@@ -225,6 +225,27 @@ def _cases(w) -> list[tuple[str, dict]]:
         ("rates", {"start_date": "2024-01-02", "end_date": "2024-01-05"}),
         ("classification", {}),
         ("classification", {"as_of": date(2024, 3, 31), "security_ids": [sid]}),
+        # The bulk panel reads (0053): an Arrow table and a lineage block each.
+        (
+            "panel_prices",
+            {
+                "start_date": year_ago,
+                "end_date": today.isoformat(),
+                "security_ids": [sid],
+            },
+        ),
+        (
+            "panel_statements",
+            {
+                "items": ["revenue", "shares_outstanding", "share_factor"],
+                "start_date": "2015-01-01",
+                "end_date": today.isoformat(),
+                "security_ids": [sid],
+            },
+        ),
+        ("panel_universe", {"start_date": year_ago, "end_date": today}),
+        ("panel_classification", {}),
+        ("panel_rates", {"start_date": "2024-01-02", "end_date": "2024-01-05"}),
     ]
 
 
@@ -239,11 +260,16 @@ def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(warehouse, addre
         read = getattr(ds_db, name)
         over_dsn = read(dsn=DSN, **kwargs)
         over_api = read(dsn=address, **kwargs)
-        if name in ("rates", "classification"):
+        if name in ("rates", "classification") or name.startswith("panel_"):
             # A lineage block is stamped with the time of its own read: the two
             # reads differ there by construction, and nowhere else.
             for answer in (over_dsn, over_api):
-                assert isinstance(answer["lineage"].pop("read_at"), str), name
+                lineage = (
+                    answer.lineage if name.startswith("panel_") else answer["lineage"]
+                )
+                assert isinstance(lineage.pop("read_at"), str), name
+        if name.startswith("panel_"):
+            assert over_dsn.table.num_rows > 0, name
         _same(over_dsn, over_api, f"{name}({kwargs})")
         if over_dsn is None or (hasattr(over_dsn, "__len__") and len(over_dsn) == 0):
             empty.append(name)

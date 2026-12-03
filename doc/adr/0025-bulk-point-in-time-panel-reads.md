@@ -2,8 +2,10 @@
 
 - Status: Accepted
 - Date: 2026-12-02
-- Implemented by: not yet; milestone M3 of the
-  [factor platform roadmap](../plans/factor-platform-roadmap.md)
+- Implemented by: migration 0053 and `duk.datasource.panels` (`duk panel`), fafnir
+  3.18.0; milestone M3 of the
+  [factor platform roadmap](../plans/factor-platform-roadmap.md). See the
+  [amendment](#amendment-2026-12-03-what-m3-built).
 - Related: [ADR 0009](0009-mart-is-the-read-seam.md) (`mart` is the read seam),
   [ADR 0018](0018-bitemporal-fundamentals.md) (knowledge dates),
   [ADR 0021](0021-http-api-and-api-keys.md) (the HTTP API and its limits),
@@ -121,3 +123,62 @@ says to use a DSN.
 - **A per-date as-of statements read.** Simple to state, but a 28-year backfill
   would call it about 7,000 times. Returning all versions once moves the as-of
   join into memory, where it is a sort and a merge.
+
+## Amendment (2026-12-03): what M3 built
+
+The decision stands. These are the choices the build made where this ADR or the
+roadmap left one open, and the places it departs from them.
+
+1. **A read returns a `Panel`.** It unpacks as `(table, lineage)`, as the roadmap
+   says, and carries `extras` for a read's supporting tables: `panel_statements`
+   returns the share splits there. The HTTP API carries it as one typed value (an
+   Arrow IPC stream for each table), so a read answers the same over both
+   transports, and a test compares them.
+2. **Five reads, by these names.** `panel_prices`, `panel_statements`,
+   `panel_universe`, `panel_classification` and `panel_rates`. The last two are the
+   M0b and M0a reads (`classification`, `rates`) as tables, with the same rows and
+   lineage; those reads are unchanged. `calendar_days` stays the read it was: the
+   calendar is reference data, and `duk tc` serves it.
+3. **One lineage helper.** Every bulk read, `rates` and `classification` included,
+   builds its block in `duk.datasource.db._lineage`. For the rows a read returns
+   (`core.daily_price`, each statement table) a source's run and load are the
+   highest among those rows; for a table a read depends on as a whole (the
+   corporate actions behind every adjusted close, the statements behind the market
+   cap) they are the table's, from the new `mart.v_panel_input_state`. Each source
+   also counts its rows.
+4. **The factor is read per row, through `mart.v_daily_price_adjusted`.** The
+   roadmap asked for a set-based join by range. That needs a second view over
+   `core.adjustment_factor`'s numeric columns, which migration 0020 rules out: 0013
+   had to drop the adjusted view to re-type those columns, and every further
+   dependent would have to be dropped and recreated with it. Measured, the per-row
+   lookup costs about 2 seconds for a year of every security (on the synthetic year
+   below), against about 20 seconds for the market cap; so the function reads the
+   factors through the adjusted view and adds no dependent.
+5. **Lineage columns in `mart`.** `mart.v_daily_price_lineage` exposes each bar's
+   `ingestion_run_id` and `loaded_at`, which `mart.v_daily_price_raw` leaves out
+   (0020). It is a separate view so a reader of prices never meets them by accident;
+   the vendor (`source`) stays out of the marts.
+6. **The return across a gap.** The previous bar is the security's last bar before
+   the row, however far back; `sessions_spanned` counts the NYSE sessions between,
+   and the caller decides what such a return is worth. A bar whose previous bar is
+   more than 400 days earlier has no return, as a security's first bar has none.
+7. **Statements.** A NULL value is returned, not dropped: a version that blanks an
+   item must replace the earlier value in an as-of join. A vendor correction's
+   replaced rows (`superseded_at`) are not returned. SF1's share factor is the
+   income item `share_factor`, and each row carries `item_class`.
+8. **Universe.** It covers the securities with a bar in the range. Lifecycle facts
+   come from `mart.v_security_lifecycle`; the share-class role is derived from which
+   class of a CIK holds income statements.
+9. **Files.** `duk panel NAME -o DIR` writes `NAME.parquet` and `NAME.lineage.json`
+   (and `NAME.<extra>.parquet`), so several reads share a directory.
+10. **The API's limit** is an estimate made from the arguments before anything is
+   read: securities (6,000 when none are named) times sessions for prices, and
+   times items and about eight versions a year for statements. Over 250,000 rows is
+   refused, by duk's client and by the host's registry, with a message to use a
+   database connection.
+11. **Measured on a synthetic year** (5,300 securities, 1.34M bars a year, 148k
+    factor rows; 4 cores, local): one year of `panel_prices` for every security in
+    34 to 36 seconds, 450 MB peak; about 20 seconds of it is `mart.fn_daily_market_cap`,
+    which the read calls for the market cap. One session takes 0.9 seconds. The host
+    measurement is `scripts/time_panel_reads.py`, before M4 depends on it.
+

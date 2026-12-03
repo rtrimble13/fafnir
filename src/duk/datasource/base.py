@@ -34,6 +34,42 @@ class ApiAddress(str):
 # against the warehouse (scripts/reconcile.sh) or read before it is loaded.
 # `live` is the pre-1.6 spelling of the FMP source and is kept as an alias so
 # existing shell history, ~/.dukrc files and scripts keep working.
+class Panel:
+    """A bulk read's answer (fafnir ADR 0025): an Arrow table and its lineage block.
+
+    It unpacks as ``table, lineage = duk.datasource.db.panel_prices(...)``.
+    ``extras`` holds a read's supporting tables by name (``panel_statements``'
+    ``splits``); it is empty for most reads. The same object arrives over a DSN and
+    over the HTTP API (``duk.datasource.wire``'s ``$panel`` tag).
+    """
+
+    __slots__ = ("table", "lineage", "extras")
+
+    def __init__(self, table, lineage: dict, extras: Optional[dict] = None):
+        self.table = table
+        self.lineage = lineage
+        self.extras = dict(extras or {})
+
+    def __iter__(self):
+        return iter((self.table, self.lineage))
+
+    def __eq__(self, other):
+        if not isinstance(other, Panel):
+            return NotImplemented
+        return (
+            self.table.equals(other.table)
+            and self.lineage == other.lineage
+            and self.extras.keys() == other.extras.keys()
+            and all(self.extras[k].equals(other.extras[k]) for k in self.extras)
+        )
+
+    def __repr__(self):
+        return (
+            f"Panel({self.lineage.get('read')!r}, {self.table.num_rows} rows, "
+            f"extras={sorted(self.extras)})"
+        )
+
+
 SOURCES = ("db", "fmp", "sharadar")
 SOURCE_ALIASES = {"live": "fmp"}
 DEFAULT_SOURCE = "db"

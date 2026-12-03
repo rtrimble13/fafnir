@@ -199,3 +199,28 @@ def test_a_cross_section_result_round_trips():
     expected.pop("frame")
     assert back == expected
     assert str(_round_trip(frame)["market_cap"].iloc[0]) == "2000000000.000000"
+
+
+def test_a_bulk_reads_panel_round_trips_table_nulls_and_extras():
+    # ADR 0025: an Arrow table crosses as an IPC stream, so its types and nulls
+    # arrive exactly; a Panel keeps its lineage and its extra tables.
+    import pyarrow as pa
+
+    from duk.datasource.base import Panel
+
+    table = pa.table(
+        {
+            "security_id": pa.array([1, 2], type=pa.int64()),
+            "trade_date": pa.array([dt.date(2024, 3, 1), None], type=pa.date32()),
+            "total_return": pa.array([None, 0.0123456789012345], type=pa.float64()),
+            "currency": pa.array(["USD", None], type=pa.string()),
+        }
+    )
+    splits = pa.table({"split_ratio": pa.array([3.0], type=pa.float64())})
+    lineage = {"read": "panel_prices", "sources": [], "args": {"security_ids": None}}
+    back = _round_trip(Panel(table, lineage, {"splits": splits}))
+    assert isinstance(back, Panel)
+    assert back == Panel(table, lineage, {"splits": splits})
+    assert back.table.schema == table.schema
+    got_table, got_lineage = back
+    assert got_table.equals(table) and got_lineage == lineage

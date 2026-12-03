@@ -249,6 +249,12 @@ CLIENT_MART_RELATIONS = (
     "mart.v_classification_history",
     "mart.v_classification_state",
     "mart.v_industry_map_version",
+    # The bulk panel reads (0053, ADR 0025): the bars with their load, the line
+    # items unpivoted, the universe and the input state.
+    "mart.v_daily_price_lineage",
+    "mart.v_statement_item_versions",
+    "mart.v_security_universe",
+    "mart.v_panel_input_state",
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -273,6 +279,8 @@ RATE_FUNCTIONS = (
     "mart.fn_risk_free(current_date - 30, current_date)",
     # The classification in force on a date (0052).
     "mart.fn_classification_as_of(current_date, NULL)",
+    # The total-return panel (0053): every security, a month.
+    "mart.fn_total_return_panel(current_date - 30, current_date)",
 )
 
 # What the seam must NOT reach. core.daily_price is the one that matters most: it
@@ -414,7 +422,8 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
               FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = 'mart'
                AND p.proname IN ('fn_treasury_rate_as_of', 'fn_risk_free',
-                                 'fn_classification_as_of')
+                                 'fn_classification_as_of',
+                                 'fn_total_return_panel')
             """)
         assert len(rows) == len(RATE_FUNCTIONS)
         assert all(r["app_can"] and not r["public_can"] for r in rows), rows
@@ -425,7 +434,10 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
              WHERE n.nspname = 'mart'
                AND (left(c.relname, 15) = 'v_treasury_rate'
                     OR left(c.relname, 16) = 'v_classification'
-                    OR c.relname = 'v_industry_map_version')
+                    OR c.relname IN ('v_industry_map_version',
+                                     'v_daily_price_lineage',
+                                     'v_statement_item_versions',
+                                     'v_security_universe', 'v_panel_input_state'))
                AND coalesce(c.reloptions::text, '') LIKE '%security_invoker=true%'
             """)
         assert not invoker, invoker
