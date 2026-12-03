@@ -1085,6 +1085,110 @@ def _echo_sharadar_actions(result) -> None:
         )
 
 
+@ingest.command("rates")
+@click.option(
+    "--series",
+    "series",
+    help="Only these series, comma-separated (default: every FRED series in "
+    "core.economic_series).",
+)
+@click.option(
+    "--since",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Read observations dated on or after this (default: ten days behind the "
+    "last one stored).",
+)
+@click.option(
+    "--backfill",
+    is_flag=True,
+    help="Read each series from its first observation; every new value's vintage "
+    "is estimated.",
+)
+@click.option(
+    "--estimate-vintage",
+    is_flag=True,
+    help="Date every new value by the release rule (the next weekday), even a "
+    "recent one. For a catch-up run with --since.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Ask FRED, report, and write nothing at all."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_rates(ctx, series, since, backfill, estimate_vintage, dry_run, as_json):
+    """Load Treasury rates from FRED, through the dismal command (ADR 0027).
+
+    \b
+      fafnir ingest rates --backfill --dry-run   # the first load, rehearsed
+      fafnir ingest rates --backfill             # the first load
+      fafnir ingest rates                        # nightly: what is new
+      fafnir ingest rates --series DTB3 --since 2026-11-01 --estimate-vintage
+
+    Each value is stored with the day it became known (its vintage): the load's
+    date (US Eastern) for a value seen within a week of the day it describes,
+    the next weekday after that day for an older one. A changed value is a new
+    vintage; the earlier one stays. A series that holds nothing is loaded whole.
+
+    Needs the dismal command ([fred] dismal_path) and its FRED_API_KEY in the
+    environment. Exits 1 if any series failed, 75 if FRED could not be reached.
+    """
+    import json as _json
+
+    from fafnir.ingest import rates
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fred import FredClient
+
+    cfg = ctx.obj["config"]
+    if backfill and since:
+        raise click.UsageError("--backfill reads from the start; drop --since.")
+    client = FredClient(cfg.dismal_path)
+    with Database(cfg.dsn) as database:
+        try:
+            result = rates.load_rates(
+                database,
+                client,
+                series_codes=_split_symbols(series),
+                since=since.date() if since else None,
+                backfill=backfill,
+                estimate_vintage=estimate_vintage,
+                dry_run=dry_run,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except SourceError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+    else:
+        head = "Dry run: nothing written." if dry_run else "Loaded."
+        click.echo(f"{head} Vintage date {result.seen_on} (US Eastern).")
+        for one in result.series:
+            if one.error:
+                click.echo(f"  {one.series_code:<7} FAILED: {one.error}")
+                continue
+            span = (
+                f"{one.first_obs_date} .. {one.last_obs_date}"
+                if one.first_obs_date
+                else "no observations"
+            )
+            click.echo(
+                f"  {one.series_code:<7} {span}: {one.new} new "
+                f"({one.estimated} read with an estimated vintage), "
+                f"{one.revised} revised, {one.unchanged} unchanged, "
+                f"{one.rejected} rejected"
+            )
+    if result.failed:
+        # Every failure an outage: a later try may succeed, and the night says so.
+        if all(one.transient for one in result.failed):
+            raise VendorUnavailable(
+                f"FRED could not be reached for {len(result.failed)} series"
+            )
+        raise click.exceptions.Exit(1)
+
+
 @ingest.command("sharadar-universe")
 @click.option(
     "--since",

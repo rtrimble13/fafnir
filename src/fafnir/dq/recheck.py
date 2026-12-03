@@ -52,6 +52,7 @@ from fafnir.dq.checks import (
     MARKET_LATEST,
     NAV_LAGGING_ASSET_TYPES,
     NAV_PRICED_PREDICATE,
+    RATE_DETECTORS,
     STALE_PAST_LAG_PARAMS,
     delivery_lag_ctes,
     delivery_lag_params,
@@ -269,8 +270,9 @@ SELECT f.dq_flag_id
 # write again at that one). The query is the check's, not a copy, so the two cannot
 # drift.
 def _redetect_sql(check: str) -> str:
+    detect = {**FUNDAMENTALS_DETECTORS, **RATE_DETECTORS}[check]
     return f"""
-WITH detected AS ({FUNDAMENTALS_DETECTORS[check]()})
+WITH detected AS ({detect()})
 SELECT f.dq_flag_id
   FROM ops.data_quality_flag f
  WHERE f.check_name = '{check}' AND f.resolved_at IS NULL
@@ -399,6 +401,23 @@ RECHECKABLE: dict[str, _Rule] = {
         "the version no longer holds the negative, or it is a financial company's "
         "negative revenue, which the check now judges info (the next run writes it "
         "again at that severity)",
+    ),
+    "rate_gap": _Rule(
+        _redetect_sql("rate_gap"),
+        (),
+        "the series now holds an observation in the stretch (the flag was keyed by "
+        "the stretch as it was), or the stretch is judged at another severity",
+    ),
+    "rate_out_of_range": _Rule(
+        _redetect_sql("rate_out_of_range"),
+        (),
+        "the observation's latest vintage is inside the band and within the daily "
+        "move of the one before it: the source revised it",
+    ),
+    "rate_stale": _Rule(
+        _redetect_sql("rate_stale"),
+        (),
+        "the series has an observation within the allowed sessions again",
     ),
     "fundamentals_gap": _Rule(
         _redetect_sql("fundamentals_gap"),

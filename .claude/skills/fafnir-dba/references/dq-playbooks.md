@@ -59,6 +59,8 @@ and they are not interchangeable:
 |---|---|---|---|---|---|
 | `gap`, `sparse_coverage`, `outlier`, `stale`, `security_duplicate_identity`, `security_missing_classification` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes — except `security_duplicate_identity` |
 | `balance_sheet_identity`, `cash_flow_tie`, `cash_balance_tie`, `fundamentals_gap`, `fundamentals_stale`, `fundamentals_currency_mismatch`, `fundamentals_coverage`, `fundamentals_ttm_incomplete`, `fundamentals_negative_impossible`, `fundamentals_suspicious_zero`, `fundamentals_implausible_filing_lag`, `fundamentals_ytd_suspect`, `fundamentals_version_chain` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes: the check's own query, run again (a flag at another severity, or keyed per version, closes) |
+| `rate_gap`, `rate_out_of_range`, `rate_stale` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes |
+| `rate_rejected` | `ingest rates` | `add_dq_flag_once` | the next load that reads that date, while FRED still sends the value | yes | no |
 | `dividend_no_prior_close`, `dividend_exceeds_price`, `dividend_split_basis_suspect`, `adjustment_factor_extreme`, `adjustment_failed` | `adjust` | `add_dq_flag_once` | the next `adjust` of that security | yes | `dividend_no_prior_close` only |
 | `price_scale_collapse` | price loader | `add_dq_flag_once` | a re-read of that bar | yes | no |
 | `price_restatement_conflict` | nightly price load (not `--from`) | `add_dq_flag_once` | a nightly re-read of that date while the vendor still restates it beyond the guard. An explicit `ingest prices --from` re-fetch of the date **resolves it itself** | yes | no |
@@ -1906,6 +1908,92 @@ once the versions chain, and only then. Never resolve without the repair:
 point-in-time reads over the break see two versions, or none.
 
 ---
+
+## The `rate_*` flags — Treasury rates from FRED
+
+Flags on `core.economic_observation` (migration 0050, ADR 0027). They carry no
+`security_id`: the series is in `record_key.series_code`. Three are conditions of
+the stored series, written by `dq run` and closed by **`dq recheck`** once the
+check's own query no longer selects them; the fourth is the loader's quarantine.
+All are judged on the latest vintage of each observation. Read the rates through
+`mart.v_treasury_rate` (latest) or `mart.fn_treasury_rate_as_of(date)`; the vintages
+are in `core.economic_observation` (`vintage_date`, `vintage_source`).
+
+| Check | From | Severity | Closes by |
+|---|---|---|---|
+| `rate_gap` | `dq run` | `warn` up to 5 sessions, `info` beyond | **`dq recheck`** if the days arrive; else `dq accept` with the reason |
+| `rate_out_of_range` | `dq run` | `warn` | **`dq recheck`** once FRED revises it; else `dq accept` if the rate is real |
+| `rate_stale` | `dq run` | `error` | repair the load, then **`dq recheck`** |
+| `rate_rejected` | `ingest rates` | `warn` | judgement, after reading what FRED sent |
+
+None of them is repaired by editing a row. A rate is what FRED published; if FRED
+is wrong the fix is FRED's revision, which the nightly stores as a new vintage.
+
+### `rate_gap` — sessions with no rate
+
+A stretch of consecutive NYSE sessions, before a series' latest observation, on
+which it has no value. One flag per stretch (`record_key.from`, `to`;
+`detail.sessions`).
+
+- **One session** (`warn`): the bond market was closed and the stock market was
+  open. Columbus Day and Veterans Day are known to the check and never flagged;
+  what reaches the queue is a closure no rule predicts. Confirm it was a bond-market
+  closure (SIFMA's holiday schedule, or the same date missing across every series:
+  `SELECT record_key->>'series_code' FROM ops.data_quality_flag WHERE check_name =
+  'rate_gap' AND record_key->>'from' = '<date>'`), then `dq accept` with that
+  evidence. `mart.fn_risk_free` carries the last rate over the day and marks
+  `rate_carried`.
+- **A few sessions, one series only** (`warn`): FRED has not published them, or a
+  load failed part-way. Run `fafnir ingest rates --series <CODE> --since <from>
+  --estimate-vintage`, then `dq recheck --check rate_gap`.
+- **Hundreds of sessions** (`info`): the source did not publish that tenor for
+  years (the Treasury has stopped and restarted issuing some maturities). Confirm
+  on FRED's page for the series that the stretch is empty there too, then
+  `dq accept`. Do not fill it from another tenor.
+
+Sessions before the trading calendar's first day (1990) are not judged.
+
+### `rate_out_of_range` — a rate outside the band, or a jump
+
+`detail.reason` is `range` (below −1 or above 25 percent) or `change` (more than
+1.5 points from the series' previous observation); `detail.value` and
+`detail.prev_value` are the numbers. A jump produces two flags, the day in and the
+day out.
+
+Compare the neighbouring tenors on that date
+(`SELECT yc_tenor, value FROM mart.v_treasury_rate WHERE obs_date = '<date>'`): a
+real move shows across the curve, a bad print in one series only. A real one
+(the short end in a crisis can move this much) is `dq accept` with the curve as
+evidence. A bad print is FRED's to correct: leave the flag open, and `dq recheck`
+closes it when the corrected value arrives as a new vintage. If the series is the
+risk-free one, say so in the report: `mart.fn_risk_free` is reading that value.
+
+### `rate_stale` — a series has stopped advancing
+
+Its latest observation is more than five sessions old (`detail.last_obs_date`,
+`detail.sessions_behind`). A series that holds nothing is not flagged: that is a
+first load not run. Read the last run:
+
+```sql
+SELECT started_at, status, error_message,
+       params->'failed_series' AS failed, params->>'dismal' AS dismal
+  FROM ops.ingestion_run
+ WHERE source = 'fred' AND endpoint = 'rates'
+ ORDER BY started_at DESC LIMIT 5;
+```
+
+A missing key or a missing `dismal` fails every series (operations.md › *Treasury
+rates*); one series failing alone is usually FRED having discontinued or renamed
+it. Repair the load, run `fafnir ingest rates`, then `dq recheck --check
+rate_stale`. Never resolve it while the series is still behind: for `DTB3` the
+risk-free return is being computed from an old rate.
+
+### `rate_rejected` — the loader refused a value
+
+`detail.value` is the text FRED sent: not a number, outside −10 to 100 percent, or
+dated after the load. It was not stored. One or two are a bad row at the source;
+many at once mean `dismal`'s output changed shape, which is a code fix (a branch
+and a PR, standing rule 7), not a queue to clear.
 
 ## The `dorq_*` statements family — dorq's judgement of a statement
 

@@ -8864,3 +8864,126 @@ def apply_factor_registry_sync(db: Database, plan: Any) -> None:
                 index["method"],
             ),
         )
+
+
+# ---------------------------------------------------------------------------
+# Economic series: Treasury rates from FRED (ADR 0027, migration 0050)
+# ---------------------------------------------------------------------------
+def economic_series(
+    db: Database, source: str, codes: Optional[Sequence[str]] = None
+) -> list[dict]:
+    """The series ``source`` supplies, in code order, each with the latest
+    observation date stored for it (``last_obs_date``, None when it holds none).
+    ``codes`` narrows the list; a code that is not a series is simply absent."""
+    return db.fetchall(
+        """
+        SELECT s.series_id, s.series_code, s.title, s.units, s.frequency,
+               s.quote_convention, s.tenor_months, s.yc_tenor, s.is_risk_free,
+               (SELECT max(o.obs_date) FROM core.economic_observation o
+                 WHERE o.series_id = s.series_id) AS last_obs_date
+          FROM core.economic_series s
+         WHERE s.source = %s
+           AND (%s::text[] IS NULL OR s.series_code = ANY(%s::text[]))
+         ORDER BY s.series_code
+        """,
+        (source, list(codes) if codes else None, list(codes) if codes else None),
+    )
+
+
+def set_economic_series_title(db: Database, series_id: int, title: str) -> bool:
+    """Record the title the source gives a series. True when it changed."""
+    row = db.fetchone(
+        """
+        UPDATE core.economic_series SET title = %s, updated_at = now()
+         WHERE series_id = %s AND title IS DISTINCT FROM %s
+        RETURNING series_id
+        """,
+        (title, series_id, title),
+    )
+    return row is not None
+
+
+class ObservationCounts(NamedTuple):
+    new: int  # an observation date the series did not hold
+    revised: int  # a date it held, at a different value: a new vintage
+    unchanged: int  # a date it held at this value: nothing written
+
+
+def write_economic_observations(
+    db: Database,
+    series_id: int,
+    source: str,
+    rows: Iterable[tuple[date, Any, date, str]],
+    *,
+    seen_on: date,
+    ingestion_run_id: Optional[int],
+) -> ObservationCounts:
+    """Store ``rows`` of ``(obs_date, value, vintage_date, vintage_source)`` for
+    one series, as vintages.
+
+    - A date the series does not hold is written with the vintage the row carries.
+    - A date it holds at the same value (as numbers: 5.2 is 5.20) writes nothing,
+      so loading the same answer twice changes nothing.
+    - A date it holds at another value is a revision: a new row whose vintage is
+      ``seen_on`` and ``observed``, whatever the row carried, because the day
+      fafnir saw the change is the only date it has for it. The earlier vintage
+      stays. Two revisions seen on one day leave that day's last value.
+    """
+    staged = 0
+    with db.transaction():
+        db.execute(
+            "CREATE TEMP TABLE _obs_stage (obs_date date, value numeric, "
+            "vintage_date date, vintage_source text) ON COMMIT DROP"
+        )
+        with db.conn.cursor() as cur:
+            with cur.copy(
+                "COPY _obs_stage (obs_date, value, vintage_date, vintage_source) "
+                "FROM STDIN"
+            ) as copy:
+                for row in rows:
+                    copy.write_row(row)
+                    staged += 1
+        written = db.fetchall(
+            """
+            WITH judged AS (
+                SELECT st.obs_date, st.value, st.vintage_date, st.vintage_source,
+                       cur.value AS stored
+                  FROM _obs_stage st
+                  LEFT JOIN LATERAL (
+                        SELECT o.value FROM core.economic_observation o
+                         WHERE o.series_id = %(series_id)s
+                           AND o.obs_date = st.obs_date
+                         ORDER BY o.vintage_date DESC LIMIT 1) cur ON TRUE
+            )
+            INSERT INTO core.economic_observation AS t
+                   (series_id, obs_date, vintage_date, vintage_source, value,
+                    source, ingestion_run_id)
+            SELECT %(series_id)s, j.obs_date,
+                   CASE WHEN j.stored IS NULL THEN j.vintage_date
+                        ELSE %(seen_on)s END,
+                   CASE WHEN j.stored IS NULL THEN j.vintage_source
+                        ELSE 'observed' END,
+                   j.value, %(source)s, %(run_id)s
+              FROM judged j
+             WHERE j.stored IS NULL OR j.stored <> j.value
+            ON CONFLICT (series_id, obs_date, vintage_date) DO UPDATE
+               SET value = EXCLUDED.value,
+                   vintage_source = EXCLUDED.vintage_source,
+                   ingestion_run_id = EXCLUDED.ingestion_run_id,
+                   loaded_at = now()
+            RETURNING (SELECT count(*) FROM core.economic_observation o
+                        WHERE o.series_id = t.series_id
+                          AND o.obs_date = t.obs_date) AS vintages_before
+            """,
+            {
+                "series_id": series_id,
+                "seen_on": seen_on,
+                "source": source,
+                "run_id": ingestion_run_id,
+            },
+        )
+        db.execute("DROP TABLE _obs_stage")
+    # The RETURNING subquery reads the statement's snapshot: 0 vintages before
+    # means the date was new, anything else that it was revised.
+    new = sum(1 for r in written if r["vintages_before"] == 0)
+    return ObservationCounts(new, len(written) - new, staged - len(written))

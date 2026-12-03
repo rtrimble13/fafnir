@@ -117,6 +117,20 @@ def warehouse(db):
         "is_primary) VALUES (%s, 'ZZOLD', %s, %s, false)",
         (sid, date(2015, 1, 1), date(2019, 12, 31)),
     )
+    # Synthetic Treasury rates (0050): a curve of two tenors and the bill rate.
+    for code, rows in {
+        "DGS3MO": [("2024-01-02", "5.46"), ("2024-01-03", "5.48")],
+        "DGS10": [("2024-01-02", "3.95"), ("2024-01-03", "3.91")],
+        "DTB3": [("2024-01-02", "5.22"), ("2024-01-03", "5.24")],
+    }.items():
+        for obs, value in rows:
+            db.execute(
+                "INSERT INTO core.economic_observation (series_id, obs_date, "
+                "vintage_date, vintage_source, value, source) "
+                "SELECT series_id, %s, %s::date + 1, 'estimated', %s, 'fred' "
+                "FROM core.economic_series WHERE series_code = %s",
+                (obs, obs, value, code),
+            )
     maintenance.refresh_marts(db)
     return {"sid": sid, "secondary": secondary, "today": today}
 
@@ -195,6 +209,9 @@ def _cases(w) -> list[tuple[str, dict]]:
         ("corporate_actions", {"security_id": sid, "action_type": "split"}),
         ("calendars", {}),
         ("calendar_days", {"exchange": "NYSE", "start_date": "2024-01-01"}),
+        ("treasury_rates", {"start_date": "2024-01-02", "limit": 2}),
+        ("treasury_rates", {"as_of": date(2024, 1, 3)}),
+        ("rates", {"start_date": "2024-01-02", "end_date": "2024-01-05"}),
     ]
 
 
@@ -209,6 +226,11 @@ def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(warehouse, addre
         read = getattr(ds_db, name)
         over_dsn = read(dsn=DSN, **kwargs)
         over_api = read(dsn=address, **kwargs)
+        if name == "rates":
+            # A lineage block is stamped with the time of its own read: the two
+            # reads differ there by construction, and nowhere else.
+            for answer in (over_dsn, over_api):
+                assert isinstance(answer["lineage"].pop("read_at"), str), name
         _same(over_dsn, over_api, f"{name}({kwargs})")
         if over_dsn is None or (hasattr(over_dsn, "__len__") and len(over_dsn) == 0):
             empty.append(name)
