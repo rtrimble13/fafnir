@@ -58,7 +58,7 @@ listing, say) prints the candidates on stderr and exits 1. Pass the ticker inste
 | `sc` (screen the universe on the factor panel) | ✅ | ✖ the warehouse only | ✖ the warehouse only |
 | `th`, `ca`, `tc` (ticker history, corporate actions, calendar) | ✅ | ✖ db mode only | ✖ db mode only |
 | `sid:` (a warehouse `security_id`) | ✅ | ✖ the warehouse's own key | ✖ |
-| `yc` | ⤳ falls back to FMP: the warehouse holds no treasury data | ✅ | ✖ no treasury data |
+| `yc` | ✅ the stored curve (FRED); ⤳ FMP's until the warehouse holds one | ✅ | ✖ no treasury data |
 | `rc`, `ti` | source-agnostic | source-agnostic | source-agnostic |
 
 ### The Sharadar source
@@ -127,7 +127,7 @@ with no database connection at all through the host's HTTP API
 | `th SYMBOL` | which security a ticker named, and when | ✅ `mart.v_symbol_lookup` | ✖ db only |
 | `ca SYMBOL` | splits and cash dividends, one row per event | ✅ `mart.v_corporate_action` | ✖ db only |
 | `tc [EXCHANGE]` | a venue's sessions, or which venues have a calendar | ✅ `ref.trading_calendar` | ✖ db only |
-| `yc` | treasury yield curve | ⤳ falls back to FMP | ✅ FMP |
+| `yc` | treasury yield curve | ✅ `mart.v_treasury_rate` / `mart.fn_treasury_rate_as_of` (⤳ FMP until loaded) | ✅ FMP |
 | `rc` | return calculations from an input file | source-agnostic | source-agnostic |
 | `ti` | technical indicators (sma/ema/rsi/macd) from a file | source-agnostic | source-agnostic |
 
@@ -142,13 +142,24 @@ the warehouse's side (`fafnir source reconcile`, [operations.md](operations.md#r
 vendors return their own adjusted series — close, but a moving vendor snapshot
 rather than a reproducible one, so small differences on old dates are expected.
 
-> `yc` reads FMP in every mode: the warehouse holds no treasury data yet. Treasury
-> rates from FRED are planned as milestone M0a of the factor platform
-> ([ADR 0027](adr/0027-treasury-rates-from-fred.md), which reverses the 2026-10-30
-> decision not to adopt FRED); until that ships, in db mode it reads FMP (requires an
-> FMP key) and says so on stderr -- `Note: the warehouse holds no treasury data; yc
-> reads FMP's curve` -- so a vendor's curve never passes for the warehouse's.
-> stdout is unchanged. `-S fmp` asks for FMP explicitly and prints no note.
+> `yc` in db mode reads the warehouse's own curve: the constant-maturity Treasury
+> yields fafnir loads from FRED ([ADR 0027](adr/0027-treasury-rates-from-fred.md),
+> fafnir 3.14.0), tenors `month1`, `month3`, `month6`, `year1`, `year2`, `year3`,
+> `year5`, `year7`, `year10`, `year20` and `year30`. It prints what FMP's curve
+> prints: a `date` column and one column per tenor, or for a single date one row per
+> tenor (`tenor, years, date, par_rate`). Three differences from FMP's, all stated
+> rather than papered over: there is no `month2` (FRED's set has none); a tenor is
+> empty on a date before its series starts or on a day with no value, never zero and
+> never filled; and `--zero-rates` or `--interval` leave such a tenor out of the
+> curve they build and say so on stderr. `--as-of YYYY-MM-DD` prints the curve as it
+> was known on that date (each rate at its latest vintage published by then).
+>
+> Until the warehouse holds rates (its host has not applied migration 0050, or has
+> not run `fafnir ingest rates --backfill`), db mode reads FMP's curve instead
+> (requires an FMP key) and says so on stderr -- `Note: the warehouse holds no
+> treasury rates yet; yc reads FMP's curve` -- so a vendor's curve never passes for
+> the warehouse's. stdout is unchanged. `-S fmp` asks for FMP explicitly and prints
+> no note. `--as-of` never falls back: a vendor's curve has no vintages.
 
 ## Console output
 
@@ -866,6 +877,27 @@ operate on those frames unchanged.
 `duk.datasource.db.statements()` and `.factor_row()` are the reads behind `fs` and
 `fa`, returning plain dicts with the warehouse's exact decimals; the MCP tools call
 them too.
+
+`duk.datasource.db.treasury_rates()` is the read behind `yc` in db mode: the stored
+curve as long rows (`date`, `tenor`, `value` as the exact decimal, `vintage_date`,
+`vintage_source`), with `tenors` listing what the warehouse holds for each tenor and
+`as_of=` for the curve as known on a date. `duk.datasource.db.rates(start_date=,
+end_date=)` is the risk-free read for `fu` (fafnir ADR 0025): one row per NYSE session
+with the 3-month bill rate published before it (`rate_pct`, `rate_obs_date`,
+`vintage_date`), `rate_carried`, `days` and `rf_return`, and a `lineage` block naming
+the relations read, the stored observations' highest ingestion run and latest load,
+the time of the read and the fafnir that served it:
+
+```python
+from duk.datasource import db
+
+answer = db.rates(dsn=dsn, start_date="2024-01-02", end_date="2024-12-31")
+answer["rows"][5]["rf_return"]        # Decimal: the session's simple return
+answer["lineage"]["sources"]          # [{"relation": ..., "max_ingestion_run_id": ...}]
+```
+
+A session with no rate published before it has `None` for the rate and the return,
+never zero. Both reads are served over the HTTP API too.
 
 The company summary follows the same split. `duk.datasource.db.resolve_company()`
 and `.company_summary()` do the I/O and return plain dicts; `duk.company_summary`

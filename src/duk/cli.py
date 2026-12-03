@@ -1348,6 +1348,13 @@ def _emit_mc_frame(
     default=4,
     help="Decimal precision for yield rates (default: 4)",
 )
+@click.option(
+    "--as-of",
+    "as_of",
+    metavar="YYYY-MM-DD",
+    help="The curve as it was known on this date: each rate at its latest vintage "
+    "published by then, and none published later. The warehouse only (-S db).",
+)
 @click.pass_context
 def yc(
     ctx,
@@ -1360,6 +1367,7 @@ def yc(
     tenors,
     key_rates,
     interval,
+    as_of,
     output_table,
     output_csv,
     output_json,
@@ -1370,7 +1378,13 @@ def yc(
     """
     Request yield curve data.
 
-    Retrieves treasury yield curve data from the FMP API.
+    The US Treasury par curve, percent per annum. From the warehouse (-S db, the
+    default) it is the constant-maturity yields fafnir loads from FRED: month1,
+    month3, month6 and year1 to year30, each from the date FRED's series starts;
+    a date before a tenor's first observation leaves it empty, and a tenor the
+    warehouse does not hold (FMP's month2) is not printed. --as-of reads the curve
+    as it was known on a date. Until the warehouse holds rates, -S db reads FMP's
+    curve and says so on stderr. -S fmp always reads FMP's.
     """
     # Get logger from context
     logger = ctx.obj.get("logger", logging.getLogger("duk"))
@@ -1433,39 +1447,77 @@ def yc(
     if key_rates:
         tenors_tuple = (KEY_RATE_TENORS[0], KEY_RATE_TENORS[-1])
 
-    # The warehouse holds no treasury data, so yc reads FMP whatever --source says.
-    # Under -S db that is a different source from the one asked for, so it is said
-    # on stderr, not only in the log: a curve that came from a vendor must not read
-    # as the warehouse's. stdout is untouched, so a pipe reads what it always did.
-    if source == "db":
-        logger.warning("yc has no db backend yet; falling back to the FMP source")
-        if not api_key:
-            click.echo(
-                "Error: yc requires the FMP API. Set FMP_API_KEY or use -S fmp.",
-                err=True,
+    # Under -S db the curve is the warehouse's, once it holds one (fafnir ADR 0027).
+    # Until then it is FMP's, which is a different source from the one asked for,
+    # so that is said on stderr, not only in the log: a curve that came from a
+    # vendor must not read as the warehouse's. stdout is untouched either way.
+    df = None
+    curve_source = "FMP"
+    if source == "db" and cfg.dsn:
+        try:
+            df = _warehouse_yield_curve(
+                cfg.dsn,
+                start_date=start_date,
+                end_date=end_date,
+                limit=limit,
+                zero_rates=zero_rates,
+                tenors=tenors_tuple,
+                interval=interval,
+                as_of=as_of,
             )
+        except _NoWarehouseCurve as exc:
+            logger.warning(f"yc: {exc}; falling back to the FMP source")
+            if as_of:
+                click.echo(f"Error: {exc}. --as-of needs the warehouse.", err=True)
+                sys.exit(1)
+        except ds_base.DataSourceError as exc:
+            logger.error(f"Failed to read the yield curve: {exc}")
+            click.echo(f"Error: {exc}", err=True)
             sys.exit(1)
+        except Exception as e:
+            logger.error(f"Failed to fetch yield curve: {e}")
+            click.echo(f"Error: Failed to fetch yield curve: {e}", err=True)
+            sys.exit(1)
+        else:
+            curve_source = "fafnir warehouse (FRED)"
+    elif as_of:
         click.echo(
-            "Note: the warehouse holds no treasury data; yc reads FMP's curve "
-            "(-S fmp says so explicitly).",
+            "Error: --as-of reads the warehouse's vintages (-S db with a DSN or an "
+            "API address); a vendor's curve has none.",
             err=True,
         )
-
-    # Fetch yield curve
-    try:
-        df = fmp_api.get_yield_curve(
-            api_key=api_key,
-            start_date=start_date,
-            end_date=end_date,
-            limit=limit,
-            zero_rates=zero_rates,
-            tenors=tenors_tuple,
-            interval=interval,
-        )
-    except Exception as e:
-        logger.error(f"Failed to fetch yield curve: {e}")
-        click.echo(f"Error: Failed to fetch yield curve: {e}", err=True)
         sys.exit(1)
+
+    if df is None:
+        if source == "db":
+            if not api_key:
+                click.echo(
+                    "Error: the warehouse holds no treasury rates yet, and yc "
+                    "requires the FMP API to read a curve elsewhere. Load them on "
+                    "the host (`fafnir ingest rates --backfill`), or set "
+                    "FMP_API_KEY / use -S fmp.",
+                    err=True,
+                )
+                sys.exit(1)
+            click.echo(
+                "Note: the warehouse holds no treasury rates yet; yc reads FMP's "
+                "curve (-S fmp says so explicitly).",
+                err=True,
+            )
+        try:
+            df = fmp_api.get_yield_curve(
+                api_key=api_key,
+                start_date=start_date,
+                end_date=end_date,
+                limit=limit,
+                zero_rates=zero_rates,
+                tenors=tenors_tuple,
+                interval=interval,
+            )
+        except Exception as e:
+            logger.error(f"Failed to fetch yield curve: {e}")
+            click.echo(f"Error: Failed to fetch yield curve: {e}", err=True)
+            sys.exit(1)
 
     if df.empty:
         logger.warning("No data returned for yield curve")
@@ -1539,7 +1591,7 @@ def yc(
                 output_df,
                 decimals=precision,
                 footer=f"{tables.plural(len(output_df), 'row')} · US Treasury "
-                f"{kind}, percent · FMP",
+                f"{kind}, percent · {curve_source}",
             )
         else:
             click.echo(output_df.to_csv(index=False))
@@ -2356,6 +2408,74 @@ def _ls_company_summary(
 #: Decimal places `fa` shows by default: its factors are ratios, which two places
 #: would flatten (an earnings yield of 0.0345 is not 0.03).
 FACTOR_DECIMALS = 4
+
+
+class _NoWarehouseCurve(Exception):
+    """The warehouse is reachable and holds no Treasury curve to print."""
+
+
+def _warehouse_yield_curve(
+    dsn, *, start_date, end_date, limit, zero_rates, tenors, interval, as_of
+):
+    """`yc` from the warehouse: the stored constant-maturity yields, shaped as
+    FMP's curve is (``rates_utils.shape_yield_curve``).
+
+    Raises :class:`_NoWarehouseCurve` when the warehouse has no rates to give (it
+    predates fafnir migration 0050, its host's fafnir does not serve the read yet,
+    or nothing has been loaded), so the caller can read FMP's and say so. A date
+    range that simply holds nothing is an empty frame, not that.
+    """
+    from duk._deferred import pandas as pd
+    from duk.rates_utils import shape_yield_curve
+
+    try:
+        answer = ds_db.treasury_rates(
+            dsn=dsn, start_date=start_date, end_date=end_date, limit=limit, as_of=as_of
+        )
+    except ds_base.DataSourceError as exc:
+        text = str(exc)
+        if "holds no treasury rates" in text or "does not serve" in text:
+            raise _NoWarehouseCurve(text) from exc
+        raise
+    held = [t["tenor"] for t in answer["tenors"] if t["observations"]]
+    if not held:
+        raise _NoWarehouseCurve("the warehouse holds no treasury rates yet")
+    rows = answer["rows"]
+    if not rows:
+        return pd.DataFrame()
+    order = [t["tenor"] for t in answer["tenors"]]
+    wide: dict = {}
+    for row in rows:
+        wide.setdefault(row["date"], {})[row["tenor"]] = float(row["value"])
+    df = pd.DataFrame.from_dict(wide, orient="index")
+    df.index.name = "date"
+    df = df.sort_index()
+    df = df[[t for t in order if t in df.columns]]
+    if zero_rates or interval:
+        # Bootstrapping and interpolation need a whole curve on every date. A
+        # tenor missing on some of them (month1 before 2001) is dropped, and said
+        # to be; it is never filled in.
+        partial = [c for c in df.columns if df[c].isna().any()]
+        if partial:
+            df = df.drop(columns=partial)
+            click.echo(
+                "Note: "
+                + ", ".join(partial)
+                + " has no value on some of these dates and is left out of the "
+                "curve being "
+                + ("bootstrapped" if zero_rates else "interpolated")
+                + ".",
+                err=True,
+            )
+        if df.shape[1] < 2:
+            raise ds_base.DataSourceError(
+                "too few tenors hold a value on every one of these dates to "
+                "build a curve; narrow the dates"
+            )
+    # The dates are already the ones asked for: the read applied --limit.
+    return shape_yield_curve(
+        df, zero_rates=zero_rates, tenors=tenors, interval=interval
+    )
 
 
 def _refuse_vendor_source(ctx, command, *, what="statements"):

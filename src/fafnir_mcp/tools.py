@@ -992,6 +992,76 @@ def trading_calendar(
     return envelope(rows, max_rows=cap, exchange=venue, note=note)
 
 
+def treasury_rates(
+    *,
+    dsn: str,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    as_of: Optional[str] = None,
+    risk_free: bool = False,
+    limit: Optional[int] = None,
+) -> dict:
+    """The stored Treasury curve, or the daily risk-free return (ADR 0027).
+
+    The curve is ``duk yc -S db``'s rows, long: one per date and tenor that holds a
+    value. ``risk_free`` gives one row per NYSE session instead: the 3-month bill
+    rate published before the session and the session's return.
+    """
+    from duk.datasource.db import rates
+    from duk.datasource.db import treasury_rates as read_curve
+
+    start = _parse_date(start_date, "start_date")
+    end = _parse_date(end_date, "end_date")
+    known = _parse_date(as_of, "as_of")
+    cap = clamp_limit(limit, DEFAULT_MAX_ROWS)
+    try:
+        if risk_free:
+            if known is not None:
+                raise ToolError(
+                    "as_of applies to the curve; a risk-free row already reads only "
+                    "what was published before its session"
+                )
+            if start is None or end is None:
+                raise ToolError("risk_free needs start_date and end_date")
+            answer = rates(dsn=dsn, start_date=start, end_date=end)
+            return envelope(
+                answer["rows"],
+                max_rows=cap,
+                lineage=answer["lineage"],
+                note=(
+                    "rate_pct is the 3-month bill's discount rate in percent, "
+                    "observed on rate_obs_date and published on vintage_date, which "
+                    "is always before the session. rf_return is the session's simple "
+                    "return as a decimal fraction, (1/P)^(days/91) - 1 with "
+                    "P = 1 - rate_pct/100 * 91/360 and days the calendar days from "
+                    "the previous session. rate_carried marks an observation more "
+                    "than two sessions old (the bond market was closed, or a load "
+                    "was late). A null rate means none had been published: it is "
+                    "not zero."
+                ),
+            )
+        answer = read_curve(dsn=dsn, start_date=start, end_date=end, as_of=known)
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    return envelope(
+        answer["rows"],
+        max_rows=cap,
+        source=answer["source"],
+        as_of=known.isoformat() if known else None,
+        tenors=[jsonable(t) for t in answer["tenors"]],
+        note=(
+            "Constant-maturity par yields from FRED, percent per annum, as "
+            "published. One row per date and tenor that holds a value: a tenor "
+            "missing on a date had none (its series starts later, or the bond "
+            "market was closed), and `tenors` lists what the warehouse holds. "
+            "Without as_of each value is at its latest vintage; with it, at the "
+            "latest published on or before that date. vintage_source is observed "
+            "(fafnir saw it published) or estimated (the next weekday, for values "
+            "loaded in a backfill)."
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # ops profile -- the operational record (migration 0021, ADR 0010)
 # ---------------------------------------------------------------------------

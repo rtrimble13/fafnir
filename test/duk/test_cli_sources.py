@@ -154,12 +154,33 @@ class TestCommandsAVendorCannotServe:
 
 
 class TestYieldCurveSource:
-    """The warehouse holds no treasury data: under -S db, yc reads FMP and says so."""
+    """Under -S db, yc reads the warehouse's curve once it holds one (fafnir ADR
+    0027); until then it reads FMP's and says so."""
 
     CURVE = pd.DataFrame(
         {"month3": [4.31], "year10": [4.25]},
         index=pd.to_datetime(["2025-06-27"]).rename("date"),
     )
+    TENORS = [
+        {"tenor": "month1", "series_code": "DGS1MO", "observations": 2},
+        {"tenor": "month3", "series_code": "DGS3MO", "observations": 4},
+        {"tenor": "year10", "series_code": "DGS10", "observations": 4},
+    ]
+
+    @staticmethod
+    def _row(day, tenor, months, value):
+        from datetime import date
+        from decimal import Decimal
+
+        return {
+            "date": date.fromisoformat(day),
+            "tenor": tenor,
+            "tenor_months": months,
+            "series_code": "X",
+            "value": Decimal(value),
+            "vintage_date": date.fromisoformat(day),
+            "vintage_source": "estimated",
+        }
 
     @pytest.fixture()
     def curve(self, monkeypatch):
@@ -167,7 +188,42 @@ class TestYieldCurveSource:
             "duk.fmp_api.get_yield_curve", lambda **kw: self.CURVE.copy()
         )
 
-    def test_db_says_on_stderr_that_the_curve_is_fmps(self, harness, curve):
+    @pytest.fixture()
+    def no_rates(self, monkeypatch):
+        """A warehouse that predates migration 0050."""
+        from duk.datasource.base import DataSourceError
+
+        def refuse(**kwargs):
+            raise DataSourceError("this warehouse holds no treasury rates: ...")
+
+        monkeypatch.setattr(ds_db, "treasury_rates", refuse)
+
+    @pytest.fixture()
+    def warehouse(self, monkeypatch, calls):
+        def read(**kwargs):
+            calls["treasury_rates"] = kwargs
+            return {
+                "source": "mart.v_treasury_rate",
+                "as_of": None,
+                "tenors": self.TENORS,
+                "rows": [
+                    # month1 has no value on the first date: its series starts later.
+                    self._row("2001-07-30", "month3", 3, "3.5400"),
+                    self._row("2001-07-30", "year10", 120, "5.1100"),
+                    self._row("2001-07-31", "month1", 1, "3.67"),
+                    self._row("2001-07-31", "month3", 3, "3.54"),
+                    self._row("2001-07-31", "year10", 120, "5.07"),
+                ],
+            }
+
+        monkeypatch.setattr(ds_db, "treasury_rates", read)
+        # Reaching FMP here would be the bug.
+        monkeypatch.setattr(
+            "duk.fmp_api.get_yield_curve",
+            lambda **kw: pytest.fail("the warehouse holds the curve"),
+        )
+
+    def test_db_says_on_stderr_that_the_curve_is_fmps(self, harness, curve, no_rates):
         result = harness(["yc"], rc=DB_RC + FMP_RC)
         assert result.exit_code == 0, result.output
         assert "yc reads FMP's curve" in result.stderr
@@ -179,7 +235,60 @@ class TestYieldCurveSource:
         assert result.exit_code == 0, result.output
         assert "Note:" not in result.stderr
 
-    def test_db_without_an_fmp_key_is_still_refused(self, harness, curve):
+    def test_db_without_an_fmp_key_is_still_refused(self, harness, curve, no_rates):
         result = harness(["yc"], rc=DB_RC)
         assert result.exit_code == 1
         assert "yc requires the FMP API" in result.output
+
+    def test_db_reads_the_warehouse_curve_once_it_holds_one(
+        self, harness, warehouse, calls
+    ):
+        result = harness(["yc", "-s", "2001-07-30", "-e", "2001-07-31"], rc=DB_RC)
+        assert result.exit_code == 0, result.output
+        assert result.stderr == "", "the warehouse's own curve needs no note"
+        # FMP's shape: a date column, then one column per tenor in tenor order.
+        # A tenor with no value that day is empty, never zero and never filled.
+        assert result.stdout.strip().splitlines() == [
+            "date,month1,month3,year10",
+            "2001-07-30,,3.54,5.11",
+            "2001-07-31,3.67,3.54,5.07",
+        ]
+        assert calls["treasury_rates"]["start_date"] == "2001-07-30"
+        assert calls["treasury_rates"]["as_of"] is None
+
+    def test_as_of_is_passed_to_the_warehouse_and_refused_elsewhere(
+        self, harness, warehouse, calls
+    ):
+        result = harness(["yc", "--as-of", "2001-08-01"], rc=DB_RC)
+        assert result.exit_code == 0, result.output
+        assert calls["treasury_rates"]["as_of"] == "2001-08-01"
+        result = harness(["-S", "fmp", "yc", "--as-of", "2001-08-01"], rc=FMP_RC)
+        assert result.exit_code == 1
+        assert "--as-of reads the warehouse's vintages" in result.output
+
+    def test_as_of_does_not_fall_back_to_a_vendor(self, harness, curve, no_rates):
+        result = harness(["yc", "--as-of", "2001-08-01"], rc=DB_RC + FMP_RC)
+        assert result.exit_code == 1
+        assert "--as-of needs the warehouse" in result.output
+
+    def test_a_partial_tenor_is_left_out_of_an_interpolated_curve_and_said(
+        self, harness, warehouse
+    ):
+        result = harness(["yc", "--interval", "annual"], rc=DB_RC)
+        assert result.exit_code == 0, result.output
+        assert "month1 has no value on some of these dates" in result.stderr
+        assert "month1" not in result.stdout.splitlines()[0]
+
+    def test_a_warehouse_that_cannot_be_read_is_an_error_not_fmps_curve(
+        self, harness, curve, monkeypatch
+    ):
+        from duk.datasource.base import DataSourceError
+
+        def broken(**kwargs):
+            raise DataSourceError("cannot connect to the warehouse")
+
+        monkeypatch.setattr(ds_db, "treasury_rates", broken)
+        result = harness(["yc"], rc=DB_RC + FMP_RC)
+        assert result.exit_code == 1
+        assert "cannot connect to the warehouse" in result.output
+        assert "FMP" not in result.output

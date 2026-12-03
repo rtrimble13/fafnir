@@ -233,6 +233,14 @@ else
     fmp_night
 fi
 
+# Treasury rates from FRED, through dismal (ADR 0027). Whichever vendor ran the
+# night: the rates are neither's. Upkeep: a FRED outage or a missing key must not
+# cost the night its marts; the run it leaves, and the rate_stale check, say so.
+# The rates published today describe the last business day, which is what the next
+# session's risk-free return reads.
+echo "==> Treasury rates (FRED)"
+upkeep fafnir ingest rates
+
 echo "==> Refresh marts"
 fafnir db refresh-marts
 

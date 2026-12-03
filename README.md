@@ -151,7 +151,9 @@ CSV it always has, so scripts and agents are unaffected. `--table`, `--csv` and
 `--json` choose explicitly ([doc/duk.md › Console output](doc/duk.md#console-output)).
 
 Return and indicator commands (`rc`, `ti`) operate on input files and are
-source-agnostic. `yc` (yield curve) reads FMP's treasury rates in every mode.
+source-agnostic. `yc` (yield curve) reads the Treasury curve the warehouse stores
+from FRED; until the warehouse holds one it reads FMP's and says so on stderr.
+`-S fmp` reads FMP's.
 Reading the same symbol from two sources is how a series is checked:
 `diff <(duk ph AAPL --close --csv) <(duk -S sharadar ph AAPL --close --csv)`.
 

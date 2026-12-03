@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 from scipy.interpolate import CubicSpline
@@ -553,3 +553,121 @@ def _interpolate_zero_rate(
     interpolated_rate = lower_rate + fraction * (upper_rate - lower_rate)
 
     return interpolated_rate
+
+
+def shape_yield_curve(
+    df: pd.DataFrame,
+    *,
+    limit: Optional[int] = None,
+    limit_from_start: bool = False,
+    zero_rates: bool = False,
+    tenors: Optional[tuple] = None,
+    interval: Optional[str] = None,
+) -> pd.DataFrame:
+    """Turn a frame of par yields (date index, one column per tenor) into what
+    ``duk yc`` prints, whatever supplied the yields: FMP or the warehouse.
+
+    ``limit`` keeps that many dates, the first when ``limit_from_start`` and the
+    last otherwise. Then, in order: zero rates bootstrapped from the par curve,
+    interpolation to ``interval``, and the ``tenors`` range. One date comes back
+    indexed by tenor (``years``, ``date``, and ``par_rate`` or ``zero_rate``);
+    several come back indexed by date with a column per tenor.
+    """
+    from datetime import timedelta
+
+    if df.empty:
+        return df
+
+    # Sort by date index ascending
+    df = df.sort_index()
+
+    # Apply limit if specified (after sorting)
+    if limit is not None and limit > 0:
+        # Case: limit with start_date and no end_date - keep first `limit` records
+        if limit_from_start:
+            df = df.head(limit)
+            logger.debug(f"Keeping first {limit} records")
+        # Case: limit with end_date and no start_date - keep last `limit` records
+        else:
+            df = df.tail(limit)
+            logger.debug(f"Keeping last {limit} records")
+
+    # Apply zero rate transformation if requested
+    if zero_rates:
+        logger.debug("Bootstrapping zero rates")
+        # Interpolate to semi-annual before bootstrapping as per requirements
+        df = interpolate_rates(df, interval="semi-annual")
+        df = bootstrap_zero_rates(df)
+
+    # Apply interpolation if interval is specified (after zero rate bootstrapping)
+    if interval is not None:
+        logger.debug(f"Interpolating rates with interval: {interval}")
+        df = interpolate_rates(df, interval=interval)
+
+    # Apply tenor filter if specified
+    if tenors is not None:
+        if len(tenors) != 2:
+            raise ValueError("tenors must be a tuple of (start_tenor, end_tenor)")
+
+        start_tenor, end_tenor = tenors
+        try:
+            start_months = _tenor_to_months(start_tenor)
+            end_months = _tenor_to_months(end_tenor)
+        except ValueError as e:
+            raise ValueError(f"Invalid tenor in filter: {e}") from e
+
+        # Filter columns based on tenor range
+        filtered_columns = []
+        for col in df.columns:
+            try:
+                col_months = _tenor_to_months(col)
+                if start_months <= col_months <= end_months:
+                    filtered_columns.append(col)
+            except ValueError:
+                # Skip columns that aren't valid tenors
+                pass
+
+        # Sort filtered columns by tenor
+        filtered_columns = sorted(filtered_columns, key=lambda c: _tenor_to_months(c))
+        df = df[filtered_columns]
+
+    # Handle single date vs multiple dates output format
+    if len(df) == 1:
+        # Single date record - transform to tenor-indexed DataFrame
+        record_date = df.index[0]
+        rate_column_name = "zero_rate" if zero_rates else "par_rate"
+
+        # Get tenor columns and their values
+        tenor_data = []
+        for col in df.columns:
+            try:
+                months = _tenor_to_months(col)
+                years = months / MONTHS_PER_YEAR
+                # Calculate estimated date as record_date + years
+                # Using 365 days/year (standard financial approximation)
+                estimated_date = record_date + timedelta(days=int(years * 365))
+                rate_value = df[col].iloc[0]
+                tenor_data.append(
+                    {
+                        "tenor": col,
+                        "years": years,
+                        "date": estimated_date,
+                        rate_column_name: rate_value,
+                    }
+                )
+            except ValueError:
+                # Skip non-tenor columns
+                pass
+
+        if not tenor_data:
+            return pd.DataFrame()
+
+        result_df = pd.DataFrame(tenor_data)
+        result_df = result_df.set_index("tenor")
+
+        logger.info(f"Returning single-date yield curve with {len(result_df)} tenors")
+        return result_df
+
+    # Multiple dates - return as-is with date index
+    logger.info(f"Returning {len(df)} yield curve records")
+    return df

@@ -1839,6 +1839,75 @@ list` shows them; `fafnir vendor corrections revert ID -m "why"` puts the replac
 back exactly and recomputes the security's factors. See
 [ingestion.md](ingestion.md#who-may-write-a-row-precedence-adr-0015).
 
+## Treasury rates
+
+The Treasury curve and the risk-free return (migration 0050,
+[ADR 0027](adr/0027-treasury-rates-from-fred.md)). How the loader works is in
+[ingestion.md](ingestion.md#treasury-rates-from-fred); what it stores, in the
+[data dictionary](data_dictionary.md#economic-series-migration-0050-adr-0027).
+
+### What the host needs
+
+- **Migration 0050** (`fafnir db migrate`; an operator step). It creates the two
+  tables and the mart seam and inserts the twelve series. Its down migration drops
+  every stored rate: reload with `--backfill` after migrating back up.
+- **The `dismal` command** (rtrimble13/dismal), installed where the `fafnir` user
+  can run it, and named in `[fred] dismal_path` or `FAFNIR_DISMAL_PATH` if it is not
+  on the nightly's `PATH` ([install_hetzner.md](install_hetzner.md#44-environment-file-secrets)).
+- **`FRED_API_KEY`** in `/etc/fafnir/fafnir.env`. fafnir never reads it; `dismal`
+  does, from the environment. A key is free from FRED.
+- **Outbound HTTPS to `api.stlouisfed.org`.**
+
+### The first load
+
+```bash
+sudo -u fafnir -H bash -c 'set -a; . /etc/fafnir/fafnir.env; set +a
+  fafnir ingest rates --backfill --dry-run'      # every series, nothing written
+sudo -u fafnir -H bash -c 'set -a; . /etc/fafnir/fafnir.env; set +a
+  fafnir ingest rates --backfill'
+```
+
+Read the dry run before the real one. It is the first time this code meets FRED,
+so check: every series answers (twelve lines, none `FAILED`); each one's span starts
+where FRED's series starts; and `rejected` is 0. A series refused for its units is
+FRED describing something other than a percent rate: stop and look. Every value of
+a backfill is stored with an `estimated` vintage, the next weekday after its date.
+
+Then check the read side:
+
+```bash
+duk yc -n 5                                   # the curve, from the warehouse, no note
+psql "$FAFNIR_DSN" -c "SELECT count(*), count(rate_pct), min(trade_date)
+                         FROM mart.fn_risk_free('1998-01-02', current_date)"
+fafnir dq run                                 # rate_gap, rate_out_of_range, rate_stale
+```
+
+Expect some `rate_gap` flags from the history: an `info` flag for each stretch of
+years the source did not publish a tenor, and a `warn` for each day the bond market
+closed and the stock market did not, other than Columbus Day and Veterans Day
+(which the check knows). Accept those with the reason
+([playbook](../.claude/skills/fafnir-dba/references/dq-playbooks.md#rate_gap--sessions-with-no-rate)).
+
+### Every night
+
+`scripts/daily_update.sh` runs `fafnir ingest rates` before `db refresh-marts`, as
+upkeep. The rates published today describe the last business day; the next session's
+risk-free return reads them.
+
+| Symptom | Meaning | Do |
+|---|---|---|
+| `dismal has no usable FRED API key` | `FRED_API_KEY` is not in the environment the command ran in | Add it to `/etc/fafnir/fafnir.env`; the nightly loads that file |
+| `the dismal command was not found` | Not installed, or not on that `PATH` | Install it, or set `[fred] dismal_path` |
+| Exit 75, `FRED could not be reached` | An outage or a rate limit | Nothing: the next night reads from ten days behind the last observation |
+| `<CODE> FAILED: ... not percent` | FRED describes the series differently from its row | Do not load it; check the series id |
+| `rate_stale` on a series | No new observation for more than five sessions | Read the last `rates` run's `params.failed_series` and `error_message` |
+| `rate_carried` true on many sessions | The risk-free series is behind | The same; the return is being computed from an old rate, and says so |
+
+After nights without a load, the catch-up dates what it missed by the release rule
+on its own (a value more than seven days old when first seen is `estimated`). To
+reload a span deliberately: `fafnir ingest rates --since 2026-11-01
+--estimate-vintage`.
+
 ## The factor registry
 
 The factor platform ([master roadmap](plans/operation-fafnir-master-roadmap.md)) is
