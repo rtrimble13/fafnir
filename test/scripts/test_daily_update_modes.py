@@ -59,6 +59,8 @@ FMP_NIGHT = [
     "vendor link --vendor sharadar --new",
     "ingest actions",
     "adjust --changed",
+    # Treasury rates are neither vendor's: every night loads them (ADR 0027).
+    "ingest rates",
     "db refresh-marts",
     "status",
 ]
@@ -73,6 +75,8 @@ SHARADAR_NIGHT = [
     "ingest prices --allow-secondary",
     "ingest actions --allow-secondary",
     "adjust --changed",
+    # Treasury rates are neither vendor's: every night loads them (ADR 0027).
+    "ingest rates",
     "db refresh-marts",
     "status",
 ]
@@ -148,6 +152,7 @@ def test_sharadar_mode_without_fmp(tmp_path):
         "config get fmp_secondary",
         # What FMP alone fed is frozen, not stale (ADR 0020); FMP's loaders do not run.
         "security freeze --unfed --yes",
+        "ingest rates",
         "db refresh-marts",
         "status",
     ]
@@ -430,3 +435,13 @@ def test_after_a_rollback_fmp_fills_only_what_sharadar_did_not(db):
         date(2026, 12, 1): (Decimal(10), "sharadar"),
         date(2026, 12, 2): (Decimal(11), "fmp"),
     }
+
+
+def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
+    """FRED down, no key, no dismal: the rates are a day older and the marts are
+    still refreshed over the night's bars (ADR 0027 §5)."""
+    for code in (1, 75):
+        done, calls = _night(tmp_path, "sharadar", fail="ingest rates", fail_code=code)
+        assert done.returncode == 0, done.stderr
+        assert calls[-3:] == ["ingest rates", "db refresh-marts", "status"]
+        assert "'fafnir ingest rates' failed" in done.stdout

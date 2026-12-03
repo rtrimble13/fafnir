@@ -120,6 +120,38 @@ reports the installed version; `dismal fred data DTB3` returns rows on the host;
 
 ## M0a — Treasury rates in fafnir
 
+**Status (2026-12-02): built in v3.14.0, not yet loaded.** Migration 0050, the
+client, the loader, `duk yc -S db`, the `rates` read, the MCP tool, the three DQ
+checks and their documentation are in and tested against synthetic `dismal` output
+on a local PostgreSQL. No request has reached FRED from this code. The exit
+criteria below are the operator's first load (P1) and are all still open.
+
+As built, where it departs from the plan below (each recorded in
+[ADR 0027's amendment](../adr/0027-treasury-rates-from-fred.md#amendment-2026-12-02-what-m0a-built)):
+
+- `rf_return` is the bill's holding return, `(1/P)^(days/91) − 1` with
+  `P = 1 − rate_pct/100 × 91/360`, not `rate_pct / 100 / 360 × days`.
+- `core.economic_observation` has a `vintage_source` column (`observed` or
+  `estimated`): FRED's API does not give the day a past value was first published,
+  so a backfilled value's vintage is the next weekday after its date.
+- The twelve series are inserted by the migration, not by `sql/seeds`.
+- `mart.fn_risk_free` also returns `series_code`, `vintage_source` and
+  `rate_carried`; there are two more mart views, `mart.v_treasury_rate_vintage`
+  (every vintage; what the functions read) and `mart.v_treasury_rate_state` (what
+  the lineage block reports).
+- The loader reads from ten days behind each series' own last observation, not
+  from one endpoint watermark; the watermark records the date every series has
+  reached. A series that holds nothing is read whole. Flags: `--estimate-vintage`
+  and `--json` were added.
+- `rate_gap` is one flag per stretch of missing sessions inside a series' span
+  (`warn` up to five sessions, `info` beyond), not one per session after two
+  business days; `rate_stale` does not judge a series that holds nothing; the
+  loader quarantines a non-rate as `rate_rejected`.
+- The `rates` read returns rows and a lineage dict. Arrow tables and the
+  `duk panel rates` command are M3's, with `pyarrow`.
+- `duk yc -S db` falls back to FMP's curve, with a note on stderr, until the
+  warehouse holds rates. It gained `--as-of`.
+
 **Scope.** A stored Treasury curve and a daily risk-free return, loaded nightly
 from FRED through `dismal`, read by `duk yc -S db` and by `fu`. Decision:
 [ADR 0027](../adr/0027-treasury-rates-from-fred.md). R-IDs: R1, R6, R10, R11.

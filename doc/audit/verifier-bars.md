@@ -128,6 +128,49 @@ where verifiers read the brief two ways. They follow its wording.
   The gate credits a stale-feed report on either kind (DQ304 names both), so this
   is about the label's span, not the score.
 
+The rules below were decided on Phase 1 cycle `2026-12-02-bars` (2026-12-03, #267),
+where verifiers read the brief two ways. They follow its wording.
+
+- **`real_move` or `matches_source`.** Both are `correct`, and the gate reads every
+  `correct` kind alike. Use `real_move` when the sources' own close-to-close move into
+  the item's date is 20% or more (a distribution going ex counts as part of the move);
+  `matches_source` otherwise.
+- **A source's zero that cannot see small trades.** A volume of 0 (or an empty row) is
+  evidence of no trade only if that source can resolve a small trade *in that window*.
+  When FINRA's files prove a trade on a day the same source shows 0 or an empty row,
+  that source cannot tell "no trade" from "a small trade" in that window, whatever its
+  adjustment factor: its zero on the item's date is not evidence. `no_trading` then
+  needs another source that can; if none does, `unverifiable`.
+- **A missing bar needs a trade on the item's date.** A null bar on the item's date is
+  `missing_bar` or `stale_feed` only when a source shows the security traded *on that
+  date*. With no such evidence (and none of no trade), the verdict is `unverifiable`,
+  even if the sources prove trades on later sessions the feed also lacks: name that
+  span in the note.
+- **"The night"** is the cycle's night (the date in the cycle's name). A feed with no
+  bar only on the night's own session is `stale_feed` with `first` and `last` both the
+  night.
+- **The kind rests on source evidence.** The stored bars are never evidence, so a
+  factor inferred only from them (rescaling the stored window until it looks
+  plausible) does not show a scale. `scale_error` needs the factor shown by a source: a
+  power of ten or the issuer's split ratio between the stored price and a source's
+  price for the item's date (or a filing's figure for it). Otherwise a stored price the
+  sources rule out is `bad_price`; name the suspected factor in the note.
+- **A filing's period range.** A filing's high and low for a period (a 10-K's quarterly
+  high/low) bound every trade in it. A stored close outside that range, beyond
+  tolerance, is an error even with no daily source; a close inside it is not shown
+  correct by the range alone.
+- **FINRA's totals as a second volume source.** FINRA's files settle a day's volume
+  only when every trade that day was off-exchange (the security traded OTC only): then
+  their total is the day's volume. For an exchange-listed security they are a lower
+  bound and settle nothing on their own.
+- **A split missing on its ex-date.** When the item's date is the ex-date of a split
+  the sources show and `actions` has none, the unit's defect is `unreported_split`,
+  even when the stored bar itself matches (it is as traded). A split missing on another
+  date in the window is context, as for stored actions.
+- **A security that was gone.** A stored bar dated after the security was gone (shown
+  by its filings: a Form 25, the last periodic report) is `phantom_bar`, even when its
+  prices seem to belong to another instrument that cannot be identified.
+
 ## Verdicts
 
 One JSON object per item, one per line, written to your output file:
@@ -155,7 +198,7 @@ One JSON object per item, one per line, written to your output file:
 - `kind` for **correct** (exactly one): `matches_source` (the bar matches), `no_trading`
   (`bar` is null and a source that covers the date shows no trade that day: no row, or
   a volume 0 that can resolve a small trade; see "Evidence of no trade"), or
-  `real_move` (a large move the sources confirm).
+  `real_move` (a move of 20% or more the sources confirm).
 - `source` and `value` are **required** for `error` and `correct`: the URL you read
   (the pack has the URLs) and what you read there (date, close, volume, split...).
 - `first` / `last` (optional, ISO dates): the span of the condition, if it spans days;

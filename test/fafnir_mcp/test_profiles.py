@@ -45,6 +45,8 @@ READ_TOOLS = {
     "ticker_history",
     "corporate_actions",
     "trading_calendar",
+    # Treasury rates and the risk-free return (ADR 0027).
+    "treasury_rates",
 }
 
 # The operational record, and free-form reads. These need fafnir_ops (0021).

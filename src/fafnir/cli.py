@@ -1085,6 +1085,110 @@ def _echo_sharadar_actions(result) -> None:
         )
 
 
+@ingest.command("rates")
+@click.option(
+    "--series",
+    "series",
+    help="Only these series, comma-separated (default: every FRED series in "
+    "core.economic_series).",
+)
+@click.option(
+    "--since",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Read observations dated on or after this (default: ten days behind the "
+    "last one stored).",
+)
+@click.option(
+    "--backfill",
+    is_flag=True,
+    help="Read each series from its first observation; every new value's vintage "
+    "is estimated.",
+)
+@click.option(
+    "--estimate-vintage",
+    is_flag=True,
+    help="Date every new value by the release rule (the next weekday), even a "
+    "recent one. For a catch-up run with --since.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Ask FRED, report, and write nothing at all."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_rates(ctx, series, since, backfill, estimate_vintage, dry_run, as_json):
+    """Load Treasury rates from FRED, through the dismal command (ADR 0027).
+
+    \b
+      fafnir ingest rates --backfill --dry-run   # the first load, rehearsed
+      fafnir ingest rates --backfill             # the first load
+      fafnir ingest rates                        # nightly: what is new
+      fafnir ingest rates --series DTB3 --since 2026-11-01 --estimate-vintage
+
+    Each value is stored with the day it became known (its vintage): the load's
+    date (US Eastern) for a value seen within a week of the day it describes,
+    the next weekday after that day for an older one. A changed value is a new
+    vintage; the earlier one stays. A series that holds nothing is loaded whole.
+
+    Needs the dismal command ([fred] dismal_path) and its FRED_API_KEY in the
+    environment. Exits 1 if any series failed, 75 if FRED could not be reached.
+    """
+    import json as _json
+
+    from fafnir.ingest import rates
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fred import FredClient
+
+    cfg = ctx.obj["config"]
+    if backfill and since:
+        raise click.UsageError("--backfill reads from the start; drop --since.")
+    client = FredClient(cfg.dismal_path)
+    with Database(cfg.dsn) as database:
+        try:
+            result = rates.load_rates(
+                database,
+                client,
+                series_codes=_split_symbols(series),
+                since=since.date() if since else None,
+                backfill=backfill,
+                estimate_vintage=estimate_vintage,
+                dry_run=dry_run,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except SourceError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+    else:
+        head = "Dry run: nothing written." if dry_run else "Loaded."
+        click.echo(f"{head} Vintage date {result.seen_on} (US Eastern).")
+        for one in result.series:
+            if one.error:
+                click.echo(f"  {one.series_code:<7} FAILED: {one.error}")
+                continue
+            span = (
+                f"{one.first_obs_date} .. {one.last_obs_date}"
+                if one.first_obs_date
+                else "no observations"
+            )
+            click.echo(
+                f"  {one.series_code:<7} {span}: {one.new} new "
+                f"({one.estimated} read with an estimated vintage), "
+                f"{one.revised} revised, {one.unchanged} unchanged, "
+                f"{one.rejected} rejected"
+            )
+    if result.failed:
+        # Every failure an outage: a later try may succeed, and the night says so.
+        if all(one.transient for one in result.failed):
+            raise VendorUnavailable(
+                f"FRED could not be reached for {len(result.failed)} series"
+            )
+        raise click.exceptions.Exit(1)
+
+
 @ingest.command("sharadar-universe")
 @click.option(
     "--since",
@@ -8305,6 +8409,7 @@ def dq_audit_list(ctx):
     with Database(cfg.dsn) as database:
         rows = database.fetchall("""
             SELECT c.cycle_id, c.domain, c.night, c.seed, c.dorq_version,
+                   c.withdrawn_at,
                    count(i.*) AS units,
                    count(*) FILTER (WHERE i.status = 'judged') AS judged,
                    count(*) FILTER (WHERE i.status = 'unverifiable') AS unverifiable,
@@ -8312,10 +8417,21 @@ def dq_audit_list(ctx):
                    count(*) FILTER (WHERE i.second IS NOT NULL) AS second_done
               FROM ops.dq_audit_cycle c
               LEFT JOIN ops.dq_audit_item i ON i.cycle_id = c.cycle_id
-             GROUP BY 1, 2, 3, 4, 5 ORDER BY c.night, c.cycle_id
+             GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY c.night, c.cycle_id
             """)
     _echo_table(
-        ["CYCLE", "DOMAIN", "NIGHT", "SEED", "DORQ", "UNITS", "JUDGED", "UNVER", "2ND"],
+        [
+            "CYCLE",
+            "DOMAIN",
+            "NIGHT",
+            "SEED",
+            "DORQ",
+            "UNITS",
+            "JUDGED",
+            "UNVER",
+            "2ND",
+            "GATE",
+        ],
         [
             [
                 r["cycle_id"],
@@ -8327,10 +8443,74 @@ def dq_audit_list(ctx):
                 str(r["judged"]),
                 str(r["unverifiable"]),
                 f"{r['second_done']}/{r['second']}",
+                (
+                    f"withdrawn {r['withdrawn_at']:%Y-%m-%d}"
+                    if r["withdrawn_at"]
+                    else ""
+                ),
             ]
             for r in rows
         ],
         right=(3, 5, 6, 7),
+    )
+
+
+@dq_audit.command("withdraw")
+@click.argument("cycle_id")
+@click.option(
+    "-m",
+    "--reason",
+    help="Why the gate should not read this cycle (required unless --undo).",
+)
+@click.option("--undo", is_flag=True, help="Take a withdrawal back: the cycle counts.")
+@click.option("--by", "by", help="Who decided  [default: the OS user]")
+@click.option("--dry-run", is_flag=True, help="Say what would change; write nothing.")
+@click.pass_context
+def dq_audit_withdraw(ctx, cycle_id, reason, undo, by, dry_run):
+    """Withdraw a cycle from the cutover gate, keeping its labels.
+
+    For a cycle that should not have been drawn: its night turned out not to be
+    ordinary (doc/audit/coordinator.md), say a load that failed after the shadow had
+    run on it. The units and their verified labels stay, for calibration and
+    `dq export-labels`. `dq compare --audit` still shows its gate, for
+    information, with the verdict "withdrawn"; `--pool` refuses it by name and
+    steps over it in a window, naming it and the reason; no streak counts it.
+
+      fafnir dq audit withdraw 2026-12-02-bars -m "fafnir-daily OOM-killed mid-load"
+      fafnir dq audit withdraw 2026-12-02-bars --undo
+    """
+    from fafnir.dq import audit
+
+    if undo == bool(reason):
+        raise click.UsageError("Give a reason (-m), or --undo, not both.")
+    cfg = ctx.obj["config"]
+    who = by or _os_user()
+    with Database(cfg.dsn) as database:
+        cycle = audit.load_cycle(database, cycle_id)
+        if cycle is None:
+            raise click.ClickException(f"No cycle {cycle_id}.")
+        if undo and not cycle.get("withdrawn_at"):
+            raise click.ClickException(f"{cycle_id} is not withdrawn.")
+        if not undo and cycle.get("withdrawn_at"):
+            raise click.ClickException(
+                f"{cycle_id} was withdrawn on {cycle['withdrawn_at']:%Y-%m-%d} by "
+                f"{cycle['withdrawn_by']}: {cycle['withdrawn_reason']}"
+            )
+        what = (
+            f"{cycle_id} would count in the gate again"
+            if undo
+            else f"{cycle_id} would be withdrawn from the gate: {reason.strip()}"
+        )
+        if dry_run:
+            click.echo(f"Dry run: {what}. Nothing changed.")
+            return
+        audit.withdraw_cycle(
+            database, cycle_id, reason=None if undo else reason, by=who
+        )
+    click.echo(
+        f"{cycle_id} counts in the gate again."
+        if undo
+        else f"Withdrew {cycle_id} from the gate; its labels stay."
     )
 
 
@@ -8479,7 +8659,9 @@ def _dq_compare_audit(cfg, cycle_ids, as_json, *, pooled: bool = False) -> None:
             )
         stored = (
             database.fetchall(
-                "SELECT cycle_id, night FROM ops.dq_audit_cycle WHERE domain = %s",
+                "SELECT cycle_id, night, CASE WHEN withdrawn_at IS NOT NULL "
+                "THEN withdrawn_reason END AS withdrawn "
+                "FROM ops.dq_audit_cycle WHERE domain = %s",
                 (gates[0].domain,),
             )
             if pooled
@@ -8493,6 +8675,9 @@ def _dq_compare_audit(cfg, cycle_ids, as_json, *, pooled: bool = False) -> None:
             raise click.ClickException(str(exc)) from exc
     streak: dict[str, int] = {}
     for g in sorted(gates, key=lambda g: (g.domain, g.night)):
+        if g.withdrawn:  # neither counts nor breaks a streak
+            streak.setdefault(g.domain, 0)
+            continue
         verdict = g.pooled_verdict if pooled else g.verdict
         streak[g.domain] = streak.get(g.domain, 0) + 1 if verdict == "met" else 0
     if as_json:

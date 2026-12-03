@@ -53,6 +53,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.security_vendor_rejection`](#coresecurity_vendor_rejection--this-security-is-not-that-key-0032-63-grain-security_id-vendor-vendor_key) | table | `(security_id, vendor, vendor_key)` | `vendor link reject` | 0 |
 | [`core.vendor_security_event`](#corevendor_security_event--a-vendors-lifecycle-events-grain-vendor-vendor_key-event_date-action-contra_ticker) | table | `(vendor, vendor_key, event_date, action, contra_ticker)` | `ingest sharadar-master` | 154k |
 | [`core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement`](#coreincome_statement-corebalance_sheet-corecash_flow_statement) | tables | `(security_id, period_type, fiscal_date, version_no, loaded_at)` | `ingest fundamentals` | 1.29M, 1.04M, 1.22M |
+| [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12; not loaded yet |
 | [`core.v_security_classification`](#corev_security_classification--the-classification-readers-see-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_raw`](#martv_daily_price_raw--unadjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
 | [`mart.v_daily_price_adjusted`](#martv_daily_price_adjusted--adjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
@@ -70,6 +71,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`mart.security_fundamentals_latest`](#martsecurity_fundamentals_latest--each-securitys-factors-now-materialized-view) | materialized view | `security_id` | `db refresh-marts` | 5.4k |
 | [`mart.v_security_dq_open`](#martv_security_dq_open--open-dq-flags-per-security-view) | view | open `dq_flag_id` with a security | — | — |
 | [`mart.security_latest`](#martsecurity_latest--screening-snapshot-materialized-view) | materialized view | `security_id` | `db refresh-marts` | 33.9k |
+| [`mart.v_treasury_rate`, `mart.v_treasury_rate_vintage`, `mart.v_treasury_rate_state`](#treasury-rates-views-and-functions) | views | `(series_code, obs_date)`; `(series_code, obs_date, vintage_date)`; `series_code` | — | — |
 | [`mart.v_security_attributes`](#martv_security_attributes--the-screeners-attributes-by-precedence-view) | view | `security_id` | — | — |
 | [`ref.exchange`](#refexchange--grain-exchange_code) | table | `exchange_code` | seed `0001_exchanges.sql` | 8 |
 | [`ref.tracked_symbol`](#reftracked_symbol--declared-universe-grain-source-symbol) | table | `(source, symbol)` | `track add\|rm` | 7 |
@@ -683,6 +685,63 @@ DQ check, since the warehouse has no exclusion constraints.
 **Privileges:** `fafnir_read` and `fafnir_ops` read them, `fafnir_ingest` writes
 them, and `fafnir_app` reaches them only through mart views (#95).
 
+### Economic series (migration 0050, ADR 0027)
+
+The warehouse's first non-equity data: US Treasury rates from FRED, read through the
+`dismal` command and written by `fafnir ingest rates`
+([ingestion.md](ingestion.md#treasury-rates-from-fred),
+[ADR 0027](adr/0027-treasury-rates-from-fred.md)). **Units:** percent per annum,
+exactly as published (`NUMERIC`), never adjusted. Readers use the
+[mart views and functions](#treasury-rates-views-and-functions), not these tables.
+
+#### `core.economic_series`
+
+**Grain:** `series_id` (one row per source and series code). Reference data: the
+twelve Treasury series are inserted by migration 0050, and a further series is a row
+added by a later migration.
+
+| Column | Type | Notes |
+|---|---|---|
+| `series_id` | BIGINT identity, PK | |
+| `source` | TEXT NOT NULL | `fred`. Unique with `series_code`. |
+| `series_code` | TEXT NOT NULL | The id at the source: `DTB3`, `DGS10`. |
+| `title` | TEXT NOT NULL | As the source gives it; `ingest rates --backfill` refreshes it. |
+| `units` | TEXT NOT NULL | `percent_per_annum` for every series held. |
+| `frequency` | TEXT NOT NULL | `daily`. |
+| `quote_convention` | TEXT NOT NULL, CHECK | `bank_discount_act360`: a bill rate on a discount basis (`DTB3`). `cmt_bond_equivalent`: a constant-maturity yield on an investment basis (`DGS*`). |
+| `tenor_months` | INTEGER | 1 to 360; NULL for a series with no tenor. |
+| `yc_tenor` | TEXT, unique where set | The column `duk yc` prints it under: `month1`, `month3`, `month6`, `year1`, `year2`, `year3`, `year5`, `year7`, `year10`, `year20`, `year30`. NULL for `DTB3`, which is not on the curve. |
+| `is_risk_free` | BOOLEAN NOT NULL | The series `mart.fn_risk_free` reads. At most one row (partial unique index), and it must be a bill (`ck_economic_series_risk_free`). `DTB3`. |
+| `created_at`, `updated_at` | TIMESTAMPTZ | Process time. |
+
+The series: `DTB3` (3-month bill, secondary market, discount basis) and the
+constant-maturity yields `DGS1MO`, `DGS3MO`, `DGS6MO`, `DGS1`, `DGS2`, `DGS3`,
+`DGS5`, `DGS7`, `DGS10`, `DGS20`, `DGS30`. FMP's curve also has a 2-month tenor;
+the warehouse does not. What each series measures and where it starts is FRED's to
+say: the first load records FRED's title and refuses a series whose units there are
+not percent. Until that load has run on the host, the titles of `DTB3`, `DGS3`,
+`DGS7` and `DGS20` are fafnir's wording, to be confirmed by it.
+
+#### `core.economic_observation`
+
+**Grain:** `(series_id, obs_date, vintage_date)`. A revision is a new row with a
+later `vintage_date`, never an update: the table answers "what was this rate known
+to be on date D".
+
+| Column | Type | Notes |
+|---|---|---|
+| `series_id` | BIGINT FK | |
+| `obs_date` | DATE | The day the value describes. |
+| `vintage_date` | DATE | The day the value became known; `>= obs_date`. |
+| `vintage_source` | TEXT, CHECK | `observed`: the day fafnir first saw the value, in US Eastern time (a nightly load, within seven days of `obs_date`; and every revision). `estimated`: the next weekday after `obs_date`, for a value loaded later than that (a backfill, a catch-up). FRED's API gives today's value of a past date, not the day it was first published, and the Federal Reserve's release publishes a day's rates on the next business day; a holiday on that weekday is not modelled. |
+| `value` | NUMERIC NOT NULL | Exactly as published, in the series' units. A day the source lists with no value (the bond market was closed) is not a row. |
+| `source` | TEXT NOT NULL | `fred`. |
+| `ingestion_run_id` | BIGINT FK → `ops.ingestion_run` | The load that wrote the row. |
+| `loaded_at` | TIMESTAMPTZ | Process time. |
+
+**Privileges:** `fafnir_ingest` writes both tables; `fafnir_read` and `fafnir_ops`
+read them; `fafnir_app` reaches them only through mart.
+
 ## Schema: `mart`
 
 ### `mart.v_daily_price_adjusted` — adjusted OHLCV (VIEW)
@@ -1257,6 +1316,51 @@ read seam over the [`factor` schema](#schema-factor): definer rights, never
 Units are the tables': returns are decimal (0.01 is 1%), covariance is daily
 variance.
 
+### Treasury rates (VIEWS and FUNCTIONS)
+
+Migration 0050, [ADR 0027](adr/0027-treasury-rates-from-fred.md). The read seam over
+[the economic series](#economic-series-migration-0050-adr-0027): the views have
+definer rights and are never `security_invoker`; the functions are plain SQL over
+those views and `ref.trading_calendar`, `STABLE`, not `SECURITY DEFINER`, with
+EXECUTE for the read roles only. `duk yc -S db`, the `rates` read and the MCP tool
+`treasury_rates` read them. **Units:** percent per annum, as published; `rf_return`
+is a decimal fraction (0.0001 is one basis point).
+
+| Object | One row per | Columns |
+|---|---|---|
+| `mart.v_treasury_rate_vintage` (VIEW) | series, observation date and vintage | `series_code`, `yc_tenor`, `tenor_months`, `quote_convention`, `is_risk_free`, `obs_date`, `value`, `vintage_date`, `vintage_source` |
+| `mart.v_treasury_rate` (VIEW) | series and observation date, at its latest vintage | `series_code`, `yc_tenor`, `tenor_months`, `obs_date`, `value`, `vintage_date`, `vintage_source`. **Today's knowledge**: not for a backtest. |
+| `mart.fn_treasury_rate_as_of(as_of DATE)` (FUNCTION) | series and observation date, as known on `as_of` | The same columns: each observation at its latest vintage published on or before `as_of`, and no observation first published after it. |
+| `mart.fn_risk_free(start DATE, end DATE)` (FUNCTION) | NYSE session in the range | `trade_date`, `series_code`, `rate_pct`, `rate_obs_date`, `vintage_date`, `vintage_source`, `rate_carried`, `days`, `rf_return` |
+| `mart.v_treasury_rate_state` (VIEW) | series, including one that holds nothing | `series_code`, `yc_tenor`, `tenor_months`, `relation` (the fact table: `core.economic_observation`), `observations`, `first_obs_date`, `last_obs_date`, `max_ingestion_run_id`, `latest_loaded_at`. What a bulk read's lineage block reports (ADR 0025). |
+
+**`mart.fn_risk_free`, the rule.** It is the one place the risk-free return is
+computed.
+
+- **Which rate.** For session *t*, the latest observation of the risk-free series
+  (`DTB3`) whose `vintage_date` is **before** *t*: a rate already published when the
+  session opened. In steady state that is the rate observed two sessions back
+  (observed on *t−2*, published on *t−1*). Nothing dated or published on or after *t*
+  is read; `rate_obs_date` and `vintage_date` show what was.
+- **The return.** `rate_pct` is a bank discount rate *d* (percent, ACT/360). Taken
+  as a 91-day bill, its price per 1 of face is `P = 1 − d/100 × 91/360`; held to
+  maturity it returns `1/P − 1` over 91 days. The return for `days` calendar days is
+  `rf_return = (1/P)^(days/91) − 1`, and `days` runs from the previous session to
+  this one (3 over a weekend, 4 over a long one). Worked: *d* = 5.22 gives
+  *P* = 0.986805 and a one-day return of 0.000145975790.
+- **Approximations.** Every bill is treated as having 91 days to run, and the yield
+  as flat over the days the return covers. [ADR 0027](adr/0027-treasury-rates-from-fred.md#amendment-2026-12-02-what-m0a-built)
+  first stated the simple form `d/100/360 × days`; the two differ in the seventh
+  decimal place per day.
+- **`rate_carried`.** True when `rate_obs_date` is older than two sessions back: the
+  bond market was closed on a stock-market session (Columbus Day, Veterans Day), or
+  a load was late. The last rate is carried, and said to be.
+- **No rate.** A session with no rate published before it (before the series is
+  loaded) has NULL `rate_pct` and `rf_return`: never zero. `days` is NULL on the
+  calendar's first session.
+- **Sessions** are `ref.trading_calendar`'s NYSE open days, so the function answers
+  only inside the calendar's span.
+
 ---
 
 ## Schema: `ref`
@@ -1580,6 +1684,8 @@ A check marked † had written no row by 2026-10-31.
 | `fundamentals_coverage`† | `dq run` | `core.income_statement` | `{}` |
 | `fundamentals_unmapped_fields`† | `dq run` (no security) | `core.income_statement` | `field` |
 | `fundamentals_version_chain`† | `dq run` | the statement's table | the period |
+| `rate_gap`, `rate_out_of_range`, `rate_stale` (0050) | `dq run` (no security) | `core.economic_observation` | `series_code` with `from`, `to` (a stretch of sessions with no rate); with `obs_date`; alone |
+| `rate_rejected` (0050) | `ingest rates` (no security) | `core.economic_observation` | `series_code`, `obs_date`: a value that was not a rate in percent, quarantined and not stored |
 | `dorq_*` (`dorq_bad_print`, `dorq_scale_shift`, `dorq_stale_feed`, `dorq_cohort_gap`, `dorq_cohort_move`, …)† | `dq run --engine dorq --no-shadow` | `core.daily_price` | `trade_date`; a cohort row also `ratio`, with `security_id` NULL |
 
 dorq has run in shadow mode throughout (`[dq] dorq_shadow = true`), so its findings
@@ -1736,6 +1842,7 @@ sample --domain`; its units are what it drew. A unit's verdict is its labels
 | `dorq_run_id`, `dorq_version`, `state_at` | BIGINT, TEXT, TIMESTAMPTZ | The dorq run that wrote the night; the engines' outputs are read as of its start. |
 | `design` | JSONB | Per stratum its frame size `N`, target, rate and units drawn; the volume as written per engine (standing, new per night). |
 | `created_by`, `created_at`, `note` | | |
+| `withdrawn_at`, `withdrawn_by`, `withdrawn_reason` | TIMESTAMPTZ, TEXT, TEXT | Withdrawn from the cutover gate by `dq audit withdraw` (0051): set together, the reason required; NULL, the cycle counts. Its units and labels stay; `dq compare --audit --pool` steps over it and names it, and refuses it by name. |
 | `dq_audit_item.item_no` | INTEGER | In the order of the units' hash: it says nothing of the strata. |
 | `security_id`, `unit_date`, `period_type` | BIGINT, DATE, TEXT CHECK | The unit: a bar or missing session (`period_type` NULL), or a statement period (`annual`, `quarter`; `-` for a finding about no one period). Unique per cycle. |
 | `strata` | TEXT[] | Every stratum the unit is in: `dorq:<code>`, `dorq:error`, `dorq:withheld`, `sql:<check>:new\|standing`, `none:random`, `none:near`. |
@@ -1983,6 +2090,12 @@ not: the `source = 'fmp'` securities with no feeding Sharadar link (`repo.fmp_fe
 | ACTIONS (splits, dividends) | `ingest sharadar-actions` | `core.corporate_action` (`source = 'sharadar'`) | (security_id, action_type, ex_date) |
 | SF1 (`fundamentals`) | `ingest fundamentals` | `core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement` | (security_id, period_type, fiscal_date, version_no, loaded_at) |
 | SEP/SFP against FMP's bars | `vendor link`, `vendor correct` | `core.security_vendor_xref`; `core.daily_price` with `ops.vendor_correction` | — |
+
+**FRED** (through the `dismal` command; no payload is landed, and `dismal`'s version is on the run's `params`):
+
+| FRED series | Command | Target | Grain |
+|---|---|---|---|
+| `DTB3`, `DGS1MO` … `DGS30` (the rows of `core.economic_series`) | `ingest rates` | `core.economic_observation` (`source = 'fred'`) | (series_id, obs_date, vintage_date) |
 
 **FMP** (`stable/` endpoints; payloads in `landing.fmp_raw`):
 

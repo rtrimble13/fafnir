@@ -2314,3 +2314,199 @@ def calendar_days(
             {"exchange": exchange.strip().upper(), "start": start, "end": end},
         )
         return [dict(r) for r in cur.fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Treasury rates (fafnir migration 0050, ADR 0027)
+# ---------------------------------------------------------------------------
+_TREASURY_RATES_SQL = """
+    WITH rates AS (
+        SELECT series_code, yc_tenor, tenor_months, obs_date, value,
+               vintage_date, vintage_source
+          FROM {relation}
+         WHERE yc_tenor IS NOT NULL
+           AND (%(start)s::date IS NULL OR obs_date >= %(start)s::date)
+           AND (%(end)s::date IS NULL OR obs_date <= %(end)s::date)
+    ),
+    days AS (
+        SELECT obs_date,
+               row_number() OVER (ORDER BY obs_date) AS from_first,
+               row_number() OVER (ORDER BY obs_date DESC) AS from_last
+          FROM (SELECT DISTINCT obs_date FROM rates) d
+    )
+    SELECT r.obs_date AS date, r.yc_tenor AS tenor, r.tenor_months,
+           r.series_code, r.value, r.vintage_date, r.vintage_source
+      FROM rates r
+      JOIN days d USING (obs_date)
+     WHERE %(limit)s::int IS NULL
+        OR (%(first)s AND d.from_first <= %(limit)s::int)
+        OR (NOT %(first)s AND d.from_last <= %(limit)s::int)
+     ORDER BY r.obs_date, r.tenor_months
+"""
+_TREASURY_TENORS_SQL = """
+    SELECT yc_tenor AS tenor, series_code, observations, first_obs_date,
+           last_obs_date
+      FROM mart.v_treasury_rate_state
+     WHERE yc_tenor IS NOT NULL
+     ORDER BY tenor_months
+"""
+_RISK_FREE_SQL = """
+    SELECT trade_date AS date, series_code, rate_pct, rate_obs_date, vintage_date,
+           vintage_source, rate_carried, days, rf_return
+      FROM mart.fn_risk_free(%(start)s::date, %(end)s::date)
+     ORDER BY trade_date
+"""
+_TREASURY_STATE_SQL = """
+    SELECT relation,
+           max(max_ingestion_run_id) AS max_ingestion_run_id,
+           max(latest_loaded_at) AS latest_loaded_at,
+           coalesce(sum(observations), 0) AS observations
+      FROM mart.v_treasury_rate_state
+     GROUP BY relation
+     ORDER BY relation
+"""
+
+
+def _no_treasury_rates(exc: Exception) -> Optional[DataSourceError]:
+    """A warehouse older than migration 0050 has none of these relations."""
+    if getattr(exc, "sqlstate", None) in ("42P01", "42883"):
+        return DataSourceError(
+            "this warehouse holds no treasury rates: they arrive with fafnir "
+            "migration 0050 (`fafnir db migrate`, then `fafnir ingest rates "
+            "--backfill`, on the host). `duk -S fmp yc` reads FMP's curve"
+        )
+    return None
+
+
+@_served
+def treasury_rates(
+    *,
+    dsn: str,
+    start_date: Optional[str | date] = None,
+    end_date: Optional[str | date] = None,
+    limit: Optional[int] = None,
+    as_of: Optional[str | date] = None,
+) -> dict:
+    """The stored Treasury curve: constant-maturity yields, percent per annum.
+
+    ``rows`` is one row per observation date and tenor that holds a value:
+    ``date``, ``tenor`` (the name ``duk yc`` prints), ``tenor_months``,
+    ``series_code``, ``value`` (the decimal as published), ``vintage_date`` and
+    ``vintage_source``. ``tenors`` says what the warehouse holds for each tenor,
+    so a caller can tell a tenor that is absent from one with no value that day.
+
+    ``limit`` keeps that many observation dates: the first with a start date and
+    no end date, else the last (as ``yc`` does on FMP). ``as_of`` reads the curve
+    as it was known on that date: each value at its latest vintage published on
+    or before it, and no observation first published after it. Without it, the
+    latest vintage of everything.
+    """
+    start = _parse_date(start_date, "start date")
+    end = _parse_date(end_date, "end date")
+    known = _parse_date(as_of, "as-of date")
+    if limit is not None and limit <= 0:
+        raise DataSourceError("limit must be a positive number of dates")
+    relation = (
+        "mart.fn_treasury_rate_as_of(%(as_of)s::date)"
+        if known is not None
+        else "mart.v_treasury_rate"
+    )
+    params = {
+        "start": start,
+        "end": end,
+        "limit": limit,
+        "first": start is not None and end is None,
+        "as_of": known,
+    }
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        try:
+            cur.execute(_TREASURY_RATES_SQL.format(relation=relation), params)
+            rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(_TREASURY_TENORS_SQL)
+            tenors = [dict(r) for r in cur.fetchall()]
+        except Exception as exc:  # noqa: BLE001 -- one case is translated
+            refusal = _no_treasury_rates(exc)
+            if refusal is not None:
+                raise refusal from exc
+            raise
+    return {
+        "source": relation.split("(")[0],
+        "as_of": known,
+        "rows": rows,
+        "tenors": tenors,
+    }
+
+
+@_served
+def rates(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+) -> dict:
+    """The daily risk-free rate and return per NYSE session, with a lineage block.
+
+    The bulk read ``fu`` takes its risk-free series from (fafnir ADR 0025).
+    ``rows``: ``date``, ``series_code``, ``rate_pct`` (the bill's discount rate,
+    percent), ``rate_obs_date`` and ``vintage_date`` (the observation used and
+    when it was published: always before ``date``), ``vintage_source``,
+    ``rate_carried`` (the observation is more than two sessions old), ``days``
+    (calendar days from the previous session) and ``rf_return`` (the session's
+    simple return, a decimal fraction). A session with no rate published before
+    it has NULL rate and return, never zero.
+
+    ``lineage`` names the relations read and what identifies the state of the
+    stored observations (their highest ingestion run and latest load), the time of
+    the read, the fafnir that served it and the arguments.
+    """
+    from datetime import timezone
+
+    from fafnir import __version__ as fafnir_version
+
+    start = _parse_date(start_date, "start date")
+    end = _parse_date(end_date, "end date")
+    if start is None or end is None:
+        raise DataSourceError("rates needs a start date and an end date")
+    if end < start:
+        raise DataSourceError(f"end date {end} precedes start date {start}")
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        try:
+            cur.execute(_RISK_FREE_SQL, {"start": start, "end": end})
+            rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(_TREASURY_STATE_SQL)
+            state = [dict(r) for r in cur.fetchall()]
+        except Exception as exc:  # noqa: BLE001 -- one case is translated
+            refusal = _no_treasury_rates(exc)
+            if refusal is not None:
+                raise refusal from exc
+            raise
+    return {
+        "rows": rows,
+        "lineage": {
+            "read": "rates",
+            "relations": [
+                "mart.fn_risk_free",
+                "mart.v_treasury_rate_vintage",
+                "mart.v_treasury_rate_state",
+                "ref.trading_calendar",
+            ],
+            # The fact tables behind the read, as the warehouse names them: this
+            # module connects as a mart-only role and reads their state from mart.
+            "sources": [
+                {
+                    "relation": s["relation"],
+                    "max_ingestion_run_id": s["max_ingestion_run_id"],
+                    "latest_loaded_at": (
+                        None
+                        if s["latest_loaded_at"] is None
+                        else s["latest_loaded_at"].isoformat()
+                    ),
+                    "observations": int(s["observations"]),
+                }
+                for s in state
+            ],
+            "read_at": datetime.now(timezone.utc).isoformat(),
+            "fafnir_version": fafnir_version,
+            "args": {"start_date": start.isoformat(), "end_date": end.isoformat()},
+        },
+    }

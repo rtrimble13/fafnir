@@ -32,6 +32,9 @@ Config sections
 ``[factor]``
     store_dir, artifact_dir, artifact_retention_days -- the factor store and the
     run artifacts ``fu`` writes (ADR 0024, ADR 0026)
+``[fred]``
+    dismal_path -- the ``dismal`` command the FRED loader runs (ADR 0027); the
+    FRED API key is ``dismal``'s, read by it from ``FRED_API_KEY``
 
 Environment overrides
 ---------------------
@@ -409,6 +412,16 @@ class FafnirConfig:
     def horizon_extra_years(self) -> int:
         """How many years past the current year the rolling horizon stays ahead."""
         return int(self._get("general", "horizon_extra_years", 2))
+
+    # -- fred: Treasury rates, through dismal (ADR 0027) --------------------
+    @property
+    def dismal_path(self) -> str:
+        """The ``dismal`` command ``fafnir ingest rates`` runs. ``FAFNIR_DISMAL_PATH``
+        wins over the file. A bare name is looked up on PATH."""
+        env = os.environ.get("FAFNIR_DISMAL_PATH", "").strip()
+        if env:
+            return env
+        return str(self._get("fred", "dismal_path", "dismal") or "dismal")
 
     # -- dq: the dorq engine (plan DR-0702; doc/dorq.md) -------------------
     @property

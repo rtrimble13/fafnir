@@ -1165,6 +1165,42 @@ latest ex-date get factor 1.0. This is why adjusted prices are **point-in-time
 stable**: they are a deterministic function of the actions known as of a date, not a
 frozen snapshot. See [adr/0001](adr/0001-raw-prices-plus-adjustment-factors.md).
 
+## Treasury rates from FRED
+
+`fafnir ingest rates` loads the series in `core.economic_series` (the 3-month bill
+rate `DTB3` and the constant-maturity yields `DGS1MO` to `DGS30`) into
+`core.economic_observation` ([ADR 0027](adr/0027-treasury-rates-from-fred.md),
+[data dictionary](data_dictionary.md#economic-series-migration-0050-adr-0027)). It
+is neither vendor's step: every night runs it, after the bars and before the marts.
+
+| | |
+|---|---|
+| Source | FRED, through the `dismal` command: `dismal fred data <CODE> --format json --raw [--start D] [--meta]`, one call per series (`fafnir.sources.fred`). The FRED API key is `dismal`'s: it reads `FRED_API_KEY` from the environment. |
+| Target | `core.economic_observation`, grain `(series_id, obs_date, vintage_date)` |
+| Window | From ten days behind the last observation stored for the series, to catch a revision. A series that holds nothing is read whole. `--backfill` reads every series whole; `--since D` from a date. |
+| Idempotent | A date held at the same value writes nothing. A date held at another value is a new row (a later vintage); the earlier row stays. |
+| Lineage | `ops.ingestion_run` (`source = 'fred'`, `endpoint = 'rates'`): `params` hold the series, `dismal`'s version, each series' counts and `failed_series`. `ops.load_watermark('fred', 'rates', 0)` is the date every series has reached. No payload is landed. |
+| Validation | A value is the decimal text FRED sent, never a float. `"."` (a day with no value) is not stored. A value that is not a number, lies outside −10 to 100 percent, or is dated after the load is quarantined as a `rate_rejected` flag. On a first load or backfill the series' units at FRED must be percent and its frequency daily, or the series is refused whole. |
+
+**Vintages.** Each value is stored with the day it became known:
+
+- seen within seven days of the day it describes (the nightly case): `observed`, on
+  the load's date in US Eastern time. The Federal Reserve publishes a day's rates on
+  the next business day, so Monday's rate is seen by Tuesday night's load and dated
+  Tuesday;
+- older than that when first seen (a backfill, or a catch-up after missed nights):
+  `estimated`, on the next weekday after the day it describes;
+- a changed value: always `observed`, on the day the load saw the change.
+
+`--estimate-vintage` dates every new value by the release rule, for a catch-up run
+with `--since`. `--dry-run` asks FRED, reports the same counts, and writes nothing:
+not a rate, not a flag, not a run row.
+
+One series failing does not stop the others. The command exits 0 when every series
+loaded, 1 when one failed, and 75 when every failure was FRED being unreachable. In
+`daily_update.sh` it is an upkeep step: a failure is reported and the marts are
+still refreshed. `rate_stale` flags a series that stops advancing.
+
 ## Order of operations (daily)
 
 In Sharadar mode, production's since the cutover:
@@ -1172,7 +1208,7 @@ In Sharadar mode, production's since the cutover:
 ```
 ensure-horizon → ingest sharadar → ingest fundamentals
   → [fmp_secondary] ingest tracked, prices, actions --allow-secondary → adjust --changed
-  → db refresh-marts → status
+  → ingest rates → db refresh-marts → status
 ```
 
 then, as its own job after the load, `dq run` (`fafnir-dq`). `ingest sharadar`

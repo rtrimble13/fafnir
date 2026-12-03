@@ -642,6 +642,24 @@ All three CLIs report the same number: one repository, one version (ADR 0011). T
 Add `dev` extras (`pip install -e '/opt/fafnir[dev]'`) only if you intend to run the
 test suite on the server.
 
+**`dismal`, for the Treasury rates.** `fafnir ingest rates` runs the `dismal`
+command (rtrimble13/dismal, [ADR 0027](adr/0027-treasury-rates-from-fred.md)); it
+is a separate tool with its own dependencies, so it gets its own venv:
+
+```bash
+sudo install -d -o fafnir -g fafnir /opt/dismal
+sudo -u fafnir -H python3 -m venv /opt/dismal/.venv
+sudo -u fafnir -H /opt/dismal/.venv/bin/pip install \
+    "git+https://github.com/rtrimble13/dismal@<tag-or-commit>"
+sudo ln -sf /opt/dismal/.venv/bin/dismal /usr/local/bin/dismal
+sudo -u fafnir -H dismal --version
+```
+
+Pin the tag or commit: fafnir parses `dismal fred data --raw`'s JSON, and its tests
+hold the shape of the version they were written against (0.0.1). `/usr/local/bin`
+is on the nightly's `PATH` (§4.4); otherwise set `[fred] dismal_path` in
+`~fafnir/.fafnirrc`. The host also needs outbound HTTPS to `api.stlouisfed.org`.
+
 ### 4.3 Configuration file
 
 Copy the template to the service user's home and change three things: an absolute
@@ -705,6 +723,8 @@ FAFNIR_DSN="host=/var/run/postgresql port=5432 dbname=fafnir user=fafnir_ingest"
 FMP_API_KEY="your_fmp_pro_key"
 # Sharadar, the primary vendor. fafnir reads this key from here only, never ~/.fafnirrc.
 SHARADAR_API_KEY="your_sharadar_key"
+# FRED, for the Treasury rates (ADR 0027). Read by the dismal command, not by fafnir.
+FRED_API_KEY="your_32_character_fred_key"
 FAFNIR_SQL_DIR="/opt/fafnir/sql"
 # The CLI's own rotating fafnir.log. Its config default is RELATIVE
 # ("var/fafnir/log"), so without this it follows the working directory --
@@ -737,6 +757,10 @@ Why each line matters:
   key never printed. When the bulk downloads start, also set an absolute
   `[sharadar] bulk_dir` in `~fafnir/.fafnirrc` (its default is relative, like
   `log_dir`'s).
+- **`FRED_API_KEY`** — for the Treasury rates
+  ([operations.md](operations.md#treasury-rates)). fafnir never reads it: the
+  `dismal` command does, from the environment, when `fafnir ingest rates` runs it.
+  A key is free at <https://fred.stlouisfed.org/docs/api/api_key.html>.
 - **`PATH`** — cron gives you `/usr/bin:/bin` only, so the venv must be prepended or
   `fafnir: command not found` is all you get.
 - **`FAFNIR_BACKUP_REMOTE`** — needs the `:/path` suffix. rsync decides a
