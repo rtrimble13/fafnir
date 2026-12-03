@@ -155,7 +155,7 @@ screens, never for a backtest, since they know every restatement since.
    classification, not as it was at the date: the feeding vendor's
    (`core.v_security_classification`, #109), Sharadar's for a security Sharadar feeds.
    A point-in-time history of the SEC's SIC code now exists
-   (`mart.fn_classification_as_of`, migration 0051, ADR 0028), built for the factor
+   (`mart.fn_classification_as_of`, migration 0052, ADR 0028), built for the factor
    model; the panel does not use it, and making the panel's sector point in time is
    not part of that decision.
 

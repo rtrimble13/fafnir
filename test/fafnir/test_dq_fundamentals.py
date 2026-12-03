@@ -128,7 +128,7 @@ def _run_twice(db, check):
 def test_run_all_keeps_its_keys_and_adds_one_per_check(db):
     out = checks.run_all(db)
     # The Treasury rate checks' keys follow the fundamentals' (0050), and the
-    # classification checks' come last (0051).
+    # classification checks' come last (0052).
     assert list(out) == (
         OLD_KEYS
         + list(checks.FUNDAMENTALS_CHECKS)

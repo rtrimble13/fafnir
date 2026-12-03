@@ -54,9 +54,9 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.vendor_security_event`](#corevendor_security_event--a-vendors-lifecycle-events-grain-vendor-vendor_key-event_date-action-contra_ticker) | table | `(vendor, vendor_key, event_date, action, contra_ticker)` | `ingest sharadar-master` | 154k |
 | [`core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement`](#coreincome_statement-corebalance_sheet-corecash_flow_statement) | tables | `(security_id, period_type, fiscal_date, version_no, loaded_at)` | `ingest fundamentals` | 1.29M, 1.04M, 1.22M |
 | [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12; not loaded yet |
-| [`core.security_classification_history`](#classification-history-migration-0051-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
-| [`landing.edgar_filing_header`](#classification-history-migration-0051-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
-| [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0051-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
+| [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
+| [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
+| [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
 | [`core.v_security_classification`](#corev_security_classification--the-classification-readers-see-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_raw`](#martv_daily_price_raw--unadjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
 | [`mart.v_daily_price_adjusted`](#martv_daily_price_adjusted--adjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
@@ -745,7 +745,7 @@ to be on date D".
 **Privileges:** `fafnir_ingest` writes both tables; `fafnir_read` and `fafnir_ops`
 read them; `fafnir_app` reaches them only through mart.
 
-### Classification history (migration 0051, ADR 0028)
+### Classification history (migration 0052, ADR 0028)
 
 Each security's industry over time, from the SIC code the SEC assigned it, read from
 the headers of its filings on EDGAR by `fafnir ingest classification`
@@ -1454,8 +1454,8 @@ computed.
 
 ### Classification history (VIEWS and FUNCTION)
 
-Migration 0051, [ADR 0028](adr/0028-point-in-time-classification-from-edgar.md). The
-read seam over [the classification history](#classification-history-migration-0051-adr-0028):
+Migration 0052, [ADR 0028](adr/0028-point-in-time-classification-from-edgar.md). The
+read seam over [the classification history](#classification-history-migration-0052-adr-0028):
 definer-rights views, never `security_invoker`, and a plain `STABLE` SQL function
 over them and `ref.industry_map`, with EXECUTE for the read roles only. duk's
 `classification` read uses them.
@@ -1792,12 +1792,12 @@ A check marked † had written no row by 2026-10-31.
 | `fundamentals_version_chain`† | `dq run` | the statement's table | the period |
 | `rate_gap`, `rate_out_of_range`, `rate_stale` (0050) | `dq run` (no security) | `core.economic_observation` | `series_code` with `from`, `to` (a stretch of sessions with no rate); with `obs_date`; alone |
 | `rate_rejected` (0050) | `ingest rates` (no security) | `core.economic_observation` | `series_code`, `obs_date`: a value that was not a rate in percent, quarantined and not stored |
-| `classification_missing` (0051) | `dq run` | `core.security_classification_history` | `scheme`: a security trading today with statements and no interval covering today (info) |
-| `classification_coverage_low` (0051) | `dq run` (no security) | `core.security_classification_history` | `scheme`, `universe`: under 90% of those securities classified today |
-| `classification_unmapped` (0051) | `dq run` (no security) | `core.security_classification_history` | `map_version`, `code`: a code the latest published or grouped map does not map |
-| `classification_flip` (0051) | `dq run` | `core.security_classification_history` | `scheme`, `valid_from`: a code that changes and changes back within four quarters |
-| `classification_stale` (0051) | `dq run` | `landing.edgar_filing_header` | `cik`: a live security whose latest landed header is over six quarters old |
-| `classification_disagrees` (0051) | `dq run` | `core.security_classification_history` | `scheme`, `edgar`, `sharadar`: today's filed code differs from Sharadar's row (info) |
+| `classification_missing` (0052) | `dq run` | `core.security_classification_history` | `scheme`: a security trading today with statements and no interval covering today (info) |
+| `classification_coverage_low` (0052) | `dq run` (no security) | `core.security_classification_history` | `scheme`, `universe`: under 90% of those securities classified today |
+| `classification_unmapped` (0052) | `dq run` (no security) | `core.security_classification_history` | `map_version`, `code`: a code the latest published or grouped map does not map |
+| `classification_flip` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `valid_from`: a code that changes and changes back within four quarters |
+| `classification_stale` (0052) | `dq run` | `landing.edgar_filing_header` | `cik`: a live security whose latest landed header is over six quarters old |
+| `classification_disagrees` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `edgar`, `sharadar`: today's filed code differs from Sharadar's row (info) |
 | `dorq_*` (`dorq_bad_print`, `dorq_scale_shift`, `dorq_stale_feed`, `dorq_cohort_gap`, `dorq_cohort_move`, …)† | `dq run --engine dorq --no-shadow` | `core.daily_price` | `trade_date`; a cohort row also `ratio`, with `security_id` NULL |
 
 dorq has run in shadow mode throughout (`[dq] dorq_shadow = true`), so its findings
@@ -1954,6 +1954,7 @@ sample --domain`; its units are what it drew. A unit's verdict is its labels
 | `dorq_run_id`, `dorq_version`, `state_at` | BIGINT, TEXT, TIMESTAMPTZ | The dorq run that wrote the night; the engines' outputs are read as of its start. |
 | `design` | JSONB | Per stratum its frame size `N`, target, rate and units drawn; the volume as written per engine (standing, new per night). |
 | `created_by`, `created_at`, `note` | | |
+| `withdrawn_at`, `withdrawn_by`, `withdrawn_reason` | TIMESTAMPTZ, TEXT, TEXT | Withdrawn from the cutover gate by `dq audit withdraw` (0052): set together, the reason required; NULL, the cycle counts. Its units and labels stay; `dq compare --audit --pool` steps over it and names it, and refuses it by name. |
 | `dq_audit_item.item_no` | INTEGER | In the order of the units' hash: it says nothing of the strata. |
 | `security_id`, `unit_date`, `period_type` | BIGINT, DATE, TEXT CHECK | The unit: a bar or missing session (`period_type` NULL), or a statement period (`annual`, `quarter`; `-` for a finding about no one period). Unique per cycle. |
 | `strata` | TEXT[] | Every stratum the unit is in: `dorq:<code>`, `dorq:error`, `dorq:withheld`, `sql:<check>:new\|standing`, `none:random`, `none:near`. |

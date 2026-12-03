@@ -267,7 +267,7 @@ from the warehouse); `ingestion.md`; `operations.md` (first load, a missing key)
 
 ## M0b — Point-in-time classification history
 
-**Status (2026-12-03): built in v3.15.0, not yet loaded.** Migration 0051, the EDGAR
+**Status (2026-12-03): built in v3.17.0, not yet loaded.** Migration 0052, the EDGAR
 client, the loader, `fafnir classification show` and `map load`, the
 `classification` read, six DQ checks and their documentation are in and tested on a
 local PostgreSQL against a fake EDGAR, with the parsers held to public headers and

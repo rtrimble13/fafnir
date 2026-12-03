@@ -1,4 +1,4 @@
--- 0051_classification_history.down.sql
+-- 0052_classification_history.down.sql
 -- Drops the classification history, the industry map and the landed EDGAR headers
 -- with their mart seam. Every header read goes with them: rebuilding means
 -- fetching again (`fafnir ingest classification --backfill`, several nights), and

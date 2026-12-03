@@ -8990,7 +8990,7 @@ def write_economic_observations(
 
 
 # ---------------------------------------------------------------------------
-# Classification history from SEC EDGAR (ADR 0028, migration 0051)
+# Classification history from SEC EDGAR (ADR 0028, migration 0052)
 # ---------------------------------------------------------------------------
 #: A CIK as fafnir stores it on the security master or a vendor row, made the
 #: ten-digit, zero-padded form EDGAR writes; NULL when the text is not one.

@@ -1,5 +1,5 @@
 """
-Point-in-time SIC history from SEC EDGAR filing headers (ADR 0028, migration 0051).
+Point-in-time SIC history from SEC EDGAR filing headers (ADR 0028, migration 0052).
 
 Three steps, each runnable alone:
 

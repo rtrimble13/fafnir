@@ -1,4 +1,4 @@
-"""Classification history from EDGAR (ADR 0028, migration 0051).
+"""Classification history from EDGAR (ADR 0028, migration 0052).
 
 The interval rules are tested as pure functions first, because they decide every
 code the factor model will use; then the loader against a fake EDGAR and a real

@@ -14,10 +14,15 @@ for:
   price nightly applies SEP's and SFP's (:func:`sharadar_prices.pending_deltas`),
   and `fafnir ingest fundamentals` SF1's (:func:`fundamentals.pending_deltas`,
   #106).
-- **A delta fetched within** :data:`DELTA_WINDOW_DAYS` is kept. A listing the
-  universe step mints tonight reads every delta on disk for its first days
-  (`sharadar-prices --nightly`), and the step mints only listings first priced
-  within its own window (:data:`sharadar_universe.LOOKBACK_DAYS`, 30 days).
+- **A delta fetched since the universe step's window opened** is kept
+  (:func:`delta_window_opens`). A listing the universe step mints tonight reads every
+  delta on disk for its first days (`sharadar-prices --nightly`), and the step mints
+  only listings first priced within its own window: :data:`sharadar_universe.
+  LOOKBACK_DAYS` (30) before its last successful run, less
+  :data:`DELTA_MARGIN_DAYS`. The window is the step's own, so it opens about 33 days
+  back on an ordinary night and stretches by a day for each night that failed before
+  the step ran. (It was a fixed 45 days, the 30 and a 15-day margin for failed
+  nights, until 2026-12-03.)
 - **A superseded full file** is kept for ``keep_days`` (``[sharadar] keep_days``,
   default 7), and the newest one of each table whatever its age. That is a week of
   TICKERS and ACTIONS versions, and the previous SEP, SFP and SF1, for triage.
@@ -48,7 +53,7 @@ import re
 import shutil
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -56,17 +61,18 @@ from fafnir.db import repository as repo
 from fafnir.db.connection import Database
 from fafnir.ingest import fundamentals as fu
 from fafnir.ingest import sharadar_prices as sp
+from fafnir.ingest import sharadar_universe as su
 from fafnir.ingest.runlog import RunLog
-from fafnir.ingest.sharadar_universe import LOOKBACK_DAYS
 from fafnir.logging_config import get_logger
 
 logger = get_logger("ingest.sharadar_prune")
 
 VENDOR = "sharadar"
 ENDPOINT = "prune"
-#: How long an applied delta stays: the universe step's window, and a margin for
-#: nights that failed (it counts back from its last successful run).
-DELTA_WINDOW_DAYS = LOOKBACK_DAYS + 15
+#: Days before the universe step's window opens that an applied delta is still kept.
+#: A bar is stamped on or after its own date, so the deltas fetched from the window's
+#: first day hold every bar dated in it; the margin covers a stamp a day or two late.
+DELTA_MARGIN_DAYS = 3
 #: A temporary file or directory this old belongs to a run that was killed.
 SCRATCH_HOURS = 24
 #: How long a file the ledger does not hold is left for inspection.
@@ -114,6 +120,17 @@ def _age(path: Path, now: datetime) -> timedelta:
     return now - datetime.fromtimestamp(path.lstat().st_mtime, timezone.utc)
 
 
+def delta_window_opens(db: Database, now: datetime) -> datetime:
+    """When the oldest applied delta still kept was fetched: the universe step's
+    window (:func:`sharadar_universe.default_since`: :data:`sharadar_universe.
+    LOOKBACK_DAYS` before its last successful run, or before today), less
+    :data:`DELTA_MARGIN_DAYS`. Counting from the step's last run, not from today,
+    keeps the deltas a listing minted after a failed night still needs."""
+    since: date = su.default_since(db, now.date())
+    opens = since - timedelta(days=DELTA_MARGIN_DAYS)
+    return datetime.combine(opens, time.min, tzinfo=timezone.utc)
+
+
 def _plan_ledger(db, root, result, *, keep_days, now) -> set[str]:
     """Decide each file on record; the names the ledger holds."""
     rows = repo.sharadar_files_on_disk(db)
@@ -136,7 +153,7 @@ def _plan_ledger(db, root, result, *, keep_days, now) -> set[str]:
         if r["kind"] == "full" and r["file_id"] != current.get(r["vendor_table"]):
             previous[r["vendor_table"]] = r["file_id"]  # rows are oldest first
     keep_after = now - timedelta(days=keep_days)
-    window_after = now - timedelta(days=max(keep_days, DELTA_WINDOW_DAYS))
+    window_after = min(keep_after, delta_window_opens(db, now))
 
     # The TICKERS files a kept full file was fetched with (#238).
     paired = {

@@ -2006,7 +2006,7 @@ RATE_CHECKS = {
 
 # ---------------------------------------------------------------------------
 # Classification history (core.security_classification_history; ADR 0028,
-# migration 0051)
+# migration 0052)
 #
 # Six conditions of the history as it stands, each a query, so `dq recheck` closes
 # a flag its query no longer selects. Overlapping intervals are not a check: the
@@ -2044,7 +2044,7 @@ _CLASSIFICATION_TODAY = """
 
 
 def classification_tables_exist(db: Database) -> bool:
-    """Whether the classification tables exist (migration 0051)."""
+    """Whether the classification tables exist (migration 0052)."""
     return bool(
         db.fetchval(
             "SELECT to_regclass('core.security_classification_history') IS NOT NULL "
@@ -2321,7 +2321,7 @@ def run_all(
     mid-migration), and then nothing runs against them.
     The Treasury rate checks' keys follow, on the same terms (``include_rates``,
     the tables of migration 0050), and the classification checks' come last
-    (``include_classification``, migration 0051).
+    (``include_classification``, migration 0052).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -2340,7 +2340,7 @@ def run_all(
     run_rates = include_rates and rate_tables_exist(db)
     for key, check in RATE_CHECKS.items():
         out[key] = check(db) if run_rates else 0
-    # The classification checks' keys come after them (0051), on the same terms.
+    # The classification checks' keys come after them (0052), on the same terms.
     run_cls = include_classification and classification_tables_exist(db)
     for key, check in CLASSIFICATION_CHECKS.items():
         out[key] = check(db) if run_cls else 0

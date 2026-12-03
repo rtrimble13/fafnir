@@ -29,7 +29,7 @@ incremental and idempotent — a missed day is caught up on the next run.
    `dismal` command, in either mode. It is `upkeep`-wrapped: a missing key, a
    missing `dismal` or a FRED outage warns and never costs the night its marts.
    Its run is `ops.ingestion_run` with `source = 'fred'`, `endpoint = 'rates'`.
-   `ingest classification --nightly` (0051, ADR 0028) reads the day's SEC EDGAR
+   `ingest classification --nightly` (0052, ADR 0028) reads the day's SEC EDGAR
    index and the headers of new filings by known CIKs, then rebuilds those
    securities' SIC intervals. `upkeep`-wrapped too: a missing `[edgar] user_agent`
    or an EDGAR outage warns. Its run is `ops.ingestion_run` with

@@ -44,6 +44,7 @@ not recorded.
 from __future__ import annotations
 
 import csv
+import gzip
 import hashlib
 import io
 import os
@@ -288,28 +289,45 @@ def _text(value) -> str:
 def write_delta(
     rows: Sequence[dict], columns: Sequence[str], dest_dir: str | Path, table: str
 ) -> tuple[Path, str, int]:
-    """Write ``rows`` as CSV to ``dest_dir/<sha256>.csv``; ``(path, sha256, bytes)``.
-    Written under a temporary name and renamed, as a bulk download is."""
-    buf = io.StringIO()
-    writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(columns)
-    for r in rows:
-        writer.writerow([_text(r.get(c)) for c in columns])
-    data = buf.getvalue().encode("utf-8")
-    sha = hashlib.sha256(data).hexdigest()
+    """Write ``rows`` as gzipped CSV to ``dest_dir/<sha256>.csv.gz``;
+    ``(path, sha256, bytes)``, the hash and size of the file as written. Written under
+    a temporary name and renamed, as a bulk download is.
+
+    Gzipped (since 2026-12-03): a delta is kept for the universe step's window, and
+    since 2026-11-20 one night's SEP or SFP delta can hold a million rows of
+    re-stamped history, about 80 MB as plain CSV. The gzip is reproducible (no name,
+    no time in its header), so the same rows make the same file and the ledger
+    recognises a repeat. Every reader opens a gzip as it does a plain CSV
+    (:func:`sharadar_files.open_text`); the plain deltas already on disk stay as
+    they are."""
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{table}-", suffix=".part", dir=dest)
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        final = dest / f"{sha}.csv"
+        with os.fdopen(fd, "wb") as raw:
+            with gzip.GzipFile(
+                filename="", mode="wb", fileobj=raw, compresslevel=6, mtime=0
+            ) as gz:
+                text = io.TextIOWrapper(gz, encoding="utf-8", newline="")
+                writer = csv.writer(text, lineterminator="\n")
+                writer.writerow(columns)
+                for r in rows:
+                    writer.writerow([_text(r.get(c)) for c in columns])
+                text.flush()
+                text.detach()
+        digest = hashlib.sha256()
+        with tmp.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+        sha = digest.hexdigest()
+        nbytes = tmp.stat().st_size
+        final = dest / f"{sha}.csv.gz"
         tmp.replace(final)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return final, sha, len(data)
+    return final, sha, nbytes
 
 
 def _row_key(vendor_table: str, row: dict) -> tuple:

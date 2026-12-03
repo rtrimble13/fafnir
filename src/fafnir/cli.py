@@ -7347,7 +7347,8 @@ def source_sharadar_prune(ctx, keep_days, dry_run):
 
     Decided from the file ledger (landing.sharadar_file). Kept: each table's
     current full file; the deltas the nightly has not applied, and those within
-    the universe step's window (45 days), which a new listing reads; superseded
+    the universe step's window (30 days before its last run, and 3 more), which a
+    new listing reads; superseded
     files for --keep-days, and the newest superseded file of each table whatever
     its age. A deleted file's ledger row stays, marked deleted. Also removed: a
     download (.*.part) or sort scratch (.sharadar-sort-*) a killed run left, after
@@ -8548,6 +8549,7 @@ def dq_audit_list(ctx):
     with Database(cfg.dsn) as database:
         rows = database.fetchall("""
             SELECT c.cycle_id, c.domain, c.night, c.seed, c.dorq_version,
+                   c.withdrawn_at,
                    count(i.*) AS units,
                    count(*) FILTER (WHERE i.status = 'judged') AS judged,
                    count(*) FILTER (WHERE i.status = 'unverifiable') AS unverifiable,
@@ -8555,10 +8557,21 @@ def dq_audit_list(ctx):
                    count(*) FILTER (WHERE i.second IS NOT NULL) AS second_done
               FROM ops.dq_audit_cycle c
               LEFT JOIN ops.dq_audit_item i ON i.cycle_id = c.cycle_id
-             GROUP BY 1, 2, 3, 4, 5 ORDER BY c.night, c.cycle_id
+             GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY c.night, c.cycle_id
             """)
     _echo_table(
-        ["CYCLE", "DOMAIN", "NIGHT", "SEED", "DORQ", "UNITS", "JUDGED", "UNVER", "2ND"],
+        [
+            "CYCLE",
+            "DOMAIN",
+            "NIGHT",
+            "SEED",
+            "DORQ",
+            "UNITS",
+            "JUDGED",
+            "UNVER",
+            "2ND",
+            "GATE",
+        ],
         [
             [
                 r["cycle_id"],
@@ -8570,10 +8583,74 @@ def dq_audit_list(ctx):
                 str(r["judged"]),
                 str(r["unverifiable"]),
                 f"{r['second_done']}/{r['second']}",
+                (
+                    f"withdrawn {r['withdrawn_at']:%Y-%m-%d}"
+                    if r["withdrawn_at"]
+                    else ""
+                ),
             ]
             for r in rows
         ],
         right=(3, 5, 6, 7),
+    )
+
+
+@dq_audit.command("withdraw")
+@click.argument("cycle_id")
+@click.option(
+    "-m",
+    "--reason",
+    help="Why the gate should not read this cycle (required unless --undo).",
+)
+@click.option("--undo", is_flag=True, help="Take a withdrawal back: the cycle counts.")
+@click.option("--by", "by", help="Who decided  [default: the OS user]")
+@click.option("--dry-run", is_flag=True, help="Say what would change; write nothing.")
+@click.pass_context
+def dq_audit_withdraw(ctx, cycle_id, reason, undo, by, dry_run):
+    """Withdraw a cycle from the cutover gate, keeping its labels.
+
+    For a cycle that should not have been drawn: its night turned out not to be
+    ordinary (doc/audit/coordinator.md), say a load that failed after the shadow had
+    run on it. The units and their verified labels stay, for calibration and
+    `dq export-labels`. `dq compare --audit` still shows its gate, for
+    information, with the verdict "withdrawn"; `--pool` refuses it by name and
+    steps over it in a window, naming it and the reason; no streak counts it.
+
+      fafnir dq audit withdraw 2026-12-02-bars -m "fafnir-daily OOM-killed mid-load"
+      fafnir dq audit withdraw 2026-12-02-bars --undo
+    """
+    from fafnir.dq import audit
+
+    if undo == bool(reason):
+        raise click.UsageError("Give a reason (-m), or --undo, not both.")
+    cfg = ctx.obj["config"]
+    who = by or _os_user()
+    with Database(cfg.dsn) as database:
+        cycle = audit.load_cycle(database, cycle_id)
+        if cycle is None:
+            raise click.ClickException(f"No cycle {cycle_id}.")
+        if undo and not cycle.get("withdrawn_at"):
+            raise click.ClickException(f"{cycle_id} is not withdrawn.")
+        if not undo and cycle.get("withdrawn_at"):
+            raise click.ClickException(
+                f"{cycle_id} was withdrawn on {cycle['withdrawn_at']:%Y-%m-%d} by "
+                f"{cycle['withdrawn_by']}: {cycle['withdrawn_reason']}"
+            )
+        what = (
+            f"{cycle_id} would count in the gate again"
+            if undo
+            else f"{cycle_id} would be withdrawn from the gate: {reason.strip()}"
+        )
+        if dry_run:
+            click.echo(f"Dry run: {what}. Nothing changed.")
+            return
+        audit.withdraw_cycle(
+            database, cycle_id, reason=None if undo else reason, by=who
+        )
+    click.echo(
+        f"{cycle_id} counts in the gate again."
+        if undo
+        else f"Withdrew {cycle_id} from the gate; its labels stay."
     )
 
 
@@ -8722,7 +8799,9 @@ def _dq_compare_audit(cfg, cycle_ids, as_json, *, pooled: bool = False) -> None:
             )
         stored = (
             database.fetchall(
-                "SELECT cycle_id, night FROM ops.dq_audit_cycle WHERE domain = %s",
+                "SELECT cycle_id, night, CASE WHEN withdrawn_at IS NOT NULL "
+                "THEN withdrawn_reason END AS withdrawn "
+                "FROM ops.dq_audit_cycle WHERE domain = %s",
                 (gates[0].domain,),
             )
             if pooled
@@ -8736,6 +8815,9 @@ def _dq_compare_audit(cfg, cycle_ids, as_json, *, pooled: bool = False) -> None:
             raise click.ClickException(str(exc)) from exc
     streak: dict[str, int] = {}
     for g in sorted(gates, key=lambda g: (g.domain, g.night)):
+        if g.withdrawn:  # neither counts nor breaks a streak
+            streak.setdefault(g.domain, 0)
+            continue
         verdict = g.pooled_verdict if pooled else g.verdict
         streak[g.domain] = streak.get(g.domain, 0) + 1 if verdict == "met" else 0
     if as_json:

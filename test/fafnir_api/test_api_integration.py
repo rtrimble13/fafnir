@@ -131,7 +131,7 @@ def warehouse(db):
                 "FROM core.economic_series WHERE series_code = %s",
                 (obs, obs, value, code),
             )
-    # Synthetic classification intervals (0051): a change of code in 2024.
+    # Synthetic classification intervals (0052): a change of code in 2024.
     for start, end, code in (
         ("2023-01-02", "2024-03-31", "2731"),
         ("2024-04-01", None, "5961"),

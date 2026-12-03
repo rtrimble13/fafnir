@@ -1997,7 +1997,7 @@ and a PR, standing rule 7), not a queue to clear.
 
 ## The `classification_*` flags — SIC history from EDGAR
 
-Flags on the classification history (migration 0051, ADR 0028). All six are
+Flags on the classification history (migration 0052, ADR 0028). All six are
 conditions of the history as it stands, written by `dq run` and closed by
 **`dq recheck`** once the check's own query no longer selects them. Overlapping
 intervals are not a flag: the table refuses them at commit. Read a security's

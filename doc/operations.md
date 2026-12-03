@@ -1910,17 +1910,17 @@ reload a span deliberately: `fafnir ingest rates --since 2026-11-01
 
 ## Industry classification history
 
-Each security's SIC code over time, from SEC EDGAR filing headers (migration 0051,
+Each security's SIC code over time, from SEC EDGAR filing headers (migration 0052,
 [ADR 0028](adr/0028-point-in-time-classification-from-edgar.md)). How the loader
 works is in [ingestion.md](ingestion.md#industry-classification-from-sec-edgar); what
 it stores, in the
-[data dictionary](data_dictionary.md#classification-history-migration-0051-adr-0028).
+[data dictionary](data_dictionary.md#classification-history-migration-0052-adr-0028).
 **The factor backfill (M9) does not start until this history is loaded and the
 owner has signed off its review** (roadmap, M0b).
 
 ### What the host needs
 
-- **Migration 0051** (`fafnir db migrate`; an operator step). It creates the landing,
+- **Migration 0052** (`fafnir db migrate`; an operator step). It creates the landing,
   history and map tables and the mart seam. Its down migration drops every header
   read: a reload is the whole backfill again.
 - **`[edgar] user_agent`** in `~fafnir/.fafnirrc` (or `FAFNIR_EDGAR_USER_AGENT`): a

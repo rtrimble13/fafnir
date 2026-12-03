@@ -2,10 +2,10 @@
 
 - Status: Accepted
 - Date: 2026-12-02
-- Implemented by: migration 0051, `fafnir.sources.edgar`,
+- Implemented by: migration 0052, `fafnir.sources.edgar`,
   `fafnir.ingest.classification`, `fafnir ingest classification`,
   `fafnir classification show|map load`, `duk.datasource.db.classification`
-  (v3.15.0); milestone M0b of the
+  (v3.17.0); milestone M0b of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md#m0b--point-in-time-classification-history).
   Not yet loaded or reviewed.
 - Related: [ADR 0016](0016-sharadar-identity-and-survivorship-floor.md) (identity and

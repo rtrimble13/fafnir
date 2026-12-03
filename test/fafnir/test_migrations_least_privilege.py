@@ -244,7 +244,7 @@ CLIENT_MART_RELATIONS = (
     "mart.v_treasury_rate",
     "mart.v_treasury_rate_vintage",
     "mart.v_treasury_rate_state",
-    # Classification history (0051, ADR 0028): the intervals, their state for a
+    # Classification history (0052, ADR 0028): the intervals, their state for a
     # lineage block, and the industry map versions.
     "mart.v_classification_history",
     "mart.v_classification_state",
@@ -271,7 +271,7 @@ STATEMENT_FUNCTIONS = (
 RATE_FUNCTIONS = (
     "mart.fn_treasury_rate_as_of(current_date)",
     "mart.fn_risk_free(current_date - 30, current_date)",
-    # The classification in force on a date (0051).
+    # The classification in force on a date (0052).
     "mart.fn_classification_as_of(current_date, NULL)",
 )
 
@@ -305,7 +305,7 @@ FORBIDDEN_TO_APP = (
     # The economic series (0050): mart.v_treasury_rate* expose the rates.
     "core.economic_series",
     "core.economic_observation",
-    # The classification history and the headers it is built from (0051):
+    # The classification history and the headers it is built from (0052):
     # mart.v_classification_history exposes the intervals.
     "core.security_classification_history",
     "landing.edgar_filing_header",
@@ -901,7 +901,7 @@ def test_the_factor_trigger_functions_are_not_callable(least_privilege_dsn):
 def test_the_classification_tables_take_the_schemas_default_privileges(
     least_privilege_dsn,
 ):
-    """0051 grants nothing by name on its tables: fafnir_ingest writes the landing,
+    """0052 grants nothing by name on its tables: fafnir_ingest writes the landing,
     core and ref tables; fafnir_read reads core and ref; fafnir_app reads the map in
     ref (mart.fn_classification_as_of joins it as the caller) and nothing else."""
     with _migrate_and_open_as_app(least_privilege_dsn):

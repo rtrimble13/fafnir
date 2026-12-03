@@ -2546,11 +2546,11 @@ _INDUSTRY_MAP_VERSION_SQL = """
 
 
 def _no_classification(exc: Exception) -> Optional[DataSourceError]:
-    """A warehouse older than migration 0051 has none of these relations."""
+    """A warehouse older than migration 0052 has none of these relations."""
     if getattr(exc, "sqlstate", None) in ("42P01", "42883"):
         return DataSourceError(
             "this warehouse holds no classification history: it arrives with "
-            "fafnir migration 0051 (`fafnir db migrate`, then `fafnir ingest "
+            "fafnir migration 0052 (`fafnir db migrate`, then `fafnir ingest "
             "classification --backfill`, on the host)"
         )
     return None

@@ -1,4 +1,4 @@
--- 0051_classification_history.up.sql
+-- 0052_classification_history.up.sql
 -- Point-in-time industry classification from SEC EDGAR filing headers (ADR 0028;
 -- factor platform milestone M0b).
 --
