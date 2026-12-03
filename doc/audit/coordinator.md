@@ -36,6 +36,24 @@ The night must be **ordinary**:
   correct`, `vendor mint-*`, bulk `prices`/`actions` overrides) puts that day's
   messiest histories in the frame and says little about an ordinary night;
 - its run succeeded, recorded `fafnir_version`, and was not `--full`;
+- **the night's load finished.** `fafnir-dq` and the dorq shadow run on their own
+  timers, so they judge a partial warehouse when `fafnir-daily` fails mid-load (night
+  2026-12-02: OOM-killed inside the Sharadar price load, 12-02 bars for 1 of 5,826
+  ETFs; its cycle was drawn and later withdrawn). Before drawing, check that the daily
+  run that preceded the shadow succeeded and that no Sharadar run of that night is left
+  `started`:
+
+  ```bash
+  systemctl show fafnir-daily.service -p Result -p ExecMainStartTimestamp -p ExecMainExitTimestamp
+  ```
+
+  ```sql
+  SELECT ingestion_run_id, endpoint, status FROM ops.ingestion_run
+   WHERE source = 'sharadar' AND started_at > :run_start - interval '3 hours'
+     AND started_at < :run_start AND status <> 'success';
+  ```
+
+  `Result=success` and no rows, or the night is not ordinary;
 - the bars cycles you will pool are consecutive nights of one dorq version.
 
 ```sql
