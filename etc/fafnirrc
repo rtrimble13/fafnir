@@ -97,6 +97,22 @@ horizon_extra_years = 2
 log_level = "info"
 log_dir = "var/fafnir/log"
 
+# --- duk (read CLI) settings -------------------------------------------------
+# These sit in [general], where duk reads them: placed after a later table's
+# header, TOML would read them into that table and duk would never see them.
+# duk reuses [api].fmp_key (-S fmp), [api].sharadar_key (-S sharadar) and
+# [database] (-S db). default_source: "db" (the default), "fmp" or "sharadar";
+# "live" is accepted as the older name for fmp.
+default_source = "db"
+# console_format: how a command prints with no --table/--csv/--json. "auto" (the
+# default) is a bordered table on a terminal and CSV in a pipe or redirect, so
+# scripts read what they always did; "table", "csv" or "json" fixes it. The
+# DUK_FORMAT environment variable overrides this. -o files are CSV, or JSON with
+# --json, whatever the console shows.
+# console_format = "auto"
+default_output_dir = "var/duk"
+default_output_type = "csv"
+
 # --- prices: the restatement guard (doc/ingestion.md) ------------------------
 [prices]
 # The nightly re-read of the last few sessions never overwrites a stored bar by more
@@ -160,20 +176,6 @@ log_dir = "var/fafnir/log"
 # night, 87k of them DQ919's, that nothing at warn and above reads. true adds them
 # (dorq's --show-info), as `dq run --statements-info` does for one run.
 # dorq_statements_info = false
-
-# --- duk (read CLI) settings -------------------------------------------------
-# duk reuses [api].fmp_key (-S fmp), [api].sharadar_key (-S sharadar) and
-# [database] (-S db). default_source: "db" (the default), "fmp" or "sharadar";
-# "live" is accepted as the older name for fmp.
-default_source = "db"
-# console_format: how a command prints with no --table/--csv/--json. "auto" (the
-# default) is a bordered table on a terminal and CSV in a pipe or redirect, so
-# scripts read what they always did; "table", "csv" or "json" fixes it. The
-# DUK_FORMAT environment variable overrides this. -o files are CSV, or JSON with
-# --json, whatever the console shows.
-# console_format = "auto"
-default_output_dir = "var/duk"
-default_output_type = "csv"
 
 # --- factor platform (ADR 0024, ADR 0026) -----------------------------------------
 [factor]
