@@ -24,10 +24,23 @@
 #   FAFNIR_BACKUP_DB           database name (default fafnir)
 #   FAFNIR_BACKUP_ROLE         role to dump as (default fafnir_ingest)
 #   FAFNIR_BACKUP_COMPRESS     pg_dump -Z level (default 6)
+#   FAFNIR_FACTOR_STORE_DIR    the factor store, [factor] store_dir (default
+#                              /mnt/fafnir-data/factor); copied after the dump
 #
 #   scripts/backup_dump.sh              # dump + prune
 #   scripts/backup_dump.sh --globals    # also dump role definitions
 #   scripts/backup_dump.sh --no-prune   # keep every dump
+#   scripts/backup_dump.sh --no-store   # the dump only, not the factor store
+#
+# The factor store (ADR 0024 §5) holds the security-level factor panels as
+# Parquet files outside the database, so pg_dump does not see them. Its published
+# files are copied to ${BACKUP_DIR}/factor-store/ once each: a published file is
+# immutable (ADR 0024 §3), so the copy is incremental by nature and is not
+# multiplied by the dumps' retention. Staging is never copied. Files the store
+# prunes or purges are not deleted from the copy: the copy exists to bring back a
+# file the store lost, so it does not follow the store's deletions. Remove old
+# ones by hand once a purge is final. backup_offsite.sh ships the copy with the
+# dumps.
 set -euo pipefail
 
 BACKUP_DIR="${FAFNIR_BACKUP_DIR:-/var/backups/fafnir}"
@@ -38,6 +51,8 @@ DB_ROLE="${FAFNIR_BACKUP_ROLE:-fafnir_ingest}"
 COMPRESS="${FAFNIR_BACKUP_COMPRESS:-6}"
 WITH_GLOBALS="no"
 PRUNE="yes"
+STORE_DIR="${FAFNIR_FACTOR_STORE_DIR:-/mnt/fafnir-data/factor}"
+WITH_STORE="yes"
 
 usage() {
     cat <<'USAGE'
@@ -49,6 +64,7 @@ Options:
                    Needs a superuser connection -- normally run as the postgres
                    OS user, not as fafnir.
   --no-prune       Keep every dump instead of expiring old ones.
+  --no-store       Do not copy the factor store's published files.
   --dir PATH       Output directory (default $FAFNIR_BACKUP_DIR or
                    /var/backups/fafnir).
   --retain-days N  Expiry age in days (default $FAFNIR_BACKUP_RETAIN_DAYS or 14).
@@ -60,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --globals) WITH_GLOBALS="yes"; shift ;;
         --no-prune) PRUNE="no"; shift ;;
+        --no-store) WITH_STORE="no"; shift ;;
         --dir) BACKUP_DIR="${2:?--dir needs a value}"; shift 2 ;;
         --dir=*) BACKUP_DIR="${1#*=}"; shift ;;
         --retain-days) RETAIN_DAYS="${2:?--retain-days needs a value}"; shift 2 ;;
@@ -107,6 +124,19 @@ if [[ "${WITH_GLOBALS}" == "yes" ]]; then
     pg_dumpall -h "${DB_HOST}" --globals-only > "${GLOBALS}"
     chmod 600 "${GLOBALS}"     # may carry role password hashes
     echo "    wrote ${GLOBALS}"
+fi
+
+if [[ "${WITH_STORE}" == "yes" ]]; then
+    if [[ -d "${STORE_DIR}" ]]; then
+        echo "==> Copying the factor store's published files to ${BACKUP_DIR}/factor-store"
+        mkdir -p "${BACKUP_DIR}/factor-store"
+        # --ignore-existing: a published file never changes, so one already copied
+        # is never read again. The leading slash anchors staging to the root.
+        rsync -a --ignore-existing --exclude '/.staging/' --stats \
+            "${STORE_DIR}/" "${BACKUP_DIR}/factor-store/" | sed -n 's/^Number of regular files transferred/    files copied/p'
+    else
+        echo "==> No factor store at ${STORE_DIR}; nothing to copy"
+    fi
 fi
 
 if [[ "${PRUNE}" == "yes" ]]; then

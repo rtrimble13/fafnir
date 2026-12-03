@@ -2001,9 +2001,10 @@ To rebuild every interval from what is landed (after a fix to the building rules
 
 The factor platform ([master roadmap](plans/operation-fafnir-master-roadmap.md)) is
 being built in milestones. What exists so far is the `factor` schema (migration
-0049, [data dictionary](data_dictionary.md#schema-factor)) and one command. Nothing
-computes or loads factor data yet: the loader, the Parquet store and the nightly
-unit arrive with milestones M6 and M10.
+0049, [data dictionary](data_dictionary.md#schema-factor)), the registry command,
+and the loader with the Parquet store and the commands around it (milestone M6,
+[below](#loading-factor-runs)). The nightly unit that runs `fu` and the loader
+arrives with milestone M10; until then a run is loaded by hand.
 
 ### Applying migration 0049
 
@@ -2031,7 +2032,9 @@ everything in it; its header says how to keep a copy first.
 | `artifact_retention_days` | 30 | Days an artifact is kept after its load, and a superseded run's files after they were superseded. |
 
 `fafnir config get factor_store_dir` and `fafnir config get factor_artifact_dir`
-print the first two for scripts. Nothing reads the directories until M6.
+print the first two for scripts. Both are on the data volume, and the store's
+staging directory is inside the store, so a load's final renames stay on one
+filesystem (ADR 0024 §3).
 
 ### `fafnir factor registry sync`
 
@@ -2137,6 +2140,121 @@ the implementation, and the example file's model hashes to
 pins on this side and `fu` reproduces on its own.
 
 ---
+
+## Loading factor runs
+
+`fu` computes a run and writes an artifact: a directory named for its `run_id`, with
+`manifest.json`, the security-level Parquet files and five small files (ADR 0026
+§1). `fafnir factor load` puts it in the warehouse. A run is loaded once; every
+later step reads the store and the `factor` tables, not the artifact.
+
+### `fafnir factor load`
+
+```bash
+F=/opt/fafnir/.venv/bin/fafnir
+sudo -u fafnir $F factor load /var/fafnir/factor-artifacts/<run_id> --dry-run
+sudo -u fafnir $F factor load /var/fafnir/factor-artifacts/<run_id>
+```
+
+Four steps, and a failure in any of the first three changes nothing a reader sees
+(ADR 0026 §3):
+
+1. **Validate.** `manifest.json` against the manifest schema; every file it lists
+   against its sha256, rows, columns, Arrow types and dates; no file it does not
+   list. Then the registry: the model version by name and version, with the
+   manifest's `config_hash`; every factor and index the files name is the model's;
+   the exposure files carry exactly the transformed columns
+   `config.artifact.transformed_stored_for` names; every date is an NYSE session. A
+   draft model's research runs load; its daily and backfill runs wait for it to be
+   published.
+2. **Stage.** The security-level files are copied into `<store_dir>/.staging/<run_id>/`
+   and verified there.
+3. **Check.** The run-level factor checks run on the staged data (the
+   [catalogue](data_dictionary.md#the-check-catalogue), and the DBA skill's
+   playbooks). An `error` stops the load.
+4. **Promote.** One transaction records the run in `factor.run`, replaces the small
+   tables' rows for its dates, registers its files in `factor.partition`, makes it
+   current in `factor.current_run`, and marks `superseded` any earlier run left
+   current for no session. Then the files are renamed into place.
+
+| Exit | Meaning | What to do |
+|---|---|---|
+| 0 | Loaded, or already loaded | Nothing. A second load of the same artifact does nothing, apart from finishing renames a crash left. |
+| 1 | Unexpected error, the store or the filesystem included | Read the message. If the run was committed (it is in `fafnir factor runs`), `fafnir factor verify --repair` finishes its renames. |
+| 2 | Usage error | |
+| 3 | The artifact failed validation; nothing was staged | The message names the file and the check. A `run_id` already loaded from a different manifest is refused: a run is immutable, so a different result needs a new run from `fu`. |
+| 4 | A factor DQ check failed on the staged data; nothing was promoted | The conditions are in the output (`--json`) and on the load's `ops.ingestion_run` row (`params.conditions`). Fix the cause in `fu` or its inputs and compute again. |
+
+These are `fu`'s codes too (its ADR 0010), so the nightly script reads one table.
+Warnings (`factor_coverage` holes, `factor_estu_size`, `factor_return_outlier`,
+`factor_imputation_rate`) do not stop a load; they are written as flags.
+
+### `fafnir factor runs`
+
+```bash
+sudo -u fafnir $F factor runs --model us_equity_v1 --since 2026-01-01
+```
+
+The loaded runs, newest first, with how many sessions each is still current for.
+A run whose every session a later run recomputed is `superseded`; its record and
+manifest stay for good (ADR 0026 §6).
+
+### `fafnir factor verify`
+
+```bash
+sudo -u fafnir $F factor verify            # read every byte: checksums
+sudo -u fafnir $F factor verify --repair   # finish renames, remove stale staging
+```
+
+The store against `factor.partition`: every registered file is published with its
+rows and checksum; no file outside staging is unregistered; no staging is left over.
+Exits 0 when the store matches (after any repair) and 4 when a problem remains.
+`--repair` finishes a rename a crash interrupted (the file is in staging and
+registered) and removes staging of a run the database never recorded. It never
+deletes a published file: a `missing`, `row_count`, `checksum` or `unregistered`
+problem is for a person. A missing file is restored from the backup copy
+(`<backup_dir>/factor-store/`, below) or recomputed from its run's manifest
+(`fu run reproduce`).
+
+### Retention
+
+`fafnir factor verify --prune-superseded` removes the files of runs superseded more
+than `[factor] artifact_retention_days` days ago, with their register rows, and the
+loaded artifact directories older than that under `artifact_dir` (ADR 0026 §7). The
+nightly runs it (`scripts/daily_update.sh`, with `--quick`: footers only, no
+checksums), as upkeep. The run records and manifests are never removed.
+
+### Model versions: `fafnir factor promote` and `fafnir factor purge`
+
+Both are operator commands: run the dry run, read it, then `--yes`.
+
+```bash
+sudo -u fafnir $F factor promote --model us_equity_v1 --version 2 --dry-run
+sudo -u fafnir $F factor promote --model us_equity_v1 --version 2 --yes
+```
+
+`promote` makes a published version with a loaded run production, and the name's
+previous production version superseded (ADR 0026 §5). Do it after the version's
+backfill is loaded and its diagnostics reviewed.
+
+```bash
+sudo -u fafnir $F factor purge --model us_equity_v1 --version 0 --dry-run
+sudo -u fafnir $F factor purge --model us_equity_v1 --version 0 --yes
+```
+
+`purge` removes a version's exposure files and their register rows. It refuses the
+production version and the version before it, whose files the retention rule keeps.
+Run records, manifests and the small tables stay.
+
+### Backups of the store
+
+The store is outside the database, so `pg_dump` does not see it.
+`scripts/backup_dump.sh` copies its published files to
+`<backup_dir>/factor-store/` after each dump (`--no-store` skips it), and
+`scripts/backup_offsite.sh` ships that copy with the dumps. A published file never
+changes, so each is copied once. The copy does not follow the store's deletions: a
+pruned or purged file stays in it until it is removed by hand. The store's location
+for the script is `FAFNIR_FACTOR_STORE_DIR` (default `/mnt/fafnir-data/factor`).
 
 ## Maintenance tasks
 

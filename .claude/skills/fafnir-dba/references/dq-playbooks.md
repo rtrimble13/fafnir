@@ -61,6 +61,8 @@ and they are not interchangeable:
 | `balance_sheet_identity`, `cash_flow_tie`, `cash_balance_tie`, `fundamentals_gap`, `fundamentals_stale`, `fundamentals_currency_mismatch`, `fundamentals_coverage`, `fundamentals_ttm_incomplete`, `fundamentals_negative_impossible`, `fundamentals_suspicious_zero`, `fundamentals_implausible_filing_lag`, `fundamentals_ytd_suspect`, `fundamentals_version_chain` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes: the check's own query, run again (a flag at another severity, or keyed per version, closes) |
 | `rate_gap`, `rate_out_of_range`, `rate_stale` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes |
 | `rate_rejected` | `ingest rates` | `add_dq_flag_once` | the next load that reads that date, while FRED still sends the value | yes | no |
+| `factor_coverage`, `factor_estu_size`, `factor_standardization`, `factor_industry_constraint`, `factor_index_consistency`, `factor_return_outlier`, `factor_imputation_rate` | nightly `dq run` (a model's stored series, for the models whose runs loaded in the last 7 days); `factor load` (a loaded run's warnings) | `repo.write_factor_flags` (the open/accepted guards) | the next `dq run` within the 7 days, if the condition still holds | yes | **no**: they read Parquet files, not a query; close with `dq resolve` once the corrected run is loaded |
+| `factor_store_register`, `factor_run_gap` | nightly `dq run` | `repo.write_factor_flags` | every `dq run` while the condition holds | yes | no: `fafnir factor verify` is the re-check |
 | `dividend_no_prior_close`, `dividend_exceeds_price`, `dividend_split_basis_suspect`, `adjustment_factor_extreme`, `adjustment_failed` | `adjust` | `add_dq_flag_once` | the next `adjust` of that security | yes | `dividend_no_prior_close` only |
 | `price_scale_collapse` | price loader | `add_dq_flag_once` | a re-read of that bar | yes | no |
 | `price_restatement_conflict` | nightly price load (not `--from`) | `add_dq_flag_once` | a nightly re-read of that date while the vendor still restates it beyond the guard. An explicit `ingest prices --from` re-fetch of the date **resolves it itself** | yes | no |
@@ -2062,6 +2064,61 @@ Today's filed code differs from the SIC code on the security's Sharadar row
 (`record_key.edgar`, `sharadar`). Sharadar's is the vendor's reading, possibly older
 or newer than the last header. One is information; a hundred on one night means one
 source changed: compare the night's `edgar` runs and the Sharadar master load.
+
+## The `factor_*` flags — the factor platform's outputs
+
+Flags on `fu`'s runs as loaded (ADR 0029 §5; milestone M6). The record key names
+the run (`run_id`, written when `fafnir factor load` loads a run with warnings) or,
+from the nightly `dq run`, the model and the span judged (`model`, `from`, `to`):
+the nightly judges a model's *stored* series over the dates of its recently loaded
+runs, whichever runs the rows now belong to. `security_id` is NULL and `table_name`
+is `factor.run` on every one.
+
+An **error** on staged data never becomes a flag: it refuses the load (exit 4) and
+is on that load's `ops.ingestion_run` row (`params.conditions`). So an error flag
+means stored data broke the property *after* a load that passed: a later run made
+the series inconsistent, or the store lost a file. Both are defects to explain, not
+conditions to accept.
+
+| Check | Severity | Closes by |
+|---|---|---|
+| `factor_coverage` | `error` (a session with no rows; counts not the manifest's), `warn` (a hole in one security's coverage) | a hole: `dq accept` with the reason (the security left the coverage universe and came back); an error: load a corrected run, then `dq resolve` |
+| `factor_estu_size` | `warn` | judgement: a real change of universe (a new floor, a listing wave) is `dq accept` with the evidence; a broken read of the universe is a run to recompute |
+| `factor_standardization` | `error` | never a resolve alone: the exposures are wrong; a corrected run, then `dq resolve` |
+| `factor_industry_constraint` | `error` | as above |
+| `factor_index_consistency` | `error` | as above; usually a recomputed range whose index levels did not continue from the stored ones |
+| `factor_return_outlier` | `warn` | judgement on the market: `dq accept` with what moved (a real factor crash) or recompute |
+| `factor_imputation_rate` | `warn` | expected early in a style's history (Growth before its statements reach three years): `dq accept` with the date range |
+| `factor_store_register` | `error` | `fafnir factor verify`, then the fix below; the flag closes by `dq resolve` once `verify` is clean |
+| `factor_run_gap` | `error` | load the missing range (`fu backfill`, then `fafnir factor load`), then `dq resolve` |
+
+Read a run with `fafnir factor runs --model <name>` and its record in
+`factor.run` (`manifest`, `inputs`, `row_counts`). Nothing here is repaired by
+editing a `factor` row: the values are `fu`'s, and a different value is a different
+run (ADR 0026 §4).
+
+### `factor_store_register` — the store and its register disagree
+
+`detail.problem` says which:
+
+- `unfinished_rename`: a load committed and was killed before it renamed its files
+  into place. `fafnir factor verify --repair` finishes it. Safe: the staged copy was
+  verified against the registered checksum before the commit.
+- `staging_leftover`: a load stopped before its commit. `--repair` removes it;
+  nothing in it was ever registered.
+- `missing`, `row_count`, `checksum`: a published file is gone or not the one
+  registered. **Not** `--repair`'s to fix, and not yours: report it. The operator
+  restores it from `<backup_dir>/factor-store/<path>` (compare the sha256 with
+  `factor.partition.sha256` first), or recomputes the run from its manifest.
+- `unregistered`: a file in the store no register row names. Nothing reads it.
+  Report it; it is evidence of a write outside the loader.
+
+### `factor_run_gap` — a production session with no current run
+
+A session between the production model's first and last current session that no
+run covers: a missed night (the nightly computes from the last promoted session, so
+the next night normally fills it) or a range a purge or a manual delete took. Check
+`fafnir factor runs` around the date before anything else.
 
 ## The `dorq_*` statements family — dorq's judgement of a statement
 

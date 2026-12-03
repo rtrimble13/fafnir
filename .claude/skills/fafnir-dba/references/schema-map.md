@@ -53,6 +53,12 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `landing.edgar_filing_header` | `(cik, accession_no)`; one SEC filing header read, with the SIC code it gives that CIK (0052) |
 | `core.security_classification_history` | `(security_id, scheme, valid_from)`; SIC intervals, inclusive, never overlapping. `knowledge_source`: `filed` or `carried_back` (before the first matched filing; look-ahead, marked) |
 | `ref.industry_map_version`, `ref.industry_map` | `map_version`; `(map_version, scheme, code)`. SIC to Fama-French 49 and model industries; a version never changes |
+| `factor.run` | `run_id`; one row per run of `fu` loaded (M6), never deleted. `status` `promoted`, or `superseded` once a later run recomputed every session it held; `manifest` and `inputs` are the run's lineage |
+| `factor.current_run` | `(model_id, trade_date)`, NULLs equal: the run current for a model's session; `model_id` NULL is the descriptor set |
+| `factor.partition` | `partition_id`; one row per Parquet file in the store, `path` relative to `[factor] store_dir`, with its `sha256`; `is_current` false once its run is superseded |
+| `factor.factor_return`, `factor.regression_stat`, `factor.factor_covariance`, `factor.index_level` | `(model_id[, factor_id], trade_date)`, `(index_id, trade_date)`: current values; a recomputing run replaces the row |
+| `factor.diagnostic` | per run: `(run_id, model_id, trade_date, scope, name, factor_id)` |
+| the factor store (files) | `<store_dir>/exposure/model=<model_id>/year=YYYY/<run_id>.parquet` and `descriptor/year=YYYY/...`; `.staging/` is a load in progress. Read through `factor.partition` only; never edit a file (data_dictionary.md, "The factor store") |
 | `meta.schema_migration` | `version` |
 
 **What landing actually keeps.** `landing.fmp_raw` holds the payloads for prices,
