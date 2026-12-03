@@ -68,7 +68,10 @@ def _cycle(
             "night_fafnir_version": fafnir,
         },
         **(
-            {"withdrawn_at": dt.datetime(2026, 12, 3, 16), "withdrawn_reason": withdrawn}
+            {
+                "withdrawn_at": dt.datetime(2026, 12, 3, 16),
+                "withdrawn_reason": withdrawn,
+            }
             if withdrawn
             else {}
         ),
@@ -197,7 +200,12 @@ def test_cli_pools_and_counts_the_streak_on_pooled_verdicts(db, monkeypatch):
 
 def test_a_withdrawn_cycle_keeps_its_gate_for_information_but_no_verdict():
     w = _cycle(
-        "w-bars", N2, errors=60, p=0.5, dorq_finds=55, sql_finds=20,
+        "w-bars",
+        N2,
+        errors=60,
+        p=0.5,
+        dorq_finds=55,
+        sql_finds=20,
         withdrawn="the night's load was OOM-killed",
     )
     assert w.verdict == "withdrawn from the gate: the night's load was OOM-killed"
@@ -258,9 +266,12 @@ def test_cli_withdraws_a_cycle_and_takes_it_back(db, monkeypatch):
     assert "Dry run: w-bars would be withdrawn from the gate: load OOM-killed" in (
         dry.output
     )
-    assert db.fetchval(
-        "SELECT withdrawn_at FROM ops.dq_audit_cycle WHERE cycle_id = 'w-bars'"
-    ) is None
+    assert (
+        db.fetchval(
+            "SELECT withdrawn_at FROM ops.dq_audit_cycle WHERE cycle_id = 'w-bars'"
+        )
+        is None
+    )
     out = run("withdraw", "w-bars", "-m", "load OOM-killed", "--by", "op")
     assert out.exit_code == 0, out.output
     row = db.fetchone(
@@ -276,9 +287,12 @@ def test_cli_withdraws_a_cycle_and_takes_it_back(db, monkeypatch):
     assert "withdrawn 20" in listed.output
     back = run("withdraw", "w-bars", "--undo")
     assert back.exit_code == 0, back.output
-    assert db.fetchval(
-        "SELECT withdrawn_at FROM ops.dq_audit_cycle WHERE cycle_id = 'w-bars'"
-    ) is None
+    assert (
+        db.fetchval(
+            "SELECT withdrawn_at FROM ops.dq_audit_cycle WHERE cycle_id = 'w-bars'"
+        )
+        is None
+    )
 
 
 def test_the_table_refuses_a_withdrawal_without_its_reason(db):
@@ -311,7 +325,16 @@ def test_cli_streak_neither_counts_nor_breaks_on_a_withdrawn_cycle(db, monkeypat
     monkeypatch.setattr(audit, "gate", lambda cycle, *_, **__: gates[cycle["cycle_id"]])
     out = CliRunner().invoke(
         cli.main,
-        ["dq", "compare", "--audit", "a-bars", "--audit", "w-bars", "--audit", "c-bars"],
+        [
+            "dq",
+            "compare",
+            "--audit",
+            "a-bars",
+            "--audit",
+            "w-bars",
+            "--audit",
+            "c-bars",
+        ],
     )
     assert out.exit_code == 0, out.output
     assert gates["a-bars"].verdict == "met" and gates["c-bars"].verdict == "met"

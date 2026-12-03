@@ -2637,7 +2637,7 @@ def format_gate(g: Gate) -> str:
         f"{g.dorq_version or '?'}",
         *(
             [
-                f"  WITHDRAWN from the gate"
+                "  WITHDRAWN from the gate"
                 + (f" on {g.withdrawn_at:%Y-%m-%d}" if g.withdrawn_at else "")
                 + f": {g.withdrawn}. Shown for information; no verdict or streak "
                 "counts it."

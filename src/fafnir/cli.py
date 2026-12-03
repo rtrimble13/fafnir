@@ -8399,7 +8399,9 @@ def dq_audit_withdraw(ctx, cycle_id, reason, undo, by, dry_run):
         if dry_run:
             click.echo(f"Dry run: {what}. Nothing changed.")
             return
-        audit.withdraw_cycle(database, cycle_id, reason=None if undo else reason, by=who)
+        audit.withdraw_cycle(
+            database, cycle_id, reason=None if undo else reason, by=who
+        )
     click.echo(
         f"{cycle_id} counts in the gate again."
         if undo
