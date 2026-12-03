@@ -64,9 +64,14 @@ MAX_RATE_PER_SEC = 10
 HEADER_READ_LIMIT = 64 * 1024
 _HEADER_END = re.compile(rb"</(?:SEC|IMS)-HEADER>", re.IGNORECASE)
 
-#: The forms that make a filing the quarter's choice (ADR 0028 §1): annual and
-#: quarterly reports and their variants (10-K405, 10-KSB, 10-QSB, 10-KT, /A).
-REPORT_FORMS = re.compile(r"^10-?[KQ]")
+#: The forms that make a filing the quarter's choice (ADR 0028 §1, amended by ADR
+#: 0030): the reports that state a company's SEC filer status. A domestic filer's
+#: annual and quarterly reports and their variants (10-K405, 10-KSB, 10-QSB, 10-KT,
+#: /A), and a foreign private issuer's 20-F, 40-F and 6-K. Preferring the foreign
+#: forms too means a foreign filer's quarter lands one of its own reports, not
+#: whatever it happened to file first (a schedule, a registration), so the filer
+#: status fu reads from the landed forms is dated by a filing that states it.
+REPORT_FORMS = re.compile(r"^(10-?[KQ]|20-F|40-F|6-K)")
 
 
 class EdgarNotFound(SourceError):
@@ -175,8 +180,9 @@ def parse_form_index(text: str) -> list[IndexEntry]:
 def choose_per_cik(
     entries: list[IndexEntry], ciks: Optional[set[str]] = None
 ) -> dict[str, IndexEntry]:
-    """The quarter's choice per CIK (ADR 0028 §1): the first 10-K or 10-Q (or a
-    variant) of the quarter, else the first filing of any form. "First" is the
+    """The quarter's choice per CIK (ADR 0028 §1; ADR 0030): the first report of
+    the quarter (:data:`REPORT_FORMS`: the 10-K and 10-Q family, 20-F, 40-F, 6-K),
+    else the first filing of any form. "First" is the
     earliest filing date, then the lowest accession number, so the choice does
     not depend on the order of the index. ``ciks`` limits the CIKs considered."""
     best: dict[str, IndexEntry] = {}

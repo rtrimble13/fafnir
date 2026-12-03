@@ -213,3 +213,15 @@ What is still unverified: the Fama-French parser against the published file; the
 request count and duration of a full backfill (estimated, not measured); the share
 of securities with a CIK, and with headers, which the M0b review measures; and the
 SEC's response to sustained reading at 8 requests a second.
+
+## Amendment (2026-12-03): the quarter's choice prefers the foreign filer forms too
+
+[ADR 0030](0030-estimation-universe-attributes-point-in-time.md) reads a security's
+SEC filer status from the forms landed here. Decision 1's "first 10-K or 10-Q,
+else the first filing of any form" left a foreign private issuer, which files no
+10-K or 10-Q, with whatever it filed first in a quarter. The quarter's choice is now
+the first **report** (`fafnir.sources.edgar.REPORT_FORMS`: the 10-K and 10-Q family,
+20-F, 40-F and 6-K, amendments included), else the first filing of any form, in the
+backfill and the nightly alike. The headers still give the SIC code as before;
+only which filing a foreign filer's quarter lands changes. Nothing had been loaded,
+so no landed history moves.

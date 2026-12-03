@@ -67,6 +67,40 @@ def test_the_quarters_choice_is_the_first_report_else_the_first_filing():
     assert list(only) == ["0000040545"]
 
 
+def _entry(cik: str, form: str, day: date, n: int) -> edgar.IndexEntry:
+    return edgar.IndexEntry(
+        form, "COMPANY", cik, day, f"edgar/data/{int(cik)}/{cik}-24-{n:06d}.txt"
+    )
+
+
+def test_a_foreign_filers_quarter_lands_its_own_report():  # ADR 0030
+    """A 20-F, 40-F or 6-K states a foreign filer's status as a 10-K or 10-Q states
+    a domestic one's: it is the quarter's choice over an earlier schedule."""
+    q = date(2024, 1, 2)
+    entries = [
+        _entry("0000000001", "SC 13G", q, 1),
+        _entry("0000000001", "6-K", date(2024, 1, 9), 2),
+        _entry("0000000002", "F-3", q, 3),
+        _entry("0000000002", "20-F/A", date(2024, 3, 1), 4),
+        _entry("0000000003", "424B2", q, 5),
+        _entry("0000000003", "40-F", date(2024, 2, 1), 6),
+        _entry("0000000004", "SC 13G", q, 7),
+        _entry("0000000004", "8-K", date(2024, 1, 3), 8),
+    ]
+    chosen = edgar.choose_per_cik(entries)
+    assert chosen["0000000001"].form_type == "6-K"
+    assert chosen["0000000002"].form_type == "20-F/A"
+    assert chosen["0000000003"].form_type == "40-F"
+    # No report at all: still the first filing of any form.
+    assert chosen["0000000004"].form_type == "SC 13G"
+    assert [
+        f
+        for f in ("10-K", "10-Q/A", "20-F", "40-F", "6-K")
+        if not edgar.REPORT_FORMS.match(f)
+    ] == []
+    assert not edgar.REPORT_FORMS.match("10-12B")
+
+
 # -- the headers --------------------------------------------------------------
 @pytest.mark.parametrize(
     "fixture, cik, code, layout",
