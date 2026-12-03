@@ -7923,7 +7923,10 @@ def _dq_run_bars(
 
     if engine in ("sql", "both"):
         result = checks.run_all(
-            database, exchange_code=exchange, outlier_threshold=outlier_threshold
+            database,
+            exchange_code=exchange,
+            outlier_threshold=outlier_threshold,
+            factor_store_dir=cfg.factor_store_dir,
         )
         # Durable before dorq runs: a dorq failure must not cost the SQL flags.
         database.commit()
@@ -10802,7 +10805,7 @@ def api_key_revoke(ctx, name, by):
 # ---------------------------------------------------------------------------
 @main.group()
 def factor():
-    """The factor platform: the registry of factors and models."""
+    """The factor platform: the registry, run loading and the store."""
 
 
 @factor.group("registry")
@@ -10924,6 +10927,251 @@ def factor_registry_sync(ctx, path, dry_run, as_json):
         click.echo("Nothing to change: the registry already matches the file.")
     else:
         click.echo(f"Synced the factor registry from {name}.")
+
+
+def _factor_store(cfg):
+    from fafnir.factor.store import Store
+
+    return Store(cfg.factor_store_dir)
+
+
+@factor.command("load")
+@click.argument(
+    "artifact", type=click.Path(exists=True, file_okay=False, path_type=str)
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Validate and check; stage, promote and publish nothing.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The result as one JSON object.")
+@click.pass_context
+def factor_load(ctx, artifact, dry_run, as_json):
+    """Load one fu run artifact into the factor tables and the store.
+
+    \b
+      fafnir factor load /var/fafnir/factor-artifacts/<run_id> --dry-run
+      fafnir factor load /var/fafnir/factor-artifacts/<run_id>
+
+    Validate (the manifest, every file's checksum, rows, columns and dates, the
+    model's registered hash, factors and indices, the transformed-columns rule,
+    sessions), stage the security-level files in the store, run the factor DQ
+    checks on the staged data, then promote in one transaction and rename the
+    files into place (ADR 0026 §3). A run already loaded is not loaded again; the
+    same run_id from a different manifest is refused.
+
+    \b
+    Exit status (fu's table, ADR 0029 §3):
+      0  loaded, or already loaded
+      1  unexpected error, the store or the filesystem included
+      2  usage error
+      3  the artifact failed validation; nothing was staged
+      4  a factor DQ check failed on the staged data; nothing was promoted
+    """
+    import json
+
+    from fafnir.ingest import factors as loader
+
+    cfg = ctx.obj["config"]
+    result = loader.load_artifact(
+        cfg.dsn, _factor_store(cfg), artifact, dry_run=dry_run
+    )
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), indent=2, default=str))
+    else:
+        click.echo(result.message, err=result.exit_code != 0)
+        for c in result.conditions[:20]:
+            click.echo(
+                f"  {c['severity']:5}  {c['check']}  {json.dumps(c['key'])}",
+                err=result.exit_code != 0,
+            )
+        if len(result.conditions) > 20:
+            click.echo(f"  ... {len(result.conditions) - 20} more (--json)")
+        if result.counts:
+            click.echo(
+                "  rows: "
+                + ", ".join(f"{k} {v}" for k, v in sorted(result.counts.items()))
+            )
+    ctx.exit(result.exit_code)
+
+
+@factor.command("runs")
+@click.option("--model", help="A model name, or name.version.")
+@click.option(
+    "--since",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="Runs whose dates reach this date or later.",
+)
+@click.option("-n", "--limit", type=int, default=50, show_default=True)
+@click.option("--json", "as_json", is_flag=True, help="The runs as JSON.")
+@click.pass_context
+def factor_runs(ctx, model, since, limit, as_json):
+    """The loaded runs, newest first: model, dates, status, current sessions."""
+    import json
+
+    from fafnir.db import repository as repo
+
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = repo.factor_runs(
+            database, model=model, since=since.date() if since else None, limit=limit
+        )
+    if as_json:
+        click.echo(json.dumps(rows, indent=2, default=str))
+        return
+    if not rows:
+        click.echo("No runs loaded.")
+        return
+    _echo_table(
+        ["RUN", "MODEL", "TYPE", "FROM", "TO", "STATUS", "CURRENT", "LOADED"],
+        [
+            [
+                r["run_id"],
+                f"{r['model']}.{r['version']}" if r["model"] else "(descriptors)",
+                r["run_type"],
+                str(r["date_from"]),
+                str(r["date_to"]),
+                r["status"],
+                str(r["current_sessions"]),
+                f"{r['loaded_at']:%Y-%m-%d %H:%M}",
+            ]
+            for r in rows
+        ],
+        right=(6,),
+    )
+
+
+@factor.command("verify")
+@click.option(
+    "--repair",
+    is_flag=True,
+    help="Finish unfinished renames; remove staging of unrecorded runs.",
+)
+@click.option(
+    "--prune-superseded",
+    is_flag=True,
+    help="Remove the files of runs superseded, and the loaded artifacts, "
+    "more than [factor] artifact_retention_days (30) days ago.",
+)
+@click.option(
+    "--quick",
+    is_flag=True,
+    help="Row counts from the footers only; skip the checksums.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The report as JSON.")
+@click.pass_context
+def factor_verify(ctx, repair, prune_superseded, quick, as_json):
+    """The store against factor.partition (ADR 0024 §3).
+
+    Every registered file is published with its rows and checksum; nothing
+    outside staging is unregistered; no staging is left over. --repair never
+    deletes a published file. Exits 0 when the store matches (after any repair),
+    4 when a problem remains.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.ingest import factors as loader
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        report = loader.verify_store(
+            database,
+            _factor_store(cfg),
+            repair=repair,
+            deep=not quick,
+            prune_superseded=prune_superseded,
+            retention_days=cfg.factor_artifact_retention_days,
+            artifact_dir=Path(cfg.factor_artifact_dir),
+            artifact_retention_days=cfg.factor_artifact_retention_days,
+        )
+        database.commit()
+    if as_json:
+        click.echo(json.dumps(report.as_dict(), indent=2, default=str))
+    else:
+        click.echo(f"{_plural(report.checked, 'registered file')} checked.")
+        for label, items in (
+            ("Repaired", report.repaired),
+            ("Pruned", report.pruned),
+            ("Problem", report.problems),
+        ):
+            for item in items:
+                click.echo(f"  {label}: {json.dumps(item, default=str)}")
+        if not report.problems:
+            click.echo("The store matches its register.")
+    ctx.exit(report.exit_code)
+
+
+def _version_command(ctx, action, name, version, dry_run, yes, as_json):
+    import json
+
+    from fafnir.ingest import factors as loader
+
+    if not (dry_run or yes):
+        raise click.UsageError(f"{action} needs --dry-run first, then --yes.")
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        try:
+            if action == "purge":
+                out = loader.purge_model_version(
+                    database, _factor_store(cfg), name, version, dry_run=dry_run
+                )
+            else:
+                out = loader.promote_model_version(
+                    database, name, version, dry_run=dry_run
+                )
+        except loader.VersionRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+        if dry_run:
+            database.rollback()
+        else:
+            database.commit()
+    if as_json:
+        click.echo(json.dumps(out, indent=2, default=str))
+    elif action == "purge":
+        verb = "Would remove" if dry_run else "Removed"
+        click.echo(
+            f"{verb} {_plural(len(out['files']), 'exposure file')} of "
+            f"{out['model']} ({out['rows']} rows)."
+        )
+    elif not out["changed"]:
+        click.echo(f"{out['model']} is already production.")
+    else:
+        verb = "Would make" if dry_run else "Made"
+        demoted = ", ".join(out["demoted"]) or "none"
+        click.echo(f"{verb} {out['model']} production (superseded: {demoted}).")
+
+
+@factor.command("purge")
+@click.option("--model", "name", required=True, help="The model name.")
+@click.option("--version", required=True, help="The model version.")
+@click.option("--dry-run", is_flag=True, help="Say what would be removed.")
+@click.option("--yes", is_flag=True, help="Remove it.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def factor_purge(ctx, name, version, dry_run, yes, as_json):
+    """Remove a model version's security-level files (an operator command).
+
+    Refused for the production version and the one before it, which the retention
+    rule keeps (ADR 0026 §7). Run records, manifests and small tables stay; a
+    purged version is recomputed from its manifests if it is ever needed.
+    """
+    _version_command(ctx, "purge", name, version, dry_run, yes, as_json)
+
+
+@factor.command("promote")
+@click.option("--model", "name", required=True, help="The model name.")
+@click.option("--version", required=True, help="The model version.")
+@click.option("--dry-run", is_flag=True, help="Say what would change.")
+@click.option("--yes", is_flag=True, help="Make it production.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def factor_promote(ctx, name, version, dry_run, yes, as_json):
+    """Make a published model version production (an operator command).
+
+    The version must have left draft and have a loaded run; the name's previous
+    production version becomes superseded (ADR 0026 §5).
+    """
+    _version_command(ctx, "promote", name, version, dry_run, yes, as_json)
 
 
 @main.group()

@@ -1,0 +1,668 @@
+{
+  "factors": [
+    {
+      "code": "market",
+      "definition_ref": "fu.estimation",
+      "definition_version": "1",
+      "description": "Market: every security has exposure 1",
+      "factor_family": "market",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": []
+      },
+      "lookback_sessions": null,
+      "name": "Market",
+      "status": "active"
+    },
+    {
+      "code": "ind_alpha",
+      "definition_ref": "fu.industries",
+      "definition_version": "1",
+      "description": "Industry: Alpha",
+      "factor_family": "industry",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_classification"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Alpha",
+      "status": "active"
+    },
+    {
+      "code": "ind_beta",
+      "definition_ref": "fu.industries",
+      "definition_version": "1",
+      "description": "Industry: Beta",
+      "factor_family": "industry",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_classification"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Beta",
+      "status": "active"
+    },
+    {
+      "code": "size",
+      "definition_ref": "fu.descriptors.size",
+      "definition_version": "1",
+      "description": "Style: log_cap x 1.0",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Size",
+      "status": "active"
+    },
+    {
+      "code": "nonlinear_size",
+      "definition_ref": "fu.descriptors.nonlinear_size",
+      "definition_version": "1",
+      "description": "Style: size_cubed x 1.0",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Nonlinear Size",
+      "status": "active"
+    },
+    {
+      "code": "beta",
+      "definition_ref": "fu.descriptors.beta",
+      "definition_version": "1",
+      "description": "Style: beta x 1.0",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Beta",
+      "status": "active"
+    },
+    {
+      "code": "residual_volatility",
+      "definition_ref": "fu.descriptors.residual_volatility",
+      "definition_version": "1",
+      "description": "Style: dastd x 0.75, cmra x 0.15, hsigma x 0.1",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Residual Volatility",
+      "status": "active"
+    },
+    {
+      "code": "momentum",
+      "definition_ref": "fu.descriptors.momentum",
+      "definition_version": "1",
+      "description": "Style: momentum x 1.0",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Momentum",
+      "status": "active"
+    },
+    {
+      "code": "short_term_reversal",
+      "definition_ref": "fu.descriptors.short_term_reversal",
+      "definition_version": "1",
+      "description": "Style: short_term_reversal x 1.0",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Short Term Reversal",
+      "status": "active"
+    },
+    {
+      "code": "value",
+      "definition_ref": "fu.descriptors.value",
+      "definition_version": "1",
+      "description": "Style: book_to_price x 1.0",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe",
+          "panel_statements"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Value",
+      "status": "active"
+    },
+    {
+      "code": "earnings_yield",
+      "definition_ref": "fu.descriptors.earnings_yield",
+      "definition_version": "1",
+      "description": "Style: earnings_to_price x 0.75, cash_flow_to_price x 0.25",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe",
+          "panel_statements"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Earnings Yield",
+      "status": "active"
+    },
+    {
+      "code": "growth",
+      "definition_ref": "fu.descriptors.growth",
+      "definition_version": "1",
+      "description": "Style: sales_growth x 0.5, earnings_growth x 0.5",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe",
+          "panel_statements"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Growth",
+      "status": "active"
+    },
+    {
+      "code": "leverage",
+      "definition_ref": "fu.descriptors.leverage",
+      "definition_version": "1",
+      "description": "Style: market_leverage x 0.5, debt_to_assets x 0.5",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe",
+          "panel_statements"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Leverage",
+      "status": "active"
+    },
+    {
+      "code": "liquidity",
+      "definition_ref": "fu.descriptors.liquidity",
+      "definition_version": "1",
+      "description": "Style: stom x 0.35, stoq x 0.35, stoa x 0.3",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Liquidity",
+      "status": "active"
+    },
+    {
+      "code": "dividend_yield",
+      "definition_ref": "fu.descriptors.dividend_yield",
+      "definition_version": "1",
+      "description": "Style: dividend_to_price x 1.0",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe",
+          "panel_statements"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Dividend Yield",
+      "status": "active"
+    },
+    {
+      "code": "profitability",
+      "definition_ref": "fu.descriptors.profitability",
+      "definition_version": "1",
+      "description": "Style: gross_profit_to_assets x 0.5, return_on_equity x 0.5",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe",
+          "panel_statements"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Profitability",
+      "status": "active"
+    },
+    {
+      "code": "investment",
+      "definition_ref": "fu.descriptors.investment",
+      "definition_version": "1",
+      "description": "Style: asset_growth x 0.5, share_issuance x 0.5",
+      "factor_family": "style",
+      "first_observed_date": null,
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "rates",
+          "panel_universe",
+          "panel_statements"
+        ]
+      },
+      "lookback_sessions": null,
+      "name": "Investment",
+      "status": "active"
+    }
+  ],
+  "generated_by": {
+    "fu_git_sha": "893b22d6da57b156927ed79c17c63e5bb935d144",
+    "fu_version": "0.3.0"
+  },
+  "models": [
+    {
+      "config": {
+        "artifact": {
+          "transformed_recovered_from": [
+            "diagnostic:exposure/restandardize_shift",
+            "diagnostic:exposure/restandardize_scale"
+          ],
+          "transformed_stored_for": [
+            "nonlinear_size",
+            "residual_volatility"
+          ]
+        },
+        "delisting": {
+          "distressed_nasdaq": -0.55,
+          "distressed_nyse_amex": -0.3,
+          "distressed_reasons": [
+            "bankruptcyliquidation",
+            "regulatorydelisting"
+          ],
+          "merger": 0.0,
+          "merger_reasons": [
+            "acquisitionby",
+            "mergerto"
+          ],
+          "unknown": -0.3
+        },
+        "estu": {
+          "cap_entry_share": 0.98,
+          "cap_exit_share": 0.99,
+          "categories": [
+            "Domestic Common Stock",
+            "Domestic Common Stock Primary Class",
+            "Domestic Common Stock Secondary Class"
+          ],
+          "currency": "USD",
+          "exchanges": [
+            "NYSE",
+            "NASDAQ",
+            "AMEX"
+          ],
+          "min_history_sessions": 60,
+          "min_median_price": 1.0,
+          "min_traded_share": 0.9,
+          "price_window": 20,
+          "trading_window": 63
+        },
+        "factor_cov_half_life": 126,
+        "factor_cov_min_sessions": 10,
+        "index_base_level": 100.0,
+        "industry_map_sha256": "4585ef3f714948764137f4326535ed8704478c16decd7cf4b3e8af97b8d6d8a7",
+        "max_annual_age_days": 550,
+        "max_stale_sessions": 21,
+        "max_statement_age_days": 450,
+        "min_regression_dof": 5,
+        "min_style_observations": 30,
+        "return_screen_max": 5.0,
+        "sic_map_sha256": "1568557ce3644eac81397bbfe3c84e778e83a17c732fd1359c2563b87a83bdc2",
+        "specific_half_life": 84,
+        "specific_min_obs": 10,
+        "winsor_mads": 5.0
+      },
+      "config_hash": "26265cdfdfa052cdee1d2c533c72c6a0a61860bd6dde800a63c7b8109a9804e0",
+      "factors": [
+        {
+          "code": "market",
+          "definition_version": "1",
+          "descriptor_weights": {},
+          "orthogonalize_against": [],
+          "position": 0,
+          "role": "market"
+        },
+        {
+          "code": "ind_alpha",
+          "definition_version": "1",
+          "descriptor_weights": {},
+          "orthogonalize_against": [],
+          "position": 1,
+          "role": "industry"
+        },
+        {
+          "code": "ind_beta",
+          "definition_version": "1",
+          "descriptor_weights": {},
+          "orthogonalize_against": [],
+          "position": 2,
+          "role": "industry"
+        },
+        {
+          "code": "size",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "log_cap": 1.0
+          },
+          "orthogonalize_against": [],
+          "position": 3,
+          "role": "style"
+        },
+        {
+          "code": "nonlinear_size",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "size_cubed": 1.0
+          },
+          "orthogonalize_against": [
+            "size"
+          ],
+          "position": 4,
+          "role": "style"
+        },
+        {
+          "code": "beta",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "beta": 1.0
+          },
+          "orthogonalize_against": [],
+          "position": 5,
+          "role": "style"
+        },
+        {
+          "code": "residual_volatility",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "cmra": 0.15,
+            "dastd": 0.75,
+            "hsigma": 0.1
+          },
+          "orthogonalize_against": [
+            "beta",
+            "size"
+          ],
+          "position": 6,
+          "role": "style"
+        },
+        {
+          "code": "momentum",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "momentum": 1.0
+          },
+          "orthogonalize_against": [],
+          "position": 7,
+          "role": "style"
+        },
+        {
+          "code": "short_term_reversal",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "short_term_reversal": 1.0
+          },
+          "orthogonalize_against": [],
+          "position": 8,
+          "role": "style"
+        },
+        {
+          "code": "value",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "book_to_price": 1.0
+          },
+          "orthogonalize_against": [],
+          "position": 9,
+          "role": "style"
+        },
+        {
+          "code": "earnings_yield",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "cash_flow_to_price": 0.25,
+            "earnings_to_price": 0.75
+          },
+          "orthogonalize_against": [],
+          "position": 10,
+          "role": "style"
+        },
+        {
+          "code": "growth",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "earnings_growth": 0.5,
+            "sales_growth": 0.5
+          },
+          "orthogonalize_against": [],
+          "position": 11,
+          "role": "style"
+        },
+        {
+          "code": "leverage",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "debt_to_assets": 0.5,
+            "market_leverage": 0.5
+          },
+          "orthogonalize_against": [],
+          "position": 12,
+          "role": "style"
+        },
+        {
+          "code": "liquidity",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "stoa": 0.3,
+            "stom": 0.35,
+            "stoq": 0.35
+          },
+          "orthogonalize_against": [],
+          "position": 13,
+          "role": "style"
+        },
+        {
+          "code": "dividend_yield",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "dividend_to_price": 1.0
+          },
+          "orthogonalize_against": [],
+          "position": 14,
+          "role": "style"
+        },
+        {
+          "code": "profitability",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "gross_profit_to_assets": 0.5,
+            "return_on_equity": 0.5
+          },
+          "orthogonalize_against": [],
+          "position": 15,
+          "role": "style"
+        },
+        {
+          "code": "investment",
+          "definition_version": "1",
+          "descriptor_weights": {
+            "asset_growth": 0.5,
+            "share_issuance": 0.5
+          },
+          "orthogonalize_against": [],
+          "position": 16,
+          "role": "style"
+        }
+      ],
+      "indices": [
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "market",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "ind_alpha",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "ind_beta",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "size",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "nonlinear_size",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "beta",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "residual_volatility",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "momentum",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "short_term_reversal",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "value",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "earnings_yield",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "growth",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "leverage",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "liquidity",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "dividend_yield",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "profitability",
+          "method": "pure_factor"
+        },
+        {
+          "base_date": "2020-05-15",
+          "base_level": 100.0,
+          "factor": "investment",
+          "method": "pure_factor"
+        }
+      ],
+      "model_family": "barra_xs",
+      "name": "us_equity_v1",
+      "start_date": "2020-05-15",
+      "status": "draft",
+      "version": "1"
+    }
+  ],
+  "registry_version": 1
+}

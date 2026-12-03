@@ -647,7 +647,9 @@ def test_the_classification_checks_find_what_they_say_and_recheck_closes_them(db
     )
     db.commit()
     out = checks.run_all(db)
-    assert list(out)[-6:] == list(checks.CLASSIFICATION_CHECKS)
+    # The classification checks' keys come just before the factor checks' (M6).
+    tail = len(checks.FACTOR_CHECKS)
+    assert list(out)[-6 - tail : -tail] == list(checks.CLASSIFICATION_CHECKS)
     assert [f["security_id"] for f in _flags(db, "classification_missing")] == [loner]
     assert [f["record_key"]["code"] for f in _flags(db, "classification_unmapped")] == [
         "3661"

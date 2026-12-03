@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rtrimble13/fafnir/blob/main/doc/schemas/factor-registry.schema.json",
+  "title": "Factor registry file, version 1",
+  "description": "The file fu exports and `fafnir factor registry sync` loads: the factor library and the model versions. Three rules a schema cannot state are enforced by the command: a model's factor positions are exactly 0 to n-1; every code a model names is in `factors`; and config_hash is the sha256 of the model document (doc/operations.md, 'The factor registry').",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["registry_version", "factors"],
+  "properties": {
+    "registry_version": { "const": 1 },
+    "generated_by": {
+      "type": "object",
+      "description": "Who wrote the file: fu's version and commit. Informational.",
+      "additionalProperties": true
+    },
+    "factors": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/factor" }
+    },
+    "models": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/model" }
+    }
+  },
+  "$defs": {
+    "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+    "date": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "factor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "name", "factor_family"],
+      "properties": {
+        "code": { "$ref": "#/$defs/code", "description": "The factor's stable name. Never reused." },
+        "name": { "type": "string" },
+        "description": { "type": ["string", "null"] },
+        "factor_family": { "enum": ["market", "industry", "style", "technical", "fundamental", "statistical"] },
+        "definition_ref": { "type": ["string", "null"], "description": "The fu module path of the implementation." },
+        "definition_version": { "type": ["string", "null"], "description": "The library's current version of the definition." },
+        "inputs": { "type": ["object", "null"], "description": "The bulk reads and line items the definition depends on." },
+        "lookback_sessions": { "type": ["integer", "null"], "minimum": 0 },
+        "first_observed_date": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/date" }] },
+        "status": { "enum": ["research", "candidate", "active", "deprecated", "retired", null], "description": "Default research." }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "model_family", "start_date", "config", "config_hash", "factors"],
+      "properties": {
+        "name": { "$ref": "#/$defs/code" },
+        "version": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$" },
+        "model_family": { "enum": ["barra_xs", "statistical_pca"] },
+        "start_date": { "$ref": "#/$defs/date" },
+        "status": {
+          "enum": ["draft", "published", null],
+          "description": "Default draft. A draft may still change; published is frozen. production and superseded are set by fafnir, never by a file."
+        },
+        "config": { "type": "object", "description": "The full model configuration." },
+        "config_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "factors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "role", "position"],
+            "properties": {
+              "code": { "$ref": "#/$defs/code" },
+              "role": { "enum": ["market", "industry", "style"] },
+              "position": { "type": "integer", "minimum": 0, "description": "The factor's column number in this model, from 0." },
+              "definition_version": { "type": ["string", "null"], "description": "The definition version this model version uses." },
+              "orthogonalize_against": { "type": ["array", "null"], "items": { "$ref": "#/$defs/code" } },
+              "descriptor_weights": { "type": ["object", "null"], "additionalProperties": { "type": "number" } }
+            }
+          }
+        },
+        "indices": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["factor", "method", "base_date", "base_level"],
+            "properties": {
+              "factor": { "$ref": "#/$defs/code" },
+              "method": { "$ref": "#/$defs/code", "description": "pure_factor in v1." },
+              "base_date": { "$ref": "#/$defs/date" },
+              "base_level": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

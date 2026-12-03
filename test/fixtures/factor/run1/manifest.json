@@ -1,0 +1,631 @@
+{
+  "code": {
+    "fu_git_sha": "893b22d6da57b156927ed79c17c63e5bb935d144",
+    "fu_version": "0.3.0"
+  },
+  "contract_version": 1,
+  "date_from": "2020-05-15",
+  "date_to": "2020-06-05",
+  "finished_at": "2026-12-03T22:59:57Z",
+  "host": "vm",
+  "inputs": [
+    {
+      "args": {
+        "end_date": "2020-06-05",
+        "start_date": "2020-05-15"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-05-14",
+        "start_date": "2020-05-15"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-06-25",
+        "start_date": "2020-06-06"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-05-31",
+        "start_date": "2019-02-10"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-05-31",
+        "start_date": "2019-02-10"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-05-31",
+        "start_date": "2019-02-10"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-05-31",
+        "items": [
+          "dividends_paid",
+          "gross_profit",
+          "net_cash_operating",
+          "net_income_common",
+          "revenue",
+          "shares_outstanding",
+          "total_assets",
+          "total_debt",
+          "total_equity_parent",
+          "weighted_average_shares"
+        ],
+        "start_date": "2019-02-10"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_statements",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:statements.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {},
+      "fafnir_version": "fixture",
+      "read": "panel_classification",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:classification.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-06-05",
+        "start_date": "2019-02-27"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-06-05",
+        "start_date": "2019-02-27"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-06-05",
+        "start_date": "2019-02-27"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "end_date": "2020-06-05",
+        "items": [
+          "dividends_paid",
+          "gross_profit",
+          "net_cash_operating",
+          "net_income_common",
+          "revenue",
+          "shares_outstanding",
+          "total_assets",
+          "total_debt",
+          "total_equity_parent",
+          "weighted_average_shares"
+        ],
+        "start_date": "2019-02-27"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_statements",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:statements.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {},
+      "fafnir_version": "fixture",
+      "read": "panel_classification",
+      "read_at": "2020-06-30T22:00:00Z",
+      "relations": [
+        "fixture:classification.parquet"
+      ],
+      "sources": []
+    }
+  ],
+  "model": {
+    "config_hash": "26265cdfdfa052cdee1d2c533c72c6a0a61860bd6dde800a63c7b8109a9804e0",
+    "model_family": "barra_xs",
+    "name": "us_equity_v1",
+    "version": "1"
+  },
+  "outputs": [
+    {
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64"
+        },
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "log_cap",
+          "type": "float"
+        },
+        {
+          "name": "beta",
+          "type": "float"
+        },
+        {
+          "name": "dastd",
+          "type": "float"
+        },
+        {
+          "name": "cmra",
+          "type": "float"
+        },
+        {
+          "name": "hsigma",
+          "type": "float"
+        },
+        {
+          "name": "momentum",
+          "type": "float"
+        },
+        {
+          "name": "short_term_reversal",
+          "type": "float"
+        },
+        {
+          "name": "book_to_price",
+          "type": "float"
+        },
+        {
+          "name": "earnings_to_price",
+          "type": "float"
+        },
+        {
+          "name": "cash_flow_to_price",
+          "type": "float"
+        },
+        {
+          "name": "sales_growth",
+          "type": "float"
+        },
+        {
+          "name": "earnings_growth",
+          "type": "float"
+        },
+        {
+          "name": "market_leverage",
+          "type": "float"
+        },
+        {
+          "name": "debt_to_assets",
+          "type": "float"
+        },
+        {
+          "name": "stom",
+          "type": "float"
+        },
+        {
+          "name": "stoq",
+          "type": "float"
+        },
+        {
+          "name": "stoa",
+          "type": "float"
+        },
+        {
+          "name": "dividend_to_price",
+          "type": "float"
+        },
+        {
+          "name": "gross_profit_to_assets",
+          "type": "float"
+        },
+        {
+          "name": "return_on_equity",
+          "type": "float"
+        },
+        {
+          "name": "asset_growth",
+          "type": "float"
+        },
+        {
+          "name": "share_issuance",
+          "type": "float"
+        },
+        {
+          "name": "knowledge_date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "estimated_fundamentals",
+          "type": "bool"
+        },
+        {
+          "name": "run_id",
+          "type": "string"
+        }
+      ],
+      "dataset": "descriptor",
+      "date_from": "2020-05-15",
+      "date_to": "2020-06-05",
+      "path": "descriptor/year=2020/b1bec0f8-d3ed-5bce-be21-a589b086a58e.parquet",
+      "row_count": 704,
+      "sha256": "9ce04f92b55eba552284333cba3d7d2824445c74ed4d0cc91227f7359a4c3ff0"
+    },
+    {
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64"
+        },
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "size",
+          "type": "float"
+        },
+        {
+          "name": "nonlinear_size",
+          "type": "float"
+        },
+        {
+          "name": "beta",
+          "type": "float"
+        },
+        {
+          "name": "residual_volatility",
+          "type": "float"
+        },
+        {
+          "name": "momentum",
+          "type": "float"
+        },
+        {
+          "name": "short_term_reversal",
+          "type": "float"
+        },
+        {
+          "name": "value",
+          "type": "float"
+        },
+        {
+          "name": "earnings_yield",
+          "type": "float"
+        },
+        {
+          "name": "growth",
+          "type": "float"
+        },
+        {
+          "name": "leverage",
+          "type": "float"
+        },
+        {
+          "name": "liquidity",
+          "type": "float"
+        },
+        {
+          "name": "dividend_yield",
+          "type": "float"
+        },
+        {
+          "name": "profitability",
+          "type": "float"
+        },
+        {
+          "name": "investment",
+          "type": "float"
+        },
+        {
+          "name": "nonlinear_size__transformed",
+          "type": "float"
+        },
+        {
+          "name": "residual_volatility__transformed",
+          "type": "float"
+        },
+        {
+          "name": "industry_code",
+          "type": "string"
+        },
+        {
+          "name": "industry_carried_back",
+          "type": "bool"
+        },
+        {
+          "name": "in_estu",
+          "type": "bool"
+        },
+        {
+          "name": "imputed",
+          "type": "int32"
+        },
+        {
+          "name": "total_return",
+          "type": "double"
+        },
+        {
+          "name": "return_imputed",
+          "type": "bool"
+        },
+        {
+          "name": "regression_weight",
+          "type": "double"
+        },
+        {
+          "name": "specific_return",
+          "type": "double"
+        },
+        {
+          "name": "specific_risk",
+          "type": "double"
+        },
+        {
+          "name": "specific_risk_structural",
+          "type": "bool"
+        },
+        {
+          "name": "covered",
+          "type": "bool"
+        },
+        {
+          "name": "run_id",
+          "type": "string"
+        }
+      ],
+      "dataset": "exposure",
+      "date_from": "2020-05-15",
+      "date_to": "2020-06-05",
+      "path": "exposure/model=us_equity_v1.1/year=2020/b1bec0f8-d3ed-5bce-be21-a589b086a58e.parquet",
+      "row_count": 704,
+      "sha256": "7d7f4889995c4ad4da08737635d61b0d010f5cb4f545ea380da1008e78cf19f3"
+    },
+    {
+      "columns": [
+        {
+          "name": "factor_code",
+          "type": "string"
+        },
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "factor_return",
+          "type": "double"
+        },
+        {
+          "name": "std_error",
+          "type": "double"
+        },
+        {
+          "name": "t_stat",
+          "type": "double"
+        }
+      ],
+      "dataset": "factor_return",
+      "date_from": "2020-05-18",
+      "date_to": "2020-06-05",
+      "path": "factor_return.parquet",
+      "row_count": 255,
+      "sha256": "d74540ddc6e97b7c0e00881a087a470910a55640044da80b81d50af4b839def2"
+    },
+    {
+      "columns": [
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "n_obs",
+          "type": "int32"
+        },
+        {
+          "name": "n_estu",
+          "type": "int32"
+        },
+        {
+          "name": "r2",
+          "type": "double"
+        },
+        {
+          "name": "adj_r2",
+          "type": "double"
+        },
+        {
+          "name": "condition_number",
+          "type": "double"
+        }
+      ],
+      "dataset": "regression_stat",
+      "date_from": "2020-05-18",
+      "date_to": "2020-06-05",
+      "path": "regression_stat.parquet",
+      "row_count": 15,
+      "sha256": "325c4879b69ca0eca5d6ab6b50764a9b743192604478e2a6af1f6986315a4e04"
+    },
+    {
+      "columns": [
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "n_factors",
+          "type": "int32"
+        },
+        {
+          "name": "packed_upper",
+          "type": "list<element: double>"
+        },
+        {
+          "name": "half_life_sessions",
+          "type": "int32"
+        }
+      ],
+      "dataset": "factor_covariance",
+      "date_from": "2020-05-29",
+      "date_to": "2020-06-05",
+      "path": "factor_covariance.parquet",
+      "row_count": 6,
+      "sha256": "fd7cfac26e31c62b3c419560937d3c746578563ec6dfe89ed6ee50da83751716"
+    },
+    {
+      "columns": [
+        {
+          "name": "factor_code",
+          "type": "string"
+        },
+        {
+          "name": "method",
+          "type": "string"
+        },
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "level",
+          "type": "double"
+        },
+        {
+          "name": "index_return",
+          "type": "double"
+        }
+      ],
+      "dataset": "index_level",
+      "date_from": "2020-05-15",
+      "date_to": "2020-06-05",
+      "path": "index_level.parquet",
+      "row_count": 272,
+      "sha256": "6c40d24bc5ddfeffe2af5f7e9f0a876b3c560358974869468d0afe6f02788d57"
+    },
+    {
+      "columns": [
+        {
+          "name": "date",
+          "type": "date32[day]"
+        },
+        {
+          "name": "scope",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "factor_code",
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "type": "double"
+        },
+        {
+          "name": "threshold",
+          "type": "double"
+        },
+        {
+          "name": "breached",
+          "type": "bool"
+        }
+      ],
+      "dataset": "diagnostic",
+      "date_from": "2020-05-15",
+      "date_to": "2020-06-05",
+      "path": "diagnostic.parquet",
+      "row_count": 371,
+      "sha256": "a578799418619834a3d1d3540dbeab1ec18b45bfe97403f0cecfd489c9f284f1"
+    }
+  ],
+  "run_id": "b1bec0f8-d3ed-5bce-be21-a589b086a58e",
+  "run_type": "research",
+  "started_at": "2026-12-03T22:59:57Z",
+  "summary": {
+    "estu_per_day": {
+      "max": 34,
+      "min": 33
+    },
+    "estu_security_dates": 534,
+    "imputed_values": 64,
+    "securities_per_day": {
+      "max": 44,
+      "min": 44
+    },
+    "security_dates": 704,
+    "sessions": 16
+  }
+}

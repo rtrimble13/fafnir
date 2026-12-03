@@ -31,6 +31,9 @@ dependencies = [
     "psycopg[binary]>=3.1.0",
     # The bulk panel reads (ADR 0025) return Arrow tables and write Parquet.
     "pyarrow>=15.0",
+    # `fafnir factor load` validates a run's manifest against its JSON Schema
+    # (ADR 0026 §3; src/fafnir/factor/schemas, copies of doc/schemas).
+    "jsonschema>=4.18",
 ]
 
 [project.optional-dependencies]
@@ -42,9 +45,6 @@ dev = [
     "black==26.5.1",
     "isort==8.0.1",
     "flake8==7.3.0",
-    # The factor manifest and registry schemas (doc/schemas) are tested as JSON
-    # Schema. Test-only: nothing fafnir runs imports it.
-    "jsonschema>=4.18",
 ]
 
 # The MCP server (ADR 0008 §3, ADR 0010). Optional because the warehouse and duk
@@ -84,6 +84,11 @@ package-dir = { "" = "src" }
 # number lives in source rather than being derived from the git tag: this warehouse
 # is deployed by `git pull` into an editable install, and a version baked at install
 # time reports whenever pip last ran rather than the code that is running.
+# The factor manifest and registry schemas the loader validates against: copies of
+# doc/schemas, which stays their authoritative home (a test holds the two equal).
+[tool.setuptools.package-data]
+"fafnir.factor.schemas" = ["*.json"]
+
 [tool.setuptools.dynamic]
 version = { attr = "fafnir.__version__" }
 
