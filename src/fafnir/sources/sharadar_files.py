@@ -38,7 +38,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Callable, Collection, Iterator, Mapping, Optional
+from typing import Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 #: Legacy codes Sharadar still accepts in its paths, to the modern names the ledger
 #: stores (``landing.sharadar_file.vendor_table``).
@@ -441,3 +441,69 @@ def group_by_ticker(
             for ticker in sorted(runs):
                 ordered = sorted(runs.pop(ticker), key=lambda r: r[1][d])
                 yield ticker, [typed(line, fields) for line, fields in ordered]
+
+
+def group_merged_by_ticker(
+    sources: Sequence[tuple[str | Path, Optional[str], Mapping[str, Collection[str]]]],
+    table: str,
+    *,
+    scratch_dir: Optional[str | Path] = None,
+    buckets: int = SORT_BUCKETS,
+) -> Iterator[tuple[str, dict[date, dict]]]:
+    """``(ticker, {date: row})`` once per ticker, in ticker order, across several
+    files: each source is ``(path, member, wanted)``, oldest first, and reads the
+    rows :func:`select_rows` would. Where two rows hold one ticker's date, the one
+    stamped later (``lastupdated``) wins, and on the same stamp the later file's,
+    or the later line's in one file.
+
+    :func:`group_by_ticker` for several files at once, with the same bound: the rows
+    wanted are written to ``buckets`` files under a ``.sharadar-sort-*`` directory in
+    ``scratch_dir``, each a contiguous range of the sorted tickers, and memory holds
+    one bucket. The price nightly reads its deltas this way (2026-12-03): since
+    2026-11-20 one night's SEP or SFP delta can hold a million rows of re-stamped
+    history, and merging them in memory took the host's whole 3.8 GB. The files may
+    order or extend their columns differently; each row is typed by its own file's
+    header.
+    """
+    tickers = sorted({k for _, _, wanted in sources for k in wanted})
+    if not tickers:
+        return
+    n = min(buckets, len(tickers))
+    bucket_of = {ticker: i * n // len(tickers) for i, ticker in enumerate(tickers)}
+    with tempfile.TemporaryDirectory(prefix=".sharadar-sort-", dir=scratch_dir) as tmp:
+        parts = [Path(tmp) / f"{i:04d}.csv" for i in range(n)]
+        typers, dates = [], []
+        with ExitStack() as stack:
+            writers = [
+                csv.writer(
+                    stack.enter_context(p.open("w", newline="", encoding="utf-8"))
+                )
+                for p in parts
+            ]
+            for index, (path, member, wanted) in enumerate(sources):
+                name = Path(path).name
+                with open_text(path, member) as fh:
+                    cols, t, d, rows = _matching(csv.reader(fh), name, wanted)
+                    typers.append(_typer(table, cols, name))
+                    dates.append(d)
+                    for line, fields in rows:
+                        writers[bucket_of[fields[t]]].writerow(
+                            [index, line, fields[t], *fields]
+                        )
+        for part in parts:
+            runs: dict[str, list[tuple[int, int, list[str]]]] = defaultdict(list)
+            with part.open(newline="", encoding="utf-8") as fh:
+                for index, line, ticker, *fields in csv.reader(fh):
+                    runs[ticker].append((int(index), int(line), fields))
+            part.unlink()
+            for ticker in sorted(runs):
+                merged: dict[date, dict] = {}
+                for index, line, fields in sorted(
+                    runs.pop(ticker), key=lambda r: (r[0], r[1])
+                ):
+                    row = typers[index](line, fields)
+                    held = merged.get(row["date"])
+                    stamp = row.get("lastupdated") or date.min
+                    if held is None or stamp >= (held.get("lastupdated") or date.min):
+                        merged[row["date"]] = row
+                yield ticker, merged

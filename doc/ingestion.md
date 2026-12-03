@@ -228,8 +228,16 @@ prices:nightly`) names the last file applied per table in `params.through`. Befo
 the first nightly, it reads the files recorded since the current full file, which
 the backfill read. A night that failed is read again the next night. A run with
 `--symbols` applies the files to those securities and leaves `through` where it was.
-Where two files hold a bar, the one stamped later wins. For each security Sharadar
-feeds:
+Where two files hold a bar, the one stamped later wins, and on the same stamp the
+later file's. The files are read through the same on-disk sort as the backfill:
+the rows wanted go to 256 bucket files (`.sharadar-sort-*` in `bulk_dir`), each a
+range of tickers, and one bucket at a time is merged and applied, so memory holds
+about 1/256 of the night's rows whatever the deltas' size. (Until 2026-12-03 the
+night merged every row in memory. Since 2026-11-20 a night's delta can hold a
+million rows of re-stamped history, about 1.3 KB a row held as Python, and the
+nights of 12-03 were OOM-killed.) The run's progress counts the tickers read
+(`tickers_done`) against those in scope (`tickers`); only tickers with rows are read.
+For each security Sharadar feeds:
 - **A date it does not hold** is written (`new`).
 - **A bar of Sharadar's own** is rewritten when the vendor revised it (`revised`):
   a price beyond `vendor correct`'s test, max($0.01, 1 bp) or the recovery's rounding,
