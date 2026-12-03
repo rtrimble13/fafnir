@@ -1842,6 +1842,7 @@ sample --domain`; its units are what it drew. A unit's verdict is its labels
 | `dorq_run_id`, `dorq_version`, `state_at` | BIGINT, TEXT, TIMESTAMPTZ | The dorq run that wrote the night; the engines' outputs are read as of its start. |
 | `design` | JSONB | Per stratum its frame size `N`, target, rate and units drawn; the volume as written per engine (standing, new per night). |
 | `created_by`, `created_at`, `note` | | |
+| `withdrawn_at`, `withdrawn_by`, `withdrawn_reason` | TIMESTAMPTZ, TEXT, TEXT | Withdrawn from the cutover gate by `dq audit withdraw` (0051): set together, the reason required; NULL, the cycle counts. Its units and labels stay; `dq compare --audit --pool` steps over it and names it, and refuses it by name. |
 | `dq_audit_item.item_no` | INTEGER | In the order of the units' hash: it says nothing of the strata. |
 | `security_id`, `unit_date`, `period_type` | BIGINT, DATE, TEXT CHECK | The unit: a bar or missing session (`period_type` NULL), or a statement period (`annual`, `quarter`; `-` for a finding about no one period). Unique per cycle. |
 | `strata` | TEXT[] | Every stratum the unit is in: `dorq:<code>`, `dorq:error`, `dorq:withheld`, `sql:<check>:new\|standing`, `none:random`, `none:near`. |
