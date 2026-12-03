@@ -285,7 +285,7 @@ step 7, decides from the ledger what each file is still for:
 |---|---|
 | The current full file of each table | always: every loader reads it |
 | A delta its nightly has not applied (after its `through`, or after the current full before the first nightly): SEP's and SFP's by the price nightly, SF1's by the fundamentals nightly, which also counts the deltas before a whole backfill's file (#106) | always |
-| An applied delta | for 45 days, the universe step's 30-day window and a margin: a new listing reads it. SF1's are kept as long, for triage |
+| An applied delta | from 3 days before the universe step's window opens (30 days before its last successful run): a new listing reads it. About 33 days on an ordinary night; each night that failed before the step ran adds one. SF1's are kept as long, for triage |
 | A superseded full file | for `[sharadar] keep_days` (7), and the newest of each table whatever its age |
 | The TICKERS file a kept SEP, SFP or SF1 full file was fetched with (`filters.tickers_file_id`, #238) | as long as that full file: its readers map tickers through it |
 | `.*.part`, `.sharadar-sort-*` (a killed download or sort) | 24 hours |
@@ -299,12 +299,19 @@ step 7, decides from the ledger what each file is still for:
   `bulk_dir`. That means a misconfigured directory, in which everything would look
   deletable.
 - **In the night.** Step 7 runs only after steps 1 to 6 succeed, the dry-run
-  nights included. If it cannot run, it warns without failing the night.
+  nights included. If it cannot run, it warns without failing the night. The
+  `fafnir-daily` unit runs it again after every run (`ExecStopPost`), a failed or
+  OOM-killed one included, so a run of failed nights cannot fill `bulk_dir`; after a
+  good night it finds nothing left to do.
+- **Deltas are gzipped** (`<sha256>.csv.gz`, since 2026-12-03): since 2026-11-20 a
+  night's SEP or SFP delta can hold a million rows of re-stamped history, about
+  80 MB as plain CSV. The gzip is reproducible, so the same rows make the same file.
+  Every reader opens it as it does a plain CSV; older plain deltas age out as before.
 - **The record.** One run (`endpoint = prune`) records the counts, the bytes freed
   and what was kept.
 
 The directory then stays about the size of one full set (1.9 GB), plus a week of
-TICKERS/ACTIONS versions and 45 days of deltas. `monitor.sh sharadar` warns past
+TICKERS/ACTIONS versions and about 33 days of gzipped deltas. `monitor.sh sharadar` warns past
 `FAFNIR_SHARADAR_WARN_GB` (8 GB), and on a killed run's leftovers.
 
 **The nightly actions.** Both modes run over the ACTIONS file step 1 downloaded. The

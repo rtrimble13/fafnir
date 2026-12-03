@@ -925,8 +925,8 @@ def nightly(
     # A security with no bars yet (a listing the universe step minted tonight)
     # missed the deltas applied before it existed: it reads every one still on
     # disk, whichever full file they follow. `sharadar-prune` keeps the universe
-    # step's window of them (DELTA_WINDOW_DAYS), and the step mints only listings
-    # first priced inside it. Older history is `--backfill`'s.
+    # step's window of them (`sharadar_prune.delta_window_opens`), and the step
+    # mints only listings first priced inside it. Older history is `--backfill`'s.
     fresh = {t["security_id"] for t in targets if t["last_trade_date"] is None}
 
     def grouped(table: str) -> Iterator[tuple[str, dict[date, dict]]]:

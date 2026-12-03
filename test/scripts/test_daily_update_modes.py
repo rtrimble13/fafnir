@@ -294,6 +294,13 @@ def test_the_defaults_wait_out_an_outage_within_the_units_timeout():
     assert 14400 < 6 * 3600
 
 
+def test_the_unit_prunes_the_sharadar_files_after_every_run():
+    """Step 7 runs only after a good night; the unit runs the prune after any run,
+    a failed or killed one too, and a failed prune never fails the night ('-')."""
+    unit = (REPO_ROOT / "etc" / "systemd" / "fafnir-daily.service.in").read_text()
+    assert "ExecStopPost=-@FAFNIR_HOME@/.venv/bin/fafnir source sharadar-prune" in unit
+
+
 def test_fmps_night_is_not_retried(tmp_path):
     done, calls = _night(
         tmp_path, "fmp", fail="ingest prices", fail_code=75, retry=NO_WAIT
