@@ -1,0 +1,684 @@
+"""
+The bulk point-in-time panel reads (fafnir ADR 0025; migration 0053).
+
+``fu`` reads the warehouse a universe at a time: every security over a range of
+dates, for a set of fields, with what it read recorded. Each read here returns a
+:class:`~duk.datasource.base.Panel`, which unpacks as ``(table, lineage)``:
+
+- ``panel_prices``: per security and bar, raw and adjusted close, the factors,
+  volume, the total return from the previous bar and the NYSE sessions it spans,
+  and the day's market cap with the count behind it.
+- ``panel_statements``: every version of every period of the named line items
+  whose knowledge interval overlaps the range, never one known only later; the
+  share splits a reader restates share counts with are ``extras["splits"]``.
+- ``panel_universe``: per security that traded in the range, its lifecycle events
+  and the attributes held only as of today (each named ``*_current``).
+- ``panel_classification``: the SIC intervals of ADR 0028, not a daily panel.
+- ``panel_rates``: the risk-free rate and return per NYSE session (ADR 0027).
+
+Numbers are float64 here: the consumer is a statistical model. The exact reads
+portfolio accounting uses (``--exact``) are unchanged. Every lineage block is built
+by ``duk.datasource.db._lineage``, the one shape a run manifest validates.
+
+Each read is served (``_served``), so the HTTP API answers a small request; one
+whose estimated size is over :data:`API_PANEL_ROWS` is refused there with a
+message to use a database connection, never answered with a truncated table.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Any, Optional
+
+from duk.datasource.base import DataSourceError, Panel
+from duk.datasource.db import (
+    _connect,
+    _input_state,
+    _lineage,
+    _lineage_source,
+    _parse_date,
+    _served,
+)
+from duk.datasource.db import classification as _classification
+from duk.datasource.db import rates as _rates
+
+#: The most rows a bulk read answers over the HTTP API (ADR 0025 §4). The API
+#: builds one JSON body in memory under a 30-second statement timeout; a backfill
+#: reads over a DSN on the host.
+API_PANEL_ROWS = 250_000
+
+#: The securities a read without ``security_ids`` is estimated to cover.
+_UNIVERSE_ESTIMATE = 6_000
+
+#: Rows fetched per round trip from a server-side cursor.
+_FETCH = 50_000
+
+
+# ---------------------------------------------------------------------------
+# Arguments
+# ---------------------------------------------------------------------------
+def _range(start_date, end_date, read: str) -> tuple[date, date]:
+    start = _parse_date(start_date, "start date")
+    end = _parse_date(end_date, "end date")
+    if start is None or end is None:
+        raise DataSourceError(f"{read} needs a start date and an end date")
+    if end < start:
+        raise DataSourceError(f"end date {end} precedes start date {start}")
+    return start, end
+
+
+def _ids(security_ids) -> Optional[list[int]]:
+    if security_ids is None:
+        return None
+    try:
+        ids = sorted({int(i) for i in security_ids})
+    except (TypeError, ValueError):
+        raise DataSourceError("security_ids must be whole numbers") from None
+    if not ids:
+        raise DataSourceError("security_ids is empty: name at least one, or none")
+    return ids
+
+
+def _sessions(start: date, end: date) -> int:
+    """About how many sessions a range holds, for a size estimate."""
+    return max(1, round(((end - start).days + 1) * 252 / 365))
+
+
+def _refuse_over_api(read: str, estimate: int) -> None:
+    if estimate > API_PANEL_ROWS:
+        raise DataSourceError(
+            f"{read} would return about {estimate:,} rows, more than the fafnir API "
+            f"answers ({API_PANEL_ROWS:,}). Read it over a database connection on the "
+            "host (FAFNIR_DSN), or narrow the range or the securities"
+        )
+
+
+def _guard_prices(kwargs: dict) -> None:
+    start, end = _range(
+        kwargs.get("start_date"), kwargs.get("end_date"), "panel_prices"
+    )
+    ids = _ids(kwargs.get("security_ids"))
+    n = len(ids) if ids is not None else _UNIVERSE_ESTIMATE
+    _refuse_over_api("panel_prices", n * _sessions(start, end))
+
+
+def _guard_statements(kwargs: dict) -> None:
+    start, end = _range(
+        kwargs.get("start_date"), kwargs.get("end_date"), "panel_statements"
+    )
+    ids = _ids(kwargs.get("security_ids"))
+    items = kwargs.get("items") or []
+    n = len(ids) if ids is not None else _UNIVERSE_ESTIMATE
+    # About eight versions a year per item (four quarters, the year, restatements),
+    # and a year's versions overlap a range that starts inside it.
+    years = (end - start).days / 365 + 1
+    _refuse_over_api("panel_statements", int(n * max(1, len(items)) * 8 * years))
+
+
+# ---------------------------------------------------------------------------
+# Arrow
+# ---------------------------------------------------------------------------
+def _table(columns: list[tuple[str, Any]], rows: list[tuple]):
+    """An Arrow table from rows, typed by ``columns`` (name, pyarrow type)."""
+    import pyarrow as pa
+
+    data = list(zip(*rows)) if rows else [()] * len(columns)
+    return pa.table(
+        {
+            name: pa.array(list(values), type=kind)
+            for (name, kind), values in zip(columns, data)
+        }
+    )
+
+
+def _lineage_columns():
+    import pyarrow as pa
+
+    return [
+        ("ingestion_run_id", pa.int64()),
+        ("loaded_at", pa.timestamp("us", tz="UTC")),
+    ]
+
+
+def _read(conn, sql: str, params: dict, columns: list[tuple[str, Any]]):
+    """``sql``'s rows as an Arrow table, through a server-side cursor, a batch of
+    rows at a time: neither side holds the result as Python objects, and the
+    database never builds it whole."""
+    import pyarrow as pa
+    from psycopg.rows import tuple_row
+
+    schema = pa.schema(columns)
+    batches = []
+    with conn.cursor(name="duk_panel") as cur:
+        # A named cursor's rows come back as tuples, whatever the connection's
+        # row factory: the columns are named by the read, in order.
+        cur.row_factory = tuple_row
+        cur.execute(sql, params)
+        while True:
+            chunk = cur.fetchmany(_FETCH)
+            if not chunk:
+                break
+            batches.append(
+                pa.record_batch(
+                    [
+                        pa.array(list(values), type=kind)
+                        for (_, kind), values in zip(columns, zip(*chunk))
+                    ],
+                    schema=schema,
+                )
+            )
+    return pa.Table.from_batches(batches, schema=schema)
+
+
+def _state_of(table, relation: str) -> dict:
+    """The lineage source for the rows of ``table``: the highest ingestion run and
+    latest load among them, and how many there are."""
+    import pyarrow.compute as pc
+
+    def top(name):
+        value = pc.max(table.column(name)).as_py() if table.num_rows else None
+        return value
+
+    return _lineage_source(
+        relation, top("ingestion_run_id"), top("loaded_at"), rows=table.num_rows
+    )
+
+
+def _years(start: date, end: date) -> list[tuple[date, date]]:
+    """The range a calendar year at a time: ADR 0025 serves prices a year a call."""
+    spans = []
+    lo = start
+    while lo <= end:
+        hi = min(end, date(lo.year, 12, 31))
+        spans.append((lo, hi))
+        lo = hi + timedelta(days=1)
+    return spans
+
+
+# ---------------------------------------------------------------------------
+# panel_prices
+# ---------------------------------------------------------------------------
+_PRICES_SQL = """
+    SELECT security_id, trade_date,
+           close_raw::float8, close_adj::float8, price_factor::float8,
+           volume, volume_factor::float8, total_return, prev_trade_date,
+           sessions_spanned, currency, shares_outstanding::float8,
+           share_factor::float8, market_cap::float8, mcap_fiscal_date,
+           mcap_known_from, ingestion_run_id, loaded_at
+      FROM mart.fn_total_return_panel(%(start)s, %(end)s, %(ids)s::bigint[])
+"""
+
+
+def _price_columns():
+    import pyarrow as pa
+
+    return [
+        ("security_id", pa.int64()),
+        ("trade_date", pa.date32()),
+        ("close_raw", pa.float64()),
+        ("close_adj", pa.float64()),
+        ("price_factor", pa.float64()),
+        ("volume", pa.int64()),
+        ("volume_factor", pa.float64()),
+        ("total_return", pa.float64()),
+        ("prev_trade_date", pa.date32()),
+        ("sessions_spanned", pa.int32()),
+        ("currency", pa.string()),
+        ("shares_outstanding", pa.float64()),
+        ("share_factor", pa.float64()),
+        ("market_cap", pa.float64()),
+        ("mcap_fiscal_date", pa.date32()),
+        ("mcap_known_from", pa.date32()),
+    ]
+
+
+@_served(guard=_guard_prices)
+def panel_prices(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+    security_ids: Optional[list[int]] = None,
+) -> Panel:
+    """Per security and bar in the range: prices, total return and market cap.
+
+    Columns: ``security_id``, ``trade_date``, ``close_raw`` (as traded),
+    ``close_adj`` and ``price_factor`` (split and dividend adjusted, today's
+    factors), ``volume`` (raw shares) and ``volume_factor``, ``total_return``
+    (``close_adj / previous bar's close_adj - 1``; NULL for a security's first bar,
+    and for one whose previous bar is over 400 days earlier), ``prev_trade_date``
+    and ``sessions_spanned`` (the NYSE sessions the return covers: 1 for
+    consecutive sessions, more across a gap; the caller decides what such a return
+    is worth), and ``currency``, ``shares_outstanding``, ``share_factor``,
+    ``market_cap``, ``mcap_fiscal_date`` and ``mcap_known_from`` from
+    ``mart.fn_daily_market_cap`` (NULL on a day with no count in force). No
+    delisting return: a dead security's last row is its last bar.
+
+    ``security_ids`` None reads every security with a bar in the range. The range
+    is read a calendar year a call. The lineage block reports the highest
+    ingestion run and latest load among the bars returned, and the state of the
+    corporate actions, factors and statements behind the adjusted closes and the
+    market cap.
+    """
+    import pyarrow as pa
+
+    start, end = _range(start_date, end_date, "panel_prices")
+    ids = _ids(security_ids)
+    columns = _price_columns() + _lineage_columns()
+    with _connect(dsn) as conn:
+        table = pa.concat_tables(
+            [
+                _read(conn, _PRICES_SQL, {"start": lo, "end": hi, "ids": ids}, columns)
+                for lo, hi in _years(start, end)
+            ]
+        )
+        with conn.cursor() as cur:
+            whole = _input_state(
+                cur,
+                [
+                    "core.adjustment_factor",
+                    "core.balance_sheet",
+                    "core.corporate_action",
+                    "core.income_statement",
+                ],
+            )
+    bars = _state_of(table, "core.daily_price")
+    table = table.drop_columns(["ingestion_run_id", "loaded_at"])
+    return Panel(
+        table,
+        _lineage(
+            "panel_prices",
+            [
+                "mart.fn_total_return_panel",
+                "mart.v_daily_price_lineage",
+                "mart.v_daily_price_raw",
+                "mart.v_daily_price_adjusted",
+                "mart.fn_daily_market_cap",
+                "ref.trading_calendar",
+                "mart.v_panel_input_state",
+            ],
+            [bars, *whole],
+            {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "security_ids": ids,
+            },
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# panel_statements
+# ---------------------------------------------------------------------------
+_LINE_ITEMS_SQL = """
+    SELECT statement, column_name AS item, item_class
+      FROM ref.statement_line_item
+     ORDER BY statement, column_name
+"""
+
+#: SF1's share factor, an income item the reads add beside the typed columns (0042).
+_SHARE_FACTOR = ("income", "share_factor", "share_factor")
+
+_STATEMENTS_SQL = """
+    SELECT v.security_id, v.statement, v.item,
+           coalesce(li.item_class, 'share_factor') AS item_class, v.period_type,
+           v.fiscal_date, v.fiscal_year, v.fiscal_period, v.value::float8,
+           v.version_no, v.known_from, v.known_to, v.knowledge_source,
+           v.reported_currency, v.ingestion_run_id, v.loaded_at
+      FROM mart.v_statement_item_versions v
+      LEFT JOIN ref.statement_line_item li
+        ON li.statement = v.statement AND li.column_name = v.item
+     WHERE v.statement = ANY(%(statements)s)
+       AND v.item = ANY(%(items)s)
+       AND v.superseded_at IS NULL
+       AND v.known_from <= %(end)s
+       AND (v.known_to IS NULL OR v.known_to > %(start)s)
+       AND (%(ids)s::bigint[] IS NULL OR v.security_id = ANY(%(ids)s::bigint[]))
+     ORDER BY v.security_id, v.statement, v.item, v.period_type, v.fiscal_date,
+              v.known_from
+"""
+
+_SPLITS_SQL = """
+    SELECT security_id, ex_date,
+           (split_numerator / split_denominator)::float8 AS split_ratio
+      FROM mart.v_corporate_action
+     WHERE action_type = 'split' AND split_kind = 'shares'
+       AND split_numerator > 0 AND split_denominator > 0
+       AND security_id = ANY(%(ids)s::bigint[])
+     ORDER BY security_id, ex_date
+"""
+
+
+def _statement_columns():
+    import pyarrow as pa
+
+    return [
+        ("security_id", pa.int64()),
+        ("statement", pa.string()),
+        ("item", pa.string()),
+        ("item_class", pa.string()),
+        ("period_type", pa.string()),
+        ("fiscal_date", pa.date32()),
+        ("fiscal_year", pa.int32()),
+        ("fiscal_period", pa.string()),
+        ("value", pa.float64()),
+        ("version_no", pa.int32()),
+        ("known_from", pa.date32()),
+        ("known_to", pa.date32()),
+        ("knowledge_source", pa.string()),
+        ("reported_currency", pa.string()),
+    ]
+
+
+@_served(guard=_guard_statements)
+def panel_statements(
+    *,
+    dsn: str,
+    items: list[str],
+    start_date: str | date,
+    end_date: str | date,
+    security_ids: Optional[list[int]] = None,
+) -> Panel:
+    """Every version of the named line items known at some time in the range.
+
+    One row per version and item: ``security_id``, ``statement``, ``item``,
+    ``item_class`` (``flow``, ``stock``, ``share_count``; ``share_factor`` for SF1's
+    share factor, item ``share_factor``), ``period_type``, ``fiscal_date``,
+    ``fiscal_year``, ``fiscal_period``, ``value`` (NULL kept: a version that blanks
+    an item replaces the earlier value), ``version_no``, ``known_from`` and
+    ``known_to`` (the knowledge interval, half-open), ``knowledge_source`` and
+    ``reported_currency``. A version is returned when its interval overlaps
+    [start_date, end_date]: one known only after ``end_date`` never is. Vendor
+    corrections' replaced rows (``superseded_at``) are not returned. The caller
+    joins as of each date in memory.
+
+    Share counts stay in the share terms of ``known_from`` (ADR 0019).
+    ``extras["splits"]`` holds the share splits of the securities returned
+    (``security_id``, ``ex_date``, ``split_ratio`` as new shares per old): a count
+    known on ``known_from`` is in day D's terms after multiplying by the ratios of
+    the splits with ``known_from < ex_date <= D``. A spin factor is not a share
+    split and is not listed.
+
+    ``items`` are column names of the three statements (``ref.statement_line_item``)
+    or ``share_factor``; an unknown name is refused, never read as empty.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    start, end = _range(start_date, end_date, "panel_statements")
+    ids = _ids(security_ids)
+    if not items:
+        raise DataSourceError("panel_statements needs at least one item")
+    with _connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(_LINE_ITEMS_SQL)
+            known = {
+                (r["item"]): (r["statement"], r["item_class"]) for r in cur.fetchall()
+            }
+        known[_SHARE_FACTOR[1]] = (_SHARE_FACTOR[0], _SHARE_FACTOR[2])
+        unknown = sorted(set(items) - set(known))
+        if unknown:
+            raise DataSourceError(
+                f"unknown statement item(s) {', '.join(unknown)}: expected column "
+                "names of ref.statement_line_item, or share_factor"
+            )
+        wanted = sorted(set(items))
+        statements = sorted({known[i][0] for i in wanted})
+        table = _read(
+            conn,
+            _STATEMENTS_SQL,
+            {
+                "statements": statements,
+                "items": wanted,
+                "start": start,
+                "end": end,
+                "ids": ids,
+            },
+            _statement_columns() + _lineage_columns(),
+        )
+        returned = sorted(set(table.column("security_id").to_pylist()))
+        splits = _read(
+            conn,
+            _SPLITS_SQL,
+            {"ids": returned},
+            [
+                ("security_id", pa.int64()),
+                ("ex_date", pa.date32()),
+                ("split_ratio", pa.float64()),
+            ],
+        )
+        with conn.cursor() as cur:
+            whole = _input_state(cur, ["core.corporate_action"])
+    table_of = {
+        "income": "core.income_statement",
+        "balance_sheet": "core.balance_sheet",
+        "cash_flow": "core.cash_flow_statement",
+    }
+    sources = [
+        _state_of(
+            table.filter(pc.equal(table.column("statement"), statement)),
+            table_of[statement],
+        )
+        for statement in statements
+    ]
+    table = table.drop_columns(["ingestion_run_id", "loaded_at"])
+    return Panel(
+        table,
+        _lineage(
+            "panel_statements",
+            [
+                "mart.v_statement_item_versions",
+                "ref.statement_line_item",
+                "mart.v_corporate_action",
+                "mart.v_panel_input_state",
+            ],
+            [*sources, *whole],
+            {
+                "items": wanted,
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "security_ids": ids,
+            },
+        ),
+        {"splits": splits},
+    )
+
+
+# ---------------------------------------------------------------------------
+# panel_universe
+# ---------------------------------------------------------------------------
+_UNIVERSE_SQL = """
+    SELECT u.security_id, u.first_trade_date, u.last_trade_date, u.delisted_date,
+           u.delist_reason, u.delist_event_date, u.acquirer_security_id,
+           u.survivorship_complete_from, u.share_class_role,
+           u.statements_security_id, u.minted_by, u.symbol_current,
+           u.company_name_current, u.exchange_code_current, u.asset_type_current,
+           u.is_etf_current, u.is_fund_current, u.is_actively_trading_current,
+           u.country_current, u.trading_currency_current,
+           u.reported_currency_current, u.vendor_category_current,
+           u.vendor_exchange_current, u.cik_current
+      FROM mart.v_security_universe u
+     WHERE u.security_id IN (
+            SELECT DISTINCT p.security_id FROM mart.v_daily_price_raw p
+             WHERE p.trade_date >= %(start)s AND p.trade_date <= %(end)s
+               AND (%(ids)s::bigint[] IS NULL OR p.security_id = ANY(%(ids)s::bigint[])))
+     ORDER BY u.security_id
+"""
+
+
+def _universe_columns():
+    import pyarrow as pa
+
+    text, day, flag, num = pa.string(), pa.date32(), pa.bool_(), pa.int64()
+    return [
+        ("security_id", num),
+        ("first_trade_date", day),
+        ("last_trade_date", day),
+        ("delisted_date", day),
+        ("delist_reason", text),
+        ("delist_event_date", day),
+        ("acquirer_security_id", num),
+        ("survivorship_complete_from", day),
+        ("share_class_role", text),
+        ("statements_security_id", num),
+        ("minted_by", text),
+        ("symbol_current", text),
+        ("company_name_current", text),
+        ("exchange_code_current", text),
+        ("asset_type_current", text),
+        ("is_etf_current", flag),
+        ("is_fund_current", flag),
+        ("is_actively_trading_current", flag),
+        ("country_current", text),
+        ("trading_currency_current", text),
+        ("reported_currency_current", text),
+        ("vendor_category_current", text),
+        ("vendor_exchange_current", text),
+        ("cik_current", text),
+    ]
+
+
+@_served
+def panel_universe(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+    security_ids: Optional[list[int]] = None,
+) -> Panel:
+    """Per security with a bar in the range: lifecycle events and today's attributes.
+
+    Events carry their dates and are the caller's to read as of a date:
+    ``first_trade_date``, ``last_trade_date``, ``delisted_date``,
+    ``delist_reason`` and ``delist_event_date`` (the feeding vendor's terminal
+    event), ``acquirer_security_id``, ``survivorship_complete_from``.
+    ``share_class_role`` is ``own`` (holds statements), ``secondary`` (another class
+    of its issuer does: ``statements_security_id``) or ``none``. Every attribute
+    fafnir holds only as of today is named ``*_current`` and is never history:
+    symbol, name, exchange, asset type, fund flags, trading status, country, trading
+    and reporting currency, the vendor's category and exchange, CIK.
+    """
+    start, end = _range(start_date, end_date, "panel_universe")
+    ids = _ids(security_ids)
+    with _connect(dsn) as conn:
+        table = _read(
+            conn,
+            _UNIVERSE_SQL,
+            {"start": start, "end": end, "ids": ids},
+            _universe_columns(),
+        )
+        with conn.cursor() as cur:
+            whole = _input_state(
+                cur,
+                [
+                    "core.income_statement",
+                    "core.security",
+                    "core.security_vendor_xref",
+                    "core.vendor_security",
+                    "core.vendor_security_event",
+                ],
+            )
+    return Panel(
+        table,
+        _lineage(
+            "panel_universe",
+            [
+                "mart.v_security_universe",
+                "mart.v_security_lifecycle",
+                "mart.v_daily_price_raw",
+                "mart.v_panel_input_state",
+            ],
+            whole,
+            {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "security_ids": ids,
+            },
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# panel_classification and panel_rates: the M0a and M0b reads as tables
+# ---------------------------------------------------------------------------
+@_served
+def panel_classification(
+    *,
+    dsn: str,
+    map_version: Optional[str] = None,
+    security_ids: Optional[list[int]] = None,
+) -> Panel:
+    """Every SIC interval (ADR 0028) as a table: intervals, not a daily panel.
+
+    The columns and the lineage of ``duk.datasource.db.classification`` without an
+    as-of date: ``security_id``, ``scheme``, ``code``, ``valid_from`` and
+    ``valid_to`` (inclusive; None while open), ``knowledge_source`` (``filed``, or
+    ``carried_back`` for the stretch before a security's first matched filing,
+    known only later), ``source_ref``, and with ``map_version`` the Fama-French and
+    model industries. A map version that is not loaded is refused.
+    """
+    import pyarrow as pa
+
+    answer = _classification(
+        dsn=dsn, map_version=map_version, security_ids=security_ids
+    )
+    columns = [
+        ("security_id", pa.int64()),
+        ("scheme", pa.string()),
+        ("code", pa.string()),
+        ("valid_from", pa.date32()),
+        ("valid_to", pa.date32()),
+        ("knowledge_source", pa.string()),
+        ("source_ref", pa.string()),
+        ("ff49_code", pa.int16()),
+        ("ff49_name", pa.string()),
+        ("model_industry", pa.string()),
+    ]
+    rows = [tuple(r[c] for c, _ in columns) for r in answer["rows"]]
+    lineage = dict(answer["lineage"], read="panel_classification")
+    return Panel(_table(columns, rows), lineage)
+
+
+@_served
+def panel_rates(*, dsn: str, start_date: str | date, end_date: str | date) -> Panel:
+    """The risk-free rate and return per NYSE session (ADR 0027) as a table.
+
+    The rows and lineage of ``duk.datasource.db.rates``: ``date``,
+    ``series_code``, ``rate_pct``, ``rate_obs_date``, ``vintage_date`` (always
+    before ``date``), ``vintage_source``, ``rate_carried``, ``days`` and
+    ``rf_return``. A session with no rate published before it has NULL rate and
+    return, never zero.
+    """
+    import pyarrow as pa
+
+    answer = _rates(dsn=dsn, start_date=start_date, end_date=end_date)
+    columns = [
+        ("date", pa.date32()),
+        ("series_code", pa.string()),
+        ("rate_pct", pa.float64()),
+        ("rate_obs_date", pa.date32()),
+        ("vintage_date", pa.date32()),
+        ("vintage_source", pa.string()),
+        ("rate_carried", pa.bool_()),
+        ("days", pa.int32()),
+        ("rf_return", pa.float64()),
+    ]
+    rows = [
+        tuple(
+            None if r[c] is None else (float(r[c]) if kind == pa.float64() else r[c])
+            for c, kind in columns
+        )
+        for r in answer["rows"]
+    ]
+    lineage = dict(answer["lineage"], read="panel_rates")
+    return Panel(_table(columns, rows), lineage)
+
+
+#: The bulk reads by the name ``duk panel`` takes.
+PANELS = {
+    "prices": panel_prices,
+    "statements": panel_statements,
+    "universe": panel_universe,
+    "classification": panel_classification,
+    "rates": panel_rates,
+}

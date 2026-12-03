@@ -216,6 +216,17 @@ fafnir's share of the budgets, set here and measured at the milestone named:
 | `duk factor exposures` for one date, all securities | 2 seconds or less | M7 |
 | `duk factor exposures` for 100 securities over 5 years | 5 seconds or less | M7 |
 
+Measured at M3 on a synthetic year, locally (4 cores; 5,300 securities, 1.34M
+bars a year in a 2.66M-bar table, 148k factor rows, quarterly statements for four
+years), with `scripts/time_panel_reads.py`; the host's figures replace these:
+
+| Operation | Measured locally | Note |
+|---|---|---|
+| `panel_prices`, one year, all securities | 34–36 s; 450 MB peak RSS | About 26 s in the database, of which about 20 s is `mart.fn_daily_market_cap` |
+| `panel_prices`, one session / one month | 0.9 s / 3.3 s | The nightly read's price half |
+| `panel_statements`, 14 key items, four years | 6.3–7.1 s, 874k rows | All history on the host is about 7 times the versions |
+| `panel_universe`, one year | 1.7 s | 5,300 securities; the host's has about 6 times as many |
+
 If a target is missed, the cause is reported before the next milestone depends on
 it. The first remedy is in the read (a set-based function, an index, a
 materialized intermediate); moving work off the host is the last.

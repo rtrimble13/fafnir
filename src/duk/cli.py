@@ -3769,6 +3769,155 @@ def tc(
 
 
 # ---------------------------------------------------------------------------
+# `duk panel`: the bulk point-in-time reads (fafnir ADR 0025)
+# ---------------------------------------------------------------------------
+PANEL_NAMES = ("prices", "statements", "universe", "classification", "rates")
+
+
+def _comma_list(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    items = [v.strip() for v in value.split(",") if v.strip()]
+    return items or None
+
+
+@main.command()
+@click.argument("name", type=click.Choice(PANEL_NAMES))
+@click.option(
+    "-v",
+    "--verbose",
+    is_flag=True,
+    help="Print log output to the console (default: log file only)",
+)
+@click.option("-s", "--start-date", help="First day (YYYY-MM-DD)")
+@click.option("-e", "--end-date", help="Last day (YYYY-MM-DD)")
+@click.option(
+    "--security-ids",
+    help="Comma-separated security_ids (default: every security the read covers)",
+)
+@click.option(
+    "--items",
+    help="statements: comma-separated line items (column names of "
+    "ref.statement_line_item, or share_factor)",
+)
+@click.option(
+    "--map-version",
+    help="classification: name a loaded industry map version to add its industries",
+)
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(file_okay=False),
+    help="Directory to write NAME.parquet and NAME.lineage.json into (and "
+    "NAME.<extra>.parquet for a read's extra tables)",
+)
+@click.option(
+    "--json",
+    "output_json",
+    is_flag=True,
+    help="Print the lineage block as JSON on stdout",
+)
+@click.pass_context
+def panel(
+    ctx,
+    name,
+    verbose,
+    start_date,
+    end_date,
+    security_ids,
+    items,
+    map_version,
+    output,
+    output_json,
+):
+    """
+    A bulk point-in-time read: a universe at a time, as Parquet, with its lineage.
+
+    NAME is one of prices, statements, universe, classification or rates (fafnir
+    ADR 0025). Each writes NAME.parquet into --output and, beside it,
+    NAME.lineage.json: the relations read, the state of the fact tables behind
+    them (highest ingestion run, latest load), when the read ran, the fafnir that
+    served it and its arguments. statements also writes NAME.splits.parquet, the
+    share splits that restate its share counts. --json prints the lineage block.
+
+    Numbers are float64: these reads feed a statistical model. For exact decimals
+    use the per-security commands with --exact. Meant for a database connection
+    on the host: over the HTTP API a request beyond a size limit is refused.
+    The warehouse only (-S db).
+
+    \b
+    Examples:
+      duk panel prices -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel statements --items revenue,shares_outstanding \\
+          -s 1999-01-01 -e 2024-12-31 -o panels/
+      duk panel universe -s 2024-01-01 -e 2024-12-31 -o panels/ --json
+    """
+    logger = ctx.obj.get("logger", logging.getLogger("duk"))
+    if verbose:
+        enable_console_logging(logger)
+    _refuse_vendor_source(ctx, "panel", what="bulk reads")
+    if not output and not output_json:
+        raise click.UsageError(
+            "name a directory with -o, or print the lineage with --json"
+        )
+    require_source_credentials(ctx, "db")
+    cfg = ctx.obj["config"]
+    ids = _comma_list(security_ids)
+    kwargs: dict = {"dsn": cfg.dsn}
+    if name in ("prices", "statements", "universe", "rates"):
+        if not start_date or not end_date:
+            raise click.UsageError(f"panel {name} needs --start-date and --end-date")
+        kwargs.update(start_date=start_date, end_date=end_date)
+    elif start_date or end_date:
+        raise click.UsageError("panel classification reads every interval: no dates")
+    if ids is not None:
+        if name == "rates":
+            raise click.UsageError("panel rates has no securities")
+        try:
+            kwargs["security_ids"] = [int(i) for i in ids]
+        except ValueError:
+            raise click.UsageError("--security-ids takes whole numbers") from None
+    if name == "statements":
+        wanted = _comma_list(items)
+        if not wanted:
+            raise click.UsageError("panel statements needs --items")
+        kwargs["items"] = wanted
+    elif items:
+        raise click.UsageError("--items is for panel statements")
+    if name == "classification":
+        kwargs["map_version"] = map_version
+    elif map_version:
+        raise click.UsageError("--map-version is for panel classification")
+    from duk.datasource import panels
+
+    try:
+        result = panels.PANELS[name](**kwargs)
+    except ds_base.DataSourceError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except Exception as exc:
+        logger.error(f"Failed to read panel {name}: {exc}")
+        click.echo(f"Error: Failed to read panel {name}: {exc}", err=True)
+        sys.exit(1)
+    lineage_text = json.dumps(result.lineage, indent=2, sort_keys=True)
+    if output:
+        import pyarrow.parquet as pq
+
+        out = Path(output)
+        out.mkdir(parents=True, exist_ok=True)
+        pq.write_table(result.table, out / f"{name}.parquet")
+        for extra, table in result.extras.items():
+            pq.write_table(table, out / f"{name}.{extra}.parquet")
+        (out / f"{name}.lineage.json").write_text(lineage_text + "\n", encoding="utf-8")
+        click.echo(
+            f"{name}: {result.table.num_rows:,} rows -> {out / (name + '.parquet')}",
+            err=True,
+        )
+    if output_json:
+        click.echo(lineage_text)
+
+
+# ---------------------------------------------------------------------------
 # `duk rc` and `duk ti ...`: compute on a price file
 #
 # The five commands differ only in what they compute. Reading the file, checking

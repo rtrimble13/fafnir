@@ -128,6 +128,7 @@ with no database connection at all through the host's HTTP API
 | `ca SYMBOL` | splits and cash dividends, one row per event | ✅ `mart.v_corporate_action` | ✖ db only |
 | `tc [EXCHANGE]` | a venue's sessions, or which venues have a calendar | ✅ `ref.trading_calendar` | ✖ db only |
 | `yc` | treasury yield curve | ✅ `mart.v_treasury_rate` / `mart.fn_treasury_rate_as_of` (⤳ FMP until loaded) | ✅ FMP |
+| `panel NAME` | a bulk point-in-time read (`prices`, `statements`, `universe`, `classification`, `rates`) as Parquet with its lineage block; [below](#panel--bulk-point-in-time-reads-with-a-lineage-block) | ✅ `mart.fn_total_return_panel` / `mart.v_statement_item_versions` / `mart.v_security_universe` / … | ✖ db only |
 | `rc` | return calculations from an input file | source-agnostic | source-agnostic |
 | `ti` | technical indicators (sma/ema/rsi/macd) from a file | source-agnostic | source-agnostic |
 
@@ -827,6 +828,115 @@ an estimated 15-20 s on production's universe, close to a serving role's 30 s
 [plan](plans/duk-screen.md#risks-and-open-questions)'s open question 1, decided
 2026-11-30. A month-end is the case a screen usually wants.
 
+## `panel` — bulk point-in-time reads, with a lineage block
+
+The reads the factor model is computed from ([ADR 0025](adr/0025-bulk-point-in-time-panel-reads.md),
+fafnir 3.18.0, migration 0053): every security over a range of dates, as an Arrow
+table, with a block saying what was read. Each is a library function and a `duk
+panel NAME` command:
+
+| `NAME` | Library read | One row per | Point-in-time rule |
+|---|---|---|---|
+| `prices` | `panel_prices(start_date, end_date, security_ids=None)` | security and bar | Total return from the previous bar's adjusted close; market cap as `fn_daily_market_cap` has it that day |
+| `statements` | `panel_statements(items, start_date, end_date, security_ids=None)` | version and line item | Every version whose knowledge interval overlaps the range; one known only later is absent |
+| `universe` | `panel_universe(start_date, end_date, security_ids=None)` | security with a bar in the range | Lifecycle facts are dated events; today's attributes are named `*_current` |
+| `classification` | `panel_classification(map_version=None, security_ids=None)` | SIC interval | ADR 0028's intervals, `carried_back` marked |
+| `rates` | `panel_rates(start_date, end_date)` | NYSE session | The bill rate published before the session (ADR 0027) |
+
+```bash
+duk panel prices -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel statements --items revenue,shares_outstanding,share_factor \
+    -s 1999-01-01 -e 2024-12-31 -o panels/
+duk panel universe -s 2024-01-01 -e 2024-12-31 -o panels/ --json   # prints the lineage
+```
+
+Each writes `NAME.parquet` and, beside it, `NAME.lineage.json`; `statements` also
+writes `statements.splits.parquet`. `--security-ids 2,5` narrows a read; without it
+a read covers every security it applies to. In Python:
+
+```python
+from duk.datasource import db
+
+table, lineage = db.panel_prices(dsn=dsn, start_date="2024-01-01", end_date="2024-12-31")
+frame = table.to_pandas()             # security_id, trade_date, close_adj, total_return, ...
+lineage["sources"][0]                 # {"relation": "core.daily_price", "max_ingestion_run_id": ...}
+
+answer = db.panel_statements(dsn=dsn, items=["shares_outstanding"],
+                             start_date="2020-01-01", end_date="2024-12-31")
+answer.extras["splits"]               # security_id, ex_date, split_ratio (new per old)
+```
+
+A read returns a `Panel`, which unpacks as `(table, lineage)`; `extras` holds a read's
+supporting tables. Numbers are float64, because the consumer is a statistical model;
+the exact decimals portfolio accounting reads (`--exact`) are untouched.
+
+**`prices`.** `close_raw` is as traded; `close_adj` and `price_factor` are split and
+dividend adjusted under today's factors; `volume` is raw shares, `volume_factor` its
+adjustment. `total_return` is `close_adj / close_adj of the previous bar - 1`: a split,
+a cash dividend or a spin factor between the two bars is in the ratio of their
+factors, so the return is total, and a later action, which multiplies both closes by
+the same factor, never moves it. The previous bar is the security's last one before
+the row, even across a gap: `prev_trade_date` names it and `sessions_spanned` counts
+the NYSE sessions the return covers (1 for consecutive sessions), so the caller
+decides what a return over a gap is worth. A security's first bar has no return, nor
+does one whose previous bar is more than 400 days earlier. No delisting return is
+computed: a dead security's last row is its last bar. `currency`,
+`shares_outstanding`, `share_factor`, `market_cap`, `mcap_fiscal_date` and
+`mcap_known_from` are [`mc`'s](#mc-and-ph---mcap--daily-market-cap), None on a day
+with no count in force. A long range is read a calendar year a call.
+
+**`statements`.** One row per version and item: `statement`, `item`, `item_class`
+(`flow`, `stock`, `share_count`; `share_factor` for SF1's share factor, item
+`share_factor`), the period, `value`, `version_no`, `known_from`, `known_to`
+(half-open), `knowledge_source` and `reported_currency`. A `None` value is kept: a
+later version that blanks an item must replace the earlier value in an as-of join,
+not leave it standing. A vendor correction's replaced rows are not returned. Share
+counts are in the share terms of `known_from` (ADR 0019): multiply by the
+`split_ratio` of each split in `extras["splits"]` with `known_from < ex_date <= D`
+for day D's terms. An item that is not a column of `ref.statement_line_item` (or
+`share_factor`) is refused.
+
+**`universe`.** `first_trade_date`, `last_trade_date`, `delisted_date`,
+`delist_reason`, `delist_event_date`, `acquirer_security_id` are events with dates,
+the caller's to read as of a date. `share_class_role` is `own`, `secondary` (another
+class of the issuer holds the statements: `statements_security_id`) or `none`. Every
+other column (`symbol_current`, `exchange_code_current`, `asset_type_current`,
+`vendor_category_current`, …) is today's, and never history.
+
+**The lineage block** is the same shape for every read, the one
+[`doc/schemas/factor-manifest.schema.json`](schemas/factor-manifest.schema.json)'s
+`lineage_block` validates and `fu` copies into its run manifest:
+
+```json
+{
+  "read": "panel_prices",
+  "relations": ["mart.fn_total_return_panel", "mart.v_daily_price_lineage", "..."],
+  "sources": [
+    {"relation": "core.daily_price", "max_ingestion_run_id": 9812,
+     "latest_loaded_at": "2026-12-02T03:41:07+00:00", "rows": 1335600},
+    {"relation": "core.corporate_action", "max_ingestion_run_id": 9807,
+     "latest_loaded_at": "2026-12-02T03:12:55+00:00", "rows": 931204}
+  ],
+  "read_at": "2026-12-03T14:00:02+00:00",
+  "fafnir_version": "3.18.0",
+  "args": {"start_date": "2024-01-01", "end_date": "2024-12-31", "security_ids": null}
+}
+```
+
+For the rows a read returns (`core.daily_price` for prices, each statement table for
+statements), `max_ingestion_run_id` and `latest_loaded_at` are the highest among
+those rows. For a table the read depends on as a whole (the corporate actions behind
+every adjusted close, the statements behind the market cap) they are the table's,
+from `mart.v_panel_input_state`. The block identifies the state of the inputs; it
+does not preserve it.
+
+**Where to run it.** Over a database connection on the host. The reads are served
+over the HTTP API too, for a small pull, but a request estimated at more than 250,000
+rows is refused there (*would return about N rows … Read it over a database connection
+on the host*), never answered with part of a table. `scripts/time_panel_reads.py`
+times one year of prices and the key statement items on the host, for the sizing
+report.
+
 ## Reading dead issuers
 
 The warehouse keeps every security that stopped trading. Since #71 that includes
@@ -874,6 +984,10 @@ first two also `screen(...)`); the pure compute
 modules (`duk.indicators`, `duk.return_utils`, `duk.rates_utils`, `duk.stats`)
 operate on those frames unchanged.
 
+The bulk reads (`panel_prices`, `panel_statements`, `panel_universe`,
+`panel_classification`, `panel_rates`) are in
+[`panel`](#panel--bulk-point-in-time-reads-with-a-lineage-block).
+
 `duk.datasource.db.statements()` and `.factor_row()` are the reads behind `fs` and
 `fa`, returning plain dicts with the warehouse's exact decimals; the MCP tools call
 them too.
@@ -918,8 +1032,8 @@ answer["rows"][0]["model_industry"]   # None where the map does not cover the co
 answer["lineage"]["map"]["source_sha256"]
 ```
 
-It is served over the HTTP API too. There is no `duk` command for it yet; the bulk
-reads' command is milestone M3.
+It is served over the HTTP API too. Its table form, for the bulk reads, is
+`panel_classification` ([below](#panel--bulk-point-in-time-reads-with-a-lineage-block)).
 
 The company summary follows the same split. `duk.datasource.db.resolve_company()`
 and `.company_summary()` do the I/O and return plain dicts; `duk.company_summary`

@@ -109,6 +109,11 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_classification_history` | each security's SIC intervals (0052, ADR 0028) | live |
 | `mart.fn_classification_as_of(as_of, map_version)` | per security, the code in force on a date, and its industries in a map version; no `valid_to` (known only later) | live — **the backtest read** |
 | `mart.v_classification_state`, `mart.v_industry_map_version` | the history's size and last load; the map versions and their provenance | live |
+| `mart.fn_total_return_panel(start, end, ids)` | per security and bar: raw and adjusted close, total return from the previous bar, `sessions_spanned`, market cap (0053, ADR 0025) | live — **the bulk price read**; a year of everything is tens of seconds |
+| `mart.v_daily_price_lineage` | each bar's raw close and volume with the run that wrote it (0053) | live |
+| `mart.v_statement_item_versions` | every statement version, one row per line item, NULLs kept (0053) | live — filter on `statement` and `item` |
+| `mart.v_security_universe` | lifecycle events, share-class role and today's attributes as `*_current` (0053) | live |
+| `mart.v_panel_input_state` | per fact table, its highest run, latest load and size: what a bulk read's lineage reports (0053) | live — scans the tables it names |
 
 **`core.daily_price` is partitioned by year.** A per-security probe of it —
 `min`/`max(trade_date)`, a bar count, a median — touches every partition and hits

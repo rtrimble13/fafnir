@@ -20,6 +20,9 @@ with one ``$``-prefixed key -- and :func:`decode` puts back the value
     ``{"$identifier": {...}}``       :class:`duk.identifiers.Identifier`
     ``{"$frame": {...}}``            ``pandas.DataFrame``: columns, dtypes, index,
                                      ``attrs``
+    ``{"$arrow": "..."}``            ``pyarrow.Table``: an Arrow IPC stream, base64
+    ``{"$panel": {...}}``            :class:`duk.datasource.base.Panel`: a bulk
+                                     read's table, lineage block and extras
 
 A tuple arrives as a list, and a timezone as its UTC offset; nothing the CLI
 prints depends on either. A value of any other type is refused
@@ -39,6 +42,7 @@ from decimal import Decimal
 from typing import Any
 
 from duk import identifiers
+from duk.datasource.base import Panel
 
 _NONFINITE = {"nan": math.nan, "inf": math.inf, "-inf": -math.inf}
 
@@ -49,6 +53,10 @@ class WireError(TypeError):
 
 def _from_pandas(value: Any) -> bool:
     return type(value).__module__.partition(".")[0] == "pandas"
+
+
+def _from_pyarrow(value: Any) -> bool:
+    return type(value).__module__.partition(".")[0] == "pyarrow"
 
 
 def _from_numpy(value: Any) -> bool:
@@ -68,6 +76,16 @@ def encode(value: Any) -> Any:
         return {"$dec": str(value)}
     if _from_pandas(value):
         return _encode_pandas(value)
+    if isinstance(value, Panel):
+        return {
+            "$panel": {
+                "table": encode(value.table),
+                "lineage": encode(value.lineage),
+                "extras": {k: encode(v) for k, v in value.extras.items()},
+            }
+        }
+    if _from_pyarrow(value):
+        return _encode_arrow(value)
     if isinstance(value, datetime):
         return {"$dt": value.isoformat()}
     if isinstance(value, date):
@@ -137,11 +155,48 @@ def _decode_tag(tag: str, body: Any) -> Any:
             return pd.NaT
         if tag == "$frame":
             return _decode_frame(body)
+        if tag == "$arrow":
+            return _decode_arrow(body)
+        if tag == "$panel":
+            return Panel(
+                decode(body["table"]),
+                decode(body["lineage"]),
+                {k: decode(v) for k, v in body["extras"].items()},
+            )
     except WireError:
         raise
     except Exception as exc:  # noqa: BLE001 -- any malformed body is one error
         raise WireError(f"malformed {tag} value in a fafnir API payload") from exc
     raise WireError(f"unknown tag {tag!r} in a fafnir API payload")
+
+
+# ---------------------------------------------------------------------------
+# pyarrow
+# ---------------------------------------------------------------------------
+
+
+def _encode_arrow(value: Any) -> Any:
+    """A ``pyarrow.Table`` as an Arrow IPC stream, base64: its schema, types and
+    nulls cross exactly. Any other Arrow object is refused, as any unknown type."""
+    import base64
+
+    import pyarrow as pa
+
+    if not isinstance(value, pa.Table):
+        raise WireError(f"the fafnir API cannot carry a {type(value).__name__}")
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, value.schema) as writer:
+        writer.write_table(value)
+    return {"$arrow": base64.b64encode(sink.getvalue().to_pybytes()).decode("ascii")}
+
+
+def _decode_arrow(body: str) -> Any:
+    import base64
+
+    import pyarrow as pa
+
+    with pa.ipc.open_stream(base64.b64decode(body, validate=True)) as reader:
+        return reader.read_all()
 
 
 # ---------------------------------------------------------------------------

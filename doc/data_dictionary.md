@@ -76,6 +76,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`mart.security_latest`](#martsecurity_latest--screening-snapshot-materialized-view) | materialized view | `security_id` | `db refresh-marts` | 33.9k |
 | [`mart.v_treasury_rate`, `mart.v_treasury_rate_vintage`, `mart.v_treasury_rate_state`](#treasury-rates-views-and-functions) | views | `(series_code, obs_date)`; `(series_code, obs_date, vintage_date)`; `series_code` | — | — |
 | [`mart.v_security_attributes`](#martv_security_attributes--the-screeners-attributes-by-precedence-view) | view | `security_id` | — | — |
+| [`mart.v_daily_price_lineage`, `mart.v_statement_item_versions`, `mart.v_security_universe`, `mart.v_panel_input_state`](#the-bulk-panel-reads-views-and-function) | views | see the section | — | — |
 | [`ref.exchange`](#refexchange--grain-exchange_code) | table | `exchange_code` | seed `0001_exchanges.sql` | 8 |
 | [`ref.tracked_symbol`](#reftracked_symbol--declared-universe-grain-source-symbol) | table | `(source, symbol)` | `track add\|rm` | 7 |
 | [`ref.sector`, `ref.industry`](#refsector--refindustry--the-sector-and-industry-names) | tables | `sector_id`; `industry_id` | security-master loads | 11; 111 |
@@ -101,8 +102,8 @@ count, the planner's estimate otherwise. They are not maintained.
 The mart functions are `mart.fn_statements_as_of` (two forms),
 `mart.fn_fundamentals_ttm`, `mart.fn_fundamental_panel`,
 `mart.fn_fundamental_snapshot`, `mart.fn_ratio`, `mart.fn_growth`,
-`mart.fn_security_betas` and `mart.fn_daily_market_cap`, described with the views
-they serve.
+`mart.fn_security_betas`, `mart.fn_daily_market_cap` and
+`mart.fn_total_return_panel`, described with the views they serve.
 
 ## Roles and privileges
 
@@ -1466,6 +1467,47 @@ over them and `ref.industry_map`, with EXECUTE for the read roles only. duk's
 | `mart.fn_classification_as_of(as_of DATE, map_version TEXT DEFAULT NULL)` (FUNCTION) | security with a `sic` interval covering `as_of` | `security_id`, `sic_code`, `ff49_code`, `ff49_name`, `model_industry` (NULL without a map version, or where it does not map the code), `valid_from`, `knowledge_source`, `source_ref`. **Not `valid_to`**: when the interval ends is known only after `as_of`, and an as-of answer must not carry it. |
 | `mart.v_classification_state` (VIEW) | — (one row) | `relation` (`core.security_classification_history`), `intervals`, `securities`, `max_ingestion_run_id`, `latest_loaded_at`. What a bulk read's lineage block reports (ADR 0025). |
 | `mart.v_industry_map_version` (VIEW) | map version | `map_version`, `scheme`, `provenance`, `source_file`, `source_sha256`, `description`, `codes`, `loaded_at` |
+
+### The bulk panel reads (VIEWS and FUNCTION)
+
+Migration 0053, [ADR 0025](adr/0025-bulk-point-in-time-panel-reads.md). What duk's
+bulk reads (`panel_prices`, `panel_statements`, `panel_universe`;
+[duk.md](duk.md#panel--bulk-point-in-time-reads-with-a-lineage-block)) stand on.
+Definer-rights views, never `security_invoker`, and a plain `STABLE` SQL function
+over mart views and `ref`, with EXECUTE for the read roles only. Floating point
+appears only where the reads cast for the model; the views and the function return
+the stored `NUMERIC`.
+
+| Object | One row per | Columns |
+|---|---|---|
+| `mart.v_daily_price_lineage` (VIEW) | `(security_id, trade_date)` | `security_id`, `trade_date`, `close` and `volume` (**RAW**), `ingestion_run_id`, `loaded_at`: the load that wrote the bar. `mart.v_daily_price_raw` leaves the lineage columns out (0020); a bulk read reports the highest run among the bars it returns, so they are exposed here. No `source`: the vendor stays out of the marts (ADR 0009). |
+| `mart.fn_total_return_panel(start_date DATE, end_date DATE, security_ids BIGINT[] DEFAULT NULL)` (FUNCTION) | security and bar in the range | `security_id`, `trade_date`, `close_raw`, `close_adj` (= `close_raw × price_factor`), `price_factor`, `volume` (raw), `volume_factor`, `total_return` (`close_adj / close_adj of the previous bar − 1`, `double precision`), `prev_trade_date`, `sessions_spanned`, `currency`, `shares_outstanding`, `share_factor`, `market_cap`, `mcap_fiscal_date`, `mcap_known_from`, `ingestion_run_id`, `loaded_at`. See below. |
+| `mart.v_statement_item_versions` (VIEW) | version and line item: `(security_id, statement, period_type, fiscal_date, version_no, loaded_at, item)` | `security_id`, `statement` (`income`, `balance_sheet`, `cash_flow`), `period_type`, `fiscal_date`, `fiscal_year`, `fiscal_period`, `item` (a column of `ref.statement_line_item`, or `share_factor`: SF1's, from `extra`, as `mart.v_share_factor_versions`), `value` (`NUMERIC`; **NULL kept**), `version_no`, `known_from`, `known_to`, `knowledge_source`, `reported_currency`, `loaded_at`, `superseded_at`, `ingestion_run_id`. In force at D: `superseded_at IS NULL AND known_from <= D AND (known_to IS NULL OR D < known_to)`. Share counts in the share terms of `known_from` (ADR 0019). |
+| `mart.v_security_universe` (VIEW) | `security_id` | Events with their dates: `first_trade_date`, `last_trade_date`, `delisted_date`, `delist_reason`, `delist_event_date`, `acquirer_security_id`, `survivorship_complete_from` (from `mart.v_security_lifecycle`). `share_class_role`: `own` (holds income statements), `secondary` (exactly one other class with the same CIK holds them: `statements_security_id`), `none`; `minted_by`. **Today's state only**, each named `*_current`: `symbol_current`, `company_name_current`, `exchange_code_current`, `asset_type_current`, `is_etf_current`, `is_fund_current`, `is_actively_trading_current`, `country_current`, `trading_currency_current`, `reported_currency_current` (the latest income version's), `vendor_category_current` and `vendor_exchange_current` (Sharadar's `stocks` row, else `funds`), `cik_current`. |
+| `mart.v_panel_input_state` (VIEW) | relation | `relation`, `max_ingestion_run_id` (NULL for a table that records none: `core.adjustment_factor`, `core.security`, `core.security_vendor_xref`), `latest_loaded_at` (`computed_at`, `updated_at` or `created_at` where that is the table's stamp), `row_count`. For `core.corporate_action`, `core.adjustment_factor`, the three statements, `core.security`, `core.security_vendor_xref`, `core.vendor_security` and `core.vendor_security_event`. What a bulk read's lineage block reports for a table it depends on as a whole. |
+
+**`mart.fn_total_return_panel`.**
+- **The return** is the ratio of two adjusted closes read under today's factors. A
+  split, a cash dividend or a spin factor between the two bars is in the ratio of
+  their factors, so the return is total; a later action multiplies both by the same
+  factor and does not move it.
+- **The previous bar** is the security's last bar before the row, even across a gap,
+  found by an index probe per security for the range's first bar.
+  `sessions_spanned` is the NYSE sessions between the two dates (1 for consecutive
+  sessions; NULL when a date is outside the seeded calendar). A security's first
+  bar, and a bar whose previous bar is more than 400 days earlier, have a NULL
+  return: nothing is fabricated across a gap that long.
+- **No delisting return.** A dead security's last row is its last bar; the factor
+  model imputes the exit (fu ADR 0003).
+- **Market cap** is `mart.fn_daily_market_cap`'s for the same securities and range,
+  joined on the day: NULL on a day with no count in force.
+- **The factors** come through `mart.v_daily_price_adjusted`, whose lookup is per
+  row: it stays the one view that depends on `core.adjustment_factor`'s numeric
+  columns, which 0013 had to drop it to re-type (0020's rule). The lookup costs about
+  2 seconds for a year of every security. Measured on a synthetic year (5,300
+  securities, 1.34M bars, 2.66M in the table, 148k factor rows) on 4 cores: about
+  26 seconds in the database, of which about 20 are `mart.fn_daily_market_cap`
+  ([sizing](plans/factor-platform-sizing.md)).
 
 ---
 
