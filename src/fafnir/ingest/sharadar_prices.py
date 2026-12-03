@@ -88,7 +88,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Iterator, Optional, Sequence
 
 from fafnir.db import repository as repo
 from fafnir.db.connection import Database
@@ -717,23 +717,6 @@ def pending_deltas(db: Database) -> tuple[dict[str, list[dict]], dict[str, int]]
     return pending, through
 
 
-def merged_rows(
-    db: Database, bulk_dir: str | Path, files: Sequence[dict], tickers
-) -> dict[str, dict[date, dict]]:
-    """``{ticker: {date: row}}`` across the delta files, oldest first: where two
-    files hold a bar, the one stamped later wins, and on the same stamp the later
-    file's."""
-    wanted = {ticker: sf.ALL_DATES for ticker in tickers}
-    out: dict[str, dict[date, dict]] = defaultdict(dict)
-    for f in files if wanted else ():
-        for r in ledger.select(db, f["file_id"], bulk_dir, wanted):
-            held = out[r["ticker"]].get(r["date"])
-            stamp = r.get("lastupdated") or date.min
-            if held is None or stamp >= (held.get("lastupdated") or date.min):
-                out[r["ticker"]][r["date"]] = r
-    return dict(out)
-
-
 def complete_from(pending: dict[str, list[dict]]) -> Optional[date]:
     """The first date every price table's pending files hold in whole. A bar is
     stamped no earlier than its own date, so a delta asked for rows stamped from
@@ -946,7 +929,13 @@ def nightly(
     # mints only listings first priced inside it. Older history is `--backfill`'s.
     fresh = {t["security_id"] for t in targets if t["last_trade_date"] is None}
 
-    def rows_of(table: str) -> dict[str, dict[date, dict]]:
+    def grouped(table: str) -> Iterator[tuple[str, dict[date, dict]]]:
+        """``(ticker, {date: row})`` for the table's keys in ticker order, merged
+        across the files each reads, a later stamp winning: streamed through an
+        on-disk sort (:func:`sharadar_ledger.merged_by_ticker`), so memory holds one
+        bucket of rows, not the night's deltas. Since 2026-11-20 a night's delta can
+        hold a million rows of re-stamped history; held whole, as dicts, they took
+        the host's 3.8 GB and the night was OOM-killed (2026-12-03)."""
         tickers = by_file[table]
         new = [k for k, t in tickers.items() if t.security_id in fresh]
         every = repo.sharadar_deltas_after(db, table, 0) if new else []
@@ -966,25 +955,30 @@ def nightly(
         )
         if moved:
             result.counts["ticker_changed_since_file"] += len(moved)
-        new = [k for k in new if tickers[k].vendor_key not in moved]
-        merged = merged_rows(
-            db, bulk_dir, pending[table], [k for k in tickers if k not in new]
-        )
-        if new:
-            merged.update(merged_rows(db, bulk_dir, every, new))
-        return merged
+        fresh_keys = {
+            k: sf.ALL_DATES for k in new if tickers[k].vendor_key not in moved
+        }
+        rest = {k: sf.ALL_DATES for k in tickers if k not in fresh_keys}
+        sources = []
+        for f in every if fresh_keys else pending[table]:
+            wanted = {**(rest if f["file_id"] in applied else {}), **fresh_keys}
+            if wanted:
+                sources.append((f["file_id"], wanted))
+        return ledger.merged_by_ticker(db, sources, bulk_dir)
 
     def scan(run: Optional[RunLog]) -> None:
         last = time.monotonic()
-        covered: set[tuple[int, date]] = set()
+        # What the vendor served, for `<source>_only`: an --as-if-fed dry run's
+        # alone, so a night does not hold a pair for every row it reads.
+        covered: Optional[set[tuple[int, date]]] = set() if compared else None
         for table in TABLES:
             if not by_file[table]:
                 continue
-            merged = rows_of(table)
-            for done, ticker in enumerate(sorted(merged), start=1):
-                t, rows = by_file[table][ticker], merged[ticker]
+            for done, (ticker, rows) in enumerate(grouped(table), start=1):
+                t = by_file[table][ticker]
                 result.read += len(rows)
-                covered.update((t.security_id, d) for d in rows)
+                if covered is not None:
+                    covered.update((t.security_id, d) for d in rows)
                 _nightly_run(db, t, table, rows, as_of=as_of, run=run, result=result)
                 if run is not None:
                     run.rows_inserted = result.written
@@ -994,11 +988,11 @@ def nightly(
                     table=table,
                     ticker=ticker,
                     tickers_done=done,
-                    tickers=len(merged),
+                    tickers=len(by_file[table]),
                     read=result.read,
                     written=result.written,
                 )
-        _count_missing(db, compared, covered, as_of=as_of, result=result)
+        _count_missing(db, compared, covered or set(), as_of=as_of, result=result)
         _flag_mismatches(db, keys, run=run, result=result)
         if run is None:
             return

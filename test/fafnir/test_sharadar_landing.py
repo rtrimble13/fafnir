@@ -204,6 +204,78 @@ def test_group_by_ticker_cleans_up_when_the_caller_stops_early(tmp_path):
     assert not list(tmp_path.glob(".sharadar-sort-*"))
 
 
+def _delta(path, text, *, gz=False):
+    path.write_bytes(gzip.compress(text.encode()) if gz else text.encode())
+    return path
+
+
+def test_merged_deltas_keep_the_latest_stamp_and_hold_one_bucket(tmp_path):
+    # Three deltas, oldest first, as the nightly reads them. The second orders its
+    # columns differently and is gzipped; each row is typed by its own header.
+    first = _delta(
+        tmp_path / "d1.csv",
+        "ticker,date,open,high,low,close,volume,closeadj,closeunadj,lastupdated\n"
+        "ZZB,2024-01-02,2,2,2,2.0,20,2,2,2024-01-05\n"  # stamped later than d2's
+        "ZZA,2024-01-02,1,1,1,1.0,10,1,1,2024-01-03\n"
+        "ZZC,2024-01-02,3,3,3,3.0,30,3,3,2024-01-03\n",
+    )
+    second = _delta(
+        tmp_path / "d2.csv.gz",
+        "lastupdated,ticker,date,open,high,low,close,volume,closeadj,closeunadj\n"
+        "2024-01-04,ZZA,2024-01-02,1,1,1,1.1,11,1,1\n"  # a revision: later stamp
+        "2024-01-04,ZZB,2024-01-02,2,2,2,2.1,21,2,2\n"  # older stamp than d1's
+        "2024-01-04,ZZA,2024-01-03,1,1,1,1.2,12,1,1\n",
+        gz=True,
+    )
+    third = _delta(
+        tmp_path / "d3.csv",
+        "ticker,date,open,high,low,close,volume,closeadj,closeunadj,lastupdated\n"
+        "ZZA,2024-01-03,1,1,1,1.3,13,1,1,2024-01-04\n"  # same stamp: later file
+        "ZZC,2024-01-03,3,3,3,3.3,33,3,3,2024-01-04\n",
+    )
+    every = {t: sf.ALL_DATES for t in ("ZZA", "ZZB")}
+    sources = [
+        (first, None, every),
+        (second, None, every),
+        # ZZC reads only the last file, as a fresh listing reads more files than
+        # the rest: its row in d1 is not wanted from d1.
+        (third, None, {**every, "ZZC": sf.ALL_DATES}),
+    ]
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    def groups():
+        return sf.group_merged_by_ticker(
+            sources, "stocks", scratch_dir=scratch, buckets=2
+        )
+
+    merged = dict(groups())
+    closes = {
+        t: {d.isoformat(): r["close"] for d, r in sorted(rows.items())}
+        for t, rows in merged.items()
+    }
+    assert closes == {
+        "ZZA": {"2024-01-02": Decimal("1.1"), "2024-01-03": Decimal("1.3")},
+        "ZZB": {"2024-01-02": Decimal("2.0")},
+        "ZZC": {"2024-01-03": Decimal("3.3")},
+    }
+    assert merged["ZZA"][date(2024, 1, 2)]["lastupdated"] == date(2024, 1, 4)
+    assert list(merged) == ["ZZA", "ZZB", "ZZC"]  # ticker order
+    assert list(scratch.iterdir()) == []  # the buckets are gone
+
+    # A caller that stops early leaves nothing behind.
+    early = groups()
+    assert next(early)[0] == "ZZA"
+    assert len(list(scratch.glob(".sharadar-sort-*"))) == 1
+    early.close()
+    assert list(scratch.iterdir()) == []
+
+
+def test_merged_deltas_with_nothing_wanted(tmp_path):
+    assert list(sf.group_merged_by_ticker([], "stocks", scratch_dir=tmp_path)) == []
+    assert not list(tmp_path.iterdir())
+
+
 def test_legacy_names_map_to_the_modern_ones():
     assert [
         sf.canonical_table(t) for t in ("SEP", "sfp", "SF1", "stocks", "tickers")
