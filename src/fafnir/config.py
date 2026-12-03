@@ -35,11 +35,15 @@ Config sections
 ``[fred]``
     dismal_path -- the ``dismal`` command the FRED loader runs (ADR 0027); the
     FRED API key is ``dismal``'s, read by it from ``FRED_API_KEY``
+``[edgar]``
+    user_agent, rate_per_sec -- what SEC EDGAR is told the loader is (a name and
+    a contact address; required) and how fast it reads (ADR 0028)
 
 Environment overrides
 ---------------------
 ``FAFNIR_DSN``, ``FAFNIR_DB_PASSWORD``/``PGPASSWORD``, ``FMP_API_KEY``, ``FAFNIR_LOG_DIR``,
-``FAFNIR_DORQ_PATH``, ``SHARADAR_API_KEY`` (the only source of that key),
+``FAFNIR_DORQ_PATH``, ``FAFNIR_EDGAR_USER_AGENT``,
+``SHARADAR_API_KEY`` (the only source of that key),
 ``SHARADAR_BASE_URL``.
 """
 
@@ -422,6 +426,23 @@ class FafnirConfig:
         if env:
             return env
         return str(self._get("fred", "dismal_path", "dismal") or "dismal")
+
+    # -- edgar: SEC EDGAR filing headers, for classification (ADR 0028) -------
+    @property
+    def edgar_user_agent(self) -> str:
+        """What the EDGAR loader declares itself as. The SEC asks for a name and a
+        contact address (``fafnir-warehouse ops@yourdomain``) and refuses clients
+        that send none. ``FAFNIR_EDGAR_USER_AGENT`` wins over the file. Empty when
+        unset: the loader then refuses to start."""
+        env = os.environ.get("FAFNIR_EDGAR_USER_AGENT", "").strip()
+        if env:
+            return env
+        return str(self._get("edgar", "user_agent", "") or "").strip()
+
+    @property
+    def edgar_rate_per_sec(self) -> int:
+        """Requests a second to EDGAR: 8 by default, at most 10 (the SEC's limit)."""
+        return int(self._get("edgar", "rate_per_sec", 8))
 
     # -- dq: the dorq engine (plan DR-0702; doc/dorq.md) -------------------
     @property

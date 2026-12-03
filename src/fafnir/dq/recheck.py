@@ -44,6 +44,7 @@ from typing import NamedTuple, Optional, Sequence
 
 from fafnir.db.connection import Database
 from fafnir.dq.checks import (
+    CLASSIFICATION_DETECTORS,
     DEFAULT_OUTLIER_THRESHOLD,
     FRESHNESS_CUTOFF_CTES,
     FUNDAMENTALS_DETECTORS,
@@ -270,7 +271,11 @@ SELECT f.dq_flag_id
 # write again at that one). The query is the check's, not a copy, so the two cannot
 # drift.
 def _redetect_sql(check: str) -> str:
-    detect = {**FUNDAMENTALS_DETECTORS, **RATE_DETECTORS}[check]
+    detect = {
+        **FUNDAMENTALS_DETECTORS,
+        **RATE_DETECTORS,
+        **CLASSIFICATION_DETECTORS,
+    }[check]
     return f"""
 WITH detected AS ({detect()})
 SELECT f.dq_flag_id
@@ -418,6 +423,40 @@ RECHECKABLE: dict[str, _Rule] = {
         _redetect_sql("rate_stale"),
         (),
         "the series has an observation within the allowed sessions again",
+    ),
+    "classification_missing": _Rule(
+        _redetect_sql("classification_missing"),
+        (),
+        "the security has an interval covering today, or has left the coverage "
+        "universe",
+    ),
+    "classification_coverage_low": _Rule(
+        _redetect_sql("classification_coverage_low"),
+        (),
+        "coverage is at the minimum again (the flag was keyed by the universe, "
+        "so the next run writes a new one if it falls again)",
+    ),
+    "classification_unmapped": _Rule(
+        _redetect_sql("classification_unmapped"),
+        (),
+        "a later map version maps the code, or no interval holds it any more",
+    ),
+    "classification_flip": _Rule(
+        _redetect_sql("classification_flip"),
+        (),
+        "the intervals no longer change and change back there: a rebuild after "
+        "further headers landed",
+    ),
+    "classification_stale": _Rule(
+        _redetect_sql("classification_stale"),
+        (),
+        "a header filed within the allowed days has landed, or the security no "
+        "longer trades",
+    ),
+    "classification_disagrees": _Rule(
+        _redetect_sql("classification_disagrees"),
+        (),
+        "the codes agree now (a new header, or the vendor's row changed)",
     ),
     "fundamentals_gap": _Rule(
         _redetect_sql("fundamentals_gap"),

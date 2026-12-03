@@ -1908,6 +1908,95 @@ on its own (a value more than seven days old when first seen is `estimated`). To
 reload a span deliberately: `fafnir ingest rates --since 2026-11-01
 --estimate-vintage`.
 
+## Industry classification history
+
+Each security's SIC code over time, from SEC EDGAR filing headers (migration 0051,
+[ADR 0028](adr/0028-point-in-time-classification-from-edgar.md)). How the loader
+works is in [ingestion.md](ingestion.md#industry-classification-from-sec-edgar); what
+it stores, in the
+[data dictionary](data_dictionary.md#classification-history-migration-0051-adr-0028).
+**The factor backfill (M9) does not start until this history is loaded and the
+owner has signed off its review** (roadmap, M0b).
+
+### What the host needs
+
+- **Migration 0051** (`fafnir db migrate`; an operator step). It creates the landing,
+  history and map tables and the mart seam. Its down migration drops every header
+  read: a reload is the whole backfill again.
+- **`[edgar] user_agent`** in `~fafnir/.fafnirrc` (or `FAFNIR_EDGAR_USER_AGENT`): a
+  name and a contact address the SEC can write to, such as
+  `"fafnir-warehouse ops@<your domain>"`. The SEC requires one; the command refuses
+  to start without it. Use your own; the template's `admin@example.invalid` is a
+  placeholder.
+- **Outbound HTTPS to `www.sec.gov`.**
+
+### The backfill, over several nights
+
+About a million header reads at 8 a second, roughly 35 hours, plus one compressed
+index (1 to 6 MB) per quarter. Run it in slices outside the nightly's window
+(22:30 to about 01:00 Eastern); each slice resumes from what is landed.
+
+```bash
+F=/opt/fafnir/.venv/bin/fafnir
+sudo -u fafnir $F ingest classification --backfill --from 2024Q1 --to 2024Q1 \
+    --limit 50 --dry-run                     # rehearse: the first meeting with EDGAR
+sudo -u fafnir $F ingest classification --backfill --from 1993Q1 --to 1999Q4
+sudo -u fafnir $F ingest classification --backfill --from 2000Q1 --to 2009Q4
+sudo -u fafnir $F ingest classification --backfill      # from the watermark to last quarter
+```
+
+Read the dry run first. It is the first time this code meets EDGAR at volume, so
+check: `headers` shows reads and few `not on EDGAR`; `without a code` is small (it is
+the count of headers whose block for the CIK gave no SIC code); and the `layouts`
+in `--json` split between `legacy` (1990s) and `bracketed`. A slice that stops
+(an outage, a kill) is run again as it was: what landed is not read twice, and the
+watermark moves only over quarters read whole.
+
+Then check the read side and the queue:
+
+```bash
+fafnir classification show AAPL               # its intervals, and how each is known
+psql "$FAFNIR_DSN" -c "SELECT knowledge_source, count(*)
+                         FROM mart.fn_classification_as_of('2005-06-30')
+                        GROUP BY 1"
+fafnir dq run                                 # the classification_* checks
+```
+
+### The industry map
+
+The Fama-French 49 industries come from Kenneth French's data library ("Detail for
+49 Industry Portfolios", the `Siccodes49` file). Download it on a machine that can
+reach the library, copy it to the host, and load it as a version:
+
+```bash
+sudo -u fafnir $F classification map load Siccodes49.txt --version ff49-v1 --dry-run
+sudo -u fafnir $F classification map load Siccodes49.txt --version ff49-v1
+```
+
+The parser is strict: every industry 1 to 49 once, ranges inside 0000-9999 and
+upward, no SIC code in two industries. It was written to the format the plan
+describes and has **not** been run against the published file: if the dry run
+refuses a line, report the line rather than editing the file. The file's sha256 is
+stored with the version, and a version never changes; a new file is a new version.
+`fu` loads its grouping (about 30 model industries) later as a `grouped` version
+from CSV (`--format csv`).
+
+### Every night
+
+`scripts/daily_update.sh` runs `fafnir ingest classification --nightly` after the
+rates and before `db refresh-marts`, as upkeep.
+
+| Symptom | Meaning | Do |
+|---|---|---|
+| `EDGAR needs a declared User-Agent` | `[edgar] user_agent` unset | Set it (above) |
+| Exit 75, `no answer after retries` | An outage, or the SEC throttling | Nothing: the next night catches up from the daily-index watermark |
+| `HTTP 403` | The SEC refused the client, usually for its User-Agent or its rate | Check the user agent; lower `rate_per_sec` |
+| `classification_stale` on a security | Its latest header is over six quarters old | A company that stopped filing, or a CIK the nightly does not reach: `fafnir classification show` |
+| `classification_flip` | A code changed and changed back within four quarters | Read both headers on EDGAR; a header error is accepted with the evidence |
+
+To rebuild every interval from what is landed (after a fix to the building rules):
+`fafnir ingest classification --rebuild`. It reads nothing from EDGAR.
+
 ## The factor registry
 
 The factor platform ([master roadmap](plans/operation-fafnir-master-roadmap.md)) is

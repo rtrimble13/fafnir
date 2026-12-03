@@ -645,10 +645,13 @@ def test_a_series_that_stopped_advancing_is_stale_and_one_never_loaded_is_not(db
     assert rc.recheck(db, checks=["rate_stale"])[0].stale == 1
 
 
-def test_run_all_runs_the_rate_checks_last_and_only_when_asked(db):
+def test_run_all_runs_the_rate_checks_and_only_when_asked(db):
     _observe(db, "DGS2", [("2024-02-01", "4.2"), ("2024-02-02", "42.0")])
     off = checks.run_all(db, include_rates=False)
     assert [off[k] for k in checks.RATE_CHECKS] == [0, 0, 0]
     out = checks.run_all(db)
-    assert list(out)[-3:] == ["rate_gap", "rate_out_of_range", "rate_stale"]
+    # The rate checks' keys come just before the classification checks' (0051).
+    keys = list(out)
+    tail = len(checks.CLASSIFICATION_CHECKS)
+    assert keys[-3 - tail : -tail] == ["rate_gap", "rate_out_of_range", "rate_stale"]
     assert out["rate_out_of_range"] == 1 and out["rate_stale"] == 1

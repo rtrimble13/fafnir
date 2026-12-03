@@ -2,8 +2,12 @@
 
 - Status: Accepted
 - Date: 2026-12-02
-- Implemented by: not yet; milestone M0b of the
-  [factor platform roadmap](../plans/factor-platform-roadmap.md#m0b--point-in-time-classification-history)
+- Implemented by: migration 0051, `fafnir.sources.edgar`,
+  `fafnir.ingest.classification`, `fafnir ingest classification`,
+  `fafnir classification show|map load`, `duk.datasource.db.classification`
+  (v3.15.0); milestone M0b of the
+  [factor platform roadmap](../plans/factor-platform-roadmap.md#m0b--point-in-time-classification-history).
+  Not yet loaded or reviewed.
 - Related: [ADR 0016](0016-sharadar-identity-and-survivorship-floor.md) (identity and
   the dead), [ADR 0017](0017-vendor-access-is-one-library-not-a-distribution-per-vendor.md)
   (source clients), [ADR 0023](0023-factor-data-platform.md) (the model that needs
@@ -154,3 +158,58 @@ checked by hand. The factor backfill (M9) does not start before that review.
   but it returns the current SIC only.
 - **SIC from the text of each 10-K's cover page.** Parsing free text for a fact
   the header already states in a fixed field.
+
+## Amendment (2026-12-03): what M0b built
+
+The decision stands. These are the places the build departs from, or adds to, the
+plan above and the roadmap, each found while building it.
+
+1. **No Fama-French map is seeded.** The build could not reach Kenneth French's data
+   library, and the 49 industries' SIC ranges are not written from memory into a
+   table every factor run would trust. `ref.industry_map_version` records each
+   version's source file, its sha256 and its provenance (`published`, `grouped`,
+   `draft`), and a version never changes. `fafnir classification map load` reads
+   French's `Siccodes49` file strictly: every industry once, ranges upward, no code
+   in two industries. Its format is the one this plan describes; the parser has
+   **not** been run against the published file, and loading it is an operator step
+   before M9.
+2. **What a 1994 header looks like.** Recorded on 2026-12-03: the 1994 headers of
+   GE, IBM, Apple, Corning and Danaher give the code alone
+   (`STANDARD INDUSTRIAL CLASSIFICATION: 3600`), with no description; from at least
+   1997 the field is `DESCRIPTION [nnnn]`. Both are parsed; `header_layout` records
+   which (`legacy`, `bracketed`, or `none` when the block has no code). `0000` is
+   read as no code.
+3. **Whose code.** A header can name several parties, each with its own CIK and
+   code. The code is read from the block of the CIK the index listed the filing
+   under: a Form 144 lists the issuer, and its header also names an individual with
+   no code.
+4. **The as-of read does not return `valid_to`.** An interval's end is the day before
+   the next filing that changes the code, which is known only after the date asked
+   about. `mart.fn_classification_as_of` returns the code in force, `valid_from`,
+   `knowledge_source` and `source_ref`; the whole history, with `valid_to`, is
+   `mart.v_classification_history`, for a reader that joins as of each date itself.
+5. **No overlap, without an extension.** The "exclusion constraint" of the roadmap
+   would need `btree_gist`; a deferred constraint trigger enforces the same rule at
+   commit, as migration 0049 did for its own range.
+6. **Same-day disagreement.** Headers filed the same day that give different codes
+   change the code only if none of them shows the code in force; otherwise the
+   day's most frequent code (the lowest on a tie) takes over. A change is never
+   dated on a day that still shows the old code.
+7. **Two more checks.** `classification_coverage_low` (under 90% of securities
+   trading today with statements are classified) and `classification_disagrees`
+   (today's filed code against Sharadar's row, `info`) join the four planned.
+8. **Reading headers.** Measured: EDGAR honours a byte range only on a request
+   that accepts gzip; otherwise it sends the whole file. The client sends the range
+   and stops reading at the header's end tag in either case (at most 64 kB).
+   Quarterly indexes are read as `form.gz`, a tenth of `form.idx`.
+9. **Enron's code.** The plan reads Enron's 6211 as "the code the SEC gave it in
+   bankruptcy". Its 10-K filed on 2001-04-02, eight months before the bankruptcy,
+   already gives 6211; its 1997 10-K gives 5172. The reassignment came earlier than
+   the plan says. It does not change the decision: the header records the code at
+   filing either way.
+10. **Counting.** From 1993 Q1 to 2026 Q4 is 136 quarters, not 110.
+
+What is still unverified: the Fama-French parser against the published file; the
+request count and duration of a full backfill (estimated, not measured); the share
+of securities with a CIK, and with headers, which the M0b review measures; and the
+SEC's response to sustained reading at 8 requests a second.

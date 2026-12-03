@@ -133,7 +133,8 @@ host misconfigures. Create one firewall and attach it to the server:
 
 Leave outbound unrestricted (fafnir needs HTTPS to FMP, to Sharadar's
 `api.sharadar.com` and its bulk-file host `static-sharadar.nyc3.digitaloceanspaces.com`,
-and to the apt/PyPI mirrors).
+to FRED's `api.stlouisfed.org`, to SEC EDGAR's `www.sec.gov`, and to the apt/PyPI
+mirrors).
 
 **Never open 5432.** Postgres stays on localhost; §11 tunnels it over SSH.
 
@@ -659,6 +660,11 @@ Pin the tag or commit: fafnir parses `dismal fred data --raw`'s JSON, and its te
 hold the shape of the version they were written against (0.0.1). `/usr/local/bin`
 is on the nightly's `PATH` (§4.4); otherwise set `[fred] dismal_path` in
 `~fafnir/.fafnirrc`. The host also needs outbound HTTPS to `api.stlouisfed.org`.
+
+The industry classification history (ADR 0028) reads SEC EDGAR: the host needs
+outbound HTTPS to `www.sec.gov`, and `[edgar] user_agent` set to a name and a contact
+address in `~fafnir/.fafnirrc`, which the SEC requires
+([operations.md](operations.md#industry-classification-history)).
 
 ### 4.3 Configuration file
 

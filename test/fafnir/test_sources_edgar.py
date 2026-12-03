@@ -1,0 +1,243 @@
+"""The EDGAR client and its parsers (ADR 0028), on recorded public files.
+
+No test here reaches the SEC: the index and header fixtures were recorded on
+2026-12-03 (test/fixtures/edgar/README.md), and the client runs against a fake
+session.
+"""
+
+from __future__ import annotations
+
+import gzip
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from fafnir.sources import base, edgar
+from fafnir.sources.base import SourceError, TransientSourceError
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "edgar"
+
+
+def _text(name: str) -> str:
+    return (FIXTURES / name).read_text("latin-1")
+
+
+# -- the form indexes ---------------------------------------------------------
+def test_a_quarterly_index_reads_every_line_and_its_multi_word_form_types():
+    entries = edgar.parse_form_index(_text("form-1994-QTR1.idx"))
+    ge = [e for e in entries if e.cik == "0000040545"]
+    assert ge[0].form_type == "10-K"
+    assert ge[0].company == "GENERAL ELECTRIC CO"
+    assert ge[0].filing_date == date(1994, 3, 11)
+    assert ge[0].accession_no == "0000040545-94-000003"
+    assert {"SC 13D", "SC 13G/A", "DEF 14A"} <= {e.form_type for e in entries}
+    assert all(len(e.cik) == 10 for e in entries)
+
+
+def test_a_daily_index_reads_its_own_date_format():
+    entries = edgar.parse_form_index(_text("form-20240102.idx"))
+    assert entries and {e.filing_date for e in entries} == {date(2024, 1, 2)}
+    sifco = next(e for e in entries if e.cik == "0000090168")
+    # The accession number's year is the filer agent's sequence, not the date.
+    assert sifco.accession_no == "0000090168-23-000083"
+    assert sifco.form_type == "10-K"
+
+
+def test_an_index_that_does_not_read_is_refused_whole():
+    with pytest.raises(SourceError, match="no dashed rule"):
+        edgar.parse_form_index("Description: nothing\n")
+    text = _text("form-1994-QTR1.idx") + "garbage that is not a filing\n"
+    with pytest.raises(SourceError, match="does not read"):
+        edgar.parse_form_index(text)
+
+
+def test_the_quarters_choice_is_the_first_report_else_the_first_filing():
+    entries = edgar.parse_form_index(_text("form-1994-QTR1.idx"))
+    chosen = edgar.choose_per_cik(entries)
+    # Corning filed an 8-K (01-24) and a 424B1 (01-27) before its 10-K (03-18).
+    assert chosen["0000024741"].form_type == "10-K"
+    # Apple's 10-Q and a 424B5 came the same day: the report wins.
+    assert chosen["0000320193"].form_type == "10-Q"
+    # A filer with no report in the quarter: its first filing of any form.
+    assert chosen["0000002969"].form_type == "SC 13D"
+    # The choice does not depend on the order of the index.
+    assert edgar.choose_per_cik(list(reversed(entries))) == chosen
+    only = edgar.choose_per_cik(entries, {"0000040545"})
+    assert list(only) == ["0000040545"]
+
+
+# -- the headers --------------------------------------------------------------
+@pytest.mark.parametrize(
+    "fixture, cik, code, layout",
+    [
+        # ADR 0028's table: the code each company's header gave when it filed.
+        ("riot-2009-0001079973-09-000284.hdr", 1167419, "2835", "bracketed"),
+        ("riot-2026-0001104659-26-022322.hdr", 1167419, "6199", "bracketed"),
+        ("mara-2011-0001521536-11-000528.hdr", 1507605, "4950", "bracketed"),
+        ("mara-2026-0001507605-26-000007.hdr", 1507605, "6199", "bracketed"),
+        ("mstr-1999-0000928385-99-000941.hdr", 1050446, "7372", "bracketed"),
+        ("mstr-2026-0001050446-26-000020.hdr", 1050446, "6199", "bracketed"),
+        ("amzn-1998-0000891020-98-000448.hdr", 1018724, "2731", "bracketed"),
+        ("amzn-2026-0001018724-26-000004.hdr", 1018724, "5961", "bracketed"),
+        ("enron-1997-0000950129-97-001319.hdr", 1024401, "5172", "bracketed"),
+        ("enron-2001-0001024401-01-500010.hdr", 1024401, "6211", "bracketed"),
+        ("corning-1994-0000024741-94-000033.hdr", 24741, "3220", "legacy"),
+        ("corning-2026-0000024741-26-000124.hdr", 24741, "3357", "bracketed"),
+        ("danaher-1994-0000313616-94-000004.hdr", 313616, "3585", "legacy"),
+        ("danaher-2026-0000313616-26-000062.hdr", 313616, "3823", "bracketed"),
+        # The 1994 layout: the code alone, no description.
+        ("ge-1994-10k.hdr", 40545, "3600", "legacy"),
+        ("ibm-1994-10k.hdr", 51143, "3570", "legacy"),
+        ("apple-1994-10q.hdr", 320193, "3571", "legacy"),
+        ("apple-2024-10q.hdr", 320193, "3571", "bracketed"),
+    ],
+)
+def test_a_header_gives_the_code_of_the_cik_asked_about(fixture, cik, code, layout):
+    parsed = edgar.parse_header(_text(fixture), str(cik))
+    assert parsed.cik_found
+    assert (parsed.sic_code, parsed.layout) == (code, layout)
+
+
+def test_a_multi_party_header_is_read_at_the_block_of_the_cik_asked_about():
+    text = _text("tenx-2024-144.hdr")
+    issuer = edgar.parse_header(text, "1770787")
+    assert issuer.sic_code == "3826"
+    assert issuer.sic_description == "LABORATORY ANALYTICAL INSTRUMENTS"
+    # The individual in the same header has no SIC code: none, not the issuer's.
+    owner = edgar.parse_header(text, "1786720")
+    assert (owner.sic_code, owner.layout, owner.cik_found) == (None, "none", True)
+    stranger = edgar.parse_header(text, "320193")
+    assert (stranger.sic_code, stranger.cik_found) == (None, False)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("ELECTRONIC COMPUTERS [3571]", ("3571", "ELECTRONIC COMPUTERS", "bracketed")),
+        ("[4813 ]", ("4813", None, "bracketed")),
+        (
+            "AGRICULTURE PRODUCTION-CROPS [100]",
+            ("0100", "AGRICULTURE PRODUCTION-CROPS", "bracketed"),
+        ),
+        ("3571", ("3571", None, "legacy")),
+        ("0000", (None, None, "none")),
+        ("BLANK CHECKS [6770]", ("6770", "BLANK CHECKS", "bracketed")),
+        (
+            "SERVICES-PREPACKAGED SOFTWARE",
+            (None, "SERVICES-PREPACKAGED SOFTWARE", "none"),
+        ),
+        ("", (None, None, "none")),
+    ],
+)
+def test_the_classification_field_in_each_form_it_takes(value, expected):
+    assert edgar.parse_sic_value(value) == expected
+
+
+# -- the client ---------------------------------------------------------------
+class _Response:
+    def __init__(self, status, body=b"", headers=None):
+        self.status_code = status
+        self.content = body
+        self.headers = headers or {}
+        self.closed = False
+
+    def iter_content(self, chunk_size):
+        for i in range(0, len(self.content), chunk_size):
+            yield self.content[i : i + chunk_size]
+
+    def close(self):
+        self.closed = True
+
+
+class _Session:
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    def get(self, url, headers=None, timeout=None, stream=False):
+        self.calls.append((url, dict(headers or {}), stream))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _client(session, **kw):
+    slept = []
+    client = edgar.EdgarClient(
+        "fafnir-test admin@example.invalid", session=session, sleep=slept.append, **kw
+    )
+    return client, slept
+
+
+def test_the_client_refuses_to_start_without_a_user_agent_or_above_the_limit():
+    with pytest.raises(ValueError, match="User-Agent"):
+        edgar.EdgarClient("  ")
+    with pytest.raises(ValueError, match="fair-access"):
+        edgar.EdgarClient("x admin@example.invalid", rate_per_sec=11)
+
+
+def test_a_header_is_asked_for_by_range_with_the_user_agent_and_cut_at_its_end():
+    header = (FIXTURES / "apple-2024-10q.hdr").read_bytes()
+    body = header + b"<DOCUMENT>\n" + b"x" * 200_000
+    session = _Session(_Response(200, body))  # a server that ignores the range
+    client, _ = _client(session)
+    entry = edgar.IndexEntry(
+        "10-Q",
+        "Apple Inc.",
+        "0000320193",
+        date(2024, 2, 2),
+        "edgar/data/320193/0000320193-24-000006.txt",
+    )
+    parsed = client.filing_header(entry)
+    assert parsed.sic_code == "3571"
+    url, headers, stream = session.calls[0]
+    assert url.endswith("/Archives/edgar/data/320193/0000320193-24-000006.txt")
+    assert headers["User-Agent"] == "fafnir-test admin@example.invalid"
+    assert headers["Range"].startswith("bytes=0-") and stream
+    # Reading stopped at the header's end tag, long before the 200 kB document.
+    assert client.bytes_downloaded < len(header) + 4096
+
+
+def test_a_429_honours_retry_after_and_a_5xx_backs_off_then_succeeds():
+    gz = gzip.compress(_text("form-1994-QTR1.idx").encode("latin-1"))
+    session = _Session(
+        _Response(429, headers={"Retry-After": "7"}),
+        _Response(503),
+        _Response(200, gz),
+    )
+    client, slept = _client(session)
+    entries = client.quarterly_index(1994, 1)
+    assert len(entries) == len(edgar.parse_form_index(_text("form-1994-QTR1.idx")))
+    assert session.calls[0][0].endswith("/full-index/1994/QTR1/form.gz")
+    assert slept[0] == 7 and len(slept) == 2
+
+
+def test_retries_run_out_as_a_transient_error_and_a_404_is_absence():
+    client, _ = _client(_Session(*[_Response(503)] * 4))
+    with pytest.raises(TransientSourceError):
+        client.quarterly_index(2024, 1)
+    client, _ = _client(_Session(_Response(404)))
+    assert client.daily_index(date(2024, 1, 1)) is None
+    client, _ = _client(_Session(_Response(403)))
+    with pytest.raises(SourceError, match="HTTP 403"):
+        client.daily_index(date(2024, 1, 2))
+
+
+def test_the_client_throttles_to_its_rate(monkeypatch):
+    """Nine requests at eight a second: the ninth waits for the window."""
+    clock = {"now": 100.0}
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        clock["now"] += seconds
+
+    monkeypatch.setattr(base.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(base.time, "sleep", sleep)
+    daily = _text("form-20240102.idx").encode("latin-1")
+    client, _ = _client(_Session(*[_Response(200, daily)] * 9), rate_per_sec=8)
+    for _ in range(9):
+        client.daily_index(date(2024, 1, 2))
+    assert len(waits) == 1 and 0 < waits[0] <= 1.01

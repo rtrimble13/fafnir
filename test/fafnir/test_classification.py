@@ -1,0 +1,686 @@
+"""Classification history from EDGAR (ADR 0028, migration 0051).
+
+The interval rules are tested as pure functions first, because they decide every
+code the factor model will use; then the loader against a fake EDGAR and a real
+database (FAFNIR_TEST_DSN): what it lands, what it builds, what it refuses to move,
+what a dry run leaves, and the point-in-time read. Every security, CIK and filing
+here is SYNTHETIC; the recorded public files are in test_sources_edgar.py.
+"""
+
+from __future__ import annotations
+
+import gzip
+from datetime import date, timedelta
+
+import psycopg
+import pytest
+
+from fafnir.db import repository as repo
+from fafnir.dq import checks
+from fafnir.dq import recheck as dq_recheck
+from fafnir.ingest import classification as cls
+from fafnir.ingest.classification import Interval, build_intervals, for_security
+from fafnir.sources.edgar import EdgarClient
+
+D = date
+
+
+# =============================================================================
+# The interval rules (pure)
+# =============================================================================
+def _iv(code, start, end, how="filed", ref=None):
+    return Interval(code, start, end, how, ref or f"ref-{code}-{start}")
+
+
+def test_a_run_of_one_code_is_one_open_interval():
+    got = build_intervals(
+        [
+            (D(2000, 3, 1), "a1", "3571"),
+            (D(2000, 6, 1), "a2", "3571"),
+            (D(2000, 9, 1), "a3", "3571"),
+        ]
+    )
+    assert got == [Interval("3571", D(2000, 3, 1), None, "filed", "a1")]
+
+
+def test_a_change_opens_on_its_filing_date_and_closes_the_one_before():
+    got = build_intervals(
+        [
+            (D(1998, 3, 30), "a1", "2731"),
+            (D(1999, 3, 30), "a2", "2731"),
+            (D(2000, 3, 29), "a3", "5961"),
+        ]
+    )
+    assert got == [
+        Interval("2731", D(1998, 3, 30), D(2000, 3, 28), "filed", "a1"),
+        Interval("5961", D(2000, 3, 29), None, "filed", "a3"),
+    ]
+
+
+def test_a_change_and_a_change_back_are_three_intervals():
+    got = build_intervals(
+        [
+            (D(2001, 1, 10), "a1", "3220"),
+            (D(2001, 4, 10), "a2", "3661"),
+            (D(2001, 7, 10), "a3", "3220"),
+        ]
+    )
+    assert [(i.code, i.valid_from, i.valid_to) for i in got] == [
+        ("3220", D(2001, 1, 10), D(2001, 4, 9)),
+        ("3661", D(2001, 4, 10), D(2001, 7, 9)),
+        ("3220", D(2001, 7, 10), None),
+    ]
+
+
+def test_a_gap_in_filings_and_a_header_without_a_code_change_nothing():
+    got = build_intervals(
+        [
+            (D(2001, 1, 10), "a1", "3220"),
+            (D(2003, 1, 10), "a2", None),  # a header that gave no code
+            (D(2006, 1, 10), "a3", "3220"),  # three years without a filing
+        ]
+    )
+    assert got == [Interval("3220", D(2001, 1, 10), None, "filed", "a1")]
+
+
+def test_headers_of_one_day_that_disagree_change_the_code_only_if_none_shows_it():
+    base = [(D(2001, 1, 10), "a1", "3220")]
+    # One header that day still shows the code in force: no change is dated yet.
+    kept = build_intervals(
+        base + [(D(2001, 5, 1), "b1", "3661"), (D(2001, 5, 1), "b2", "3220")]
+    )
+    assert [i.code for i in kept] == ["3220"]
+    # None does: the day's most frequent code takes over, the lowest on a tie.
+    moved = build_intervals(
+        base
+        + [
+            (D(2001, 5, 1), "c9", "3661"),
+            (D(2001, 5, 1), "c2", "3357"),
+            (D(2001, 5, 1), "c1", "3661"),
+        ]
+    )
+    assert [(i.code, i.source_ref) for i in moved] == [("3220", "a1"), ("3661", "c1")]
+    tie = build_intervals(
+        [(D(2001, 5, 1), "x2", "3661"), (D(2001, 5, 1), "x1", "3357")]
+    )
+    assert [i.code for i in tie] == ["3357"]
+    # The order headers arrive in does not matter.
+    assert build_intervals(reversed(base + [(D(2001, 5, 1), "c9", "3661")])) == (
+        build_intervals(base + [(D(2001, 5, 1), "c9", "3661")])
+    )
+
+
+def test_a_security_that_traded_first_gets_the_earliest_code_carried_back():
+    filed = build_intervals(
+        [(D(2003, 3, 1), "a1", "7372"), (D(2010, 3, 1), "a2", "6199")]
+    )
+    got = for_security(filed, D(1999, 6, 1))
+    assert got[0] == Interval(
+        "7372", D(1999, 6, 1), D(2003, 2, 28), "carried_back", "a1"
+    )
+    assert got[1:] == filed
+    # Trading that starts on or after the first filing carries nothing back.
+    assert for_security(filed, D(2003, 3, 1)) == filed
+    assert for_security(filed, None) == filed
+    assert for_security([], D(1999, 6, 1)) == []
+
+
+# =============================================================================
+# The loader, against a fake EDGAR and the database
+# =============================================================================
+HEADER = """<SEC-DOCUMENT>{acc}.txt : {day}
+<SEC-HEADER>{acc}.hdr.sgml : {day}
+ACCESSION NUMBER:\t\t{acc}
+CONFORMED SUBMISSION TYPE:\t{form}
+FILED AS OF DATE:\t\t{day}
+
+FILER:
+
+\tCOMPANY DATA:\t
+\t\tCOMPANY CONFORMED NAME:\t\t\tSYNTHETIC CO {cik}
+\t\tCENTRAL INDEX KEY:\t\t\t{cik10}
+\t\tSTANDARD INDUSTRIAL CLASSIFICATION:\tSYNTHETIC [{sic}]
+</SEC-HEADER>
+<DOCUMENT>
+"""
+
+INDEX_HEAD = (
+    "Description:           Master Index of EDGAR Dissemination Feed by Form Type\n"
+    "Last Data Received:    synthetic\n\n"
+    "Form Type   Company Name   CIK   Date Filed  File Name\n" + "-" * 140 + "\n"
+)
+
+
+class FakeEdgar:
+    """EDGAR as the tests want it: filings by quarter, and the headers they carry.
+    ``filings`` are ``(cik, form, filing_date, accession, sic)``; ``sic`` None
+    makes a header with no classification field."""
+
+    def __init__(self, filings):
+        self.filings = list(filings)
+        self.requests = []
+
+    def _index(self, rows) -> bytes:
+        lines = [
+            f"{form:<17}SYNTHETIC CO {cik:<49}{cik:<12}{day:%Y-%m-%d}  "
+            f"edgar/data/{cik}/{acc}.txt"
+            for cik, form, day, acc, _ in rows
+        ]
+        return (INDEX_HEAD + "\n".join(lines) + "\n").encode("latin-1")
+
+    def get(self, url, headers=None, timeout=None, stream=False):
+        self.requests.append(url)
+        if "/full-index/" in url:
+            year, q = url.split("/full-index/")[1].split("/")[:2]
+            year, q = int(year), int(q[3])
+            rows = [f for f in self.filings if cls.quarter_of(f[2]) == (year, q)]
+            return _Resp(200, gzip.compress(self._index(rows)))
+        if "/daily-index/" in url:
+            day = D(*map(int, (url[-12:-8], url[-8:-6], url[-6:-4])))
+            rows = [f for f in self.filings if f[2] == day]
+            if not rows:
+                return _Resp(404)
+            text = (
+                self._index(rows).decode().replace(f"{day:%Y-%m-%d}", f"{day:%Y%m%d}")
+            )
+            return _Resp(200, text.encode())
+        acc = url.rsplit("/", 1)[1][:-4]
+        for cik, form, day, a, sic in self.filings:
+            if a == acc:
+                text = HEADER.format(
+                    acc=a,
+                    day=f"{day:%Y%m%d}",
+                    form=form,
+                    cik=cik,
+                    cik10=str(cik).zfill(10),
+                    sic=sic,
+                )
+                if sic is None:
+                    text = text.replace(
+                        "\t\tSTANDARD INDUSTRIAL CLASSIFICATION:\tSYNTHETIC [None]\n",
+                        "",
+                    )
+                return _Resp(200, text.encode())
+        return _Resp(404)
+
+
+class _Resp:
+    def __init__(self, status, body=b""):
+        self.status_code, self.content, self.headers = status, body, {}
+
+    def iter_content(self, chunk_size):
+        yield self.content
+
+    def close(self):
+        pass
+
+
+def _client(fake):
+    return EdgarClient(
+        "fafnir-test admin@example.invalid", session=fake, sleep=lambda s: None
+    )
+
+
+_ACC = iter(range(1, 10**6))
+
+
+def acc(cik) -> str:
+    return f"{int(cik):010d}-{next(_ACC) % 100:02d}-{next(_ACC):06d}"
+
+
+def _security(db, symbol, cik, *, first_trade=None, active=True, vendor_sic=None):
+    repo.ensure_exchange(db, "NYSE", "NYSE", "US")
+    sid = repo.upsert_security(
+        db,
+        primary_symbol=symbol,
+        company_name=f"{symbol} Corp",
+        asset_type="equity",
+        exchange_code="NYSE",
+        is_actively_trading=active,
+        cik=cik,
+    )
+    key = f"9{sid:05d}"
+    db.execute(
+        "INSERT INTO core.vendor_security (vendor, vendor_table, vendor_key, ticker, "
+        "name, category, exchange, is_delisted, cik, sic_code) VALUES ('sharadar', "
+        "'fundamentals', %s, %s, 'X', 'Domestic Common Stock', 'NYSE', false, %s, %s)",
+        (key, symbol, cik, vendor_sic),
+    )
+    db.execute(
+        "INSERT INTO core.security_vendor_xref (security_id, vendor, vendor_key, "
+        "valid_from, match_method, created_by) VALUES (%s, 'sharadar', %s, "
+        "'1990-01-01', 'manual', 'test')",
+        (sid, key),
+    )
+    if first_trade:
+        db.execute(
+            "INSERT INTO core.daily_price (security_id, trade_date, open, high, low, "
+            "close, volume, source) VALUES (%s, %s, 1, 1, 1, 1, 100, 'sharadar')",
+            (sid, first_trade),
+        )
+    return sid
+
+
+def _history(db, sid):
+    return [
+        (r["code"], r["valid_from"], r["valid_to"], r["knowledge_source"])
+        for r in repo.classification_intervals_for(db, sid)
+    ]
+
+
+def _as_of(db, day, map_version=None):
+    return {
+        r["security_id"]: r
+        for r in db.fetchall(
+            "SELECT * FROM mart.fn_classification_as_of(%s, %s)", (day, map_version)
+        )
+    }
+
+
+@pytest.fixture()
+def amzn(db):
+    """One company that changed code, and its two share classes on one CIK."""
+    sid = _security(db, "ZZBK", "1018724", first_trade=D(2023, 2, 1))
+    twin = _security(db, "ZZBK.B", "0001018724", first_trade=D(2023, 5, 1))
+    filings = [
+        ("1018724", "8-K", D(2023, 4, 3), acc(1018724), "2731"),
+        ("1018724", "10-Q", D(2023, 5, 10), acc(1018724), "2731"),
+        ("1018724", "10-Q", D(2023, 8, 9), acc(1018724), "2731"),
+        ("1018724", "10-Q", D(2023, 11, 8), acc(1018724), "5961"),
+        ("1018724", "10-K", D(2024, 2, 7), acc(1018724), "5961"),
+        # A filer fafnir does not know: never read.
+        ("777777", "10-K", D(2023, 5, 10), acc(777777), "1000"),
+    ]
+    return db, sid, twin, FakeEdgar(filings)
+
+
+@pytest.mark.integration
+def test_a_backfill_lands_one_header_per_cik_and_quarter_and_builds_intervals(amzn):
+    db, sid, twin, fake = amzn
+    result = cls.load_classification(
+        db,
+        _client(fake),
+        mode="backfill",
+        from_quarter=(2023, 2),
+        to_quarter=(2024, 1),
+        today=D(2024, 6, 1),
+    )
+    assert result.quarters == ["2023Q2", "2023Q3", "2023Q4", "2024Q1"]
+    # Q2: the 10-Q (05-10) is chosen over the earlier 8-K (04-03).
+    landed = db.fetchall(
+        "SELECT form_type, filing_date, sic_code, header_layout "
+        "FROM landing.edgar_filing_header ORDER BY filing_date"
+    )
+    assert [(r["form_type"], r["filing_date"]) for r in landed] == [
+        ("10-Q", D(2023, 5, 10)),
+        ("10-Q", D(2023, 8, 9)),
+        ("10-Q", D(2023, 11, 8)),
+        ("10-K", D(2024, 2, 7)),
+    ]
+    assert not any("777777" in u for u in fake.requests if "/data/" in u)
+    assert _history(db, sid) == [
+        ("2731", D(2023, 2, 1), D(2023, 5, 9), "carried_back"),
+        ("2731", D(2023, 5, 10), D(2023, 11, 7), "filed"),
+        ("5961", D(2023, 11, 8), None, "filed"),
+    ]
+    # The second share class: the same CIK's history, its own carry-back.
+    assert _history(db, twin) == [
+        ("2731", D(2023, 5, 1), D(2023, 5, 9), "carried_back"),
+        ("2731", D(2023, 5, 10), D(2023, 11, 7), "filed"),
+        ("5961", D(2023, 11, 8), None, "filed"),
+    ]
+    assert repo.get_watermark(db, "edgar", "filing-headers") == D(2024, 3, 31)
+    run = db.fetchone("SELECT status, endpoint FROM ops.ingestion_run")
+    assert (run["status"], run["endpoint"]) == ("success", "filing-headers")
+
+
+@pytest.mark.integration
+def test_a_second_run_reads_nothing_again_and_changes_nothing(amzn):
+    db, sid, _, fake = amzn
+    kw = dict(
+        mode="backfill",
+        from_quarter=(2023, 2),
+        to_quarter=(2024, 1),
+        today=D(2024, 6, 1),
+    )
+    cls.load_classification(db, _client(fake), **kw)
+    before = db.fetchall(
+        "SELECT security_id, valid_from, loaded_at, ingestion_run_id "
+        "FROM core.security_classification_history ORDER BY 1, 2"
+    )
+    fake.requests.clear()
+    again = cls.load_classification(db, _client(fake), **kw)
+    assert again.fetched == 0 and again.already_landed == 4
+    # Nothing landed, so nothing is rebuilt; a rebuild of everything changes
+    # nothing either.
+    assert again.ciks_built == 0 and again.securities_changed == 0
+    rebuilt = cls.load_classification(db, None, mode="rebuild")
+    assert rebuilt.securities_changed == 0 and rebuilt.securities_unchanged == 2
+    assert not [u for u in fake.requests if "/data/" in u]
+    after = db.fetchall(
+        "SELECT security_id, valid_from, loaded_at, ingestion_run_id "
+        "FROM core.security_classification_history ORDER BY 1, 2"
+    )
+    assert after == before
+
+
+@pytest.mark.integration
+def test_a_limited_run_stops_resumes_and_moves_the_watermark_only_over_whole_quarters(
+    amzn,
+):
+    db, sid, _, fake = amzn
+    kw = dict(
+        mode="backfill",
+        from_quarter=(2023, 2),
+        to_quarter=(2024, 1),
+        today=D(2024, 6, 1),
+    )
+    first = cls.load_classification(db, _client(fake), limit=2, **kw)
+    assert first.limited and first.fetched == 2
+    assert repo.get_watermark(db, "edgar", "filing-headers") is None
+    # What it did read is landed and built from.
+    assert db.fetchval("SELECT count(*) FROM landing.edgar_filing_header") == 2
+    assert _history(db, sid)[-1] == ("2731", D(2023, 5, 10), None, "filed")
+    rest = cls.load_classification(db, _client(fake), **kw)
+    assert rest.already_landed == 2 and rest.fetched == 2
+    assert _history(db, sid)[-1] == ("5961", D(2023, 11, 8), None, "filed")
+    # A run narrowed to some CIKs reads them and leaves the watermark alone.
+    db.execute("DELETE FROM ops.load_watermark")
+    cls.load_classification(db, _client(fake), ciks=["1018724"], **kw)
+    assert repo.get_watermark(db, "edgar", "filing-headers") is None
+
+
+@pytest.mark.integration
+def test_a_dry_run_reads_and_writes_nothing_at_all(amzn):
+    db, sid, _, fake = amzn
+    result = cls.load_classification(
+        db,
+        _client(fake),
+        mode="backfill",
+        from_quarter=(2023, 2),
+        to_quarter=(2024, 1),
+        today=D(2024, 6, 1),
+        dry_run=True,
+    )
+    assert result.fetched == 4 and result.securities_changed == 2
+    for table in (
+        "landing.edgar_filing_header",
+        "core.security_classification_history",
+        "ops.ingestion_run",
+        "ops.load_watermark",
+    ):
+        assert db.fetchval(f"SELECT count(*) FROM {table}") == 0, table
+
+
+@pytest.mark.integration
+def test_the_nightly_reads_the_days_index_and_extends_the_history(amzn):
+    db, sid, _, fake = amzn
+    cls.load_classification(
+        db,
+        _client(fake),
+        mode="backfill",
+        from_quarter=(2023, 2),
+        to_quarter=(2024, 1),
+        today=D(2024, 6, 1),
+    )
+    repo.set_watermark(db, "edgar", "daily-index", D(2024, 5, 1))
+    fake.filings += [
+        ("1018724", "8-K", D(2024, 5, 2), acc(1018724), "5961"),  # Q2's first: read
+        ("1018724", "8-K", D(2024, 5, 3), acc(1018724), "4000"),  # Q2 held: skipped
+        ("1018724", "10-Q", D(2024, 5, 6), acc(1018724), "6199"),  # Q2's first report
+    ]
+    result = cls.load_classification(
+        db, _client(fake), mode="nightly", today=D(2024, 5, 7)
+    )
+    # 05-04 and 05-05 are a weekend; 05-07 has no index yet: the watermark stops.
+    assert result.days == ["2024-05-02", "2024-05-03", "2024-05-06"]
+    assert result.fetched == 2
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 6)
+    assert _history(db, sid)[-2:] == [
+        ("5961", D(2023, 11, 8), D(2024, 5, 5), "filed"),
+        ("6199", D(2024, 5, 6), None, "filed"),
+    ]
+
+
+@pytest.mark.integration
+def test_the_as_of_read_has_no_look_ahead(amzn):
+    db, sid, twin, fake = amzn
+    kw = dict(mode="backfill", today=D(2024, 6, 1))
+    cls.load_classification(
+        db, _client(fake), from_quarter=(2023, 2), to_quarter=(2023, 3), **kw
+    )
+    before_change = _as_of(db, D(2023, 11, 7))
+    assert before_change[sid]["sic_code"] == "2731"
+    # The filing of 2023-11-08 is landed later: the answer the day before it is
+    # unchanged, and on the day itself the new code is in force.
+    cls.load_classification(
+        db, _client(fake), from_quarter=(2023, 4), to_quarter=(2024, 1), **kw
+    )
+    assert _as_of(db, D(2023, 11, 7)) == before_change
+    on_the_day = _as_of(db, D(2023, 11, 8))
+    assert on_the_day[sid]["sic_code"] == "5961"
+    assert on_the_day[sid]["knowledge_source"] == "filed"
+    # Before the first filing, the code is carried back and says so; before the
+    # first trade, there is nothing.
+    early = _as_of(db, D(2023, 3, 1))
+    assert early[sid]["knowledge_source"] == "carried_back" and twin not in early
+    assert _as_of(db, D(2023, 1, 31)) == {}
+
+
+@pytest.mark.integration
+def test_overlapping_intervals_are_refused_at_commit(db):
+    sid = _security(db, "ZZOV", "123")
+    with pytest.raises(psycopg.errors.ExclusionViolation):
+        with db.transaction():
+            for start, end in ((D(2020, 1, 1), D(2020, 6, 30)), (D(2020, 6, 1), None)):
+                db.execute(
+                    "INSERT INTO core.security_classification_history (security_id, "
+                    "scheme, code, valid_from, valid_to, knowledge_source, source) "
+                    "VALUES (%s, 'sic', '1000', %s, %s, 'filed', 'edgar')",
+                    (sid, start, end),
+                )
+    assert _history(db, sid) == []
+
+
+@pytest.mark.integration
+def test_a_rebuild_reads_only_the_landing_table(amzn):
+    db, sid, _, fake = amzn
+    cls.load_classification(
+        db,
+        _client(fake),
+        mode="backfill",
+        from_quarter=(2023, 2),
+        to_quarter=(2024, 1),
+        today=D(2024, 6, 1),
+    )
+    built = _history(db, sid)
+    db.execute("DELETE FROM core.security_classification_history")
+    result = cls.load_classification(db, None, mode="rebuild")
+    assert _history(db, sid) == built and result.securities_changed == 2
+    assert result.as_dict()["securities_with_cik"] == 2
+
+
+# =============================================================================
+# The industry map
+# =============================================================================
+# A SYNTHETIC file in the layout of French's SiccodesNN.txt, with 49 industries:
+# it tests the parser's rules, not the published ranges.
+def _french(industries=49, extra=""):
+    lines = []
+    for n in range(1, industries + 1):
+        lines.append(f" {n} Ind{n:02d}  Industry number {n}")
+        lines.append(f"          {n * 100:04d}-{n * 100 + 49:04d} Synthetic range")
+    return "\n".join(lines) + "\n" + extra
+
+
+def test_a_french_file_is_expanded_to_codes_and_held_to_its_rules():
+    parsed = cls.parse_french_siccodes(_french())
+    assert parsed.industries == 49 and len(parsed.rows) == 49 * 50
+    assert ("0100", 1, "Ind01", "Ind01") in parsed.rows
+    with pytest.raises(ValueError, match="missing"):
+        cls.parse_french_siccodes(_french(48), industries=49)
+    with pytest.raises(ValueError, match="is in industry"):
+        cls.parse_french_siccodes(_french() + "          0100-0100 again\n")
+    with pytest.raises(ValueError, match="does not read"):
+        cls.parse_french_siccodes(_french() + "something else\n")
+
+
+@pytest.mark.integration
+def test_a_map_version_is_loaded_once_and_never_changes(db):
+    content = _french().encode()
+    first = cls.load_map(
+        db,
+        content=content,
+        source_file="Siccodes49.txt",
+        map_version="ff49-test",
+        file_format="french",
+        provenance="draft",
+    )
+    db.commit()
+    assert first.codes == 2450 and not first.already_loaded
+    again = cls.load_map(
+        db,
+        content=content,
+        source_file="Siccodes49.txt",
+        map_version="ff49-test",
+        file_format="french",
+        provenance="draft",
+    )
+    assert again.already_loaded
+    with pytest.raises(ValueError, match="never changes"):
+        cls.load_map(
+            db,
+            content=_french(extra="\n").encode(),
+            source_file="x.txt",
+            map_version="ff49-test",
+            file_format="french",
+            provenance="draft",
+        )
+    dry = cls.load_map(
+        db,
+        content=b"code,ff49_code,ff49_name,model_industry\n0100,1,Agric,Food\n",
+        source_file="g.csv",
+        map_version="grouped-test",
+        file_format="csv",
+        provenance="grouped",
+        dry_run=True,
+    )
+    assert dry.codes == 1
+    assert repo.industry_map_version(db, "grouped-test") is None
+
+
+@pytest.mark.integration
+def test_the_as_of_read_joins_a_named_map_version(amzn):
+    db, sid, _, fake = amzn
+    cls.load_classification(
+        db,
+        _client(fake),
+        mode="backfill",
+        from_quarter=(2023, 2),
+        to_quarter=(2024, 1),
+        today=D(2024, 6, 1),
+    )
+    csv = b"code,ff49_code,ff49_name,model_industry\n5961,43,Rtail,Retail\n"
+    cls.load_map(
+        db,
+        content=csv,
+        source_file="g.csv",
+        map_version="g-test",
+        file_format="csv",
+        provenance="grouped",
+    )
+    db.commit()
+    row = _as_of(db, D(2024, 3, 1), "g-test")[sid]
+    assert (row["ff49_code"], row["model_industry"]) == (43, "Retail")
+    unmapped = _as_of(db, D(2023, 6, 1), "g-test")[sid]
+    assert unmapped["sic_code"] == "2731" and unmapped["ff49_code"] is None
+
+
+# =============================================================================
+# DQ
+# =============================================================================
+def _flags(db, check):
+    return db.fetchall(
+        "SELECT security_id, record_key, severity FROM ops.data_quality_flag "
+        "WHERE check_name = %s AND resolved_at IS NULL ORDER BY dq_flag_id",
+        (check,),
+    )
+
+
+@pytest.mark.integration
+def test_the_classification_checks_find_what_they_say_and_recheck_closes_them(db):
+    today = date.today()
+    _security(db, "ZZFL", "111", vendor_sic="3220")
+    loner = _security(db, "ZZNO", None)
+    quiet = _security(db, "ZZQT", "222")
+    filings = [
+        ("111", "10-Q", today - timedelta(days=300), acc(111), "3220"),
+        ("111", "10-Q", today - timedelta(days=200), acc(111), "3661"),
+        ("111", "10-Q", today - timedelta(days=100), acc(111), "3220"),
+        ("111", "10-Q", today - timedelta(days=10), acc(111), "3661"),
+        ("222", "10-K", today - timedelta(days=900), acc(222), "1000"),
+    ]
+    for cik, form, day, a, sic in filings:
+        repo.land_edgar_headers(
+            db,
+            [
+                {
+                    "cik": cik.zfill(10),
+                    "accession_no": a,
+                    "form_type": form,
+                    "filing_date": day,
+                    "sic_code": sic,
+                    "sic_description": None,
+                    "header_layout": "bracketed",
+                }
+            ],
+            ingestion_run_id=None,
+        )
+    cls.load_classification(db, None, mode="rebuild")
+    cls.load_map(
+        db,
+        content=b"code,ff49_code,ff49_name,model_industry\n3220,1,A,A\n1000,2,B,B\n",
+        source_file="m.csv",
+        map_version="m-test",
+        file_format="csv",
+        provenance="grouped",
+    )
+    db.commit()
+    out = checks.run_all(db)
+    assert list(out)[-6:] == list(checks.CLASSIFICATION_CHECKS)
+    assert [f["security_id"] for f in _flags(db, "classification_missing")] == [loner]
+    assert [f["record_key"]["code"] for f in _flags(db, "classification_unmapped")] == [
+        "3661"
+    ]
+    assert len(_flags(db, "classification_flip")) == 2  # 3661 within 3220s, and back
+    assert [f["security_id"] for f in _flags(db, "classification_stale")] == [quiet]
+    assert [f["record_key"] for f in _flags(db, "classification_disagrees")] == [
+        {"scheme": "sic", "edgar": "3661", "sharadar": "3220"}
+    ]
+    # One of three classified today: under the 90% minimum.
+    assert len(_flags(db, "classification_coverage_low")) == 1
+    # A later grouped map maps the code: recheck closes the unmapped flag.
+    cls.load_map(
+        db,
+        content=b"code,ff49_code,ff49_name,model_industry\n3661,3,C,C\n3220,1,A,A\n1000,2,B,B\n",
+        source_file="m2.csv",
+        map_version="m-test-2",
+        file_format="csv",
+        provenance="grouped",
+    )
+    db.commit()
+    db.execute(
+        "UPDATE ref.industry_map_version SET loaded_at = now() + interval '1 second' "
+        "WHERE map_version = 'm-test-2'"
+    )
+    (result,) = dq_recheck.recheck(db, checks=["classification_unmapped"])
+    assert len(result.stale_flag_ids) == 1
+
+
+def test_quarters_count_and_read_as_written():
+    assert cls.quarter_end((2024, 1)) == D(2024, 3, 31)
+    assert cls.quarter_end((2023, 4)) == D(2023, 12, 31)
+    assert cls.next_quarter((2023, 4)) == (2024, 1)
+    assert cls.parse_quarter("1994q1") == (1994, 1)
+    with pytest.raises(ValueError):
+        cls.parse_quarter("1992Q4")

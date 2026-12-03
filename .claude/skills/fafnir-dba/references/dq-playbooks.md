@@ -1995,6 +1995,74 @@ dated after the load. It was not stored. One or two are a bad row at the source;
 many at once mean `dismal`'s output changed shape, which is a code fix (a branch
 and a PR, standing rule 7), not a queue to clear.
 
+## The `classification_*` flags — SIC history from EDGAR
+
+Flags on the classification history (migration 0051, ADR 0028). All six are
+conditions of the history as it stands, written by `dq run` and closed by
+**`dq recheck`** once the check's own query no longer selects them. Overlapping
+intervals are not a flag: the table refuses them at commit. Read a security's
+history with `fafnir classification show <SYM>` (or `sid:<id>`), and the headers it
+was built from in `landing.edgar_filing_header` (`cik`, `accession_no`,
+`filing_date`, `sic_code`, `header_layout`). Every interval names the filing behind
+it (`source_ref`); the filing itself is
+`https://www.sec.gov/Archives/edgar/data/<cik>/<accession_no>.txt`.
+
+| Check | Severity | Closes by |
+|---|---|---|
+| `classification_missing` | `info` | **`dq recheck`** when the security has an interval; else `dq accept` (no CIK, never filed) |
+| `classification_coverage_low` | `warn` | **`dq recheck`** when coverage is back at 90% |
+| `classification_unmapped` | `warn` | **`dq recheck`** once a newer map version maps the code |
+| `classification_flip` | `warn` | judgement on the two headers: `dq accept` with the evidence |
+| `classification_stale` | `warn` | **`dq recheck`** when a recent header lands; `dq accept` for a company that stopped filing |
+| `classification_disagrees` | `info` | **`dq recheck`** when they agree; else `dq accept`: disagreement is expected sometimes |
+
+None is repaired by editing a row. A code is what the SEC's header gave; a wrong
+interval is fixed by the building rules (a branch and a PR, standing rule 7) and
+`fafnir ingest classification --rebuild`.
+
+### `classification_missing` and `classification_coverage_low`
+
+`missing` is one flag per security trading today, with statements (a Sharadar
+`fundamentals` row), and no interval covering today. Their count is the coverage
+statistic; `coverage_low` is the one flag that says it fell under 90%. Sort the
+missing by cause: no CIK at all (`core.security.cik` and the Sharadar row both
+empty): accept with that reason; a CIK with no landed header: the backfill or the
+nightly has not reached it, so check the watermarks before anything else; headers
+landed with `sic_code` NULL: read one on EDGAR. Many at once is a load not run, not
+many problems.
+
+### `classification_unmapped`
+
+A code in the history that the latest `published` or `grouped` map version does not
+map (`record_key.map_version`, `code`; `detail.securities`). Not judged while no
+such version is loaded. The fix is a new map version (`fafnir classification map
+load`); never edit `ref.industry_map`, whose versions are immutable.
+
+### `classification_flip`
+
+A code that changes and changes back within four quarters (`record_key.valid_from`
+is the middle interval's start; `detail.around` the code either side,
+`detail.filing` the middle one's filing). Usually one header written with another
+company's code, or a reassignment the SEC undid. Read the middle filing's header
+and its neighbours on EDGAR. A header error is accepted with the accession numbers
+as evidence; the interval stays as the header said, which is the point-in-time
+record.
+
+### `classification_stale`
+
+A live security whose CIK's latest landed header was filed over six quarters ago
+(`record_key.cik`, `detail.last_filed`). Look the CIK up on EDGAR: a company that has
+stopped filing (a foreign private issuer files once a year, a shell may not file) is
+accepted; a company still filing is the nightly not reaching it, so read the
+`daily-index` runs (`ops.ingestion_run`, `source = 'edgar'`).
+
+### `classification_disagrees`
+
+Today's filed code differs from the SIC code on the security's Sharadar row
+(`record_key.edgar`, `sharadar`). Sharadar's is the vendor's reading, possibly older
+or newer than the last header. One is information; a hundred on one night means one
+source changed: compare the night's `edgar` runs and the Sharadar master load.
+
 ## The `dorq_*` statements family — dorq's judgement of a statement
 
 dorq 0.13 judges the three statement tables too (DQ9xx, dorq's

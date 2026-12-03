@@ -1189,6 +1189,146 @@ def ingest_rates(ctx, series, since, backfill, estimate_vintage, dry_run, as_jso
         raise click.exceptions.Exit(1)
 
 
+@ingest.command("classification")
+@click.option(
+    "--backfill",
+    "mode",
+    flag_value="backfill",
+    help="Read quarterly indexes and their filings' headers (from the watermark).",
+)
+@click.option(
+    "--nightly",
+    "mode",
+    flag_value="nightly",
+    help="Read the daily indexes since the last one read.",
+)
+@click.option(
+    "--rebuild",
+    "mode",
+    flag_value="rebuild",
+    help="Rebuild the intervals from the landed headers; read nothing from EDGAR.",
+)
+@click.option("--from", "from_q", metavar="YYYYQn", help="Backfill from this quarter.")
+@click.option("--to", "to_q", metavar="YYYYQn", help="Backfill to this quarter.")
+@click.option(
+    "--date",
+    "on_dates",
+    multiple=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Nightly: read this day's index (repeatable) instead of catching up.",
+)
+@click.option(
+    "--cik",
+    "ciks",
+    help="Only these CIKs, comma-separated. The watermark does not move.",
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    help="Read at most this many headers, then build and stop. The watermark "
+    "does not move past a quarter left unfinished.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Read EDGAR, report, and write nothing at all."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_classification(
+    ctx, mode, from_q, to_q, on_dates, ciks, limit, dry_run, as_json
+):
+    """Point-in-time SIC history from SEC EDGAR filing headers (ADR 0028).
+
+    \b
+      fafnir ingest classification --backfill --limit 50 --dry-run   # rehearse
+      fafnir ingest classification --backfill --from 1993Q1 --to 1999Q4
+      fafnir ingest classification --nightly        # the nightly upkeep
+      fafnir ingest classification --rebuild        # from what is landed
+
+    Per CIK and quarter one header is read (the first 10-K or 10-Q, else the
+    first filing), its SIC code landed, and each security's intervals rebuilt:
+    a code takes effect on the filing date that first shows it. Before a
+    security's first matched filing the earliest code is carried back to its
+    first trade date, marked carried_back.
+
+    Needs [edgar] user_agent (a name and a contact address; the SEC requires
+    one) and outbound access to www.sec.gov. A backfill from 1993 is about a
+    million requests at 8 a second: run it over several nights; it resumes.
+    Exits 75 if EDGAR could not be reached.
+    """
+    import json as _json
+
+    from fafnir.ingest import classification as cls
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.edgar import EdgarClient
+
+    cfg = ctx.obj["config"]
+    if mode is None:
+        raise click.UsageError("say which: --backfill, --nightly or --rebuild")
+    if (from_q or to_q) and mode != "backfill":
+        raise click.UsageError("--from and --to are for --backfill")
+    if on_dates and mode != "nightly":
+        raise click.UsageError("--date is for --nightly")
+    try:
+        quarters = (
+            cls.parse_quarter(from_q) if from_q else None,
+            cls.parse_quarter(to_q) if to_q else None,
+        )
+        wanted = [c for c in _split_symbols(ciks)]
+        if any(not c.isdigit() or len(c) > 10 for c in wanted):
+            raise ValueError("a CIK is up to ten digits")
+        client = (
+            None
+            if mode == "rebuild"
+            else EdgarClient(cfg.edgar_user_agent, rate_per_sec=cfg.edgar_rate_per_sec)
+        )
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    with Database(cfg.dsn) as database:
+        try:
+            result = cls.load_classification(
+                database,
+                client,
+                mode=mode,
+                from_quarter=quarters[0],
+                to_quarter=quarters[1],
+                days=[d.date() for d in on_dates] or None,
+                ciks=wanted or None,
+                limit=limit,
+                dry_run=dry_run,
+            )
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except (SourceError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+        return
+    out = result.as_dict()
+    click.echo(("Dry run: nothing written. " if dry_run else "") + f"Mode {mode}.")
+    if out["quarters"]:
+        click.echo(f"  quarters      {out['quarters'][0]} .. {out['quarters'][-1]}")
+    if out["days"]:
+        click.echo(f"  days          {', '.join(out['days'])}")
+    if mode != "rebuild":
+        click.echo(
+            f"  headers       {out['chosen']} chosen, {out['already_landed']} already "
+            f"landed, {out['fetched']} read, {out['landed']} landed, "
+            f"{out['headers_without_code']} without a code, "
+            f"{out['not_on_edgar']} not on EDGAR"
+            + (" (stopped at --limit)" if out["stopped_at_limit"] else "")
+        )
+    click.echo(
+        f"  securities    {out['securities_changed']} changed, "
+        f"{out['securities_unchanged']} unchanged, "
+        f"{out['securities_without_headers']} with a CIK and no header, "
+        f"{out['securities_carried_back']} carried back; "
+        f"{out['securities_without_cik']} without a CIK"
+    )
+    if out["watermark"]:
+        click.echo(f"  watermark     {out['watermark']}")
+
+
 @ingest.command("sharadar-universe")
 @click.option(
     "--since",
@@ -10702,6 +10842,138 @@ def factor_registry_sync(ctx, path, dry_run, as_json):
         click.echo("Nothing to change: the registry already matches the file.")
     else:
         click.echo(f"Synced the factor registry from {name}.")
+
+
+@main.group()
+def classification():
+    """Point-in-time industry classification (ADR 0028)."""
+
+
+@classification.command("show")
+@click.argument("symbol")
+@click.option("--json", "as_json", is_flag=True, help="The intervals as JSON.")
+@click.pass_context
+def classification_show(ctx, symbol, as_json):
+    """Print one security's SIC intervals, and how each is known.
+
+    \b
+      fafnir classification show AAPL
+      fafnir classification show sid:913054
+    """
+    import json
+
+    from fafnir.db import repository as repo
+
+    with Database(ctx.obj["config"].dsn) as database:
+        if symbol.lower().startswith("sid:"):
+            try:
+                sid = int(symbol[4:])
+            except ValueError:
+                raise click.UsageError(f"not a security id: {symbol}") from None
+        else:
+            sid = repo.resolve_security_id(database, symbol.upper())
+        if sid is None:
+            raise click.ClickException(f"no security trades or traded as {symbol}")
+        rows = repo.classification_intervals_for(database, sid)
+    if as_json:
+        click.echo(json.dumps({"security_id": sid, "intervals": rows}, default=str))
+        return
+    if not rows:
+        click.echo(
+            f"security {sid}: no classification history (no CIK, or no header "
+            "landed for it: `fafnir ingest classification`)"
+        )
+        return
+    _echo_table(
+        ["SIC", "FROM", "TO", "KNOWN", "FILING", "RUN"],
+        [
+            [
+                r["code"],
+                str(r["valid_from"]),
+                str(r["valid_to"] or "open"),
+                r["knowledge_source"],
+                r["source_ref"] or "-",
+                str(r["ingestion_run_id"] or "-"),
+            ]
+            for r in rows
+        ],
+    )
+
+
+@classification.group("map")
+def classification_map():
+    """The versioned map from SIC codes to industries."""
+
+
+@classification_map.command("load")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--version", "map_version", required=True, help="e.g. ff49-v1.")
+@click.option(
+    "--format",
+    "file_format",
+    type=click.Choice(["french", "csv"]),
+    default="french",
+    show_default=True,
+    help="french: Kenneth French's Siccodes49.txt. csv: code,ff49_code,ff49_name,"
+    "model_industry (a grouped version from fu).",
+)
+@click.option(
+    "--provenance",
+    type=click.Choice(["published", "grouped", "draft"]),
+    help="Default: published for --format french, grouped for csv.",
+)
+@click.option("--description", default="", help="A line saying what this version is.")
+@click.option("--dry-run", is_flag=True, help="Parse and check; write nothing.")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def classification_map_load(
+    ctx, path, map_version, file_format, provenance, description, dry_run, as_json
+):
+    """Load a version of the SIC-to-industry map from a file.
+
+    \b
+      fafnir classification map load Siccodes49.txt --version ff49-v1 --dry-run
+      fafnir classification map load Siccodes49.txt --version ff49-v1
+
+    The published Fama-French 49 definitions come from Kenneth French's data
+    library (the "Detail for 49 Industry Portfolios" page, Siccodes49.zip). Each
+    SIC range is expanded to its codes; model_industry is the FF49 short name
+    until fu supplies a grouped version. A version never changes: the same file
+    again does nothing, another file under the same version is refused.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.ingest import classification as cls
+
+    content = Path(path).read_bytes()
+    provenance = provenance or ("published" if file_format == "french" else "grouped")
+    with Database(ctx.obj["config"].dsn) as database:
+        try:
+            result = cls.load_map(
+                database,
+                content=content,
+                source_file=Path(path).name,
+                map_version=map_version,
+                file_format=file_format,
+                provenance=provenance,
+                description=description,
+                dry_run=dry_run,
+            )
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise click.ClickException(f"{Path(path).name}: {exc}") from exc
+        database.commit()
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), sort_keys=True))
+        return
+    if result.already_loaded:
+        click.echo(f"{map_version} is already loaded from this file; nothing to do.")
+        return
+    click.echo(
+        ("Dry run: nothing written. " if dry_run else "Loaded. ")
+        + f"{map_version} ({result.provenance}): {result.codes} SIC codes in "
+        f"{result.industries} industries; sha256 {result.source_sha256[:12]}"
+    )
 
 
 if __name__ == "__main__":
