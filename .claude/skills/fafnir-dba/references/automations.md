@@ -15,7 +15,7 @@ incremental and idempotent — a missed day is caught up on the next run.
    ensure-horizon → ingest symbol-changes → ingest securities → ingest tracked
      → ingest delisted → ingest prices → vendor link --new → ingest actions
      → adjust --changed → ingest rates → ingest classification --nightly
-     → factor verify --prune-superseded --quick → db refresh-marts → status
+     → ingest attribute-snapshot → factor verify --prune-superseded --quick → db refresh-marts → status
    ```
 
    Sharadar mode, from the cutover:
@@ -24,7 +24,7 @@ incremental and idempotent — a missed day is caught up on the next run.
    ensure-horizon → ingest sharadar → ingest fundamentals
      → [fmp_secondary] ingest tracked, prices, actions --allow-secondary → adjust --changed
      → ingest rates → ingest classification --nightly
-     → factor verify --prune-superseded --quick → db refresh-marts → status
+     → ingest attribute-snapshot → factor verify --prune-superseded --quick → db refresh-marts → status
    ```
 
    `ingest rates` (0050, ADR 0027) loads the Treasury rates from FRED through the
@@ -36,6 +36,12 @@ incremental and idempotent — a missed day is caught up on the next run.
    securities' SIC intervals. `upkeep`-wrapped too: a missing `[edgar] user_agent`
    or an EDGAR outage warns. Its run is `ops.ingestion_run` with
    `source = 'edgar'`, `endpoint = 'daily-index'`.
+   `ingest attribute-snapshot` (0054, ADR 0030) records each security's exchange,
+   vendor category, trading currency and fund and ETF flags where they changed: the
+   only history those attributes will ever have. `upkeep`-wrapped: a failure warns,
+   and `attribute_snapshot_stale` flags a snapshot stopped for over four days. Its
+   run is `ops.ingestion_run` with `source = 'fafnir'`,
+   `endpoint = 'attribute-snapshot'`.
    `factor verify --prune-superseded --quick` (M6, ADR 0026 §7) removes the factor
    store's files of runs superseded more than `[factor] artifact_retention_days`
    ago, and loaded run artifacts that old; it checks the store against

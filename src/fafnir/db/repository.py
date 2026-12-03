@@ -9946,3 +9946,131 @@ def write_industry_map(
         """,
         [(map_version, *row) for row in rows],
     )
+
+
+# ---------------------------------------------------------------------------
+# The attribute snapshot (ADR 0030, migration 0054)
+# ---------------------------------------------------------------------------
+#: Each security's attributes as fafnir holds them now: exactly the
+#: ``*_current`` columns of mart.v_security_universe (migration 0053), which fu's
+#: estimation universe reads. A test holds the two equal.
+_CURRENT_ATTRIBUTES = """
+    SELECT s.security_id, s.exchange_code, v.category AS vendor_category,
+           s.currency AS trading_currency, s.is_etf, s.is_fund
+      FROM core.security s
+      LEFT JOIN LATERAL (
+        SELECT vs.category
+          FROM core.security_vendor_xref x
+          JOIN core.vendor_security vs
+            ON vs.vendor = x.vendor AND vs.vendor_key = x.vendor_key
+         WHERE x.security_id = s.security_id AND x.vendor = 'sharadar'
+         ORDER BY (x.valid_to IS NULL) DESC, x.valid_from DESC,
+                  (vs.vendor_table = 'stocks') DESC, (vs.vendor_table = 'funds') DESC
+         LIMIT 1
+      ) v ON TRUE
+"""
+
+#: The security's latest recorded row strictly before the snapshot date.
+_LATEST_BEFORE = """
+    SELECT DISTINCT ON (security_id)
+           security_id, exchange_code, vendor_category, trading_currency,
+           is_etf, is_fund
+      FROM core.security_attribute_snapshot
+     WHERE snapshot_date < %(day)s
+     ORDER BY security_id, snapshot_date DESC
+"""
+
+_ATTRIBUTE_TUPLE = (
+    "(c.exchange_code, c.vendor_category, c.trading_currency, c.is_etf, c.is_fund)"
+)
+_PRIOR_TUPLE = (
+    "(p.exchange_code, p.vendor_category, p.trading_currency, p.is_etf, p.is_fund)"
+)
+
+
+def attribute_snapshot_plan(db: Database, day: date) -> dict:
+    """What a snapshot on ``day`` would record, writing nothing: how many
+    securities it judges, how many it records, and of those how many are first
+    rows (no earlier row) and how many changes."""
+    row = db.fetchone(
+        f"""
+        WITH c AS ({_CURRENT_ATTRIBUTES}),
+             p AS ({_LATEST_BEFORE})
+        SELECT count(*) AS securities,
+               count(*) FILTER (WHERE p.security_id IS NULL) AS first_rows,
+               count(*) FILTER (WHERE p.security_id IS NOT NULL
+                                  AND {_ATTRIBUTE_TUPLE} IS DISTINCT FROM {_PRIOR_TUPLE})
+                   AS changed
+          FROM c LEFT JOIN p ON p.security_id = c.security_id
+        """,
+        {"day": day},
+    )
+    return {
+        "securities": int(row["securities"]),
+        "first_rows": int(row["first_rows"]),
+        "changed": int(row["changed"]),
+    }
+
+
+def write_attribute_snapshot(
+    db: Database, day: date, ingestion_run_id: Optional[int]
+) -> int:
+    """Record ``day``'s snapshot: a row for every security with no earlier row or
+    whose attributes differ from its latest earlier row. A second run the same day
+    replaces that day's rows with the state it finds, and removes a row that has
+    become equal to the row before it, so the table stays a history of changes.
+    Returns the number of rows the day holds afterwards."""
+    db.execute(
+        f"""
+        WITH c AS ({_CURRENT_ATTRIBUTES}),
+             p AS ({_LATEST_BEFORE})
+        INSERT INTO core.security_attribute_snapshot
+            (security_id, snapshot_date, exchange_code, vendor_category,
+             trading_currency, is_etf, is_fund, ingestion_run_id)
+        SELECT c.security_id, %(day)s, c.exchange_code, c.vendor_category,
+               c.trading_currency, c.is_etf, c.is_fund, %(run)s
+          FROM c LEFT JOIN p ON p.security_id = c.security_id
+         WHERE p.security_id IS NULL
+            OR {_ATTRIBUTE_TUPLE} IS DISTINCT FROM {_PRIOR_TUPLE}
+        ON CONFLICT (security_id, snapshot_date) DO UPDATE SET
+            exchange_code = EXCLUDED.exchange_code,
+            vendor_category = EXCLUDED.vendor_category,
+            trading_currency = EXCLUDED.trading_currency,
+            is_etf = EXCLUDED.is_etf,
+            is_fund = EXCLUDED.is_fund,
+            ingestion_run_id = EXCLUDED.ingestion_run_id,
+            recorded_at = now()
+        """,
+        {"day": day, "run": ingestion_run_id},
+    )
+    # A row an earlier run wrote today for a security whose state is now back to
+    # its row before today (the change was undone the same day): not a change.
+    db.execute(
+        f"""
+        WITH c AS ({_CURRENT_ATTRIBUTES}),
+             p AS ({_LATEST_BEFORE})
+        DELETE FROM core.security_attribute_snapshot t
+         USING c JOIN p ON p.security_id = c.security_id
+         WHERE t.snapshot_date = %(day)s
+           AND t.security_id = c.security_id
+           AND {_ATTRIBUTE_TUPLE} IS NOT DISTINCT FROM {_PRIOR_TUPLE}
+        """,
+        {"day": day},
+    )
+    return int(
+        db.fetchval(
+            "SELECT count(*) FROM core.security_attribute_snapshot "
+            "WHERE snapshot_date = %s",
+            (day,),
+        )
+    )
+
+
+def attribute_snapshot_later_than(db: Database, day: date) -> Optional[date]:
+    """The latest snapshot date after ``day``, if any: a snapshot is never written
+    behind one already recorded."""
+    return db.fetchval(
+        "SELECT max(snapshot_date) FROM core.security_attribute_snapshot "
+        "WHERE snapshot_date > %s",
+        (day,),
+    )

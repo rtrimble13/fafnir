@@ -3771,7 +3771,15 @@ def tc(
 # ---------------------------------------------------------------------------
 # `duk panel`: the bulk point-in-time reads (fafnir ADR 0025)
 # ---------------------------------------------------------------------------
-PANEL_NAMES = ("prices", "statements", "universe", "classification", "rates")
+PANEL_NAMES = (
+    "prices",
+    "statements",
+    "universe",
+    "classification",
+    "rates",
+    "filings",
+    "attribute-snapshots",
+)
 
 
 def _comma_list(value: str | None) -> list[str] | None:
@@ -3834,11 +3842,12 @@ def panel(
     A bulk point-in-time read: a universe at a time, as Parquet, with its lineage.
 
     NAME is one of prices, statements, universe, classification or rates (fafnir
-    ADR 0025). Each writes NAME.parquet into --output and, beside it,
-    NAME.lineage.json: the relations read, the state of the fact tables behind
-    them (highest ingestion run, latest load), when the read ran, the fafnir that
-    served it and its arguments. statements also writes NAME.splits.parquet, the
-    share splits that restate its share counts. --json prints the lineage block.
+    ADR 0025), or filings or attribute-snapshots (ADR 0030). Each writes
+    NAME.parquet into --output and, beside it, NAME.lineage.json: the relations
+    read, the state of the fact tables behind them (highest ingestion run, latest
+    load), when the read ran, the fafnir that served it and its arguments.
+    statements also writes NAME.splits.parquet, the share splits that restate its
+    share counts. --json prints the lineage block.
 
     Numbers are float64: these reads feed a statistical model. For exact decimals
     use the per-security commands with --exact. Meant for a database connection
@@ -3851,6 +3860,8 @@ def panel(
       duk panel statements --items revenue,shares_outstanding \\
           -s 1999-01-01 -e 2024-12-31 -o panels/
       duk panel universe -s 2024-01-01 -e 2024-12-31 -o panels/ --json
+      duk panel filings -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel attribute-snapshots -s 2024-01-01 -e 2024-12-31 -o panels/
     """
     logger = ctx.obj.get("logger", logging.getLogger("duk"))
     if verbose:
@@ -3864,7 +3875,14 @@ def panel(
     cfg = ctx.obj["config"]
     ids = _comma_list(security_ids)
     kwargs: dict = {"dsn": cfg.dsn}
-    if name in ("prices", "statements", "universe", "rates"):
+    if name in (
+        "prices",
+        "statements",
+        "universe",
+        "rates",
+        "filings",
+        "attribute-snapshots",
+    ):
         if not start_date or not end_date:
             raise click.UsageError(f"panel {name} needs --start-date and --end-date")
         kwargs.update(start_date=start_date, end_date=end_date)

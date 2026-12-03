@@ -651,6 +651,39 @@ year of `panel_prices` on the host for the sizing report.
 
 ---
 
+## M4b — The estimation universe's attributes (fafnir's half)
+
+**Status (2026-12-03): built in v3.20.0, not yet run on the host.** Decision:
+[ADR 0030](../adr/0030-estimation-universe-attributes-point-in-time.md), the owner's
+option 2. R-IDs: R1, R2, R6, R7, R11. Depends on: M0b (the landed headers), M3 (the
+read pattern). `fu`'s half is its ADR 0003 amendment (fu 0.4.0).
+
+**Delivered.**
+
+- Migration 0054: `mart.v_security_cik` (each security's CIK, the classification
+  loader's rule), `mart.v_security_filing` (every landed header per security),
+  `core.security_attribute_snapshot` with `mart.v_security_attribute_snapshot`.
+- `duk.datasource.panels.panel_filings` in `fu`'s contract, and
+  `panel_attribute_snapshots` in the layout of `fu`'s measurement script; both
+  served over the API under the row limit, and in `duk panel`.
+- `fafnir ingest attribute-snapshot` (change-only; `--date`, `--dry-run`, `--json`)
+  as a nightly upkeep step after the classification, and the
+  `attribute_snapshot_stale` check.
+- The classification loader's quarter choice prefers 20-F, 40-F and 6-K as it
+  prefers 10-K and 10-Q (ADR 0028, amendment).
+- Manifest contract version 2 ([ADR 0026, amendment](../adr/0026-factor-outputs-load-from-run-artifacts.md)):
+  `market_cap` in the exposure file and the cap-weighted mean checked; the
+  `imputed` bit order stated; `config.artifact.transformed_rule` required. Version
+  1 still loads. `fu`'s M8 `fu_diagnostics` input and undated diagnostic rows load
+  as written.
+
+**Exit criteria.** The first snapshot on the host records every security and the
+second records only changes; `panel_filings` for a pilot year returns the landed
+forms of the securities `fu` reads; the M9 pilot review includes the ESTU attribute
+measurement (master roadmap, gates).
+
+---
+
 ## M6 — Loader, store and DQ checks
 
 **Status (2026-12-03): built in v3.19.0, not yet run on the host.**
@@ -793,7 +826,10 @@ rescale.
 - The migration applied in production (an operator step, proposed with its dry
   run); the store directory created with ownership and permissions.
 - The pilot year loaded to a development store, with the DQ checks and
-  diagnostics reviewed by the owner.
+  diagnostics reviewed by the owner, and the ESTU attribute measurement
+  ([ADR 0030](../adr/0030-estimation-universe-attributes-point-in-time.md)) reviewed
+  with them: **the ESTU attribute measurement is reviewed before the full
+  backfill**, and a material difference stops it for a decision.
 - The full history loaded in yearly artifacts, each a separate load, resumable.
   **A full-history load into production is confirmed by the owner in advance.**
 - A measurement report against the [sizing report](factor-platform-sizing.md):

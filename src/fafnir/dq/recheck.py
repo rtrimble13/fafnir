@@ -44,6 +44,7 @@ from typing import NamedTuple, Optional, Sequence
 
 from fafnir.db.connection import Database
 from fafnir.dq.checks import (
+    ATTRIBUTE_DETECTORS,
     CLASSIFICATION_DETECTORS,
     DEFAULT_OUTLIER_THRESHOLD,
     FRESHNESS_CUTOFF_CTES,
@@ -275,6 +276,7 @@ def _redetect_sql(check: str) -> str:
         **FUNDAMENTALS_DETECTORS,
         **RATE_DETECTORS,
         **CLASSIFICATION_DETECTORS,
+        **ATTRIBUTE_DETECTORS,
     }[check]
     return f"""
 WITH detected AS ({detect()})
@@ -457,6 +459,11 @@ RECHECKABLE: dict[str, _Rule] = {
         _redetect_sql("classification_disagrees"),
         (),
         "the codes agree now (a new header, or the vendor's row changed)",
+    ),
+    "attribute_snapshot_stale": _Rule(
+        _redetect_sql("attribute_snapshot_stale"),
+        (),
+        "the snapshot has succeeded within the allowed days",
     ),
     "fundamentals_gap": _Rule(
         _redetect_sql("fundamentals_gap"),

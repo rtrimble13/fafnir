@@ -1,5 +1,5 @@
 {
-  "contract_version": 1,
+  "contract_version": 2,
   "run_id": "6f1c2a9e-4b7d-4c1e-9a35-0d2f8e7b6c41",
   "run_type": "daily",
   "date_from": "2026-12-02",
@@ -8,7 +8,7 @@
     "name": "example_model",
     "version": "1",
     "model_family": "barra_xs",
-    "config_hash": "96a1667afc6f0701f16651c7d8b9e21f3890043ac97a227310d192ff585a6eda"
+    "config_hash": "0001f1cc35eca239ca028e1ca6a2223c66be87c7a8de9ecfd514c3bbc3fe7016"
   },
   "code": {
     "fu_version": "0.1.0",
@@ -148,7 +148,7 @@
           "type": "float"
         },
         {
-          "name": "residual_volatility__neutralized",
+          "name": "residual_volatility__transformed",
           "type": "float"
         },
         {
@@ -156,24 +156,48 @@
           "type": "string"
         },
         {
+          "name": "industry_carried_back",
+          "type": "bool"
+        },
+        {
           "name": "in_estu",
           "type": "bool"
         },
         {
           "name": "imputed",
-          "type": "int64"
+          "type": "int32"
+        },
+        {
+          "name": "total_return",
+          "type": "double"
+        },
+        {
+          "name": "return_imputed",
+          "type": "bool"
         },
         {
           "name": "regression_weight",
-          "type": "float"
+          "type": "double"
+        },
+        {
+          "name": "market_cap",
+          "type": "double"
         },
         {
           "name": "specific_return",
-          "type": "float"
+          "type": "double"
         },
         {
           "name": "specific_risk",
-          "type": "float"
+          "type": "double"
+        },
+        {
+          "name": "specific_risk_structural",
+          "type": "bool"
+        },
+        {
+          "name": "covered",
+          "type": "bool"
         },
         {
           "name": "run_id",

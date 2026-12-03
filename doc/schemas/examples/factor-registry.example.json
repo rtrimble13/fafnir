@@ -140,7 +140,21 @@
           "factor_covariance_half_life": 126,
           "specific_variance_half_life": 84
         },
-        "industry_map_version": "example-1"
+        "industry_map_version": "example-1",
+        "artifact": {
+          "transformed_rule": {
+            "size": "equal",
+            "beta": "recovered",
+            "residual_volatility": "stored"
+          },
+          "transformed_stored_for": [
+            "residual_volatility"
+          ],
+          "transformed_recovered_from": [
+            "diagnostic:exposure/restandardize_shift",
+            "diagnostic:exposure/restandardize_scale"
+          ]
+        }
       },
       "factors": [
         {
@@ -223,7 +237,7 @@
           "base_level": 100.0
         }
       ],
-      "config_hash": "96a1667afc6f0701f16651c7d8b9e21f3890043ac97a227310d192ff585a6eda"
+      "config_hash": "0001f1cc35eca239ca028e1ca6a2223c66be87c7a8de9ecfd514c3bbc3fe7016"
     }
   ]
 }

@@ -136,6 +136,7 @@ read through the `duk` CLI.
   - [ADR 0027 — Treasury rates from FRED, loaded through `dismal`](adr/0027-treasury-rates-from-fred.md)
   - [ADR 0028 — Point-in-time industry classification from SEC EDGAR filing headers](adr/0028-point-in-time-classification-from-edgar.md)
   - [ADR 0029 — Factor pipeline operations: on the warehouse host, after the nightly load, checked by the SQL DQ framework](adr/0029-factor-pipeline-operations.md)
+  - [ADR 0030 — The estimation universe's attributes: SEC filer status on the date, and a nightly snapshot of the rest](adr/0030-estimation-universe-attributes-point-in-time.md)
 
 ## Reference
 

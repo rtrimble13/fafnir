@@ -2303,6 +2303,78 @@ CLASSIFICATION_CHECKS = {
 
 
 # ---------------------------------------------------------------------------
+# The attribute snapshot (ADR 0030, migration 0054)
+# ---------------------------------------------------------------------------
+#: A snapshot that has not succeeded for longer than this many calendar days is
+#: flagged: the nightly runs Monday to Friday, so a long weekend is four days.
+ATTRIBUTE_SNAPSHOT_STALE_DAYS = 4
+
+
+def attribute_snapshot_exists(db: Database) -> bool:
+    """Whether the snapshot table exists (migration 0054)."""
+    return bool(
+        db.fetchval(
+            "SELECT to_regclass('core.security_attribute_snapshot') IS NOT NULL"
+        )
+    )
+
+
+def detect_attribute_snapshot_stale() -> str:
+    """The snapshot has begun and has not succeeded for more than
+    ``ATTRIBUTE_SNAPSHOT_STALE_DAYS`` days (``warn``). A change made while it does
+    not run is recorded when it next runs, dated that day: the history has a hole
+    where the change could have been, which nothing can fill later. A warehouse
+    where the snapshot has never recorded a row is not judged: the step has not
+    been started (``fafnir ingest attribute-snapshot``), which its absence from the
+    nightly's output says."""
+    return f"""
+        WITH last AS (
+            SELECT max(started_at) AS last_success
+              FROM ops.ingestion_run
+             WHERE source = 'fafnir' AND endpoint = 'attribute-snapshot'
+               AND status = 'success'
+        ),
+        began AS (
+            SELECT min(snapshot_date) AS first_snapshot,
+                   max(snapshot_date) AS last_change
+              FROM core.security_attribute_snapshot
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.security_attribute_snapshot' AS table_name,
+               jsonb_build_object('step', 'attribute-snapshot') AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('last_success', l.last_success::text,
+                                  'first_snapshot', b.first_snapshot::text,
+                                  'last_change', b.last_change::text) AS detail
+          FROM last l, began b
+         WHERE b.first_snapshot IS NOT NULL
+           AND (l.last_success IS NULL
+                OR l.last_success < now() - interval '{ATTRIBUTE_SNAPSHOT_STALE_DAYS} days')
+        """
+
+
+def check_attribute_snapshot_stale(db: Database) -> int:
+    return _write_flags(
+        db,
+        "attribute_snapshot_stale",
+        detect_attribute_snapshot_stale(),
+        what="a snapshot that has stopped",
+    )
+
+
+#: The attribute snapshot's check with its query, for ``dq recheck``.
+ATTRIBUTE_DETECTORS = {
+    "attribute_snapshot_stale": detect_attribute_snapshot_stale,
+}
+
+#: The attribute snapshot's checks, in the order ``run_all`` runs them: after the
+#: classification checks, before the factor checks.
+ATTRIBUTE_CHECKS = {
+    "attribute_snapshot_stale": check_attribute_snapshot_stale,
+}
+
+
+# ---------------------------------------------------------------------------
 # Factor data (the factor schema and store; ADR 0029 §5, milestone M6)
 #
 # The nine checks are written once, in fafnir.factor.checks (seven over a run's
@@ -2360,6 +2432,7 @@ def run_all(
     include_fundamentals: bool = True,
     include_rates: bool = True,
     include_classification: bool = True,
+    include_attributes: bool = True,
     include_factors: bool = True,
     factor_store_dir: Optional[str] = None,
 ) -> dict:
@@ -2376,7 +2449,8 @@ def run_all(
     mid-migration), and then nothing runs against them.
     The Treasury rate checks' keys follow, on the same terms (``include_rates``,
     the tables of migration 0050), the classification checks' after them
-    (``include_classification``, migration 0052), and the factor checks' come last
+    (``include_classification``, migration 0052), the attribute snapshot's after
+    those (``include_attributes``, migration 0054), and the factor checks' come last
     (``include_factors``, migration 0049; ``factor_store_dir`` is the store the
     checks that read files use).
     """
@@ -2401,6 +2475,10 @@ def run_all(
     run_cls = include_classification and classification_tables_exist(db)
     for key, check in CLASSIFICATION_CHECKS.items():
         out[key] = check(db) if run_cls else 0
+    # The attribute snapshot's key comes after them (0054), on the same terms.
+    run_attr = include_attributes and attribute_snapshot_exists(db)
+    for key, check in ATTRIBUTE_CHECKS.items():
+        out[key] = check(db) if run_attr else 0
     # The factor checks' keys come last (0049), on the same terms.
     run_factors = include_factors and factor_tables_exist(db)
     factor = run_factor_checks(db, factor_store_dir) if run_factors else {}

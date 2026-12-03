@@ -49,7 +49,7 @@ def test_the_example_names_every_file_of_the_artifact_contract(manifest):
         "index_level",
         "regression_stat",
     ]
-    assert manifest["contract_version"] == 1
+    assert manifest["contract_version"] == 2
 
 
 def test_the_example_manifest_names_the_example_registrys_model(manifest):
@@ -75,7 +75,7 @@ def test_a_descriptor_only_run_has_no_model(validator, manifest):
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda m: m.update(contract_version=2),
+        lambda m: m.update(contract_version=3),
         lambda m: m.pop("run_id"),
         lambda m: m.update(run_id="not-a-uuid"),
         lambda m: m.update(run_type="nightly"),
@@ -102,3 +102,33 @@ def test_a_manifest_outside_the_contract_is_invalid(validator, manifest, mutate)
     bad = copy.deepcopy(manifest)
     mutate(bad)
     assert list(validator.iter_errors(bad))
+
+
+def _exposure(manifest: dict) -> dict:
+    return next(o for o in manifest["outputs"] if o["dataset"] == "exposure")
+
+
+def test_contract_version_2_needs_market_cap_in_the_exposure_file(validator, manifest):
+    """Version 2's one layout change (ADR 0026, amendment 2026-12-03): the
+    exposure file carries the cap its exposures were standardized with."""
+    for mutate in (
+        lambda o: o.update(
+            columns=[c for c in o["columns"] if c["name"] != "market_cap"]
+        ),
+        lambda o: next(c for c in o["columns"] if c["name"] == "market_cap").update(
+            type="float"
+        ),
+    ):
+        bad = copy.deepcopy(manifest)
+        mutate(_exposure(bad))
+        assert list(validator.iter_errors(bad))
+
+
+def test_contract_version_1_is_still_read_without_market_cap(validator, manifest):
+    """A version 1 manifest validates without the column: fafnir still loads
+    version 1 runs, with the cap-weighted mean left unchecked."""
+    old = copy.deepcopy(manifest)
+    old["contract_version"] = 1
+    exposure = _exposure(old)
+    exposure["columns"] = [c for c in exposure["columns"] if c["name"] != "market_cap"]
+    assert not [e.message for e in validator.iter_errors(old)]

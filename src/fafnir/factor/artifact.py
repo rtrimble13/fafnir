@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 #: The manifest contract versions this fafnir loads (ADR 0026 §2).
-CONTRACT_VERSIONS = (1,)
+CONTRACT_VERSIONS = (1, 2)
 
 #: The model-wide files: one each, at ``<dataset>.parquet`` (ADR 0026 §1).
 SMALL_DATASETS = (
@@ -111,6 +111,10 @@ class Artifact:
     outputs: list[OutputFile]
 
     @property
+    def contract_version(self) -> int:
+        return int(self.manifest["contract_version"])
+
+    @property
     def run_id(self) -> str:
         return str(self.manifest["run_id"])
 
@@ -139,25 +143,37 @@ class Artifact:
         return pq.read_table(found[0].abspath).to_pandas()
 
     def large(self, dataset: str, columns: Optional[list[str]] = None):
-        """Every file of a security-level dataset, as one pandas frame."""
+        """Every file of a security-level dataset, as one pandas frame. A named
+        column a file does not have is left out of that file's rows (a version 1
+        exposure file has no market_cap)."""
         import pandas as pd
         import pyarrow.parquet as pq
 
-        frames = [
-            pq.read_table(o.abspath, columns=columns).to_pandas()
-            for o in self.files(dataset)
-        ]
+        frames = []
+        for o in self.files(dataset):
+            have = set(o.column_names)
+            wanted = None if columns is None else [c for c in columns if c in have]
+            frames.append(pq.read_table(o.abspath, columns=wanted).to_pandas())
         if not frames:
             return None
         return pd.concat(frames, ignore_index=True)
 
 
-def _arrow_meta(path: Path) -> tuple[int, tuple[tuple[str, str], ...], date, date]:
+#: The one dataset whose rows may have no date: ``diagnostic`` holds whole-run
+#: statistics (fu's M8, its ADR 0008 amendment), which describe no single session.
+UNDATED_ROWS_ALLOWED = ("diagnostic",)
+
+
+def _arrow_meta(
+    path: Path, *, undated_allowed: bool = False
+) -> tuple[int, tuple[tuple[str, str], ...], Optional[date], Optional[date]]:
     """Rows, (name, type) columns, and the min and max of ``date`` from the file.
 
     The rows and columns come from the Parquet footer. The dates are read from the
     column itself: the footer's statistics are optional, and a range the loader
-    trusts has to be the data's.
+    trusts has to be the data's. With ``undated_allowed`` (a diagnostic file) a
+    row without a date is a whole-run statistic, and a file of nothing else has no
+    date range: (None, None).
     """
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
@@ -169,16 +185,43 @@ def _arrow_meta(path: Path) -> tuple[int, tuple[tuple[str, str], ...], date, dat
     if "date" not in schema.names:
         raise ArtifactInvalid(f"{path.name}: no date column")
     dates = pq.read_table(path, columns=["date"]).column("date")
-    if rows == 0 or dates.null_count == rows:
-        raise ArtifactInvalid(f"{path.name}: no dated rows")
-    if dates.null_count:
-        raise ArtifactInvalid(f"{path.name}: {dates.null_count} rows have no date")
+    if undated_allowed:
+        if rows == 0:
+            raise ArtifactInvalid(f"{path.name}: no rows")
+        if dates.null_count == rows:
+            return rows, columns, None, None
+    else:
+        if rows == 0 or dates.null_count == rows:
+            raise ArtifactInvalid(f"{path.name}: no dated rows")
+        if dates.null_count:
+            raise ArtifactInvalid(f"{path.name}: {dates.null_count} rows have no date")
     lo, hi = pc.min_max(dates).values()
     return rows, columns, lo.as_py(), hi.as_py()
 
 
+def _plain_contract_errors(manifest: Any) -> None:
+    """The contract rules whose schema error reads poorly, said plainly first."""
+    if not isinstance(manifest, dict) or manifest.get("contract_version") != 2:
+        return
+    for out in manifest.get("outputs") or []:
+        if not isinstance(out, dict) or out.get("dataset") != "exposure":
+            continue
+        kinds = {
+            c.get("name"): c.get("type")
+            for c in out.get("columns") or []
+            if isinstance(c, dict)
+        }
+        if kinds.get("market_cap") != "double":
+            raise ArtifactInvalid(
+                f"{out.get('path')}: contract version 2 needs a market_cap column of "
+                "type double in every exposure file (ADR 0026, amendment 2026-12-03)"
+            )
+
+
 def _validate_schema(manifest: Any) -> None:
     import jsonschema
+
+    _plain_contract_errors(manifest)
 
     validator = jsonschema.Draft202012Validator(manifest_schema())
     errors = sorted(validator.iter_errors(manifest), key=lambda e: list(e.path))
@@ -262,7 +305,9 @@ def open_artifact(directory: Path | str) -> Artifact:
         digest = sha256_file(candidate)
         if digest != entry["sha256"]:
             raise ArtifactInvalid(f"{where}: sha256 {digest} is not the manifest's")
-        rows, columns, lo, hi = _arrow_meta(candidate)
+        rows, columns, lo, hi = _arrow_meta(
+            candidate, undated_allowed=entry["dataset"] in UNDATED_ROWS_ALLOWED
+        )
         if rows != entry["row_count"]:
             raise ArtifactInvalid(
                 f"{where}: {rows} rows, the manifest says {entry['row_count']}"
@@ -277,7 +322,11 @@ def open_artifact(directory: Path | str) -> Artifact:
             date.fromisoformat(entry["date_from"]),
             date.fromisoformat(entry["date_to"]),
         )
-        if (lo, hi) != claimed:
+        if lo is None:
+            # A diagnostic file of whole-run statistics only: no date in it, so
+            # the manifest's range is the run's to hold it to.
+            lo, hi = claimed
+        elif (lo, hi) != claimed:
             raise ArtifactInvalid(
                 f"{where}: dates {lo}..{hi}, the manifest says {claimed[0]}..{claimed[1]}"
             )

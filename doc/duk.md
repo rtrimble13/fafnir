@@ -842,13 +842,29 @@ panel NAME` command:
 | `universe` | `panel_universe(start_date, end_date, security_ids=None)` | security with a bar in the range | Lifecycle facts are dated events; today's attributes are named `*_current` |
 | `classification` | `panel_classification(map_version=None, security_ids=None)` | SIC interval | ADR 0028's intervals, `carried_back` marked |
 | `rates` | `panel_rates(start_date, end_date)` | NYSE session | The bill rate published before the session (ADR 0027) |
+| `filings` | `panel_filings(start_date, end_date, security_ids=None)` | landed EDGAR header and security | Every header filed on or before `end_date`, those before `start_date` included (fafnir 3.20.0, [ADR 0030](adr/0030-estimation-universe-attributes-point-in-time.md)) |
+| `attribute-snapshots` | `panel_attribute_snapshots(start_date, end_date, security_ids=None)` | security and recorded change | The state in force on `start_date` (dated `start_date`) and each change recorded after it; nothing before the first snapshot (ADR 0030) |
 
 ```bash
 duk panel prices -s 2024-01-01 -e 2024-12-31 -o panels/
 duk panel statements --items revenue,shares_outstanding,share_factor \
     -s 1999-01-01 -e 2024-12-31 -o panels/
 duk panel universe -s 2024-01-01 -e 2024-12-31 -o panels/ --json   # prints the lineage
+duk panel filings -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel attribute-snapshots -s 2024-01-01 -e 2024-12-31 -o panels/
 ```
+
+`filings` is fu's contract (its ADR 0003, M4b amendment): columns `security_id`,
+`cik` (ten digits), `filing_date`, `form_type` as EDGAR's index writes it, in that
+order, ordered by security, date and form. A CIK shared by several securities (two
+share classes) gives a row for each. It is what fafnir has landed, not every filing:
+one header per CIK and quarter, preferring the 10-K and 10-Q family, 20-F, 40-F and
+6-K (ADR 0028, amended by ADR 0030). fu reads a security's SEC filer status from the
+forms; fafnir interprets none. `attribute-snapshots` has the columns
+`security_id`, `snapshot_date`, `exchange_code`, `vendor_category`,
+`trading_currency`, `is_etf`, `is_fund`: the layout fu's
+`scripts/measure_estu_attributes.py --snapshot` reads. Both are refused over the API
+past the row limit; name `--security-ids` there, or read over a database connection.
 
 Each writes `NAME.parquet` and, beside it, `NAME.lineage.json`; `statements` also
 writes `statements.splits.parquet`. `--security-ids 2,5` narrows a read; without it

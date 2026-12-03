@@ -171,6 +171,8 @@ def _validate_registry(db: Database, art: Artifact) -> _Context:
         dates = set(
             pq.read_table(out.abspath, columns=["date"]).column("date").to_pylist()
         )
+        # A whole-run diagnostic has no date (the reader allows it there alone).
+        dates.discard(None)
         stray = sorted(dates - session_set)
         if stray:
             raise ArtifactInvalid(
@@ -253,11 +255,65 @@ def _validate_registry(db: Database, art: Artifact) -> _Context:
     )
 
 
+#: How a style's transformed exposure is found, in a version 2 model's
+#: ``config.artifact.transformed_rule`` (ADR 0026, amendment 2026-12-03):
+#: ``stored`` in its own ``<style>__transformed`` column; ``equal`` to the final
+#: exposure (no column); ``recovered`` from the run's ``restandardize_shift`` and
+#: ``restandardize_scale`` diagnostics (no column).
+TRANSFORMED_RULES = ("stored", "equal", "recovered")
+_RESTANDARDIZE = ("restandardize_shift", "restandardize_scale")
+
+
+def _transformed_rule(art, label: str, artifact_cfg: dict, styles) -> dict:
+    """Each style's transformed-value rule. Contract version 2 needs
+    ``config.artifact.transformed_rule`` naming every style and nothing else; a
+    version 1 run has ``transformed_stored_for`` alone, and its other styles'
+    rule is whatever the run's diagnostics show (the gap version 2 closes)."""
+    stored_for = artifact_cfg.get("transformed_stored_for")
+    rule = artifact_cfg.get("transformed_rule")
+    if art.contract_version < 2:
+        stored = set(stored_for or [])
+        return {s: ("stored" if s in stored else None) for s in styles}
+    if not isinstance(rule, dict):
+        raise ArtifactInvalid(
+            f"model {label}: contract version 2 needs config.artifact.transformed_rule, "
+            "a style -> stored | equal | recovered map naming every style"
+        )
+    missing = [s for s in styles if s not in rule]
+    extra = sorted(set(rule) - set(styles))
+    bad = sorted(s for s, r in rule.items() if r not in TRANSFORMED_RULES)
+    if missing or extra or bad:
+        what = (
+            f"no rule for style {missing[0]!r}"
+            if missing
+            else (
+                f"{extra[0]!r} is not a style of the model"
+                if extra
+                else f"style {bad[0]!r} has rule {rule[bad[0]]!r}"
+            )
+        )
+        raise ArtifactInvalid(
+            f"model {label}: config.artifact.transformed_rule: {what} "
+            f"(each style is one of {', '.join(TRANSFORMED_RULES)})"
+        )
+    if stored_for is not None and set(stored_for) != {
+        s for s, r in rule.items() if r == "stored"
+    }:
+        raise ArtifactInvalid(
+            f"model {label}: config.artifact.transformed_stored_for "
+            f"{sorted(stored_for)} disagrees with transformed_rule"
+        )
+    return dict(rule)
+
+
 def _validate_exposure_columns(art, row, styles, industries, diag) -> None:
     """The exposure files carry every style and exactly the transformed columns
     the model's configuration names (fu ADR 0006, amendment item 4); a style
     whose transformed value is recovered from the run's ``restandardize_*``
-    diagnostics has them on every date it has exposures."""
+    diagnostics has them on every date it has exposures. Contract version 2 adds
+    a ``market_cap`` column (double) and a declared rule for every style
+    (:data:`TRANSFORMED_RULES`), so a recovered style that lost its diagnostics is
+    refused rather than missed."""
     label = f"{row['name']}.{row['version']}"
     artifact_cfg = (row["config"] or {}).get("artifact") or {}
     stored = set(artifact_cfg.get("transformed_stored_for") or [])
@@ -267,6 +323,8 @@ def _validate_exposure_columns(art, row, styles, industries, diag) -> None:
             f"model {label}: config.artifact.transformed_stored_for names "
             f"{unknown[0]!r}, not a style of the model"
         )
+    rules = _transformed_rule(art, label, artifact_cfg, styles)
+    stored = {s for s, r in rules.items() if r == "stored"}
     for out in art.files("exposure"):
         names = out.column_names
         missing = [s for s in styles if s not in names]
@@ -286,25 +344,36 @@ def _validate_exposure_columns(art, row, styles, industries, diag) -> None:
         for need in EXPOSURE_FIXED:
             if need not in names:
                 raise ArtifactInvalid(f"{out.path}: no {need} column")
-    if not art.files("exposure") or "transformed_recovered_from" not in artifact_cfg:
+        if art.contract_version >= 2:
+            kinds = dict(out.columns)
+            if kinds.get("market_cap") != "double":
+                raise ArtifactInvalid(
+                    f"{out.path}: contract version 2 needs a market_cap column of "
+                    "type double"
+                )
+    if not art.files("exposure"):
+        return
+    if art.contract_version >= 2:
+        recovered = {s for s, r in rules.items() if r == "recovered"}
+    elif "transformed_recovered_from" in artifact_cfg:
+        recovered = None  # version 1: the styles the diagnostics show
+    else:
         return
     import pyarrow.parquet as pq
 
     if diag is None:
         diag_rows = set()
     else:
-        sub = diag[
-            (diag["scope"] == "exposure")
-            & diag["name"].isin(["restandardize_shift", "restandardize_scale"])
-        ]
+        sub = diag[(diag["scope"] == "exposure") & diag["name"].isin(_RESTANDARDIZE)]
         diag_rows = set(zip(sub["name"], sub["factor_code"], sub["date"]))
-    recovered = {code for _, code, _ in diag_rows}
+    if recovered is None:
+        recovered = {code for _, code, _ in diag_rows}
     for out in art.files("exposure"):
         frame = pq.read_table(out.abspath, columns=["date", *sorted(recovered)])
         frame = frame.to_pandas()
         for style in sorted(recovered):
             for d in sorted(set(frame.loc[frame[style].notna(), "date"])):
-                for name in ("restandardize_shift", "restandardize_scale"):
+                for name in _RESTANDARDIZE:
                     if (name, style, d) not in diag_rows:
                         raise ArtifactInvalid(
                             f"diagnostic.parquet: no {name} for {style} on {d}, "
@@ -316,6 +385,8 @@ def _validate_exposure_columns(art, row, styles, industries, diag) -> None:
 # The checks' data
 # ---------------------------------------------------------------------------
 def _exposure_columns(styles: list[str]) -> list[str]:
+    """The exposure columns the checks read. ``market_cap`` is version 2's: a
+    reader leaves it out of a version 1 file's rows."""
     return [
         "security_id",
         "date",
@@ -324,6 +395,7 @@ def _exposure_columns(styles: list[str]) -> list[str]:
         "imputed",
         "regression_weight",
         "covered",
+        "market_cap",
         *styles,
     ]
 
@@ -541,7 +613,7 @@ def load_artifact(
         data = _run_data(db, store, art, ctx)
         conditions = fchecks.run_checks(data)
         result.conditions = [c.as_dict() for c in conditions]
-        result.not_checked = dict(fchecks.NOT_CHECKED)
+        result.not_checked = fchecks.not_checked(art.contract_version)
         errors = [c for c in conditions if c.severity == "error"]
         if dry_run:
             result.status = "dry_run"
@@ -985,9 +1057,10 @@ def _stored_run_data(
         path = store.published(f["path"])
         if not path.exists():
             continue  # factor_store_register reports it
+        have = set(pq.read_schema(path).names)
         table = pq.read_table(
             path,
-            columns=[*_exposure_columns(styles), "run_id"],
+            columns=[c for c in (*_exposure_columns(styles), "run_id") if c in have],
             filters=[("date", ">=", date_from), ("date", "<=", date_to)],
         ).to_pandas()
         mine = table["date"].map(current) == table["run_id"]
