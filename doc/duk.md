@@ -899,6 +899,28 @@ answer["lineage"]["sources"]          # [{"relation": ..., "max_ingestion_run_id
 A session with no rate published before it has `None` for the rate and the return,
 never zero. Both reads are served over the HTTP API too.
 
+`duk.datasource.db.classification()` is the industry read for `fu` (fafnir ADR 0025,
+0028): each security's SIC intervals from SEC EDGAR filing headers (`security_id`,
+`scheme`, `code`, `valid_from`, `valid_to`, `knowledge_source`, `source_ref`), the
+whole history, or with `as_of=` the one interval in force on that date per security.
+An as-of answer leaves `valid_to` out, because when an interval ends is known only
+after the date. `security_ids=` narrows it; `map_version=` adds `ff49_code`,
+`ff49_name` and `model_industry` from a loaded map version (None for a code the
+version does not map) and is refused when the version is not loaded. A
+`carried_back` interval is the stretch before a security's first matched filing,
+known only from a later one: say whether you use it. The `lineage` block names the
+relations read, the history's size, highest ingestion run and latest load, and the
+map version's provenance and file hash:
+
+```python
+answer = db.classification(dsn=dsn, as_of="2005-06-30", map_version="ff49-v1")
+answer["rows"][0]["model_industry"]   # None where the map does not cover the code
+answer["lineage"]["map"]["source_sha256"]
+```
+
+It is served over the HTTP API too. There is no `duk` command for it yet; the bulk
+reads' command is milestone M3.
+
 The company summary follows the same split. `duk.datasource.db.resolve_company()`
 and `.company_summary()` do the I/O and return plain dicts; `duk.company_summary`
 is pure functions over those dicts (`build_summary`, `render_text`, `render_flat`,

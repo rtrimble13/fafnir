@@ -2510,3 +2510,161 @@ def rates(
             "args": {"start_date": start.isoformat(), "end_date": end.isoformat()},
         },
     }
+
+
+_CLASSIFICATION_AS_OF_SQL = """
+    SELECT c.security_id, 'sic'::text AS scheme, c.sic_code AS code, c.valid_from,
+           c.knowledge_source, c.source_ref, c.ff49_code, c.ff49_name,
+           c.model_industry
+      FROM mart.fn_classification_as_of(%(as_of)s, %(map_version)s) c
+     WHERE %(ids)s::bigint[] IS NULL OR c.security_id = ANY(%(ids)s::bigint[])
+     ORDER BY c.security_id
+"""
+
+_CLASSIFICATION_INTERVALS_SQL = """
+    SELECT h.security_id, h.scheme, h.code, h.valid_from, h.valid_to,
+           h.knowledge_source, h.source_ref, m.ff49_code, m.ff49_name,
+           m.model_industry
+      FROM mart.v_classification_history h
+      LEFT JOIN ref.industry_map m
+        ON m.map_version = %(map_version)s AND m.scheme = h.scheme
+       AND m.code = h.code
+     WHERE %(ids)s::bigint[] IS NULL OR h.security_id = ANY(%(ids)s::bigint[])
+     ORDER BY h.security_id, h.scheme, h.valid_from
+"""
+
+_CLASSIFICATION_STATE_SQL = """
+    SELECT relation, intervals, securities, max_ingestion_run_id, latest_loaded_at
+      FROM mart.v_classification_state
+"""
+
+_INDUSTRY_MAP_VERSION_SQL = """
+    SELECT map_version, provenance, source_sha256, codes, loaded_at
+      FROM mart.v_industry_map_version
+     WHERE map_version = %(map_version)s
+"""
+
+
+def _no_classification(exc: Exception) -> Optional[DataSourceError]:
+    """A warehouse older than migration 0052 has none of these relations."""
+    if getattr(exc, "sqlstate", None) in ("42P01", "42883"):
+        return DataSourceError(
+            "this warehouse holds no classification history: it arrives with "
+            "fafnir migration 0052 (`fafnir db migrate`, then `fafnir ingest "
+            "classification --backfill`, on the host)"
+        )
+    return None
+
+
+@_served
+def classification(
+    *,
+    dsn: str,
+    as_of: Optional[str | date] = None,
+    security_ids: Optional[list[int]] = None,
+    map_version: Optional[str] = None,
+) -> dict:
+    """Industry classification intervals from SEC EDGAR, with a lineage block.
+
+    The read ``fu`` takes its industries from (fafnir ADR 0025, 0028). ``rows``:
+    ``security_id``, ``scheme`` (``sic``), ``code``, ``valid_from`` and
+    ``valid_to`` (inclusive; None while open; whole history only),
+    ``knowledge_source``
+    (``filed``; ``carried_back`` for the stretch before a security's first
+    matched filing, known only from a later one), ``source_ref`` (the filing's
+    accession number) and, with ``map_version``, ``ff49_code``, ``ff49_name`` and
+    ``model_industry`` (None where the version does not map the code).
+
+    Without ``as_of``, every interval: the whole history, for a caller that joins
+    as of each date itself. With it, the one interval in force on that date per
+    security, without ``valid_to``: when it ends is known only after the date, and
+    an as-of answer must not carry it. A security with none is absent.
+    ``security_ids`` narrows either.
+
+    ``lineage`` names the relations read, what identifies the state of the
+    history (its size, highest ingestion run and latest load), the map version's
+    provenance and file hash when one is named, the time of the read, the fafnir
+    that served it and the arguments. A map version that is not loaded is refused,
+    never read as all-unmapped.
+    """
+    from datetime import timezone
+
+    from fafnir import __version__ as fafnir_version
+
+    known = _parse_date(as_of, "as-of date")
+    ids = None
+    if security_ids is not None:
+        try:
+            ids = sorted({int(i) for i in security_ids})
+        except (TypeError, ValueError):
+            raise DataSourceError("security_ids must be whole numbers") from None
+    params = {"as_of": known, "map_version": map_version, "ids": ids}
+    sql = _CLASSIFICATION_AS_OF_SQL if known else _CLASSIFICATION_INTERVALS_SQL
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        try:
+            mapping = None
+            if map_version is not None:
+                cur.execute(_INDUSTRY_MAP_VERSION_SQL, params)
+                mapping = cur.fetchone()
+                if mapping is None:
+                    raise DataSourceError(
+                        f"no industry map version {map_version!r} is loaded "
+                        "(`fafnir classification map load`)"
+                    )
+            cur.execute(sql, params)
+            rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(_CLASSIFICATION_STATE_SQL)
+            state = [dict(r) for r in cur.fetchall()]
+        except DataSourceError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- one case is translated
+            refusal = _no_classification(exc)
+            if refusal is not None:
+                raise refusal from exc
+            raise
+    relations = (
+        ["mart.fn_classification_as_of", "mart.v_classification_history"]
+        if known
+        else ["mart.v_classification_history"]
+    )
+    relations += ["mart.v_classification_state"]
+    if map_version is not None:
+        relations += ["ref.industry_map", "mart.v_industry_map_version"]
+    return {
+        "rows": rows,
+        "lineage": {
+            "read": "classification",
+            "relations": relations,
+            "sources": [
+                {
+                    "relation": s["relation"],
+                    "max_ingestion_run_id": s["max_ingestion_run_id"],
+                    "latest_loaded_at": (
+                        None
+                        if s["latest_loaded_at"] is None
+                        else s["latest_loaded_at"].isoformat()
+                    ),
+                    "intervals": int(s["intervals"]),
+                    "securities": int(s["securities"]),
+                }
+                for s in state
+            ],
+            "map": (
+                None
+                if mapping is None
+                else {
+                    "map_version": mapping["map_version"],
+                    "provenance": mapping["provenance"],
+                    "source_sha256": mapping["source_sha256"],
+                    "codes": int(mapping["codes"]),
+                }
+            ),
+            "read_at": datetime.now(timezone.utc).isoformat(),
+            "fafnir_version": fafnir_version,
+            "args": {
+                "as_of": None if known is None else known.isoformat(),
+                "security_ids": ids,
+                "map_version": map_version,
+            },
+        },
+    }

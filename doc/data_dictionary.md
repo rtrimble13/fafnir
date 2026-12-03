@@ -54,6 +54,9 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.vendor_security_event`](#corevendor_security_event--a-vendors-lifecycle-events-grain-vendor-vendor_key-event_date-action-contra_ticker) | table | `(vendor, vendor_key, event_date, action, contra_ticker)` | `ingest sharadar-master` | 154k |
 | [`core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement`](#coreincome_statement-corebalance_sheet-corecash_flow_statement) | tables | `(security_id, period_type, fiscal_date, version_no, loaded_at)` | `ingest fundamentals` | 1.29M, 1.04M, 1.22M |
 | [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12; not loaded yet |
+| [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
+| [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
+| [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
 | [`core.v_security_classification`](#corev_security_classification--the-classification-readers-see-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_raw`](#martv_daily_price_raw--unadjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
 | [`mart.v_daily_price_adjusted`](#martv_daily_price_adjusted--adjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
@@ -742,6 +745,93 @@ to be on date D".
 **Privileges:** `fafnir_ingest` writes both tables; `fafnir_read` and `fafnir_ops`
 read them; `fafnir_app` reaches them only through mart.
 
+### Classification history (migration 0052, ADR 0028)
+
+Each security's industry over time, from the SIC code the SEC assigned it, read from
+the headers of its filings on EDGAR by `fafnir ingest classification`
+([ingestion.md](ingestion.md#industry-classification-from-sec-edgar),
+[ADR 0028](adr/0028-point-in-time-classification-from-edgar.md)). Readers use
+[the mart objects](#classification-history-views-and-function), not these tables.
+Today's classification for screens (`ref.sector`, `ref.industry`,
+`core.v_security_classification`) is unchanged.
+
+#### `landing.edgar_filing_header`
+
+**Grain:** `(cik, accession_no)`: one row per filing header read. A header is a fact
+about a filing and is never rewritten; the history is rebuilt from these rows
+(`ingest classification --rebuild`) without fetching again.
+
+| Column | Type | Notes |
+|---|---|---|
+| `cik` | TEXT NOT NULL, CHECK | Ten digits, zero-padded. |
+| `accession_no` | TEXT NOT NULL, CHECK | `0000040545-94-000003`. |
+| `form_type` | TEXT NOT NULL | As the EDGAR index lists the filing: `10-K`, `10-Q`, `8-K`. |
+| `filing_date` | DATE NOT NULL | From the index: the day the filing became public. |
+| `sic_code` | TEXT, CHECK four digits | The code the header gives this CIK. NULL when it gives none (an individual's block, no field), or gives `0000`. |
+| `sic_description` | TEXT | The field as written, less the bracketed code. NULL in the 1994 layout. |
+| `header_layout` | TEXT NOT NULL, CHECK | `bracketed`: `ELECTRONIC COMPUTERS [3571]`. `legacy`: the code alone (`3571`), as in 1994 headers. `none`: no field for this CIK, or no code in it. |
+| `fetched_at` | TIMESTAMPTZ | Process time. |
+| `ingestion_run_id` | BIGINT FK | The load that read it. |
+
+#### `core.security_classification_history`
+
+**Grain:** `(security_id, scheme, valid_from)`. Intervals, inclusive at both ends;
+`valid_to` NULL is open. No two intervals of one security and scheme overlap: a
+deferred constraint trigger (`tg_classification_no_overlap`) refuses it at commit,
+because an exclusion constraint over ranges would need the `btree_gist` extension.
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id` | BIGINT FK → `core.security` | |
+| `scheme` | TEXT NOT NULL, CHECK | `sic`. A later scheme is more rows. |
+| `code` | TEXT NOT NULL | Four digits for `sic`. |
+| `valid_from` | DATE NOT NULL | The filing date at which the code first appears; for a `carried_back` interval, the security's first trade date. |
+| `valid_to` | DATE | The day before the next code's `valid_from`; NULL while open. |
+| `knowledge_source` | TEXT NOT NULL, CHECK | `filed`: the interval starts at a filing showing the code. `carried_back`: the stretch before the security's first matched filing, given the earliest code known. That is look-ahead by construction, and is marked so a reader can refuse it. |
+| `source` | TEXT NOT NULL | `edgar`. |
+| `source_ref` | TEXT | The accession number of the filing that established the interval (for `carried_back`, the filing whose code was carried). |
+| `ingestion_run_id` | BIGINT FK | The load that wrote the row. |
+| `loaded_at` | TIMESTAMPTZ | Process time. |
+
+**How the intervals are built** (`fafnir.ingest.classification.build_intervals`):
+per CIK, the landed headers in filing-date order; a header with no code is passed
+over; a run of one code is one interval; a new code opens an interval on its filing
+date and closes the one before on the day before. Headers of one day that disagree
+change the code only if none of them shows the code in force; otherwise the day's
+most frequent code (the lowest on a tie) takes over. A CIK's intervals go to every
+security with that CIK (share classes share a history). A security's CIK is its
+Sharadar row's, through its open link or else its latest; `core.security.cik` stands
+in where Sharadar has none.
+
+**Point in time.** A later filing only ever closes the interval before it on the day
+before its own date, so a filing dated after D never changes the code in force on D,
+except where nothing had been filed by D: that stretch is `carried_back`.
+
+#### `ref.industry_map_version`, `ref.industry_map`
+
+**Grain:** `map_version`; `(map_version, scheme, code)`. SIC codes to the 49
+Fama-French industries and to the model's industries, versioned. A version is loaded
+from a file by `fafnir classification map load` and never changes: the same file
+again does nothing, another file under the same name is refused.
+
+| Column | Notes |
+|---|---|
+| `map_version` | `ff49-v1`. |
+| `provenance` (version) | `published`: the Fama-French 49 definitions from Kenneth French's file, `model_industry` equal to the FF49 short name. `grouped`: the model's industries as `fu` proposes them (M4). `draft`: anything else; never for a model run. |
+| `source_file`, `source_sha256` (version) | The file it was loaded from, and the sha256 of its bytes. |
+| `codes` (version) | How many codes it maps. |
+| `code` | A four-digit SIC code: each range of French's file is expanded to its codes. |
+| `ff49_code`, `ff49_name` | The Fama-French industry number (1 to 49) and short name. |
+| `model_industry` | The model's industry. |
+
+**No version is loaded by the migration.** The published ranges are read from French's
+file by the operator, never typed in: the build that added this table could not reach
+the data library to check them.
+
+**Privileges:** `fafnir_ingest` writes all four tables; `fafnir_read` reads the core
+and ref ones, `fafnir_ops` all; `fafnir_app` reads the map (in ref) and reaches the
+history only through mart.
+
 ## Schema: `mart`
 
 ### `mart.v_daily_price_adjusted` — adjusted OHLCV (VIEW)
@@ -1361,6 +1451,22 @@ computed.
 - **Sessions** are `ref.trading_calendar`'s NYSE open days, so the function answers
   only inside the calendar's span.
 
+
+### Classification history (VIEWS and FUNCTION)
+
+Migration 0052, [ADR 0028](adr/0028-point-in-time-classification-from-edgar.md). The
+read seam over [the classification history](#classification-history-migration-0052-adr-0028):
+definer-rights views, never `security_invoker`, and a plain `STABLE` SQL function
+over them and `ref.industry_map`, with EXECUTE for the read roles only. duk's
+`classification` read uses them.
+
+| Object | One row per | Columns |
+|---|---|---|
+| `mart.v_classification_history` (VIEW) | security, scheme and interval | `security_id`, `scheme`, `code`, `valid_from`, `valid_to`, `knowledge_source`, `source_ref` |
+| `mart.fn_classification_as_of(as_of DATE, map_version TEXT DEFAULT NULL)` (FUNCTION) | security with a `sic` interval covering `as_of` | `security_id`, `sic_code`, `ff49_code`, `ff49_name`, `model_industry` (NULL without a map version, or where it does not map the code), `valid_from`, `knowledge_source`, `source_ref`. **Not `valid_to`**: when the interval ends is known only after `as_of`, and an as-of answer must not carry it. |
+| `mart.v_classification_state` (VIEW) | — (one row) | `relation` (`core.security_classification_history`), `intervals`, `securities`, `max_ingestion_run_id`, `latest_loaded_at`. What a bulk read's lineage block reports (ADR 0025). |
+| `mart.v_industry_map_version` (VIEW) | map version | `map_version`, `scheme`, `provenance`, `source_file`, `source_sha256`, `description`, `codes`, `loaded_at` |
+
 ---
 
 ## Schema: `ref`
@@ -1686,6 +1792,12 @@ A check marked † had written no row by 2026-10-31.
 | `fundamentals_version_chain`† | `dq run` | the statement's table | the period |
 | `rate_gap`, `rate_out_of_range`, `rate_stale` (0050) | `dq run` (no security) | `core.economic_observation` | `series_code` with `from`, `to` (a stretch of sessions with no rate); with `obs_date`; alone |
 | `rate_rejected` (0050) | `ingest rates` (no security) | `core.economic_observation` | `series_code`, `obs_date`: a value that was not a rate in percent, quarantined and not stored |
+| `classification_missing` (0052) | `dq run` | `core.security_classification_history` | `scheme`: a security trading today with statements and no interval covering today (info) |
+| `classification_coverage_low` (0052) | `dq run` (no security) | `core.security_classification_history` | `scheme`, `universe`: under 90% of those securities classified today |
+| `classification_unmapped` (0052) | `dq run` (no security) | `core.security_classification_history` | `map_version`, `code`: a code the latest published or grouped map does not map |
+| `classification_flip` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `valid_from`: a code that changes and changes back within four quarters |
+| `classification_stale` (0052) | `dq run` | `landing.edgar_filing_header` | `cik`: a live security whose latest landed header is over six quarters old |
+| `classification_disagrees` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `edgar`, `sharadar`: today's filed code differs from Sharadar's row (info) |
 | `dorq_*` (`dorq_bad_print`, `dorq_scale_shift`, `dorq_stale_feed`, `dorq_cohort_gap`, `dorq_cohort_move`, …)† | `dq run --engine dorq --no-shadow` | `core.daily_price` | `trade_date`; a cohort row also `ratio`, with `security_id` NULL |
 
 dorq has run in shadow mode throughout (`[dq] dorq_shadow = true`), so its findings
@@ -1842,7 +1954,7 @@ sample --domain`; its units are what it drew. A unit's verdict is its labels
 | `dorq_run_id`, `dorq_version`, `state_at` | BIGINT, TEXT, TIMESTAMPTZ | The dorq run that wrote the night; the engines' outputs are read as of its start. |
 | `design` | JSONB | Per stratum its frame size `N`, target, rate and units drawn; the volume as written per engine (standing, new per night). |
 | `created_by`, `created_at`, `note` | | |
-| `withdrawn_at`, `withdrawn_by`, `withdrawn_reason` | TIMESTAMPTZ, TEXT, TEXT | Withdrawn from the cutover gate by `dq audit withdraw` (0051): set together, the reason required; NULL, the cycle counts. Its units and labels stay; `dq compare --audit --pool` steps over it and names it, and refuses it by name. |
+| `withdrawn_at`, `withdrawn_by`, `withdrawn_reason` | TIMESTAMPTZ, TEXT, TEXT | Withdrawn from the cutover gate by `dq audit withdraw` (0052): set together, the reason required; NULL, the cycle counts. Its units and labels stay; `dq compare --audit --pool` steps over it and names it, and refuses it by name. |
 | `dq_audit_item.item_no` | INTEGER | In the order of the units' hash: it says nothing of the strata. |
 | `security_id`, `unit_date`, `period_type` | BIGINT, DATE, TEXT CHECK | The unit: a bar or missing session (`period_type` NULL), or a statement period (`annual`, `quarter`; `-` for a finding about no one period). Unique per cycle. |
 | `strata` | TEXT[] | Every stratum the unit is in: `dorq:<code>`, `dorq:error`, `dorq:withheld`, `sql:<check>:new\|standing`, `none:random`, `none:near`. |
@@ -2096,6 +2208,13 @@ not: the `source = 'fmp'` securities with no feeding Sharadar link (`repo.fmp_fe
 | FRED series | Command | Target | Grain |
 |---|---|---|---|
 | `DTB3`, `DGS1MO` … `DGS30` (the rows of `core.economic_series`) | `ingest rates` | `core.economic_observation` (`source = 'fred'`) | (series_id, obs_date, vintage_date) |
+
+**SEC EDGAR** (public files; each header read is landed in `landing.edgar_filing_header`):
+
+| EDGAR file | Command | Target | Grain |
+|---|---|---|---|
+| `full-index/YYYY/QTRn/form.gz`, `daily-index/YYYY/QTRn/form.YYYYMMDD.idx` | `ingest classification` | which filings to read (not stored) | — |
+| `data/<cik>/<accession>.txt` (its header) | `ingest classification` | `landing.edgar_filing_header`, then `core.security_classification_history` (`source = 'edgar'`) | (cik, accession_no); (security_id, scheme, valid_from) |
 
 **FMP** (`stable/` endpoints; payloads in `landing.fmp_raw`):
 

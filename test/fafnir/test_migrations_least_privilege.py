@@ -244,6 +244,11 @@ CLIENT_MART_RELATIONS = (
     "mart.v_treasury_rate",
     "mart.v_treasury_rate_vintage",
     "mart.v_treasury_rate_state",
+    # Classification history (0052, ADR 0028): the intervals, their state for a
+    # lineage block, and the industry map versions.
+    "mart.v_classification_history",
+    "mart.v_classification_state",
+    "mart.v_industry_map_version",
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -266,6 +271,8 @@ STATEMENT_FUNCTIONS = (
 RATE_FUNCTIONS = (
     "mart.fn_treasury_rate_as_of(current_date)",
     "mart.fn_risk_free(current_date - 30, current_date)",
+    # The classification in force on a date (0052).
+    "mart.fn_classification_as_of(current_date, NULL)",
 )
 
 # What the seam must NOT reach. core.daily_price is the one that matters most: it
@@ -298,6 +305,10 @@ FORBIDDEN_TO_APP = (
     # The economic series (0050): mart.v_treasury_rate* expose the rates.
     "core.economic_series",
     "core.economic_observation",
+    # The classification history and the headers it is built from (0052):
+    # mart.v_classification_history exposes the intervals.
+    "core.security_classification_history",
+    "landing.edgar_filing_header",
 )
 
 
@@ -402,7 +413,8 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
                    p.prosecdef AS definer
               FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = 'mart'
-               AND p.proname IN ('fn_treasury_rate_as_of', 'fn_risk_free')
+               AND p.proname IN ('fn_treasury_rate_as_of', 'fn_risk_free',
+                                 'fn_classification_as_of')
             """)
         assert len(rows) == len(RATE_FUNCTIONS)
         assert all(r["app_can"] and not r["public_can"] for r in rows), rows
@@ -410,7 +422,10 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
         invoker = owner.fetchall("""
             SELECT c.relname FROM pg_class c
               JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = 'mart' AND left(c.relname, 15) = 'v_treasury_rate'
+             WHERE n.nspname = 'mart'
+               AND (left(c.relname, 15) = 'v_treasury_rate'
+                    OR left(c.relname, 16) = 'v_classification'
+                    OR c.relname = 'v_industry_map_version')
                AND coalesce(c.reloptions::text, '') LIKE '%security_invoker=true%'
             """)
         assert not invoker, invoker
@@ -881,3 +896,31 @@ def test_the_factor_trigger_functions_are_not_callable(least_privilege_dsn):
             """)
     assert len(rows) == 2, rows
     assert not any(r["public_can"] for r in rows), rows
+
+
+def test_the_classification_tables_take_the_schemas_default_privileges(
+    least_privilege_dsn,
+):
+    """0052 grants nothing by name on its tables: fafnir_ingest writes the landing,
+    core and ref tables; fafnir_read reads core and ref; fafnir_app reads the map in
+    ref (mart.fn_classification_as_of joins it as the caller) and nothing else."""
+    with _migrate_and_open_as_app(least_privilege_dsn):
+        pass
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        for role, privilege, table, expected in (
+            ("fafnir_ingest", "INSERT", "landing.edgar_filing_header", True),
+            ("fafnir_ingest", "INSERT", "core.security_classification_history", True),
+            ("fafnir_ingest", "INSERT", "ref.industry_map", True),
+            ("fafnir_ingest", "INSERT", "ref.industry_map_version", True),
+            ("fafnir_read", "SELECT", "core.security_classification_history", True),
+            ("fafnir_read", "INSERT", "core.security_classification_history", False),
+            ("fafnir_app", "SELECT", "ref.industry_map", True),
+            ("fafnir_app", "INSERT", "ref.industry_map", False),
+        ):
+            schema = table.split(".")[0]
+            usable = owner.fetchval(
+                "SELECT has_table_privilege(%s, %s, %s) "
+                "AND has_schema_privilege(%s, %s, 'USAGE')",
+                (role, table, privilege, role, schema),
+            )
+            assert usable is expected, (role, privilege, table)

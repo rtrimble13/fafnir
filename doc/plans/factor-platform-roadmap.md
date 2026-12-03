@@ -267,6 +267,47 @@ from the warehouse); `ingestion.md`; `operations.md` (first load, a missing key)
 
 ## M0b — Point-in-time classification history
 
+**Status (2026-12-03): built in v3.17.0, not yet loaded.** Migration 0052, the EDGAR
+client, the loader, `fafnir classification show` and `map load`, the
+`classification` read, six DQ checks and their documentation are in and tested on a
+local PostgreSQL against a fake EDGAR, with the parsers held to public headers and
+indexes recorded on 2026-12-03 (33 requests, including the oldest and newest 10-K
+header of each company in ADR 0028's table). No backfill has run, no map version is
+loaded, and the review below has not happened: every exit criterion is open.
+
+As built, where it departs from the plan below (each recorded in
+[ADR 0028's amendment](../adr/0028-point-in-time-classification-from-edgar.md#amendment-2026-12-03-what-m0b-built)):
+
+- **No `ff49-v1` seed.** The build could not reach Kenneth French's data library, and
+  the SIC ranges are not typed in from memory. `ref.industry_map_version` records
+  each version's file, sha256 and provenance (`published`, `grouped`, `draft`);
+  `fafnir classification map load` reads French's `Siccodes49` file (or a CSV for
+  `fu`'s grouping). Loading the published file is an operator step before M9, and
+  the parser has not yet met it.
+- **No overlap is a deferred constraint trigger**, not an exclusion constraint
+  (`btree_gist`; the warehouse runs no extension).
+- **`fn_classification_as_of` does not return `valid_to`.** The interval's end is
+  known only after the date; a test caught the as-of answer carrying it.
+- `header_layout` has a third value, `none`, and `0000` reads as no code. The 1994
+  layout is the code alone (`3571`), not a code inside a description.
+- Headers are read by range request and the read stops at the header's end tag
+  (`</SEC-HEADER>` or `</IMS-HEADER>`, up to 64 kB). Measured: EDGAR honours the range
+  only when the request accepts gzip, so a stop-early read is needed either way.
+- The code is read from the header block of the CIK the index listed the filing
+  under; a Form 144 names an issuer and an individual.
+- Quarterly indexes are read as `form.gz` (5.7 MB against 57 MB for 2024 Q1).
+- A day's headers that disagree change the code only if none shows the code in
+  force (`build_intervals`).
+- Nightly: per CIK, a filing is read when the quarter has no header for it yet, or it
+  is a report and the quarter has none; the build step rebuilds the touched CIKs from
+  landing rather than "extending or splitting" intervals.
+- Six checks, not four: `classification_coverage_low` (under 90% of the coverage
+  universe classified today) and `classification_disagrees` (today's filed code
+  against Sharadar's row, `info`) were added.
+- The read is `duk.datasource.db.classification` (intervals, or as of a date, with a
+  lineage block); ADR 0025's `panel_classification` and its Arrow form are M3's.
+- 136 quarters from 1993 Q1 to 2026 Q4, not 110.
+
 **Scope.** For every security with a CIK, the history of its SEC-assigned SIC
 code, read from EDGAR filing headers; a versioned map from SIC to model
 industries; a point-in-time read; a nightly step that keeps it current. Decision:

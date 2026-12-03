@@ -241,6 +241,13 @@ fi
 echo "==> Treasury rates (FRED)"
 upkeep fafnir ingest rates
 
+# Industry classification from SEC EDGAR filing headers (ADR 0028): the day's
+# index, and the header of each new filing by a known CIK that its quarter does
+# not have yet. Upkeep: an EDGAR outage or a missing [edgar] user_agent must not
+# cost the night its marts; the run it leaves, and classification_stale, say so.
+echo "==> Classification (EDGAR)"
+upkeep fafnir ingest classification --nightly
+
 echo "==> Refresh marts"
 fafnir db refresh-marts
 
