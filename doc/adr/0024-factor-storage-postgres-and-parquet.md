@@ -4,7 +4,8 @@
 - Date: 2026-12-02
 - Implemented by: migration 0049 (the `factor` schema, fafnir 3.13.0);
   `fafnir.factor.store`, `fafnir factor load` and `fafnir factor verify` (the store
-  and the promotion of §3, fafnir 3.19.0). Milestones M2 and M6 of the
+  and the promotion of §3, fafnir 3.19.0); `duk.datasource.factors` and `duk factor`
+  (the reads, fafnir 3.21.0). Milestones M2, M6 and M7 of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md)
 - Related: [ADR 0003](0003-postgres-now-timescale-later.md) (plain Postgres),
   [ADR 0009](0009-mart-is-the-read-seam.md) (`mart` is the read seam),

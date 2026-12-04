@@ -2065,6 +2065,15 @@ print the first two for scripts. Both are on the data volume, and the store's
 staging directory is inside the store, so a load's final renames stay on one
 filesystem (ADR 0024 §3).
 
+**Reading the store** (`duk factor exposures` and `specific`, milestone M7). A read
+opens files under `FAFNIR_FACTOR_STORE`, else `[factor] store_dir` of the reading
+process's `~/.fafnirrc`. For the HTTP API that is the `fafnir-api` service: give it
+`Environment=FAFNIR_FACTOR_STORE=/mnt/fafnir-data/factor` (or a `[factor]` section in
+its user's rc file), and read access to the store's files; a client never names a
+path. A store the service cannot find answers *the factor store … is not a directory
+on this host*; a file the register names but the disk lacks answers *… is registered
+but not in the store*: run `fafnir factor verify --repair`.
+
 ### `fafnir factor registry sync`
 
 `fu` owns the definitions of factors and models. fafnir stores them so that a run

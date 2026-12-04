@@ -5,7 +5,8 @@
 - Implemented by: migration 0049, `fafnir factor registry sync` and the manifest
   schema (fafnir 3.13.0); `fafnir factor load`, `runs`, `verify`, `promote` and
   `purge` (`fafnir.ingest.factors`, fafnir 3.19.0; amendment below); contract
-  version 2 (fafnir 3.20.0; amendment below). Milestones M2, M6 and M4b of the
+  version 2 (fafnir 3.20.0; amendment below); migration 0055 and the reads of
+  `duk factor` (fafnir 3.21.0; amendment below). Milestones M2, M6, M4b and M7 of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md)
 - Related: [ADR 0015](0015-multi-vendor-provenance-and-precedence.md) (provenance on
   every row), [ADR 0023](0023-factor-data-platform.md),
@@ -295,3 +296,34 @@ range from the manifest); `factor_code` null for a model-wide statistic
 is stored NULL too); `breached` always written (the loader's fallback of item 4
 above stays for version 1 runs); and for a bias statistic, `threshold` is the band's
 half-width around 1. The natural key treats NULLs as equal (migration 0049).
+
+## Amendment (2026-12-04): reading what was loaded (M7)
+
+`duk factor` and the reads behind it (`duk.datasource.factors`) are the read side of
+this decision. Five points the plan did not settle:
+
+1. **A reader applies the declared rule, so it needs the configuration.**
+   `mart.v_factor_model` deliberately left the configuration out. A reader of the
+   exposure files cannot serve a style's transformed exposure correctly without
+   `config.artifact`: guessing the rule from which columns and `restandardize_*`
+   rows happen to exist would read a recovered style that lost its diagnostics as
+   "equal", a silently wrong number. Migration 0055 adds
+   `mart.v_factor_model_config`, the configuration as published. A model that
+   declares no `transformed_rule` (a contract version 1 model) has only its
+   `transformed_stored_for` styles served; the others' transformed values are null,
+   and the read says so.
+2. **Only the current run is read.** Every security-level read keeps only the rows
+   whose `(date, run_id)` is the session's current run, and every small read joins
+   `mart.v_factor_current_run` likewise, so a superseded run never reaches a reader,
+   even through a file still registered for the dates the later run did not cover.
+3. **Missing is null.** fu writes a missing float as NaN; the reads serve null, as
+   every other read and JSON carry a missing value.
+4. **The store is the serving host's.** A security-level read opens files under
+   `FAFNIR_FACTOR_STORE`, else `[factor] store_dir` of the reading process's
+   configuration. Over the HTTP API that is the API service's environment; a client
+   never names a path.
+5. **Run lineage on the read seam is the code's and the configuration's.** `duk
+   factor runs` reads `mart.v_factor_run` (fu version and commit, configuration
+   hash, row counts, status). The input lineage of a run, `factor.run.inputs`,
+   stays on the operations tier (`fafnir factor runs`), as migration 0049 placed it.
+

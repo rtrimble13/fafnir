@@ -752,6 +752,20 @@ second load is a no-op, and every DQ check passes on it.
 
 ## M7 — The duk factor API
 
+**Status (2026-12-04): built in v3.21.0, not yet run on the host.** Migration 0055
+(`mart.v_factor_model_config`, the configuration a reader needs to apply each style's
+declared transformed-value rule), `duk.datasource.factors` (eight served reads),
+`duk factor models|exposures|returns|specific|covariance|indices|runs|diagnostics`,
+and the MCP tools `factor_models`, `factor_exposures`, `factor_returns`,
+`factor_covariance`. Departures, in the [ADR 0026 amendment of
+2026-12-04](../adr/0026-factor-outputs-load-from-run-artifacts.md): a migration where
+the plan expected none; the store is found by `FAFNIR_FACTOR_STORE` or `[factor]
+store_dir` on the serving host; a missing value is served as null; `duk factor runs`
+gives each run's code and configuration lineage, its input lineage staying on the
+operations tier; a model that declares no transformed-value rule has only its stored
+styles' transformed exposures served. Open on the host: the exit criterion's
+development-store run, and the read timing on a year of real exposure files.
+
 **Scope.** Reads of factor data through `duk`, as library functions, a command
 group, served reads over the HTTP API, and MCP tools. R-IDs: R7, R10. Depends on:
 M6.
