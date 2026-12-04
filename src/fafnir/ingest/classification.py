@@ -44,7 +44,7 @@ from fafnir.db import repository as repo
 from fafnir.db.connection import Database
 from fafnir.ingest.runlog import RunLog
 from fafnir.logging_config import get_logger
-from fafnir.sources.base import SourceError
+from fafnir.sources.base import SourceError, TransientSourceError
 from fafnir.sources.edgar import (
     REPORT_FORMS,
     EdgarClient,
@@ -67,6 +67,17 @@ BATCH = 200
 #: with no index is waited for (the watermark stops before it), never taken for a
 #: holiday and passed over.
 UNPUBLISHED_DAYS = 1
+#: A header EDGAR will not serve after the client's retries (a 502 or 504, say)
+#: is passed over and read once more at the end of its quarter or day, after this
+#: pause. One that still goes unanswered is recorded in the run, not fatal (#322):
+#: on 2026-12-04 a single such file ended a backfill run every 5 to 75 minutes.
+UNANSWERED_PAUSE = 30.0
+#: This many unanswered in a row is EDGAR out of reach, not one bad file: the run
+#: ends with TransientSourceError (the CLI's exit 75), as before #322.
+UNANSWERED_IN_A_ROW = 10
+#: Nor may more than this share of a quarter's or day's reads (and at least
+#: UNANSWERED_IN_A_ROW of them) stay unanswered after the second pass.
+UNANSWERED_SHARE = 0.02
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +213,8 @@ class ClassificationResult:
     no_code: int = 0
     cik_absent: int = 0
     not_on_edgar: int = 0
+    #: ``cik/accession`` of headers EDGAR did not serve on either pass (#322).
+    unanswered: list[str] = field(default_factory=list)
     limited: bool = False
     ciks_built: int = 0
     securities_with_cik: int = 0
@@ -228,6 +241,8 @@ class ClassificationResult:
             "headers_without_code": self.no_code,
             "headers_without_the_cik": self.cik_absent,
             "not_on_edgar": self.not_on_edgar,
+            "unanswered": len(self.unanswered),
+            "unanswered_filings": self.unanswered,
             "stopped_at_limit": self.limited,
             "layouts": dict(sorted(self.layouts.items())),
             "ciks_built": self.ciks_built,
@@ -287,7 +302,15 @@ def _fetch(
     limit: Optional[int],
 ) -> set[str]:
     """Read and land the headers of ``chosen`` not landed yet. Returns the CIKs
-    a header was landed for. Stops at ``limit`` reads in all (``result.limited``)."""
+    a header was landed for. Stops at ``limit`` reads in all (``result.limited``).
+
+    A header EDGAR does not serve after the client's retries is passed over, then
+    read once more after ``UNANSWERED_PAUSE``; one that fails again is recorded in
+    ``result.unanswered`` and the rest of the work stands. ``UNANSWERED_IN_A_ROW``
+    failures in a row, or more than ``UNANSWERED_SHARE`` of the reads still
+    unanswered, raise TransientSourceError: EDGAR is down, not one file. Whatever
+    ends the reading with a SourceError, the headers already read are landed
+    first."""
     landed = repo.landed_edgar_accessions(db, [(e.cik, e.accession_no) for e in chosen])
     touched: set[str] = set()
     batch: list[dict] = []
@@ -301,18 +324,11 @@ def _fetch(
             run.bytes_downloaded = client.bytes_downloaded
             run.checkpoint()
 
-    for entry in sorted(chosen, key=lambda e: (e.cik, e.filing_date, e.accession_no)):
-        if (entry.cik, entry.accession_no) in landed:
-            result.already_landed += 1
-            continue
-        if limit is not None and result.fetched >= limit:
-            result.limited = True
-            break
-        header = client.filing_header(entry)
+    def take(entry: IndexEntry, header) -> None:
         result.fetched += 1
         if header is None:
             result.not_on_edgar += 1
-            continue
+            return
         if not header.cik_found:
             result.cik_absent += 1
         if header.sic_code is None:
@@ -332,7 +348,66 @@ def _fetch(
         touched.add(entry.cik)
         if len(batch) >= BATCH:
             flush()
-    flush()
+
+    passed_over: list[IndexEntry] = []
+    tried = in_a_row = 0
+    try:
+        for entry in sorted(
+            chosen, key=lambda e: (e.cik, e.filing_date, e.accession_no)
+        ):
+            if (entry.cik, entry.accession_no) in landed:
+                result.already_landed += 1
+                continue
+            if limit is not None and result.fetched >= limit:
+                result.limited = True
+                break
+            tried += 1
+            try:
+                header = client.filing_header(entry)
+            except TransientSourceError as exc:
+                in_a_row += 1
+                if in_a_row >= UNANSWERED_IN_A_ROW:
+                    raise TransientSourceError(
+                        f"EDGAR left {in_a_row} filings in a row unanswered; "
+                        f"the last: {exc}"
+                    ) from exc
+                passed_over.append(entry)
+                logger.warning(
+                    "EDGAR did not answer for %s; reading it again at the end: %s",
+                    entry.accession_no,
+                    exc,
+                )
+                continue
+            in_a_row = 0
+            take(entry, header)
+        if passed_over:
+            client.pause(UNANSWERED_PAUSE)
+            still: list[tuple[IndexEntry, TransientSourceError]] = []
+            for entry in passed_over:
+                try:
+                    header = client.filing_header(entry)
+                except TransientSourceError as exc:
+                    still.append((entry, exc))
+                    continue
+                take(entry, header)
+            ceiling = max(UNANSWERED_IN_A_ROW, int(UNANSWERED_SHARE * tried))
+            if len(still) > ceiling:
+                raise TransientSourceError(
+                    f"EDGAR left {len(still)} of {tried} filings unanswered on a "
+                    f"second read (more than {ceiling}); the last: {still[-1][1]}"
+                )
+            for entry, exc in still:
+                result.unanswered.append(f"{entry.cik}/{entry.accession_no}")
+                logger.warning(
+                    "EDGAR did not answer for %s on a second read either; passed "
+                    "over and recorded: %s",
+                    entry.accession_no,
+                    exc,
+                )
+        flush()
+    except SourceError:
+        flush()  # land what was read before the run ends
+        raise
     return touched
 
 
@@ -415,6 +490,15 @@ def load_classification(
     Every mode ends with step 3 for the CIKs it landed a header for (all of them
     in ``rebuild``). A dry run fetches what it would and writes nothing at all:
     not a header, an interval, a watermark or a run.
+
+    A header EDGAR does not serve on two reads is passed over (#322): the quarter
+    or day still counts as read, and the header is listed in
+    ``result.unanswered`` and in the run's ``params``. Each CIK has at most one
+    chosen filing a quarter, so a missing header only means a change of code is
+    seen at that CIK's next filing. A later run reads it, if EDGAR serves it then,
+    only with ``--from``/``--to`` over its quarter; the watermark has moved past
+    it. Many unanswered (:func:`_fetch`) still end the run with
+    TransientSourceError.
     """
     if mode not in ("backfill", "nightly", "rebuild"):
         raise ValueError(f"not a mode: {mode}")

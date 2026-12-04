@@ -300,6 +300,10 @@ class EdgarClient:
         self.request_count = 0
         self.bytes_downloaded = 0
 
+    def pause(self, seconds: float) -> None:
+        """Wait, with the client's clock (a test's is instant)."""
+        self._sleep(seconds)
+
     # -- the three reads ------------------------------------------------------
     def quarterly_index(self, year: int, quarter: int) -> list[IndexEntry]:
         """Every filing of a quarter (``form.gz``). Raises EdgarNotFound for a

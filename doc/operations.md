@@ -1975,15 +1975,27 @@ quarter at a time.
   (200 a commit) stays. A build cut short is rolled back whole. A restart re-reads
   the current quarter's index and skips what landed. Never `kill -9` it: that leaves
   the run at `started`.
-- **EDGAR errors.** One filing the SEC will not serve after the loader's own
-  retries (an HTTP 502, say) ends the run with exit 75. If that run landed new
-  headers, the worker tries again a minute later and starts its count of failures
-  over. Runs that land nothing (EDGAR is really down, or one filing never answers)
+- **EDGAR errors.** Since 3.22.1 (#322) the loader passes over a filing the SEC
+  will not serve after its own retries (an HTTP 502 or 504, say), reads it once more
+  at the end of the quarter after a 30-second pause, and records any still
+  unanswered in the run (`unanswered` in `--json` and in `ops.ingestion_run.params`).
+  The quarter still counts as read. Ten unanswered in a row, or more than 2% of a
+  quarter's reads (and more than ten) still unanswered after the second read, mean
+  EDGAR is down: the run ends with exit 75, after landing what it had read. Then, if
+  that run landed new headers, the worker tries again a minute later and starts its
+  count of failures over. Runs that land nothing (EDGAR is really down, or one filing never answers)
   wait 10 minutes each, and the worker gives up after six in a row. `start` resumes
   after that. On its first day (2026-12-04) the backfill landed about 2 headers a
   second, and a single 502 ended a run every 10 to 30 minutes. That made the
   original rule, six exit-75 runs in a row whatever they landed, end the backfill
   within two hours (3.20.1 fixed this before release).
+- **Unanswered headers.** Each CIK has at most one chosen filing a quarter, so a
+  header passed over only means a change of code is seen at that CIK's next filing.
+  To fetch one later, read its quarter again: `ingest classification --backfill
+  --from 1996Q2 --to 1996Q2`. Only the headers not yet landed are read, and the
+  watermark never moves back. List them with
+  `SELECT ingestion_run_id, params->'result'->'unanswered_filings' FROM
+  ops.ingestion_run WHERE source = 'edgar' AND (params->'result'->>'unanswered')::int > 0`.
 - **The estimate is a floor.** `status` prices every quarter left at the size of
   the last finished one. EDGAR grew for years after 1993, so the true figure is
   higher until the late quarters.
@@ -2047,7 +2059,8 @@ rates and before `db refresh-marts`, as upkeep.
 | Symptom | Meaning | Do |
 |---|---|---|
 | `EDGAR needs a declared User-Agent` | `[edgar] user_agent` unset | Set it (above) |
-| Exit 75, `no answer after retries` | An outage, or the SEC throttling | Nothing: the next night catches up from the daily-index watermark |
+| Exit 75, `left N filings ... unanswered` | An outage, or the SEC throttling: ten headers in a row, or over 2% of a day's, unanswered on two reads (one or a few are passed over and recorded instead, since 3.22.1) | Nothing: the next night catches up from the daily-index watermark |
+| `unanswered N ... passed over` in the nightly's output | A few headers EDGAR did not serve on two reads; the day still counts as read | Nothing, usually; to fetch them, re-read the quarter with `--backfill --from Q --to Q` (above) |
 | `HTTP 403` | The SEC refused the client, usually for its User-Agent or its rate. (A missing file's 403, EDGAR's `AccessDenied` XML, is read as absence since 3.18.1, not reported) | Check the user agent; lower `rate_per_sec` |
 | `classification_stale` on a security | Its latest header is over six quarters old | A company that stopped filing, or a CIK the nightly does not reach: `fafnir classification show` |
 | `classification_flip` | A code changed and changed back within four quarters | Read both headers on EDGAR; a header error is accepted with the evidence |
