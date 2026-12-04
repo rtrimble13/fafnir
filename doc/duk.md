@@ -1016,9 +1016,10 @@ note says which day.
   `config.artifact.transformed_rule` says, per style, whether the transformed
   exposure is stored in its own column, equal to the final exposure, or recovered as
   final x `restandardize_scale` + `restandardize_shift` from that run's diagnostics
-  for the date. An imputed value has none (null). A model that declares no rule (a
-  contract version 1 model) has only its stored styles served; the rest are null,
-  and a note says why. The rule is never guessed from the files.
+  for the date. An imputed value has none (null). A model that declares no rule (none
+  can load runs since contract version 1 was retired) has only its stored styles
+  served; the rest are null, and a note says why. The rule is never guessed from the
+  files.
 - **Missing is null.** fu writes a missing float as NaN; the reads serve null.
 
 **No `--exact`.** Every number is a floating-point estimate of a statistical model;

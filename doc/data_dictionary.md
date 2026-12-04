@@ -2294,14 +2294,14 @@ and its amendment); every file is zstd-compressed and sorted by `security_id` th
 |---|---|---|---|
 | exposure | `security_id`, `date` | int64, date32 | One row per covered security and session. A row dated `d` holds what is known at the close of `d`. |
 | | `<style>` (one per style factor of the model) | float32 | The final exposure the next session's regression uses (after orthogonalization and re-standardization). Null: the style is absent that date. |
-| | `<style>__transformed` | float32 | Only for the styles whose rule is `stored` (contract version 2: `config.artifact.transformed_rule`; version 1: `transformed_stored_for`; v1 model: `residual_volatility`, `nonlinear_size`): the exposure before orthogonalization. The loader refuses a file with any other set. A style whose rule is `equal` has no column and its transformed value is the final one; one whose rule is `recovered` has it from the run's `factor.diagnostic` rows `restandardize_shift` and `restandardize_scale` (scope `exposure`): transformed = final x scale + shift, on rows whose `imputed` bit is clear (`fu`'s ADR 0006, amendment). Version 2 refuses a run where a recovered style lacks those rows on a date it has exposures. |
+| | `<style>__transformed` | float32 | Only for the styles whose rule is `stored` (`config.artifact.transformed_rule`; in `us_equity_v1`: `residual_volatility`, `nonlinear_size`): the exposure before orthogonalization. The loader refuses a file with any other set. A style whose rule is `equal` has no column and its transformed value is the final one; one whose rule is `recovered` has it from the run's `factor.diagnostic` rows `restandardize_shift` and `restandardize_scale` (scope `exposure`): transformed = final x scale + shift, on rows whose `imputed` bit is clear (`fu`'s ADR 0006, amendment). Version 2 refuses a run where a recovered style lacks those rows on a date it has exposures. |
 | | `industry_code` | string | The model's industry factor code at the close of `d`. |
 | | `industry_carried_back` | bool | The industry came from a code carried back before the security's first filing (ADR 0028). |
 | | `in_estu` | bool | In the estimation universe at the close of `d`. |
 | | `imputed` | int32 | A bitmask: bit *i* (value 2^*i*) is the model's *i*-th style in factor `position` order (styles only), set where that exposure was imputed. Stated in the manifest schema from contract version 2. |
 | | `total_return`, `return_imputed` | double, bool | The return over `d`, decimal; imputed for a delisting. |
 | | `regression_weight` | double | The row's weight in the regression for `d`, normalized to sum 1; proportional to the square root of its market cap. Null: not in it. |
-| | `market_cap` | double | Contract version 2: the market cap the row's exposures were standardized with. Every estimation-universe row has one; a row outside it may not. Absent from version 1 files. |
+| | `market_cap` | double | The market cap the row's exposures were standardized with (contract version 2). Every estimation-universe row has one; a row outside it may not. |
 | | `specific_return` | double | The return over `d` the factors do not explain. |
 | | `specific_risk`, `specific_risk_structural` | double, bool | The daily specific volatility forecast at the close of `d`; whether it came from the structural fallback. |
 | | `covered` | bool | False on a security's exit row: it left the coverage universe on `d` with a return. |
@@ -2311,10 +2311,10 @@ and its amendment); every file is zstd-compressed and sorted by `security_id` th
 | | `knowledge_date`, `estimated_fundamentals` | date32, bool | When the fundamental inputs were known; whether that date is estimated (ADR 0018). |
 | | `run_id` | string | |
 
-A file is never rewritten. A contract version 1 file carries no market cap, so the
-cap-weighted mean of `factor_standardization` cannot be checked on its rows; a version
-2 file carries `market_cap` and is checked ([ADR 0026, amendment of
-2026-12-03](adr/0026-factor-outputs-load-from-run-artifacts.md)).
+A file is never rewritten. Every file carries `market_cap`, so the cap-weighted mean
+of `factor_standardization` is always checked; contract version 1, which had no
+market cap, is retired and refused ([ADR 0026, amendments of 2026-12-03 and
+2026-12-04](adr/0026-factor-outputs-load-from-run-artifacts.md)).
 
 **What a reader gets** (`duk factor exposures`, `factor_exposures`; M7). A reader
 never opens a file the register does not name, and keeps only the rows whose
