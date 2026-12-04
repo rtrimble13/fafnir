@@ -2,7 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-12-02
-- Implemented by: not yet; milestones P1, M6 and M10 of the
+- Implemented by: the nine factor checks and the store's backups and retention
+  (fafnir 3.19.0, milestone M6; amendment below); P1 and M10 not yet. Milestones
+  P1, M6 and M10 of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md)
 - Related: [ADR 0010](0010-on-host-operations-agent.md) (the on-host operations
   agent), [ADR 0013](0013-dorq-dq-engine.md) (dorq beside the SQL checks),
@@ -169,3 +171,44 @@ skill. The six analysis skills live in alpha-tango.
 - **All operations skills in alpha-tango.** One catalogue, but the skills would
   ship to analysts who cannot run them and would sit apart from the commands and
   runbooks they drive.
+
+## Amendment (2026-12-03): the checks and the store's care as M6 built them
+
+1. **Where the checks live.** The seven run-level checks are functions of one run's
+   outputs in `fafnir.factor.checks`, so the loader (on staged files) and
+   `fafnir dq run` (on stored data) run the same code. `factor_store_register` and
+   `factor_run_gap` are about the store and the register as a whole, in
+   `fafnir.ingest.factors`. `run_all` reports all nine as its last keys. They read
+   Parquet files as well as tables, so they are not queries `dq recheck` re-runs: a
+   flag is closed by `dq resolve` once the corrected run is loaded, or by
+   `dq accept`, as the DBA skill's playbooks say.
+2. **What the nightly re-checks.** The run-level checks judge a model's *stored*
+   series over the dates of its runs loaded in the last 7 days, whichever runs the
+   rows now belong to, so a run that a later one partly recomputed is not flagged
+   for the gap the recomputation left. Its keys name the model and span, not a run.
+   `factor_store_register` runs nightly on row counts from the footers;
+   `fafnir factor verify` (by hand) reads every byte.
+3. **`factor_standardization` checks half of its property.** The equal-weighted
+   standard deviation of each style over the estimation universe is checked
+   (1 within 1e-4: `fu` standardizes in float64 and stores float32). The
+   cap-weighted mean is **not**: the exposure file carries no market cap, and
+   rebuilding caps from regression weights would cover only the next day's
+   regression rows. Checking it needs a `market_cap` column in the exposure file, a
+   change to the artifact contract (`contract_version` 2) in `fu` and here together.
+   Every load reports this in its `not_checked`.
+4. **`factor_coverage` judges the run against itself**: every session has rows, the
+   per-day and total counts are the manifest's summary, and no security has a hole.
+   Coverage against the warehouse's own universe is not checked.
+5. **The other tolerances**: the industry constraint and index levels within 1e-9
+   (both are float64 throughout); the estimation universe within 25% of its trailing
+   63-session median; a factor return within 8 standard deviations of its previous
+   252; at most half the estimation universe imputed for a style on a date.
+6. **Backups of the store** (ADR 0024 §5). `scripts/backup_dump.sh` copies the
+   published files to `<backup_dir>/factor-store/` after the dump, each once
+   (`rsync --ignore-existing`), and `scripts/backup_offsite.sh` ships the copy with
+   the dumps. The copy does not follow the store's deletions: it exists to bring
+   back a file the store lost.
+7. **`fafnir factor verify`** exits 0 when the store matches its register (after
+   any repair) and 4 when a problem remains, the code `fafnir factor load` uses for
+   a failed check.
+

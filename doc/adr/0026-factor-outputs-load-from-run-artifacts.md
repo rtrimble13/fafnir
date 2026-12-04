@@ -3,7 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-02
 - Implemented by: migration 0049, `fafnir factor registry sync` and the manifest
-  schema (fafnir 3.13.0); the loader not yet. Milestones M2 and M6 of the
+  schema (fafnir 3.13.0); `fafnir factor load`, `runs`, `verify`, `promote` and
+  `purge` (`fafnir.ingest.factors`, fafnir 3.19.0; amendment below). Milestones M2
+  and M6 of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md)
 - Related: [ADR 0015](0015-multi-vendor-provenance-and-precedence.md) (provenance on
   every row), [ADR 0023](0023-factor-data-platform.md),
@@ -200,3 +202,42 @@ run: the id is assigned by `fafnir factor registry sync`. So:
   lays out.
 - `doc/schemas/` is the authoritative home of the manifest and registry schemas;
   `fu` vendors copies and both repositories validate the same example documents.
+
+## Amendment (2026-12-03): what M6 built
+
+The loader is `fafnir.ingest.factors`, the artifact reader `fafnir.factor.artifact`
+and the store `fafnir.factor.store`. It follows §1 to §8. Where it decides
+something this ADR left open, or departs from it:
+
+1. **Validation is stricter than §3 lists.** A file in the artifact the manifest
+   does not list is refused, so nothing unvouched-for is staged. A security-level
+   file's name starts with its `run_id`, and keeps it in the store, so two runs'
+   files of one year never collide. Each file's dates are read from its `date`
+   column, not its footer. "Sessions" are fafnir's NYSE calendar.
+2. **A draft model's runs.** Only a `research` run of a draft model loads; a
+   `daily` or `backfill` run needs the version published, so nothing the nightly
+   relies on can sit on a definition that may still change.
+3. **The transformed columns** (`fu`'s ADR 0006, amendment item 4). An exposure file
+   whose `<style>__transformed` columns are not exactly the model's
+   `config.artifact.transformed_stored_for` is refused; where
+   `transformed_recovered_from` names the `restandardize_*` diagnostics, a style
+   that has them must have them on every date it has exposures. Those rows are in
+   `factor.diagnostic`, which is never pruned, so they outlive any exposure file.
+4. **`diagnostic.breached`.** `fu` writes it NULL for a statistic with no
+   threshold; the column is NOT NULL, and the loader stores false. A statistic with
+   no threshold has breached nothing.
+5. **Errors and warnings.** An `error` condition on staged data refuses the load
+   (exit 4) and is recorded on the load's `ops.ingestion_run` (`params.conditions`),
+   not as a flag: there is no stored row for a flag to describe. A loaded run's
+   warnings are written as flags.
+6. **Idempotency and repair.** Loading a run already loaded also finishes any rename
+   a crash after its commit left, the same repair `fafnir factor verify --repair`
+   makes. Promotions are serialized by an advisory lock.
+7. **Retention.** The 30 days of §7 for a superseded run's files are
+   `[factor] artifact_retention_days`, the setting that already governs the
+   artifacts. The nightly applies both (`fafnir factor verify --prune-superseded`).
+8. **The schema at run time.** The loader validates manifests with `jsonschema`, now
+   a runtime dependency. The package carries copies of `doc/schemas/*.schema.json`
+   (`fafnir/factor/schemas/`), and a test holds them byte-equal: `doc/schemas`
+   stays the authoritative home `fu` vendors from.
+

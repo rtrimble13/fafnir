@@ -1840,6 +1840,15 @@ A check marked † had written no row by 2026-10-31.
 | `classification_flip` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `valid_from`: a code that changes and changes back within four quarters |
 | `classification_stale` (0052) | `dq run` | `landing.edgar_filing_header` | `cik`: a live security whose latest landed header is over six quarters old |
 | `classification_disagrees` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `edgar`, `sharadar`: today's filed code differs from Sharadar's row (info) |
+| `factor_coverage` (M6) | `factor load` (a loaded run's warnings; an error refuses the load and is recorded on its `ops.ingestion_run`), `dq run` | `factor.run` (no security) | `run_id` with `date` (a session with no exposure rows, error), `summary` (the files' counts are not the manifest's, error) or `security_id` (a hole in one security's coverage, warn); on the nightly `model`, `from`, `to` in place of `run_id`. Judged on `factor.run` and its exposure files |
+| `factor_estu_size` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | `run_id` (or `model`) with `date`: `n_estu` more than 25% from its trailing 63-session median (warn). Judged on `factor.regression_stat` |
+| `factor_standardization` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`, `factor`: a style's equal-weighted standard deviation over the estimation universe is not 1 within 1e-4 (error). The cap-weighted mean is not checked: the files carry no market cap. Judged on the exposure files |
+| `factor_industry_constraint` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`: the cap-weighted industry returns of the regression do not sum to 0 within 1e-9 (error). Judged on `factor.factor_return` and the exposure files |
+| `factor_index_consistency` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`, `factor`, `method`: a level is not level(t-1) x (1 + factor return) within 1e-9, or not the base level on the base date (error). Judged on `factor.index_level` |
+| `factor_return_outlier` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`, `factor`: a return beyond 8 standard deviations of the factor's previous 252 (warn). Judged on `factor.factor_return` |
+| `factor_imputation_rate` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`, `factor`: more than half the estimation universe's exposure to the style imputed (warn). Judged on the exposure files |
+| `factor_store_register` (M6) | `dq run` | `factor.run` (no security) | `problem` (`missing`, `row_count`, `unfinished_rename`, `unregistered`, `staging_leftover`) with `path` or `run_id` (error). Judged on `factor.partition` and the store |
+| `factor_run_gap` (M6) | `dq run` | `factor.run` (no security) | `model`, `date`: a session of a production model, between its first and last, with no current run (error). Judged on `factor.current_run` |
 | `dorq_*` (`dorq_bad_print`, `dorq_scale_shift`, `dorq_stale_feed`, `dorq_cohort_gap`, `dorq_cohort_move`, …)† | `dq run --engine dorq --no-shadow` | `core.daily_price` | `trade_date`; a cohort row also `ratio`, with `security_id` NULL |
 
 dorq has run in shadow mode throughout (`[dq] dorq_shadow = true`), so its findings
@@ -2088,8 +2097,9 @@ Migration 0049 ([ADR 0023](adr/0023-factor-data-platform.md),
 [ADR 0026](adr/0026-factor-outputs-load-from-run-artifacts.md); milestone M2 of the
 [factor platform roadmap](plans/factor-platform-roadmap.md)). The factor model's
 registry, run record and small results. `fu` computes the model and writes a run
-artifact; `fafnir factor load` (milestone M6) will promote it into these tables.
-Until then only the registry is written, by `fafnir factor registry sync`.
+artifact; `fafnir factor load` (milestone M6) promotes it into these tables and the
+store ([below](#the-factor-store-parquet-files-under-factor-store_dir)); the registry
+is written by `fafnir factor registry sync`.
 
 - **Security-level data is not here.** Descriptors, exposures, specific returns and
   specific risk are Parquet files under `[factor] store_dir`; `factor.partition` is
@@ -2210,8 +2220,48 @@ current values: a recomputed run replaces the row. Diagnostics are kept per run.
 | `diagnostic.diagnostic_id` | BIGINT identity PK | A surrogate: the natural key has optional parts. |
 | `run_id`, `model_id`, `trade_date`, `factor_id` | | `model_id`, `trade_date` and `factor_id` are NULL where the statistic has none. Unique together with `scope` and `name`, NULLs counting as equal. |
 | `scope`, `name` | TEXT CHECK | `exposure`, `return`, `risk` or `research`; the statistic (`coverage`, `vif`, `r2`, `bias_stat`). |
-| `value`, `threshold`, `breached` | DOUBLE PRECISION, DOUBLE PRECISION, BOOLEAN | `breached` is what the daily alert reads. |
+| `value`, `threshold`, `breached` | DOUBLE PRECISION, DOUBLE PRECISION, BOOLEAN | `breached` is what the daily alert reads. `fu` writes it NULL for a statistic with no threshold; the loader stores that as false. |
 | `run_id` (every table) | UUID FK | The run that produced the row. |
+
+### The factor store (Parquet files under `[factor] store_dir`)
+
+Not tables: the security-level outputs, one file per run and calendar year,
+registered in `factor.partition` and read only through that register
+([ADR 0024](adr/0024-factor-storage-postgres-and-parquet.md)). Written by
+`fafnir factor load`; removed only by the retention rules (`fafnir factor verify
+--prune-superseded`, `fafnir factor purge`). The columns are `fu`'s (its ADR 0006
+and its amendment); every file is zstd-compressed and sorted by `security_id` then
+`date`.
+
+```
+<store_dir>/descriptor/year=YYYY/<run_id>.parquet
+<store_dir>/exposure/model=<model_id>/year=YYYY/<run_id>.parquet
+<store_dir>/.staging/<run_id>/...      a load in progress; never read
+```
+
+| File | Column | Type | Notes |
+|---|---|---|---|
+| exposure | `security_id`, `date` | int64, date32 | One row per covered security and session. A row dated `d` holds what is known at the close of `d`. |
+| | `<style>` (one per style factor of the model) | float32 | The final exposure the next session's regression uses (after orthogonalization and re-standardization). Null: the style is absent that date. |
+| | `<style>__transformed` | float32 | Only for the styles the model's `config.artifact.transformed_stored_for` names (v1: `residual_volatility`, `nonlinear_size`): the exposure before orthogonalization. The loader refuses a file with any other set. For the other styles it is recovered from the run's `factor.diagnostic` rows `restandardize_shift` and `restandardize_scale` (scope `exposure`): transformed = final x scale + shift, on rows whose `imputed` bit is clear (`fu`'s ADR 0006, amendment). |
+| | `industry_code` | string | The model's industry factor code at the close of `d`. |
+| | `industry_carried_back` | bool | The industry came from a code carried back before the security's first filing (ADR 0028). |
+| | `in_estu` | bool | In the estimation universe at the close of `d`. |
+| | `imputed` | int32 | One bit per style, in the model's `position` order: the exposure was imputed. |
+| | `total_return`, `return_imputed` | double, bool | The return over `d`, decimal; imputed for a delisting. |
+| | `regression_weight` | double | The row's weight in the regression for `d`, normalized to sum 1; proportional to the square root of its market cap. Null: not in it. |
+| | `specific_return` | double | The return over `d` the factors do not explain. |
+| | `specific_risk`, `specific_risk_structural` | double, bool | The daily specific volatility forecast at the close of `d`; whether it came from the structural fallback. |
+| | `covered` | bool | False on a security's exit row: it left the coverage universe on `d` with a return. |
+| | `run_id` | string | The run that wrote the row. |
+| descriptor | `security_id`, `date` | int64, date32 | |
+| | one column per descriptor (`log_cap`, `beta`, `book_to_price`, ...) | float32 | Model-independent raw descriptors. |
+| | `knowledge_date`, `estimated_fundamentals` | date32, bool | When the fundamental inputs were known; whether that date is estimated (ADR 0018). |
+| | `run_id` | string | |
+
+A file is never rewritten. The market cap is not in the files, so a check that
+needs it (the cap-weighted mean of `factor_standardization`) cannot be made from
+them.
 
 ---
 

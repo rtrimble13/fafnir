@@ -8867,6 +8867,687 @@ def apply_factor_registry_sync(db: Database, plan: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Factor runs: the loader, the store register, retention (ADR 0024, ADR 0026,
+# ADR 0029; milestone M6)
+# ---------------------------------------------------------------------------
+def factor_model_by_label(db: Database, name: str, version: str) -> Optional[dict]:
+    """The model version named ``name`` and ``version``, or None."""
+    return db.fetchone(
+        """
+        SELECT model_id, name, version, model_family, config, config_hash,
+               start_date, status
+          FROM factor.model_def
+         WHERE name = %s AND version = %s
+        """,
+        (name, version),
+    )
+
+
+def factor_model_factors(db: Database, model_id: int) -> list[dict]:
+    """The model's factors in position order: id, code, role and position."""
+    return db.fetchall(
+        """
+        SELECT f.factor_id, f.code, mf.role, mf.position
+          FROM factor.model_factor mf
+          JOIN factor.factor_def f ON f.factor_id = mf.factor_id
+         WHERE mf.model_id = %s
+         ORDER BY mf.position
+        """,
+        (model_id,),
+    )
+
+
+def factor_index_defs(db: Database, model_id: int) -> dict:
+    """The model's indices by (factor code, method): id, base date and level."""
+    return {
+        (r["code"], r["method"]): r
+        for r in db.fetchall(
+            """
+            SELECT d.index_id, f.code, d.method, d.base_date, d.base_level
+              FROM factor.index_def d
+              JOIN factor.factor_def f ON f.factor_id = d.factor_id
+             WHERE d.model_id = %s
+            """,
+            (model_id,),
+        )
+    }
+
+
+def factor_sessions(
+    db: Database, date_from: date, date_to: date, exchange_code: str = "NYSE"
+) -> list[date]:
+    """The open sessions of the exchange's calendar from ``date_from`` to
+    ``date_to``, in order."""
+    return [
+        r["trade_date"]
+        for r in db.fetchall(
+            """
+            SELECT trade_date FROM ref.trading_calendar
+             WHERE exchange_code = %s AND is_open
+               AND trade_date BETWEEN %s AND %s
+             ORDER BY trade_date
+            """,
+            (exchange_code, date_from, date_to),
+        )
+    ]
+
+
+def factor_previous_session(
+    db: Database, before: date, exchange_code: str = "NYSE"
+) -> Optional[date]:
+    """The last open session of the exchange's calendar before ``before``."""
+    return db.fetchval(
+        """
+        SELECT max(trade_date) FROM ref.trading_calendar
+         WHERE exchange_code = %s AND is_open AND trade_date < %s
+        """,
+        (exchange_code, before),
+    )
+
+
+def factor_run(db: Database, run_id: str) -> Optional[dict]:
+    """A loaded run's record, or None."""
+    return db.fetchone(
+        """
+        SELECT run_id::text AS run_id, model_id, run_type, date_from, date_to,
+               artifact_sha256, status, loaded_at, superseded_at
+          FROM factor.run WHERE run_id = %s
+        """,
+        (run_id,),
+    )
+
+
+def factor_index_levels_before(db: Database, model_id: int, before: date) -> dict:
+    """Each of the model's indices' latest stored level before ``before``, by
+    (factor code, method)."""
+    return {
+        (r["code"], r["method"]): r["level"]
+        for r in db.fetchall(
+            """
+            SELECT DISTINCT ON (d.index_id) f.code, d.method, l.level
+              FROM factor.index_def d
+              JOIN factor.factor_def f ON f.factor_id = d.factor_id
+              JOIN factor.index_level l ON l.index_id = d.index_id
+             WHERE d.model_id = %s AND l.trade_date < %s
+             ORDER BY d.index_id, l.trade_date DESC
+            """,
+            (model_id, before),
+        )
+    }
+
+
+def factor_return_history(
+    db: Database, model_id: int, before: date, sessions: int
+) -> list[dict]:
+    """The model's stored factor returns over the last ``sessions`` dates before
+    ``before``: factor code, date, return."""
+    return db.fetchall(
+        """
+        WITH dates AS (
+            SELECT DISTINCT trade_date FROM factor.factor_return
+             WHERE model_id = %s AND trade_date < %s
+             ORDER BY trade_date DESC LIMIT %s)
+        SELECT f.code AS factor_code, r.trade_date AS date, r.factor_return
+          FROM factor.factor_return r
+          JOIN factor.factor_def f ON f.factor_id = r.factor_id
+         WHERE r.model_id = %s AND r.trade_date IN (SELECT trade_date FROM dates)
+        """,
+        (model_id, before, sessions, model_id),
+    )
+
+
+def factor_estu_history(
+    db: Database, model_id: int, before: date, sessions: int
+) -> list[dict]:
+    """The model's stored ``n_estu`` over the last ``sessions`` dates before
+    ``before``."""
+    return db.fetchall(
+        """
+        SELECT trade_date AS date, n_estu FROM factor.regression_stat
+         WHERE model_id = %s AND trade_date < %s
+         ORDER BY trade_date DESC LIMIT %s
+        """,
+        (model_id, before, sessions),
+    )
+
+
+def factor_current_exposure_file(
+    db: Database, model_id: int, trade_date: date
+) -> Optional[dict]:
+    """The registered exposure file holding the model's current row for the date:
+    its path and run."""
+    return db.fetchone(
+        """
+        SELECT p.path, p.run_id::text AS run_id, p.sha256
+          FROM factor.current_run c
+          JOIN factor.partition p
+            ON p.run_id = c.run_id AND p.dataset = 'exposure'
+           AND p.model_id = c.model_id
+           AND %s BETWEEN p.date_from AND p.date_to
+         WHERE c.model_id = %s AND c.trade_date = %s
+        """,
+        (trade_date, model_id, trade_date),
+    )
+
+
+def _copy_rows(db: Database, table: str, columns: Sequence[str], rows) -> int:
+    """COPY ``rows`` into an existing (temporary) table; returns the count."""
+    n = 0
+    with db.conn.cursor() as cur:
+        with cur.copy(f"COPY {table} ({', '.join(columns)}) FROM STDIN") as copy:
+            for row in rows:
+                copy.write_row(row)
+                n += 1
+    return n
+
+
+def promote_factor_run(
+    db: Database,
+    *,
+    run: dict,
+    model_id: Optional[int],
+    model_sessions: Sequence[date],
+    descriptor_sessions: Sequence[date],
+    partitions: Sequence[dict],
+    factor_returns: Iterable[tuple],
+    regression_stats: Iterable[tuple],
+    covariances: Iterable[tuple],
+    index_levels: Iterable[tuple],
+    diagnostics: Iterable[tuple],
+) -> dict:
+    """Step 4 of a load (ADR 0026 §3), inside the caller's transaction.
+
+    Records the run; replaces the small tables' rows for its dates with its own
+    (their natural keys are the model and date, so a later run's rows replace an
+    earlier one's); registers its files; makes it current for its model's sessions
+    and, where it carries descriptors, for the descriptor sessions; and marks
+    superseded every earlier run left current for no session. Returns the counts
+    and the superseded run ids. The caller commits, and renames the files only
+    after the commit (ADR 0024 §3).
+    """
+    db.execute(
+        """
+        INSERT INTO factor.run
+               (run_id, model_id, run_type, date_from, date_to, fu_version,
+                fu_git_sha, config_hash, inputs, manifest, artifact_sha256,
+                row_counts, status, host, started_at, finished_at,
+                ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s,
+                %s::jsonb, 'promoted', %s, %s, %s, %s)
+        """,
+        (
+            run["run_id"],
+            model_id,
+            run["run_type"],
+            run["date_from"],
+            run["date_to"],
+            run["fu_version"],
+            run["fu_git_sha"],
+            run["config_hash"],
+            json.dumps(run["inputs"]),
+            json.dumps(run["manifest"]),
+            run["artifact_sha256"],
+            json.dumps(run["row_counts"]),
+            run["host"],
+            run["started_at"],
+            run["finished_at"],
+            run["ingestion_run_id"],
+        ),
+    )
+    run_id = run["run_id"]
+    counts: dict[str, int] = {}
+
+    db.execute(
+        "CREATE TEMP TABLE _fr (factor_id bigint, trade_date date, "
+        "factor_return double precision, std_error double precision, "
+        "t_stat double precision) ON COMMIT DROP"
+    )
+    counts["factor_return"] = _copy_rows(
+        db,
+        "_fr",
+        ("factor_id", "trade_date", "factor_return", "std_error", "t_stat"),
+        factor_returns,
+    )
+    db.execute(
+        """
+        INSERT INTO factor.factor_return
+               (model_id, factor_id, trade_date, factor_return, std_error, t_stat,
+                run_id)
+        SELECT %s, factor_id, trade_date, factor_return, std_error, t_stat, %s
+          FROM _fr
+        ON CONFLICT (model_id, factor_id, trade_date) DO UPDATE SET
+               factor_return = EXCLUDED.factor_return,
+               std_error = EXCLUDED.std_error, t_stat = EXCLUDED.t_stat,
+               run_id = EXCLUDED.run_id
+        """,
+        (model_id, run_id),
+    )
+
+    db.execute(
+        "CREATE TEMP TABLE _rs (trade_date date, n_obs integer, n_estu integer, "
+        "r2 double precision, adj_r2 double precision, "
+        "condition_number double precision) ON COMMIT DROP"
+    )
+    counts["regression_stat"] = _copy_rows(
+        db,
+        "_rs",
+        ("trade_date", "n_obs", "n_estu", "r2", "adj_r2", "condition_number"),
+        regression_stats,
+    )
+    db.execute(
+        """
+        INSERT INTO factor.regression_stat
+               (model_id, trade_date, n_obs, n_estu, r2, adj_r2, condition_number,
+                run_id)
+        SELECT %s, trade_date, n_obs, n_estu, r2, adj_r2, condition_number, %s
+          FROM _rs
+        ON CONFLICT (model_id, trade_date) DO UPDATE SET
+               n_obs = EXCLUDED.n_obs, n_estu = EXCLUDED.n_estu, r2 = EXCLUDED.r2,
+               adj_r2 = EXCLUDED.adj_r2,
+               condition_number = EXCLUDED.condition_number,
+               run_id = EXCLUDED.run_id
+        """,
+        (model_id, run_id),
+    )
+
+    db.execute(
+        "CREATE TEMP TABLE _cv (trade_date date, n_factors integer, "
+        "packed_upper double precision[], half_life_sessions integer) "
+        "ON COMMIT DROP"
+    )
+    counts["factor_covariance"] = _copy_rows(
+        db,
+        "_cv",
+        ("trade_date", "n_factors", "packed_upper", "half_life_sessions"),
+        covariances,
+    )
+    db.execute(
+        """
+        INSERT INTO factor.factor_covariance
+               (model_id, trade_date, n_factors, packed_upper, half_life_sessions,
+                run_id)
+        SELECT %s, trade_date, n_factors, packed_upper, half_life_sessions, %s
+          FROM _cv
+        ON CONFLICT (model_id, trade_date) DO UPDATE SET
+               n_factors = EXCLUDED.n_factors,
+               packed_upper = EXCLUDED.packed_upper,
+               half_life_sessions = EXCLUDED.half_life_sessions,
+               run_id = EXCLUDED.run_id
+        """,
+        (model_id, run_id),
+    )
+
+    db.execute(
+        "CREATE TEMP TABLE _il (index_id bigint, trade_date date, "
+        "level double precision, index_return double precision) ON COMMIT DROP"
+    )
+    counts["index_level"] = _copy_rows(
+        db, "_il", ("index_id", "trade_date", "level", "index_return"), index_levels
+    )
+    db.execute(
+        """
+        INSERT INTO factor.index_level (index_id, trade_date, level, index_return,
+                                        run_id)
+        SELECT index_id, trade_date, level, index_return, %s FROM _il
+        ON CONFLICT (index_id, trade_date) DO UPDATE SET
+               level = EXCLUDED.level, index_return = EXCLUDED.index_return,
+               run_id = EXCLUDED.run_id
+        """,
+        (run_id,),
+    )
+
+    db.execute(
+        "CREATE TEMP TABLE _dg (trade_date date, scope text, name text, "
+        "factor_id bigint, value double precision, threshold double precision, "
+        "breached boolean) ON COMMIT DROP"
+    )
+    counts["diagnostic"] = _copy_rows(
+        db,
+        "_dg",
+        ("trade_date", "scope", "name", "factor_id", "value", "threshold", "breached"),
+        diagnostics,
+    )
+    db.execute(
+        """
+        INSERT INTO factor.diagnostic
+               (run_id, model_id, trade_date, scope, name, factor_id, value,
+                threshold, breached)
+        SELECT %s, %s, trade_date, scope, name, factor_id, value, threshold, breached
+          FROM _dg
+        """,
+        (run_id, model_id),
+    )
+
+    db.executemany(
+        """
+        INSERT INTO factor.partition
+               (run_id, dataset, model_id, year, path, sha256, row_count,
+                date_from, date_to, columns, is_current)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, true)
+        """,
+        [
+            (
+                run_id,
+                p["dataset"],
+                p["model_id"],
+                p["year"],
+                p["path"],
+                p["sha256"],
+                p["row_count"],
+                p["date_from"],
+                p["date_to"],
+                json.dumps(p["columns"]),
+            )
+            for p in partitions
+        ],
+    )
+    counts["partition"] = len(partitions)
+
+    current = [(model_id, d) for d in model_sessions] if model_id is not None else []
+    current += [(None, d) for d in descriptor_sessions]
+    db.executemany(
+        """
+        INSERT INTO factor.current_run (model_id, trade_date, run_id)
+        VALUES (%s, %s, %s)
+        ON CONFLICT ON CONSTRAINT ux_current_run_model_date
+        DO UPDATE SET run_id = EXCLUDED.run_id
+        """,
+        [(m, d, run_id) for m, d in current],
+    )
+    counts["current_run"] = len(current)
+
+    superseded = [
+        r["run_id"]
+        for r in db.fetchall(
+            """
+            UPDATE factor.run r SET status = 'superseded', superseded_at = now()
+             WHERE r.status = 'promoted' AND r.run_id <> %s
+               AND NOT EXISTS (SELECT 1 FROM factor.current_run c
+                                WHERE c.run_id = r.run_id)
+            RETURNING r.run_id::text AS run_id
+            """,
+            (run_id,),
+        )
+    ]
+    if superseded:
+        db.execute(
+            "UPDATE factor.partition SET is_current = false "
+            "WHERE run_id = ANY(%s::uuid[])",
+            (superseded,),
+        )
+    return {"counts": counts, "superseded": superseded}
+
+
+def factor_runs(
+    db: Database,
+    *,
+    model: Optional[str] = None,
+    since: Optional[date] = None,
+    limit: Optional[int] = None,
+) -> list[dict]:
+    """Loaded runs, newest first: the model label, dates, status and counts."""
+    where, params = ["true"], []
+    if model is not None:
+        where.append("(m.name = %s OR m.name || '.' || m.version = %s)")
+        params += [model, model]
+    if since is not None:
+        where.append("r.date_to >= %s")
+        params.append(since)
+    sql = f"""
+        SELECT r.run_id::text AS run_id, m.name AS model, m.version,
+               r.run_type, r.date_from, r.date_to, r.status, r.fu_version,
+               r.loaded_at, r.superseded_at, r.row_counts,
+               (SELECT count(*) FROM factor.current_run c
+                 WHERE c.run_id = r.run_id) AS current_sessions
+          FROM factor.run r
+          LEFT JOIN factor.model_def m ON m.model_id = r.model_id
+         WHERE {' AND '.join(where)}
+         ORDER BY r.loaded_at DESC, r.run_id
+    """
+    if limit is not None:
+        sql += " LIMIT %s"
+        params.append(limit)
+    return db.fetchall(sql, params)
+
+
+def factor_partitions(db: Database) -> list[dict]:
+    """Every registered file with its run's status and when it was superseded."""
+    return db.fetchall("""
+        SELECT p.partition_id, p.run_id::text AS run_id, p.dataset, p.model_id,
+               p.year, p.path, p.sha256, p.row_count, p.is_current,
+               r.status AS run_status, r.superseded_at
+          FROM factor.partition p
+          JOIN factor.run r ON r.run_id = p.run_id
+         ORDER BY p.path
+        """)
+
+
+def factor_known_run_ids(db: Database, run_ids: Sequence[str]) -> set[str]:
+    """Of ``run_ids``, those with a ``factor.run`` row."""
+    if not run_ids:
+        return set()
+    return {
+        r["run_id"]
+        for r in db.fetchall(
+            "SELECT run_id::text AS run_id FROM factor.run "
+            "WHERE run_id::text = ANY(%s)",
+            (list(run_ids),),
+        )
+    }
+
+
+def delete_factor_partitions(db: Database, partition_ids: Sequence[int]) -> int:
+    """Remove the register rows of files that were deleted from the store."""
+    if not partition_ids:
+        return 0
+    return db.execute(
+        "DELETE FROM factor.partition WHERE partition_id = ANY(%s)",
+        (list(partition_ids),),
+    )
+
+
+def factor_model_versions(db: Database, name: str) -> list[dict]:
+    """Every version of a model, newest published first."""
+    return db.fetchall(
+        """
+        SELECT model_id, name, version, status, published_at, created_at,
+               (SELECT count(*) FROM factor.run r
+                 WHERE r.model_id = m.model_id) AS runs
+          FROM factor.model_def m
+         WHERE name = %s
+         ORDER BY published_at DESC NULLS LAST, created_at DESC
+        """,
+        (name,),
+    )
+
+
+def factor_model_partitions(db: Database, model_id: int) -> list[dict]:
+    """The model version's registered exposure files."""
+    return db.fetchall(
+        """
+        SELECT partition_id, path, run_id::text AS run_id, row_count
+          FROM factor.partition
+         WHERE dataset = 'exposure' AND model_id = %s
+         ORDER BY path
+        """,
+        (model_id,),
+    )
+
+
+def set_factor_model_production(db: Database, model_id: int, name: str) -> list[str]:
+    """Make the model version production and its name's previous production
+    version superseded, in the caller's transaction. Returns the versions that
+    stopped being production."""
+    demoted = [
+        r["version"]
+        for r in db.fetchall(
+            """
+            UPDATE factor.model_def SET status = 'superseded'
+             WHERE name = %s AND status = 'production' AND model_id <> %s
+            RETURNING version
+            """,
+            (name, model_id),
+        )
+    ]
+    db.execute(
+        "UPDATE factor.model_def SET status = 'production' WHERE model_id = %s",
+        (model_id,),
+    )
+    return demoted
+
+
+def factor_production_gaps(db: Database, exchange_code: str = "NYSE") -> list[dict]:
+    """For each production model, the sessions between its first and last current
+    session that have no current run (``factor_run_gap``)."""
+    return db.fetchall(
+        """
+        WITH span AS (
+            SELECT m.model_id, m.name, m.version,
+                   min(c.trade_date) AS first_date, max(c.trade_date) AS last_date
+              FROM factor.model_def m
+              JOIN factor.current_run c ON c.model_id = m.model_id
+             WHERE m.status = 'production'
+             GROUP BY m.model_id, m.name, m.version)
+        SELECT s.model_id, s.name, s.version, t.trade_date
+          FROM span s
+          JOIN ref.trading_calendar t
+            ON t.exchange_code = %s AND t.is_open
+           AND t.trade_date BETWEEN s.first_date AND s.last_date
+         WHERE NOT EXISTS (SELECT 1 FROM factor.current_run c
+                            WHERE c.model_id = s.model_id
+                              AND c.trade_date = t.trade_date)
+         ORDER BY s.model_id, t.trade_date
+        """,
+        (exchange_code,),
+    )
+
+
+def factor_runs_loaded_since(db: Database, days: int) -> list[dict]:
+    """Promoted runs of a model loaded in the last ``days`` days: what the nightly
+    re-checks on stored data."""
+    return db.fetchall(
+        """
+        SELECT run_id::text AS run_id, model_id, date_from, date_to, manifest
+          FROM factor.run
+         WHERE status = 'promoted' AND model_id IS NOT NULL
+           AND loaded_at >= now() - make_interval(days => %s)
+         ORDER BY loaded_at
+        """,
+        (days,),
+    )
+
+
+def factor_model_labels(db: Database) -> dict[int, str]:
+    """Every model version's ``name.version`` by id."""
+    return {
+        r["model_id"]: f"{r['name']}.{r['version']}"
+        for r in db.fetchall("SELECT model_id, name, version FROM factor.model_def")
+    }
+
+
+def factor_current_runs(
+    db: Database, model_id: int, date_from: date, date_to: date
+) -> dict:
+    """The model's current run for each session in the range, by date."""
+    return {
+        r["trade_date"]: r["run_id"]
+        for r in db.fetchall(
+            """
+            SELECT trade_date, run_id::text AS run_id FROM factor.current_run
+             WHERE model_id = %s AND trade_date BETWEEN %s AND %s
+            """,
+            (model_id, date_from, date_to),
+        )
+    }
+
+
+def factor_current_exposure_files(
+    db: Database, model_id: int, date_from: date, date_to: date
+) -> list[dict]:
+    """The registered, current exposure files of the model overlapping the range."""
+    return db.fetchall(
+        """
+        SELECT path, run_id::text AS run_id FROM factor.partition
+         WHERE dataset = 'exposure' AND model_id = %s AND is_current
+           AND date_to >= %s AND date_from <= %s
+         ORDER BY path
+        """,
+        (model_id, date_from, date_to),
+    )
+
+
+def factor_current_small_tables(
+    db: Database, model_id: int, date_from: date, date_to: date
+) -> dict:
+    """The model's stored factor returns, regression statistics and index levels
+    over the range, whichever run each row now belongs to."""
+    return {
+        "factor_return": db.fetchall(
+            """
+            SELECT f.code AS factor_code, r.trade_date AS date, r.factor_return
+              FROM factor.factor_return r
+              JOIN factor.factor_def f ON f.factor_id = r.factor_id
+             WHERE r.model_id = %s AND r.trade_date BETWEEN %s AND %s
+            """,
+            (model_id, date_from, date_to),
+        ),
+        "regression_stat": db.fetchall(
+            """
+            SELECT trade_date AS date, n_estu FROM factor.regression_stat
+             WHERE model_id = %s AND trade_date BETWEEN %s AND %s
+            """,
+            (model_id, date_from, date_to),
+        ),
+        "index_level": db.fetchall(
+            """
+            SELECT f.code AS factor_code, d.method, l.trade_date AS date, l.level,
+                   l.index_return
+              FROM factor.index_level l
+              JOIN factor.index_def d ON d.index_id = l.index_id
+              JOIN factor.factor_def f ON f.factor_id = d.factor_id
+             WHERE d.model_id = %s AND l.trade_date BETWEEN %s AND %s
+            """,
+            (model_id, date_from, date_to),
+        ),
+    }
+
+
+def write_factor_flags(db: Database, conditions: Sequence[dict]) -> int:
+    """Insert factor DQ conditions as flags, once per open (or accepted) condition.
+
+    Each condition is ``check``, ``severity``, ``key`` and ``detail``; the key is
+    the flag's ``record_key`` and ``table_name`` is ``factor.run``. Returns the
+    number of new flags.
+    """
+    written = 0
+    for c in conditions:
+        row = db.fetchone(
+            """
+            INSERT INTO ops.data_quality_flag
+                   (security_id, table_name, record_key, check_name, severity,
+                    detail, detected_at)
+            SELECT NULL, 'factor.run', %s::jsonb, %s, %s, %s::jsonb, now()
+             WHERE NOT EXISTS (
+                    SELECT 1 FROM ops.data_quality_flag f
+                     WHERE f.check_name = %s AND f.security_id IS NULL
+                       AND f.record_key = %s::jsonb
+                       AND (f.resolved_at IS NULL OR f.accepted_at IS NOT NULL))
+            RETURNING 1
+            """,
+            (
+                json.dumps(c["key"], sort_keys=True),
+                c["check"],
+                c["severity"],
+                json.dumps(c["detail"], default=str),
+                c["check"],
+                json.dumps(c["key"], sort_keys=True),
+            ),
+        )
+        written += row is not None
+    return written
+
+
+# ---------------------------------------------------------------------------
 # Economic series: Treasury rates from FRED (ADR 0027, migration 0050)
 # ---------------------------------------------------------------------------
 def economic_series(

@@ -653,6 +653,17 @@ year of `panel_prices` on the host for the sizing report.
 
 ## M6 — Loader, store and DQ checks
 
+**Status (2026-12-03): built in v3.19.0, not yet run on the host.**
+`fafnir factor load`, `runs`, `verify` (with `--repair` and `--prune-superseded`),
+`promote` and `purge`; the store (`fafnir.factor.store`); the nine checks; the
+store's copy in the backups; the nightly retention step. No migration. The exit
+criterion is met against `fu`'s own artifacts (`test/fixtures/factor`, from `fu`
+M5): they load, a second load is a no-op, and every check passes on them.
+Departures are in [ADR 0026's](../adr/0026-factor-outputs-load-from-run-artifacts.md)
+and [ADR 0029's](../adr/0029-factor-pipeline-operations.md) amendments; the one to
+act on is that the exposure file carries no market cap, so the cap-weighted mean of
+`factor_standardization` is not checked.
+
 **Scope.** `fafnir factor load` and the commands around it, the Parquet store's
 management, and the factor DQ checks. Decisions: ADRs 0024, 0026, 0029. R-IDs:
 R2, R3, R4, R6, R11, R12. Depends on: M2, and a fixture artifact from `fu` M5.

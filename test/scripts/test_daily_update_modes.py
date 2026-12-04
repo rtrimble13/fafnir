@@ -63,6 +63,8 @@ FMP_NIGHT = [
     "ingest rates",
     # Nor is the SEC's classification (ADR 0028).
     "ingest classification --nightly",
+    # The factor store's retention (ADR 0026 §7).
+    "factor verify --prune-superseded --quick",
     "db refresh-marts",
     "status",
 ]
@@ -81,6 +83,8 @@ SHARADAR_NIGHT = [
     "ingest rates",
     # Nor is the SEC's classification (ADR 0028).
     "ingest classification --nightly",
+    # The factor store's retention (ADR 0026 §7).
+    "factor verify --prune-superseded --quick",
     "db refresh-marts",
     "status",
 ]
@@ -158,6 +162,7 @@ def test_sharadar_mode_without_fmp(tmp_path):
         "security freeze --unfed --yes",
         "ingest rates",
         "ingest classification --nightly",
+        "factor verify --prune-superseded --quick",
         "db refresh-marts",
         "status",
     ]
@@ -448,9 +453,10 @@ def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
     for code in (1, 75):
         done, calls = _night(tmp_path, "sharadar", fail="ingest rates", fail_code=code)
         assert done.returncode == 0, done.stderr
-        assert calls[-4:] == [
+        assert calls[-5:] == [
             "ingest rates",
             "ingest classification --nightly",
+            "factor verify --prune-superseded --quick",
             "db refresh-marts",
             "status",
         ]
@@ -468,9 +474,28 @@ def test_a_failed_classification_load_does_not_cost_the_night_its_marts(tmp_path
             fail_code=code,
         )
         assert done.returncode == 0, done.stderr
-        assert calls[-3:] == [
+        assert calls[-4:] == [
             "ingest classification --nightly",
+            "factor verify --prune-superseded --quick",
             "db refresh-marts",
             "status",
         ]
         assert "'fafnir ingest classification --nightly' failed" in done.stdout
+
+
+def test_a_factor_store_problem_does_not_cost_the_night_its_marts(tmp_path):
+    """A store whose register disagrees with its files: verify exits 4, and the
+    marts are still refreshed; the dq run's factor_store_register flags it."""
+    done, calls = _night(
+        tmp_path,
+        "sharadar",
+        fail="factor verify --prune-superseded --quick",
+        fail_code=4,
+    )
+    assert done.returncode == 0, done.stderr
+    assert calls[-3:] == [
+        "factor verify --prune-superseded --quick",
+        "db refresh-marts",
+        "status",
+    ]
+    assert "'fafnir factor verify --prune-superseded --quick' failed" in done.stdout

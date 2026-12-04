@@ -248,6 +248,14 @@ upkeep fafnir ingest rates
 echo "==> Classification (EDGAR)"
 upkeep fafnir ingest classification --nightly
 
+# The factor store's retention (ADR 0026 §7): the files of runs superseded more
+# than 30 days ago, and loaded run artifacts older than [factor]
+# artifact_retention_days. Footers only (--quick): the checksums are `fafnir factor
+# verify`'s, by hand. Upkeep: a store problem must not cost the night its marts;
+# it exits 4, and the nightly dq run's factor_store_register flags it.
+echo "==> Factor store retention"
+upkeep fafnir factor verify --prune-superseded --quick
+
 echo "==> Refresh marts"
 fafnir db refresh-marts
 

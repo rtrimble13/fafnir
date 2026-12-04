@@ -39,6 +39,8 @@ partial index (ix_dq_flag_open_condition, ix_dq_flag_accepted_condition).
 
 from __future__ import annotations
 
+from typing import Optional
+
 from fafnir.db.connection import Database
 from fafnir.logging_config import get_logger
 
@@ -2300,6 +2302,57 @@ CLASSIFICATION_CHECKS = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Factor data (the factor schema and store; ADR 0029 §5, milestone M6)
+#
+# The nine checks are written once, in fafnir.factor.checks (seven over a run's
+# outputs) and fafnir.ingest.factors (the store against its register, and the
+# production models' gaps). The loader runs the run-level seven on staged data
+# before it promotes anything; here they run on what is stored. They read Parquet
+# files as well as tables, so they are not queries `dq recheck` can re-run: a
+# condition that no longer holds is closed by `dq resolve` once the corrected run
+# is loaded (the playbooks say how).
+# ---------------------------------------------------------------------------
+#: The factor checks, in the order ``run_all`` reports them: its last keys.
+FACTOR_CHECKS = (
+    "factor_coverage",
+    "factor_estu_size",
+    "factor_standardization",
+    "factor_industry_constraint",
+    "factor_index_consistency",
+    "factor_return_outlier",
+    "factor_imputation_rate",
+    "factor_store_register",
+    "factor_run_gap",
+)
+
+
+def factor_tables_exist(db: Database) -> bool:
+    """Whether the factor schema exists (migration 0049)."""
+    return bool(db.fetchval("SELECT to_regclass('factor.run') IS NOT NULL"))
+
+
+def run_factor_checks(db: Database, store_dir: Optional[str] = None) -> dict:
+    """Every factor check on stored data, written as flags once per open
+    condition; the number of new flags per check. Without ``store_dir`` the checks
+    that read the store's files judge the tables alone, and
+    ``factor_store_register`` does not run."""
+    from fafnir.db import repository as repo
+    from fafnir.factor.store import Store
+    from fafnir.ingest.factors import stored_conditions
+
+    store = Store(store_dir) if store_dir else None
+    found = stored_conditions(db, store)
+    out = {}
+    for check in FACTOR_CHECKS:
+        mine = [c.as_dict() for c in found if c.check == check]
+        out[check] = repo.write_factor_flags(db, mine)
+        logger.info(
+            "%s check: %d condition(s), %d newly flagged", check, len(mine), out[check]
+        )
+    return out
+
+
 def run_all(
     db: Database,
     exchange_code: str = "NASDAQ",
@@ -2307,6 +2360,8 @@ def run_all(
     include_fundamentals: bool = True,
     include_rates: bool = True,
     include_classification: bool = True,
+    include_factors: bool = True,
+    factor_store_dir: Optional[str] = None,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -2320,8 +2375,10 @@ def run_all(
     ``include_fundamentals`` or without the statement tables (a database
     mid-migration), and then nothing runs against them.
     The Treasury rate checks' keys follow, on the same terms (``include_rates``,
-    the tables of migration 0050), and the classification checks' come last
-    (``include_classification``, migration 0052).
+    the tables of migration 0050), the classification checks' after them
+    (``include_classification``, migration 0052), and the factor checks' come last
+    (``include_factors``, migration 0049; ``factor_store_dir`` is the store the
+    checks that read files use).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -2344,4 +2401,9 @@ def run_all(
     run_cls = include_classification and classification_tables_exist(db)
     for key, check in CLASSIFICATION_CHECKS.items():
         out[key] = check(db) if run_cls else 0
+    # The factor checks' keys come last (0049), on the same terms.
+    run_factors = include_factors and factor_tables_exist(db)
+    factor = run_factor_checks(db, factor_store_dir) if run_factors else {}
+    for key in FACTOR_CHECKS:
+        out[key] = factor.get(key, 0)
     return out

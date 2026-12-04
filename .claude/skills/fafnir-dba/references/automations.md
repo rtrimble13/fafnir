@@ -14,7 +14,8 @@ incremental and idempotent — a missed day is caught up on the next run.
    ```
    ensure-horizon → ingest symbol-changes → ingest securities → ingest tracked
      → ingest delisted → ingest prices → vendor link --new → ingest actions
-     → adjust --changed → ingest rates → ingest classification --nightly → db refresh-marts → status
+     → adjust --changed → ingest rates → ingest classification --nightly
+     → factor verify --prune-superseded --quick → db refresh-marts → status
    ```
 
    Sharadar mode, from the cutover:
@@ -22,7 +23,8 @@ incremental and idempotent — a missed day is caught up on the next run.
    ```
    ensure-horizon → ingest sharadar → ingest fundamentals
      → [fmp_secondary] ingest tracked, prices, actions --allow-secondary → adjust --changed
-     → ingest rates → ingest classification --nightly → db refresh-marts → status
+     → ingest rates → ingest classification --nightly
+     → factor verify --prune-superseded --quick → db refresh-marts → status
    ```
 
    `ingest rates` (0050, ADR 0027) loads the Treasury rates from FRED through the
@@ -34,6 +36,15 @@ incremental and idempotent — a missed day is caught up on the next run.
    securities' SIC intervals. `upkeep`-wrapped too: a missing `[edgar] user_agent`
    or an EDGAR outage warns. Its run is `ops.ingestion_run` with
    `source = 'edgar'`, `endpoint = 'daily-index'`.
+   `factor verify --prune-superseded --quick` (M6, ADR 0026 §7) removes the factor
+   store's files of runs superseded more than `[factor] artifact_retention_days`
+   ago, and loaded run artifacts that old; it checks the store against
+   `factor.partition` by row counts (no checksums). `upkeep`-wrapped: it exits 4
+   when the store and its register disagree, the night goes on, and the dq run's
+   `factor_store_register` flags it. It writes no `ops.ingestion_run` row. The
+   factor run itself (`fu compute`, then `fafnir factor load`) is not in the
+   nightly until milestone M10; a run is loaded by hand, and its load is
+   `ops.ingestion_run` with `source = 'fu'`, `endpoint = 'factor_load'`.
 
    `ingest fundamentals` (#106) applies the SF1 delta `ingest sharadar` fetched, and
    `refresh-marts` then refreshes the factor panel. It is `upkeep`-wrapped: a
@@ -310,7 +321,7 @@ the evidence the switch was right, and until then it is only a reasonable bet.
 | Mart refresh | `fafnir db refresh-marts` | after any repair that changes core. Refreshes every view in `maintenance.MATVIEWS` (`mart.security_latest`, then since #100 `mart.fundamental_panel` and since #101 `mart.security_fundamentals_latest`), each committed on its own; since #96 a view that fails makes it exit non-zero naming the view (and fails the nightly), where it used to retry plainly and report success. The fundamentals views' first refresh after their migrations (0037, 0038) is plain, later ones concurrent |
 | Re-adjust | `fafnir adjust [--symbol X]` | **also after a price reload** — dividend factors are valued against the prior raw close, so new prices change them |
 | Reconciliation | `scripts/reconcile.sh AAPL,MSFT,SPY,BRK-B` → `fafnir source reconcile` | weekly (`fafnir-reconcile`, Sun 06:00 ET), the last 30 days of a sample; reports, never overwrites. Each date is judged by whose bar the warehouse holds: **DRIFT** when it is FMP's own and FMP now serves another, **DIFFERS** when it is Sharadar's and FMP disagrees; `vendor correct`'s dates and operator edits are expected. FMP serving nothing falls back to Sharadar's last 5 sessions. Exits non-zero only when nothing could be compared (#117) |
-| Backups | `scripts/backup_dump.sh`, `backup_offsite.sh` | dump **every** schema, not a subset |
+| Backups | `scripts/backup_dump.sh`, `backup_offsite.sh` | dump **every** schema, not a subset; then copy the factor store's published files to `<backup_dir>/factor-store/` once each (`--no-store` skips it), which `backup_offsite.sh` ships with the dumps. The copy keeps files the store pruned or purged |
 | Sharadar bulk files | `fafnir source sharadar-bulk [--tables …] [--force]` | operator-run for SEP, SFP and SF1; the Sharadar night re-downloads TICKERS and ACTIONS. Downloads whole tables to `[sharadar] bulk_dir` (`<sha256>.csv.zip`) and records each in `landing.sharadar_file`; loads nothing into core. A table already on record is skipped unless `--force`. Runs are `source = sharadar`, `endpoint = bulk:<table>`. The files are **not** backed up (re-downloadable while subscribed) |
 | Sharadar deltas | `fafnir source sharadar-delta [--tables SEP,SFP,SF1] [--since D]` | step 2 of the Sharadar night (SF1 since #106). Rows stamped `lastupdated` from the newest file's fetch day less 3 days, as `<sha256>.csv` with `kind = 'delta'`. A newly minted security reads every delta still on disk, from its link's start |
 | SF1 statements | `fafnir ingest fundamentals [--backfill] [--symbols …] [--period …] [--dry-run]` | the nightly runs it after the Sharadar step (#106); `--backfill` is operator-run, and `scripts/backfill_fundamentals.sh` runs a re-run (a fresh SF1 file, the backfill, the marts, the report). `--backfill` reads the current SF1 full file; without it, the SF1 deltas since the last `sharadar/fundamentals:nightly` run (`params.through`), and nothing until a backfill has loaded the statements. Writes the three statement tables (versions on two timelines, ADR 0018), committed per vendor key; a re-run writes nothing. Runs are `source = sharadar`, `endpoint = fundamentals` or `fundamentals:nightly`. Flags: `fundamentals_*` |
