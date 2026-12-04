@@ -32,6 +32,9 @@ Config sections
 ``[factor]``
     store_dir, artifact_dir, artifact_retention_days -- the factor store and the
     run artifacts ``fu`` writes (ADR 0024, ADR 0026)
+    nightly_model, fu_bin, fu_dsn, fu_state_dir, fu_sic_map, fu_industry_map,
+    fu_config, fu_diagnostics, nightly_max_sessions, nightly_min_bar_share -- the
+    nightly factor step (ADR 0029 §3, :mod:`fafnir.factor.nightly`)
 ``[fred]``
     dismal_path -- the ``dismal`` command the FRED loader runs (ADR 0027); the
     FRED API key is ``dismal``'s, read by it from ``FRED_API_KEY``
@@ -42,7 +45,7 @@ Config sections
 Environment overrides
 ---------------------
 ``FAFNIR_DSN``, ``FAFNIR_DB_PASSWORD``/``PGPASSWORD``, ``FMP_API_KEY``, ``FAFNIR_LOG_DIR``,
-``FAFNIR_DORQ_PATH``, ``FAFNIR_EDGAR_USER_AGENT``,
+``FAFNIR_DORQ_PATH``, ``FAFNIR_EDGAR_USER_AGENT``, ``FAFNIR_FU_DSN``,
 ``SHARADAR_API_KEY`` (the only source of that key),
 ``SHARADAR_BASE_URL``.
 """
@@ -251,6 +254,92 @@ class FafnirConfig:
         if value < 0:
             raise ValueError(
                 f"[factor] artifact_retention_days must be 0 or more, not {value}"
+            )
+        return value
+
+    # -- the nightly factor step (ADR 0029 §3, M10) ---------------------------
+    @property
+    def factor_nightly_model(self) -> str:
+        """The model name the nightly computes: its production version, whichever
+        that is. One name per host; a second production model is computed by hand."""
+        return str(
+            self._get("factor", "nightly_model", "us_equity_v1") or "us_equity_v1"
+        )
+
+    @property
+    def fu_bin(self) -> str:
+        """The ``fu`` executable the nightly runs: the host's own virtual
+        environment, installed from a checkout of the released tag
+        (releasing.md, "Deploying fu")."""
+        return str(
+            self._get("factor", "fu_bin", "/opt/fu/.venv/bin/fu")
+            or "/opt/fu/.venv/bin/fu"
+        )
+
+    @property
+    def fu_dsn(self) -> str:
+        """The connection ``fu`` reads the warehouse through: a ``fafnir_app``
+        member, never a writable role (ADR 0029 §1). ``FAFNIR_FU_DSN`` wins over
+        the file. Empty means not configured, and the nightly refuses to compute."""
+        env = os.environ.get("FAFNIR_FU_DSN", "").strip()
+        if env:
+            return env
+        return str(self._get("factor", "fu_dsn", "") or "")
+
+    @property
+    def fu_state_dir(self) -> str:
+        """Where ``fu`` keeps the state one run leaves for the next. Relative by
+        default, like the store; the host sets the data volume."""
+        return str(
+            self._get("factor", "fu_state_dir", "var/fafnir/fu-state")
+            or "var/fafnir/fu-state"
+        )
+
+    @property
+    def fu_sic_map(self) -> str:
+        """The SIC to Fama-French file ``fu`` is given. No default: it is part of
+        the model's hash, so a guessed file would compute another model."""
+        return str(self._get("factor", "fu_sic_map", "") or "")
+
+    @property
+    def fu_industry_map(self) -> str:
+        """The Fama-French to model-industry file ``fu`` is given. No default, for
+        the same reason as ``fu_sic_map``."""
+        return str(self._get("factor", "fu_industry_map", "") or "")
+
+    @property
+    def fu_config(self) -> str:
+        """A JSON file of model settings ``fu`` is given with ``--config``, or empty
+        for fu's own defaults. Part of the model's hash."""
+        return str(self._get("factor", "fu_config", "") or "")
+
+    @property
+    def fu_diagnostics(self) -> str:
+        """A diagnostics configuration (JSON) for ``fu``'s thresholds, or empty for
+        fu's defaults. Not part of the model's hash (fu ADR 0008, amendment)."""
+        return str(self._get("factor", "fu_diagnostics", "") or "")
+
+    @property
+    def factor_nightly_max_sessions(self) -> int:
+        """The most sessions one night computes. A longer gap is a backfill, run by
+        hand from its runbook, not squeezed into the nightly's ten minutes."""
+        value = int(self._get("factor", "nightly_max_sessions", 10))
+        if value < 1:
+            raise ValueError(
+                f"[factor] nightly_max_sessions must be at least 1, not {value}"
+            )
+        return value
+
+    @property
+    def factor_nightly_min_bar_share(self) -> float:
+        """A session's price load counts as complete when it holds at least this
+        share of the median bar count of the five sessions before it. 2026-12-02's
+        night was killed inside the price load and left bars for 1 of 5,826 ETFs;
+        computing factors on such a session would be a silently wrong number."""
+        value = float(self._get("factor", "nightly_min_bar_share", 0.95))
+        if not 0 < value <= 1:
+            raise ValueError(
+                f"[factor] nightly_min_bar_share must be in (0, 1], not {value}"
             )
         return value
 

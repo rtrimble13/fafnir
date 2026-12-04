@@ -152,6 +152,53 @@ with a warning in the log and `a development build, not a release` in `fafnir
 status`. An audit cycle or a shadow night that names a `-dev` version did not run a
 published dorq; the efficacy plan's measurements run releases.
 
+## Deploying fu
+
+The nightly factor step runs `fu`, a separate release (rtrimble13/fu). It lives
+beside fafnir in the same shape: a checkout of the released tag at `/opt/fu`,
+owned by `fafnir`, with its own virtual environment and an editable install, so
+`fu` reads the commit it records in every manifest from the checkout (fu's
+`code_version`; a checkout with uncommitted changes is refused, and so is one git
+calls of dubious ownership, which is why `fafnir` owns it).
+
+```bash
+# once
+sudo install -d -o fafnir -g fafnir /opt/fu
+sudo -u fafnir -H git clone https://github.com/rtrimble13/fu /opt/fu
+sudo -u fafnir -H python3 -m venv /opt/fu/.venv
+
+# each release
+sudo -u fafnir -H git -C /opt/fu fetch --tags
+sudo -u fafnir -H git -C /opt/fu checkout vX.Y.Z
+sudo -u fafnir -H /opt/fu/.venv/bin/pip install -e /opt/fu
+sudo -u fafnir -H /opt/fu/.venv/bin/fu --version
+```
+
+`duk` is not a dependency fu installs: fu reads the warehouse through the duk of
+the fafnir installed in its environment, so the same `pip install -e` also takes
+`/opt/fafnir` (`/opt/fu/.venv/bin/pip install -e /opt/fafnir`) whenever fafnir is
+upgraded. fu checks the fafnir version it needs when it starts a read.
+
+**Then check that the deployed fu computes the production version.** A fu release
+that changes any output is a new model version (ADR 0026 §5), and the nightly
+refuses to compute when the two differ, so check before the night does:
+
+```bash
+sudo -u fafnir -H /opt/fu/.venv/bin/fu --format json registry export \
+    --sic-map <fu_sic_map> --industry-map <fu_industry_map> [--config <fu_config>] \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["model"], d["config_hash"])'
+sudo -u fafnir -H /opt/fafnir/.venv/bin/duk factor models --json \
+    | python3 -c 'import json,sys; p=json.load(sys.stdin)["provenance"]; print(p)'
+sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir factor nightly --dry-run
+```
+
+The model and hash `fu registry export` prints must be the production version's
+(`duk factor models` names it and its `config_hash`). If they differ, the release
+computes a different model: keep the previous fu tag for the nightly until the new
+version is published, backfilled and promoted ([operations.md](operations.md#a-new-model-version)).
+A fu release that changes no output (a fix to a command, a faster read) keeps the
+hash, and deploying it is the whole step.
+
 ## Which number to trust
 
 `fafnir --version` reads the source constant, so it is right the moment the pull

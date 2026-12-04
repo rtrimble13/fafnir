@@ -866,6 +866,17 @@ memory are reported against the estimates.
 **Scope.** The nightly factor step, its alerting, the runbooks, and the
 `fafnir-factors` skill. Decision: ADR 0029. R-IDs: R11, R15. Depends on: M9.
 
+**Status (2026-12-04): fafnir's side built in v3.22.0, not yet run on the host.**
+`fafnir factor nightly` and `fafnir factor status` (`src/fafnir/factor/nightly.py`),
+`scripts/factor_update.sh`, the `fafnir-factors` unit (22:50 ET, `MemoryMax=2G`),
+the monitor's `factors` section and the morning evidence's FACTORS section, the
+runbooks in operations.md, releasing.md's "Deploying fu", and the
+`.claude/skills/fafnir-factors/` skill. ADR 0029's second amendment records how they
+were built. The exit criteria (ten unattended sessions; an injected failure on a
+development host recovered by an agent following the skill) need the host and a
+production model, so they wait for M9. fu's side (the add-factor and retire-factor
+runbooks and skills) is not built.
+
 **Deliverables.**
 
 - `scripts/factor_update.sh`, which acts on exit codes: `fu compute` or the load

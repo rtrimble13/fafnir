@@ -419,6 +419,11 @@ the full sort order, with the queries.
 
 ## Reference
 
+- [`../fafnir-factors/SKILL.md`](../fafnir-factors/SKILL.md) — the factor platform's
+  nightly step, its triage and its operator boundaries. Use it for anything about
+  `fafnir factor …`, `fu` on the host or a factor run; the `factor_*` flags'
+  playbooks stay in `references/dq-playbooks.md`.
+
 - `references/dq-playbooks.md` — every `check_name`: what it means, how to tell a
   defect from a market event, the repair, and when resolving is allowed. **Read
   this before resolving anything.**
