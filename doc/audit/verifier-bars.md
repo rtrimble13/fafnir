@@ -171,6 +171,54 @@ where verifiers read the brief two ways. They follow its wording.
   by its filings: a Form 25, the last periodic report) is `phantom_bar`, even when its
   prices seem to belong to another instrument that cannot be identified.
 
+The rules below were decided on Phase 1 cycle `2026-12-03-bars` (2026-12-04, #267),
+where verifiers read the brief two ways. They follow its wording.
+
+- **Open, high and low count.** The price tolerance applies to each of the four
+  prices, so a stored open, high or low outside tolerance of *both* sources' values for
+  the date is `bad_price` even when the close matches. One exception, for the open
+  only: a daily source's open is the official opening price, and a stored open can be
+  the session's first trade instead. Before calling `bad_price` on the open, look at an
+  intraday source that covers the date (Yahoo's chart API with `interval=1m` covers
+  about the last 30 days, `interval=5m` about 60). If the session's first print equals
+  the stored open within tolerance, the open is not shown wrong. The high and low have
+  no such second definition: the daily sources' values stand, even when a sparse
+  intraday series' extremes equal the stored ones.
+- **When a source's zero-volume row is no evidence.** The rule that a stored
+  zero-volume bar matching a zero-volume source row is `matches_source` (2026-12-01)
+  holds only where that source's zero *is* evidence. It is not when FINRA's files prove
+  a trade on the item's date, or on another day in the window (through the night) where
+  the same source shows 0 or no row, or when the source's adjustment factor can hide a
+  round lot. Then the row on the item's date is a carried quote: it shows neither that
+  the stored volume is right nor that the stored price was a trade, and a stored bar
+  matching it is `unverifiable`, unless another source shows a trade and its price
+  that day (FINRA's total for a security that traded OTC only, a filing, another
+  venue; a zero-volume intraday print is a quote too). A row whose open, high, low and
+  close differ from each other is a traded session's whatever its rounded volume: a
+  stored bar matching all four is `matches_source`, and a volume that cannot be checked
+  is named in the note. A zero-volume bar on a halted day, matching sources whose zero
+  is evidence, stays `matches_source`.
+- **FINRA's total against a lower stored volume.** For an exchange-listed security
+  FINRA's total cannot confirm a volume, but it shows wrong a stored volume below it,
+  beyond the volume tolerance. `bad_volume` still needs the volume wrong in both
+  sources: FINRA's lower bound and one other source showing the day's volume. Under
+  1,000 shares on both sides, a stored 0 against a proven trade of a few shares is
+  within the "both tiny" tolerance.
+- **A stored dividend one source lacks.** `dividend_wrong` for a dividend that did not
+  happen needs it shown not to have happened: absent from two sources' dividend
+  records for the date, or contradicted by the issuer's own declaration (a press
+  release, an 8-K, its investor-relations page). One source's list lacking it is
+  one-sided: look for the declaration; if nothing settles it, `unverifiable`.
+- **A missing dividend has no kind.** The kinds cover a stored dividend that is wrong,
+  not one that is missing. A dividend missing on the item's date is context: name it in
+  the note and judge the unit on its bar.
+- **Settled by the wording** (recorded so cycles read them alike): "20% or more"
+  includes exactly 20.0%; a volume within ~25% of *either* source matches; a split that
+  `actions` holds on another date than its real ex-date, where the real ex-date is the
+  item's date, is `split_misdated`, not `unreported_split`; a price on another venue in
+  another currency is not a source for the bar's price; a stored volume off by a
+  constant factor against the only source is `unverifiable`.
+
 ## Verdicts
 
 One JSON object per item, one per line, written to your output file:
