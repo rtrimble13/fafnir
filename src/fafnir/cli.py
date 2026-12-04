@@ -11224,6 +11224,147 @@ def factor_promote(ctx, name, version, dry_run, yes, as_json):
     _version_command(ctx, "promote", name, version, dry_run, yes, as_json)
 
 
+@factor.command("nightly")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Print the plan; run nothing and write no summary.",
+)
+@click.option(
+    "--today",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="Plan as of this date (default: today, US Eastern).",
+)
+@click.option("--json", "as_json", is_flag=True, help="The summary as one JSON object.")
+@click.pass_context
+def factor_nightly(ctx, dry_run, today, as_json):
+    """The nightly factor step: plan, fu compute, load, fu diagnose (ADR 0029 §3).
+
+    \b
+      fafnir factor nightly --dry-run      # what tonight would compute
+      fafnir factor nightly                # scripts/factor_update.sh runs this
+
+    Computes the production version of [factor] nightly_model for the sessions
+    after its last promoted one, up to the latest session whose price load is
+    complete (at least [factor] nightly_min_bar_share of the median bar count of
+    the five sessions before it). A re-run of a loaded night does nothing.
+    Writes <log_dir>/factor-nightly.json (the latest) and a line of
+    factor-nightly.jsonl.
+
+    \b
+    Exit status (fu's table, ADR 0029 §3):
+      0  loaded; loaded with a diagnostic threshold breached (reported, the load
+         kept); nothing to do; no production model yet
+      1  unexpected error; a gap longer than nightly_max_sessions, or a production
+         model with no history (a backfill, by its runbook); no session with a
+         complete price load; fu diagnose failed (the load is kept)
+      2  the step is not configured ([factor] fu_dsn, fu_sic_map, ...)
+      3  the deployed fu computes another model than the production version, or
+         fu or the loader refused the input
+      4  an output invariant or a factor DQ check failed; nothing was promoted
+    """
+    import json
+
+    from fafnir.factor import nightly
+    from fafnir.ingest.rates import eastern_today
+
+    cfg = ctx.obj["config"]
+    day = today.date() if today else eastern_today()
+    summary = nightly.run(cfg, day, dry_run=dry_run)
+    if not dry_run:
+        summary["summary_path"] = str(nightly.write_summary(summary, cfg.log_dir))
+    if as_json:
+        click.echo(json.dumps(summary, indent=2, default=nightly._default))
+    else:
+        plan = summary["plan"]
+        click.echo(f"Status   : {summary['status']} (exit {summary['exit_code']})")
+        if summary.get("model"):
+            m = summary["model"]
+            click.echo(f"Model    : {m['name']}.{m['version']}")
+        click.echo(
+            f"Sessions : {plan['date_from'] or '-'} .. {plan['date_to'] or '-'} "
+            f"({len(plan['sessions'])}); last promoted {plan['last_promoted'] or '-'}; "
+            f"price load complete through {plan['price_session'] or '-'}"
+        )
+        for note in plan["notes"]:
+            click.echo(f"  note: {note}")
+        if summary.get("run_id"):
+            click.echo(f"Run      : {summary['run_id']}")
+        if summary.get("diagnose"):
+            click.echo(f"Breaches : {summary['diagnose']['breach_count']}")
+        for alert in summary["alerts"]:
+            click.echo(f"!! {alert}", err=True)
+    ctx.exit(summary["exit_code"])
+
+
+@factor.command("status")
+@click.option(
+    "--disk-warn-pct",
+    type=float,
+    default=85.0,
+    show_default=True,
+    help="Report the store's filesystem at or above this percentage used.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The status as one JSON object.")
+@click.pass_context
+def factor_status(ctx, disk_warn_pct, as_json):
+    """The factor platform's health, for scripts/monitor.sh and the morning report.
+
+    Each production model's latest promoted session against the last session whose
+    price load is complete, the breached diagnostics of its latest run, the open
+    factor flags, the last nightly step's outcome, and the store's disk. Lines
+    starting "!!" are problems (ADR 0029 §4). Read-only; exits 0 whatever it finds.
+    """
+    import json
+
+    from fafnir.factor import nightly
+    from fafnir.ingest.rates import eastern_today
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        report = nightly.status(
+            database, cfg, eastern_today(), disk_warn_pct=disk_warn_pct
+        )
+    if as_json:
+        click.echo(json.dumps(report, indent=2, default=nightly._default))
+        return
+    click.echo(f"Price load complete through : {report['price_session'] or '-'}")
+    if not report["models"]:
+        click.echo("Production models           : none")
+    for m in report["models"]:
+        click.echo(
+            f"Model {m['name']}.{m['version']:<12} : latest session "
+            f"{m['last_session'] or '-'}; {len(m['breaches'])} breach(es) in its "
+            "latest run"
+        )
+    flags = ", ".join(
+        f"{f['check_name']} {f['severity']} {f['flags']}"
+        for f in report["open_factor_flags"]
+    )
+    click.echo(f"Open factor flags           : {flags or 'none'}")
+    last = report["last_nightly"]
+    click.echo(
+        "Last nightly step           : "
+        + (
+            f"{last.get('status')} (exit {last.get('exit_code')}) at "
+            f"{last.get('finished_at')}"
+            if last
+            else "none on record"
+        )
+    )
+    store = report["store"]
+    if store.get("exists"):
+        click.echo(
+            f"Store                       : {store['files']} files, "
+            f"{store['bytes'] / 1e9:.2f} GB; filesystem "
+            f"{store['filesystem_used_pct']}% used"
+        )
+    else:
+        click.echo(f"Store                       : {store['store_dir']} (absent)")
+    for p in report["problems"]:
+        click.echo(f"!! {p}")
+
+
 @main.group()
 def classification():
     """Point-in-time industry classification (ADR 0028)."""

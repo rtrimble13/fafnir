@@ -1,7 +1,7 @@
 [Unit]
 Description=fafnir data-quality sweep
 Documentation=file://@FAFNIR_HOME@/doc/operations.md
-After=postgresql.service fafnir-daily.service
+After=postgresql.service fafnir-daily.service fafnir-factors.service
 Wants=postgresql.service
 
 [Service]

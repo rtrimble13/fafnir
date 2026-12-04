@@ -147,3 +147,4 @@ read through the `duk` CLI.
 - Batch scripts: [`scripts/`](../scripts/)
 - Agent configuration templates: [`etc/agent/`](../etc/agent/)
 - Agent skill (DQ playbooks, data semantics): [`.claude/skills/fafnir-dba/`](../.claude/skills/fafnir-dba/)
+- Agent skill (the nightly factor step): [`.claude/skills/fafnir-factors/`](../.claude/skills/fafnir-factors/)

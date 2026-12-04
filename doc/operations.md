@@ -634,8 +634,10 @@ scripts/monitor.sh            # all of the below in one pass; non-zero if any tr
 `scripts/monitor.sh` exists because the checks in this section are spread across
 the fafnir CLI, the OS and psql, which makes them easy to half-do at 8am. It runs
 the lot — status, the DQ queue, disk, timers, journal, backup age, failed runs,
-bandwidth by vendor, the Sharadar night, `pg_stat_statements` — and reports; it
-changes nothing. Narrow it
+bandwidth by vendor, the Sharadar night, the factor platform (`fafnir factor
+status`: the last nightly factor step, each production model's latest session,
+breaches, open factor flags, the store's disk), `pg_stat_statements` — and
+reports; it changes nothing. Narrow it
 with section names (`scripts/monitor.sh disk timers backups`) or `--quiet` to see
 only what tripped.
 
@@ -2352,6 +2354,175 @@ The store is outside the database, so `pg_dump` does not see it.
 changes, so each is copied once. The copy does not follow the store's deletions: a
 pruned or purged file stays in it until it is removed by hand. The store's location
 for the script is `FAFNIR_FACTOR_STORE_DIR` (default `/mnt/fafnir-data/factor`).
+
+## The nightly factor step
+
+Each weeknight the `fafnir-factors` unit computes the day for the production model
+and loads it (ADR 0029 §3). It runs `scripts/factor_update.sh`, which runs
+`fafnir factor nightly`; the unit is ordered after `fafnir-daily` and before
+`fafnir-dq`, so the DQ sweep sees the night's factor data. The decisions are in
+`src/fafnir/factor/nightly.py`, and the agent's procedures for all of this are the
+[`fafnir-factors` skill](../.claude/skills/fafnir-factors/SKILL.md).
+
+### Settings
+
+In `[factor]` of the service user's rc file (`etc/fafnirrc` documents each):
+
+| Setting | Meaning |
+|---|---|
+| `nightly_model` | The model name the nightly computes, its production version (`us_equity_v1`) |
+| `fu_bin` | The `fu` executable (`/opt/fu/.venv/bin/fu`; [releasing.md](releasing.md#deploying-fu)) |
+| `fu_dsn` | The connection `fu` reads through, a `fafnir_app` member; `FAFNIR_FU_DSN` wins |
+| `fu_state_dir` | Where `fu` keeps the state each run leaves for the next |
+| `fu_sic_map`, `fu_industry_map` | The industry maps the production version was published with |
+| `fu_config` | The model settings file, if the version was published with one |
+| `fu_diagnostics` | The diagnostics thresholds file, if not fu's defaults |
+| `nightly_max_sessions` | The most sessions one night computes (10); a longer gap is a backfill |
+| `nightly_min_bar_share` | A session's price load counts as complete at this share of the median bar count of the five sessions before it (0.95) |
+
+The maps and `fu_config` are part of the model's hash: the nightly refuses to
+compute when the deployed `fu` with these files does not produce the production
+version's `config_hash`. Install the unit with `sudo scripts/install_timers.sh
+factors` (it is in the default set). Until a model is production, the step exits 0
+saying so.
+
+### What a night does
+
+1. **Plan.** The sessions after the production version's last promoted session, up
+   to the latest session whose price load is complete. A session counts as loaded
+   only at `nightly_min_bar_share` of its baseline: a night killed inside the price
+   load leaves a session that looks loaded and is not (2026-12-02), and it is never
+   computed. A missed night is caught up by the next one, from the last promoted
+   session.
+2. **Identity.** `fu registry export` must give the production version's name,
+   version and `config_hash`.
+3. **Compute.** `fu compute --run-type daily` for the range, into `artifact_dir`.
+4. **Load.** `fafnir factor load` of the artifact, in the same process.
+5. **Diagnose.** `fu diagnose` on it.
+
+The summary goes to `<log_dir>/factor-nightly.json` (the latest) and a line of
+`factor-nightly.jsonl`; the unit's log is `<log_dir>/factors.log`. Plan a night
+without running it:
+
+```bash
+sudo -u fafnir $F factor nightly --dry-run
+sudo -u fafnir $F factor status          # what monitor.sh's `factors` section reads
+```
+
+### A failed nightly factor run
+
+Read `<log_dir>/factor-nightly.json`: its `status`, `exit_code` and `alerts` say
+which step stopped. The night's prices are in whatever happened here.
+
+| Status (exit) | Meaning | What to do |
+|---|---|---|
+| `loaded` (0) | Loaded and diagnosed clean | Nothing. |
+| `loaded_with_breaches` (0) | Loaded; `fu diagnose` found thresholds breached | The load stays. Read the breaches (`duk factor diagnostics --breached`). Usually a market day; a breach on an invariant (`constraint_residual`, `pure_factor_max_error`, `index_consistency_max_error`) is a defect in `fu`: stop and escalate. |
+| `nothing_to_do` (0) | The last promoted session is the latest complete one | Nothing; a re-run of a loaded night ends here. |
+| `no_production_model` (0) | No version of `nightly_model` is production | Nothing until the model is promoted (M9). |
+| `no_complete_session` (1) | None of the last 15 sessions has a complete price load | The price load is the problem: fix it first (`fafnir status`, the DBA skill). The next night catches up. |
+| `not_backfilled` (1) | The production version has no promoted session | Load its history (below) before the nightly can continue it. |
+| `gap_too_large` (1) | More sessions are missing than `nightly_max_sessions` | Backfill the range (below); the nightly then continues. |
+| `misconfigured` (2) | A setting above is missing | Set it; run `factor_update.sh` by hand or wait for the next night. |
+| `fu_config_mismatch` (3) | The deployed `fu`, with its maps and config, computes another model | Deploy the `fu` release and the files the production version was published with ([releasing.md](releasing.md#deploying-fu)). Never re-publish the version to match. |
+| `fu_failed` (1-4) | `fu registry export` failed | Read the message; usually `fu_bin` or a map file. |
+| `compute_failed` (1-4) | `fu compute` failed: `3` an input (a read, the state, the maps), `4` an output invariant | `3`: the alert names the input; fix it and re-run. `4`: a defect in `fu` on this data: escalate, do not re-run until it is understood. |
+| `load_failed` (1, 3, 4) | The load refused the artifact (`3`) or a factor DQ check failed on it (`4`); nothing was promoted | As [`fafnir factor load`](#fafnir-factor-load)'s exit table says. A `1` after a commit: `fafnir factor verify --repair`. |
+| `diagnose_failed` (1) | `fu diagnose` itself failed; the load is kept | Run it by hand on the artifact; the run's diagnostics are in the store either way. |
+
+Re-run a night after fixing the cause (it computes only what is still missing):
+
+```bash
+sudo -u fafnir -H bash -c 'set -a; . /etc/fafnir/fafnir.env; set +a; \
+    cd /opt/fafnir && FAFNIR_LOG_DIR=/var/log/fafnir scripts/factor_update.sh'
+```
+
+### A backfill of a date range
+
+A gap longer than `nightly_max_sessions`, a model version's history, or a range to
+recompute. `fu backfill` computes it in chunks, resumable; each chunk's artifact is
+loaded in date order. Use the nightly's `--state-dir`, so the nightly continues
+from where the backfill ends.
+
+```bash
+FU=/opt/fu/.venv/bin/fu
+sudo -u fafnir $FU --format json backfill --from 2026-11-02 --to 2026-11-27 \
+    --chunk month --dsn "$FAFNIR_FU_DSN" --sic-map <file> --industry-map <file> \
+    --state-dir <fu_state_dir> --out <artifact_dir> > backfill.json
+# each chunk's "artifact", in date order:
+sudo -u fafnir $F factor load <artifact_dir>/<run_id> --dry-run
+sudo -u fafnir $F factor load <artifact_dir>/<run_id>
+```
+
+**A full-history load into production is the owner's decision in advance**
+(milestone M9); a range of days or weeks is routine. A recomputed range supersedes
+the runs it covers (ADR 0026 §6): the earlier runs' records stay and their files go
+after the retention period.
+
+### A new model version
+
+A change that alters any output is a new version (ADR 0026 §5). The order:
+
+1. **Publish.** `fu registry export` with the new configuration;
+   `fafnir factor registry sync <file> --dry-run`, then without; the version is a
+   draft until the file says `published`.
+2. **Backfill** its history (above), into the same store under its own `model_id`.
+3. **Compare** with production: `duk factor returns --model NAME@NEW` against the
+   production version, `fu diagnose` on its runs, and the factor DQ flags. The
+   owner reviews.
+4. **Promote** (an operator command): `fafnir factor promote --model NAME --version
+   NEW --dry-run`, then `--yes`. The previous version becomes superseded; its files
+   stay under the retention rule. Deploy the matching `fu_config` and maps the same
+   day, or the next night stops at `fu_config_mismatch`.
+
+### Restated source data
+
+When fafnir corrects history a model read (a price fix, a restated statement, a
+new split), the stored factor data for those dates still reflects the old input:
+runs are immutable and nothing recomputes them on its own. Recompute the affected
+range with a backfill (above) once the correction is loaded; the new runs supersede
+the old ones for those dates. A restatement older than the model's lookbacks
+touches exposures for up to a year after it (momentum and beta read 252 sessions):
+recompute from the corrected date to the present, or accept the old figures for
+that period and record why. Never edit a stored run.
+
+### Disk pressure in the store
+
+`fafnir factor status` (and monitor.sh's `factors` section) reports the store's
+size and its filesystem's use; it warns at 85%. In order:
+
+1. `fafnir factor verify --prune-superseded` removes what retention allows now.
+2. Lower `[factor] artifact_retention_days` for loaded artifacts, if they are what
+   fills it (`du -sh <artifact_dir>`).
+3. Purge a version that is neither production nor the one before it
+   (`fafnir factor purge`, an operator command).
+4. Grow the volume (Hetzner volumes grow online; install_hetzner.md).
+
+Never delete a published file by hand: the register would still name it, and
+`factor_store_register` flags the hole.
+
+### Restoring the store from backup
+
+`fafnir factor verify` lists every registered file that is `missing` or fails its
+`checksum`. For each:
+
+1. Copy it back from `<backup_dir>/factor-store/<path>` (or the offsite copy) to
+   `<store_dir>/<path>`, owned by `fafnir`.
+2. If no copy exists, recompute it: `fu run reproduce <manifest>` re-runs the
+   file's run from its manifest (`factor.run.manifest`; written to a file) into a
+   scratch directory, and copies the file from there. Its bytes are identical when
+   the reproduction matches (exit 0); exit 6 means it does not, and the file is not
+   to be replaced from it: escalate.
+3. `fafnir factor verify` again: every file's checksum is the register's.
+
+A whole lost store is the same, file by file, from the backup copy; the database
+dump restores the register (`factor.partition`) and the small tables.
+
+### Adding and retiring a factor
+
+These change `fu`'s code, so their runbooks are `fu`'s: `docs/runbooks/` in
+rtrimble13/fu (pending, milestone M10's fu side), with its `add-factor` and
+`retire-factor` skills. They end here: a new model version (above) and its backfill.
 
 ## Maintenance tasks
 

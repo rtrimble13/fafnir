@@ -1,0 +1,15 @@
+[Unit]
+Description=Run the fafnir nightly factor step after the daily load
+
+[Timer]
+Unit=fafnir-factors.service
+# 22:50 ET: after fafnir-daily has started (22:30 plus at most 5 min of jitter), so
+# its After=fafnir-daily.service waits for the load to finish; before fafnir-dq
+# (23:00), whose start then waits for this step. No jitter of its own, so the
+# ordering holds every night.
+OnCalendar=@ONCALENDAR@
+Persistent=true
+RandomizedDelaySec=@RANDOMIZED_DELAY@
+
+[Install]
+WantedBy=timers.target

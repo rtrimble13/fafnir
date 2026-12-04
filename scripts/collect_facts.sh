@@ -37,7 +37,7 @@ systemctl list-timers 'fafnir-*' --all --no-pager 2>&1
 # The exit status of each unit, which is the load-bearing evidence: it is the
 # only signal here that does not depend on the agent being able to read a log.
 section "UNIT RESULT"
-for u in fafnir-daily fafnir-dq fafnir-dump fafnir-backup-offsite fafnir-reconcile; do
+for u in fafnir-daily fafnir-factors fafnir-dq fafnir-dump fafnir-backup-offsite fafnir-reconcile; do
     # Started AND finished: the journal is the only other place a duration can
     # come from, and it is exactly what the agent loses when it is not in `adm`.
     # Without both timestamps the model is asked for a duration it cannot derive,
@@ -63,6 +63,12 @@ section "OPEN DQ QUEUE"
 # Live securities the vendor has stopped serving (fafnir source vendor-gaps): a
 # `stale` flag on one of these is not a security that stopped trading, and the
 # list is what goes in the FMP ticket. Read-only.
+# The factor platform (ADR 0029 §4): each production model's latest session, the
+# last nightly factor step, breaches and open factor flags, the store's disk. Its
+# "!!" lines are the problems. Read-only; before a model is production it says so.
+section "FACTORS"
+"${FAF[@]}" factor status 2>&1
+
 section "VENDOR GAPS (live securities FMP stopped serving)"
 "${FAF[@]}" source vendor-gaps 2>&1
 
