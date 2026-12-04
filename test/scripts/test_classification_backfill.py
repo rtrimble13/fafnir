@@ -137,6 +137,8 @@ def env(tmp_path):
         CB_LEAD="600",
         CB_TEMPFAIL_WAIT="1",
         CB_MAX_TEMPFAIL="3",
+        # printf's %'d groups thousands by locale (CI runs in C, without).
+        LC_ALL="C",
     )
     return e
 
@@ -327,7 +329,7 @@ def test_status_while_running(env):
     )
     assert "Service    active since Fri 2026-12-04 16:00:02 UTC" in out
     assert "Worker     running: backfill 2001Q3 .. 2026Q3" in out
-    assert "through 2001Q2; working on 2001Q3 (1,200 headers so far)" in out
+    assert "through 2001Q2; working on 2001Q3 (1200 headers so far)" in out
     assert "#1902 backfill running since 12-04 16:04" in out
     # 101 quarters left at 2001Q2's 5,000, less 1,200 landed, at 6,912/900 a second.
     assert (
@@ -345,7 +347,7 @@ def test_status_reads_a_finished_run_field_by_field(env):
         "TransientSourceError: x",
     )
     assert (
-        "#1875 backfill failed 12-04 18:22..18:37: 1,600 landed "
+        "#1875 backfill failed 12-04 18:22..18:37: 1600 landed "
         "(TransientSourceError: x)"
     ) in out
 
@@ -412,7 +414,7 @@ def test_status_against_the_database(env, db):
     assert "7 of 135 complete (5%), through 1994Q3; working on 1994Q4 (1 headers" in out
     assert "Headers    4 landed for 3 CIKs; 4 in the last 15 min" in out
     assert (
-        f"#{run_id} backfill failed 12-04 18:22..18:37: 1,600 landed "
+        f"#{run_id} backfill failed 12-04 18:22..18:37: 1600 landed "
         "(TransientSourceError: no answer after retries (HTTP 502))"
     ) in out
     assert "1994Q3's 2 headers each" in out
