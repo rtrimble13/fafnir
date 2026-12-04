@@ -1933,15 +1933,59 @@ owner has signed off its review** (roadmap, M0b).
 ### The backfill, over several nights
 
 About a million header reads at 8 a second, roughly 35 hours, plus one compressed
-index (1 to 6 MB) per quarter. Run it in slices outside the nightly's window
-(22:30 to about 01:00 Eastern); each slice resumes from what is landed.
+index (1 to 6 MB) per quarter. It must stay out of the nightly's window (22:30 to
+about 00:45 Eastern, when `fafnir-daily` then `fafnir-dq` run): the nightly reads
+EDGAR too, and the SEC allows 10 requests a second per host. Rehearse first:
 
 ```bash
 F=/opt/fafnir/.venv/bin/fafnir
 sudo -u fafnir $F ingest classification --backfill --from 2024Q1 --to 2024Q1 \
     --limit 50 --dry-run                     # rehearse: the first meeting with EDGAR
+```
+
+Then let `scripts/classification_backfill.sh` run it in the background (since
+3.20.1). It needs an operator with sudo; run it from the checkout or anywhere else:
+
+```bash
+scripts/classification_backfill.sh start     # launch, or resume where it stopped
+scripts/classification_backfill.sh status    # state, quarters done, rate, the last runs
+scripts/classification_backfill.sh stop      # stop cleanly; `start` resumes
+scripts/classification_backfill.sh log 100   # the worker's log
+```
+
+`start` launches a transient systemd unit, `fafnir-classification-backfill`, as
+`fafnir` with the daily's environment file, log directory and hardening. Its worker
+runs one long `ingest classification --backfill` from the watermark to the last
+complete quarter (the nightly reads the current one), then
+`ingest classification --rebuild` once. Each invocation spends minutes choosing the
+securities with a CIK before it reads anything, so the worker does not run one
+quarter at a time.
+
+- **The nightly.** Before each launch the worker waits until `fafnir-daily` and
+  `fafnir-dq` are idle with no queued job and neither timer fires within 30 minutes,
+  three checks in a row. While the loader runs it checks every 20 seconds; when the
+  nightly comes due it interrupts the loader, waits the night out and resumes by
+  itself, about 05:45 UTC on weekdays. The unit also has
+  `Conflicts=fafnir-daily.service`: a daily started by hand stops the backfill
+  first, for good. Run `start` again after it.
+- **Stopping.** `stop`, like every interruption, sends SIGINT: the loader unwinds,
+  its run is marked `failed` (`KeyboardInterrupt`), and every header batch committed
+  (200 a commit) stays. A build cut short is rolled back whole. A restart re-reads
+  the current quarter's index and skips what landed. Never `kill -9` it: that leaves
+  the run at `started`.
+- **Intervals arrive at the end.** Headers landed just before an interruption are
+  built into intervals only by the final `--rebuild`, so `classification_missing`
+  falls only then.
+- **Where things are.** State, run history and the installed worker copy are in
+  `/var/lib/fafnir/classification-backfill/`; the log is
+  `/var/log/fafnir/classification-backfill.log`. A reboot ends the unit: `status`
+  says the worker never recorded a stop, and `start` resumes.
+
+To run it by hand instead, in slices outside the nightly's window, each resuming
+from what is landed:
+
+```bash
 sudo -u fafnir $F ingest classification --backfill --from 1993Q1 --to 1999Q4
-sudo -u fafnir $F ingest classification --backfill --from 2000Q1 --to 2009Q4
 sudo -u fafnir $F ingest classification --backfill      # from the watermark to last quarter
 ```
 
