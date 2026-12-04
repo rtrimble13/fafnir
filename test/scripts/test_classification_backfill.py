@@ -6,8 +6,8 @@ The worker runs for real under bash against stubs: a `fafnir` that lands one
 quarter a second into a file standing in for the watermark (and unwinds on SIGINT
 as the CLI does, printing "Aborted!"), a database reader, a `systemctl` whose
 `fafnir-daily.service` is busy while a file exists, and a `sudo` that runs its
-command as the caller. No systemd unit, database or network. CI also runs the
-script's `--help` as a smoke test.
+command as the caller. No systemd unit, database or network. One integration
+test runs `status` against a real database, for the query the stub stands in for.
 """
 
 from __future__ import annotations
@@ -27,6 +27,8 @@ SCRIPT = REPO_ROOT / "scripts" / "classification_backfill.sh"
 # The loader. Lands quarters after the watermark up to 2026Q3, one a second.
 # MOCK_BUSY_AFTER_FIRST: once the first quarter lands, the daily "starts" (once).
 # MOCK_EARLY_RC: exit with this code before landing anything.
+# MOCK_LAND_THEN_75: the first N calls land 100 headers each, then exit 75 (a
+#   filing EDGAR would not serve, hours into a quarter).
 # MOCK_RC: the exit code after landing everything.
 FAFNIR = r"""#!/usr/bin/env python3
 import os, sys, time
@@ -39,6 +41,12 @@ open(f"{M}/loader.pid", "w").write(str(os.getpid()))
 try:
     if "--rebuild" in sys.argv:
         time.sleep(1); print("{}"); sys.exit(0)
+    n = int(os.environ.get("MOCK_LAND_THEN_75", "0"))
+    if n and len(open(f"{M}/calls").read().splitlines()) <= n:
+        h = f"{M}/headers"
+        landed = int(open(h).read()) if os.path.exists(h) else 0
+        open(h, "w").write(str(landed + 100))
+        sys.exit(75)
     if os.environ.get("MOCK_EARLY_RC"):
         sys.exit(int(os.environ["MOCK_EARLY_RC"]))
     ends = {1: "03-31", 2: "06-30", 3: "09-30", 4: "12-31"}
@@ -63,7 +71,11 @@ except KeyboardInterrupt:
 
 DBREAD = """#!/bin/sh
 echo "watermark=$(cat "$MOCK/wm")"
-echo "headers=${MOCK_HEADERS:-0}"; echo "ciks=12345"; echo "last15=6912"
+if [ -f "$MOCK/headers" ]; then echo "headers=$(cat "$MOCK/headers")"
+else echo "headers=${MOCK_HEADERS:-0}"; fi
+echo "ciks=12345"; echo "last15=6912"
+[ -n "${MOCK_CURQ:-}" ] && echo "cur_q=$MOCK_CURQ"
+[ -n "${MOCK_LASTQ:-}" ] && echo "last_q=$MOCK_LASTQ"
 [ -n "${MOCK_RUN1:-}" ] && echo "run1=$MOCK_RUN1"
 exit 0
 """
@@ -256,8 +268,22 @@ def test_edgar_unreachable_is_retried_then_given_up(env):
     proc = _start(env, MOCK_EARLY_RC="75")
     assert _finish(proc) == 1
     assert len(_calls(env)) == 3
-    assert "retry 2/3" in _log(env)
-    assert _state(env)["detail"] == "EDGAR unreachable 3 times in a row (exit 75)"
+    assert "nothing landed; retry 2/3" in _log(env)
+    assert _state(env)["detail"] == (
+        "EDGAR unreachable 3 times in a row with no headers landed (exit 75)"
+    )
+
+
+def test_exit_75_after_progress_is_retried_without_counting(env):
+    # Four runs in a row each land headers and then meet a filing EDGAR will not
+    # serve: more than the cap of three, yet none counts, and the fifth finishes.
+    # (2026-12-04: six such runs in 1994 ended the first real backfill.)
+    proc = _start(env, MOCK_LAND_THEN_75="4", CB_PROGRESS_WAIT="1")
+    assert _finish(proc) == 0
+    calls = _calls(env)
+    assert [c.split()[2] for c in calls] == ["--backfill"] * 5 + ["--rebuild"]
+    assert _log(env).count("after 100 new headers") == 4
+    assert _state(env)["phase"] == "done"
 
 
 def test_a_fault_stops_the_worker_at_once(env):
@@ -295,14 +321,33 @@ def test_status_while_running(env):
     out = _status(
         env,
         MOCK_HEADERS="183224",
+        MOCK_CURQ="1200",
+        MOCK_LASTQ="5000",
         MOCK_RUN1="1902|backfill|started|12-04 16:04||41200|47310|",
     )
     assert "Service    active since Fri 2026-12-04 16:00:02 UTC" in out
     assert "Worker     running: backfill 2001Q3 .. 2026Q3" in out
-    assert "through 2001Q2; working on 2001Q3" in out
+    assert "through 2001Q2; working on 2001Q3 (1,200 headers so far)" in out
     assert "#1902 backfill running since 12-04 16:04" in out
-    assert "Estimate" in out
+    # 101 quarters left at 2001Q2's 5,000, less 1,200 landed, at 6,912/900 a second.
+    assert (
+        "Estimate   at least ~18 h of fetching left at this rate: 101 quarters" in out
+    )
+    assert "2001Q2's 5000 headers each" in out
     assert "Nightly    clear" in out
+
+
+def test_status_reads_a_finished_run_field_by_field(env):
+    (Path(env["MOCK"]) / "wm").write_text("1994-09-30\n")
+    out = _status(
+        env,
+        MOCK_RUN1="1875|backfill|failed|12-04 18:22|12-04 18:37|1600|1807|"
+        "TransientSourceError: x",
+    )
+    assert (
+        "#1875 backfill failed 12-04 18:22..18:37: 1,600 landed "
+        "(TransientSourceError: x)"
+    ) in out
 
 
 def test_status_names_a_worker_that_was_killed(env):
@@ -321,3 +366,53 @@ def test_status_before_the_first_start(env):
     out = _status(env)
     assert "Worker     never started" in out
     assert "Quarters   0 of" in out
+
+
+@pytest.mark.integration
+def test_status_against_the_database(env, db):
+    """The real query, through `status`: each run's fields land where they belong.
+    (Before 3.20.1 two unnamed to_char() columns shared one key and the start time,
+    landed count and chosen count each showed the next field's value.)"""
+    import sys
+
+    db.execute("""
+        INSERT INTO ops.load_watermark (source, endpoint, security_id, last_loaded_date)
+        VALUES ('edgar', 'filing-headers', 0, '1994-09-30')
+        """)
+    run_id = db.fetchval("""
+        INSERT INTO ops.ingestion_run (source, endpoint, params, status,
+                    started_at, finished_at, rows_inserted, symbols_requested,
+                    error_message)
+        VALUES ('edgar', 'filing-headers', '{"mode": "backfill"}', 'failed',
+                '2026-12-04 18:22:14+00', '2026-12-04 18:37:58+00', 1600, 1807,
+                'TransientSourceError: no answer after retries (HTTP 502)')
+        RETURNING ingestion_run_id
+        """)
+    for cik, acc, filed in (
+        ("0000000001", "0000000001-94-000001", "1994-08-01"),
+        ("0000000002", "0000000002-94-000001", "1994-09-30"),
+        ("0000000003", "0000000003-94-000001", "1994-10-03"),
+        ("0000000001", "0000000001-94-000002", "1994-06-30"),
+    ):
+        db.execute(
+            """
+            INSERT INTO landing.edgar_filing_header
+                   (cik, accession_no, form_type, filing_date, sic_code,
+                    header_layout, ingestion_run_id)
+            VALUES (%s, %s, '10-Q', %s, '1311', 'legacy', %s)
+            """,
+            (cik, acc, filed, run_id),
+        )
+    out = _status(
+        env,
+        CB_PY=sys.executable,
+        FAFNIR_DSN=os.environ["FAFNIR_TEST_DSN"],
+    )
+    assert "Database" not in out, out
+    assert "7 of 135 complete (5%), through 1994Q3; working on 1994Q4 (1 headers" in out
+    assert "Headers    4 landed for 3 CIKs; 4 in the last 15 min" in out
+    assert (
+        f"#{run_id} backfill failed 12-04 18:22..18:37: 1,600 landed "
+        "(TransientSourceError: no answer after retries (HTTP 502))"
+    ) in out
+    assert "1994Q3's 2 headers each" in out

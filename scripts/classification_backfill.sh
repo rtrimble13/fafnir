@@ -34,6 +34,11 @@
 # re-reads the current quarter's index and skips the headers already landed.
 # Do NOT `kill -9` it: that leaves the run row at 'started'.
 #
+# EDGAR errors: a filing the SEC will not serve after the loader's retries ends the
+# run with exit 75. A run that landed new headers is retried a minute later and
+# resets the count; runs that landed nothing wait 10 minutes, and six in a row end
+# the worker (`start` resumes).
+#
 # The unit runs a copy of this file, installed by `start` under the state
 # directory: bash reads a script as it runs, so a deploy that rewrote the checkout's
 # copy under a running worker could break it.
@@ -57,8 +62,9 @@ SUDO=${CB_SUDO:-sudo}
 POLL=${CB_POLL:-20}                  # seconds between checks
 LEAD=${CB_LEAD:-1800}                # stand clear this long before a nightly timer
 QUIET_CHECKS=${CB_QUIET_CHECKS:-3}   # consecutive clear checks before a launch
-MAX_TEMPFAIL=${CB_MAX_TEMPFAIL:-6}   # exit-75 (EDGAR unreachable) retries in a row
-TEMPFAIL_WAIT=${CB_TEMPFAIL_WAIT:-600}
+MAX_TEMPFAIL=${CB_MAX_TEMPFAIL:-6}   # exit-75 runs in a row that landed nothing
+TEMPFAIL_WAIT=${CB_TEMPFAIL_WAIT:-600}   # wait after one of those
+PROGRESS_WAIT=${CB_PROGRESS_WAIT:-60}    # wait after an exit-75 run that landed headers
 MIN_VERSION=3.18.1
 NIGHTLY_UNITS="fafnir-daily.service fafnir-dq.service"
 NIGHTLY_TIMERS="fafnir-daily.timer fafnir-dq.timer"
@@ -77,22 +83,36 @@ def clean(v):
     return "" if v is None else str(v).replace("\n", " ").replace("|", "/")
 
 with Database(get_config().dsn) as db:
+    # cur_q: headers filed after the watermark (the quarter being worked on);
+    # last_q: headers filed in the watermark's own quarter (the last one finished).
     row = db.fetchone("""
-        SELECT (SELECT last_loaded_date FROM ops.load_watermark
-                 WHERE source = 'edgar' AND endpoint = 'filing-headers'
-                   AND security_id = 0) AS watermark,
+        WITH wm AS (
+            SELECT (SELECT last_loaded_date FROM ops.load_watermark
+                     WHERE source = 'edgar' AND endpoint = 'filing-headers'
+                       AND security_id = 0) AS d
+        )
+        SELECT wm.d AS watermark,
                (SELECT count(*) FROM landing.edgar_filing_header) AS headers,
                (SELECT count(DISTINCT cik) FROM landing.edgar_filing_header) AS ciks,
                (SELECT count(*) FROM landing.edgar_filing_header
-                 WHERE fetched_at > now() - interval '15 minutes') AS last15
+                 WHERE fetched_at > now() - interval '15 minutes') AS last15,
+               (SELECT count(*) FROM landing.edgar_filing_header h
+                 WHERE wm.d IS NULL OR h.filing_date > wm.d) AS cur_q,
+               (SELECT count(*) FROM landing.edgar_filing_header h
+                 WHERE h.filing_date >= date_trunc('quarter', wm.d)
+                   AND h.filing_date <= wm.d) AS last_q
+          FROM wm
     """)
     for k, v in row.items():
         print(f"{k}={clean(v)}")
+    # Every column named: fetchall returns dicts, and two unnamed to_char()
+    # columns share one key, which shifted every later field (fixed in 3.20.1).
     runs = db.fetchall("""
-        SELECT ingestion_run_id, params->>'mode', status,
-               to_char(started_at AT TIME ZONE 'UTC', 'MM-DD HH24:MI'),
-               to_char(finished_at AT TIME ZONE 'UTC', 'MM-DD HH24:MI'),
-               rows_inserted, symbols_requested, left(error_message, 100)
+        SELECT ingestion_run_id AS id, params->>'mode' AS mode, status,
+               to_char(started_at AT TIME ZONE 'UTC', 'MM-DD HH24:MI') AS started,
+               to_char(finished_at AT TIME ZONE 'UTC', 'MM-DD HH24:MI') AS finished,
+               rows_inserted AS landed, symbols_requested AS chosen,
+               left(error_message, 100) AS err
           FROM ops.ingestion_run
          WHERE source = 'edgar' AND endpoint = 'filing-headers'
          ORDER BY ingestion_run_id DESC LIMIT 3
@@ -121,15 +141,17 @@ last_complete_quarter() {  # the loader's default --to
 }
 qindex() { local y=${1%Q*} q=${1#*Q}; echo $(( (y - 1993) * 4 + q - 1 )); }
 
-# Fills WM HEADERS CIKS LAST15 RUN1..RUN3 from the database. $1 = how to run python.
+# Fills WM HEADERS CIKS LAST15 CURQ LASTQ RUN1..RUN3 from the database.
+# $1 = how to run python.
 read_db() {
     local out k v
-    WM="" HEADERS="" CIKS="" LAST15="" RUN1="" RUN2="" RUN3=""
+    WM="" HEADERS="" CIKS="" LAST15="" CURQ="" LASTQ="" RUN1="" RUN2="" RUN3=""
     out=$("$@" -I -c "$DBPY" 2>&1) || { DB_ERROR=$(tail -n 1 <<<"$out"); return 1; }
     while IFS='=' read -r k v; do
         case $k in
             watermark) WM=$v ;; headers) HEADERS=$v ;; ciks) CIKS=$v ;;
-            last15) LAST15=$v ;; run1) RUN1=$v ;; run2) RUN2=$v ;; run3) RUN3=$v ;;
+            last15) LAST15=$v ;; cur_q) CURQ=$v ;; last_q) LASTQ=$v ;;
+            run1) RUN1=$v ;; run2) RUN2=$v ;; run3) RUN3=$v ;;
         esac
     done <<<"$out"
 }
@@ -223,7 +245,7 @@ worker() {
     trap 'STOP=1' INT TERM HUP
     umask 027
     mkdir -p "$STATE_DIR"
-    local target before tempfails=0 from
+    local target before before_headers tempfails=0 from gained
     echo "$(utc) worker started, pid $$, fafnir $("$FAFNIR" --version 2>/dev/null)"
     while (( ! STOP )); do
         wait_quiet || break
@@ -231,7 +253,7 @@ worker() {
             set_state failed "could not read the database: $DB_ERROR"; exit 1
         fi
         target=$(last_complete_quarter)
-        before=$WM
+        before=$WM before_headers=${HEADERS:-0}
 
         if [ -n "$WM" ] && [[ ! "$(quarter_of "$WM")" < "$target" ]]; then
             set_state rebuilding "every quarter through $target landed; building intervals (--rebuild)"
@@ -261,11 +283,24 @@ worker() {
         fi
         [ -n "$PREEMPTED" ] && continue
         if (( RC == 75 )); then
+            # One filing that EDGAR would not serve after the loader's own retries
+            # ends the run, often hours into a quarter. A run that landed headers
+            # made progress: retry soon and reset the count. Only runs that landed
+            # nothing count towards giving up (EDGAR really down, or one filing
+            # that never answers).
+            read_db "$PY" || { set_state failed "could not read the database: $DB_ERROR"; exit 1; }
+            gained=$(( ${HEADERS:-0} - before_headers ))
+            if (( gained > 0 )); then
+                tempfails=0
+                set_state waiting "a filing went unanswered (exit 75) after $gained new headers; retrying in $((PROGRESS_WAIT / 60)) min"
+                nap "$PROGRESS_WAIT"
+                continue
+            fi
             tempfails=$((tempfails + 1))
             if (( tempfails >= MAX_TEMPFAIL )); then
-                set_state failed "EDGAR unreachable $tempfails times in a row (exit 75)"; exit 1
+                set_state failed "EDGAR unreachable $tempfails times in a row with no headers landed (exit 75)"; exit 1
             fi
-            set_state waiting "EDGAR unreachable (exit 75); retry $tempfails/$MAX_TEMPFAIL in $((TEMPFAIL_WAIT / 60)) min"
+            set_state waiting "EDGAR unreachable (exit 75), nothing landed; retry $tempfails/$MAX_TEMPFAIL in $((TEMPFAIL_WAIT / 60)) min"
             nap "$TEMPFAIL_WAIT"
             continue
         fi
@@ -363,15 +398,25 @@ cmd_status() {
     else
         cur="none yet; working on $FIRST_QUARTER"
     fi
+    if (( ndone < total )) && [ -n "$CURQ" ]; then
+        cur="$cur ($(printf "%'d" "$CURQ") headers so far)"
+    fi
     pct=$(( 100 * ndone / total ))
     echo "  Quarters   $ndone of $total complete ($pct%), $cur"
     rate=$(awk -v n="${LAST15:-0}" 'BEGIN { printf "%.1f", n / 900 }')
     printf "  Headers    %'d landed for %'d CIKs; %'d in the last 15 min (%s/s)\n" \
         "${HEADERS:-0}" "${CIKS:-0}" "${LAST15:-0}" "$rate"
-    if (( ndone >= 4 && ndone < total && ${LAST15:-0} > 0 )); then
-        awk -v h="$HEADERS" -v d="$ndone" -v t="$total" -v n="$LAST15" 'BEGIN {
-            left = h / d * (t - d); hrs = left / (n / 900) / 3600
-            printf "  Estimate   ~%.0f h of fetching left at this rate (rough: later quarters are larger;\n             plus about 2.5 h of nightly pause per weekday)\n", hrs }'
+    # A floor, not a forecast: every quarter left priced at the size of the last
+    # one finished. EDGAR grew for years after 1993, so later quarters are larger.
+    if (( ndone < total && ${LASTQ:-0} > 0 && ${LAST15:-0} > 0 )); then
+        LC_NUMERIC=C awk -v q="$(quarter_of "$WM")" -v per="$LASTQ" -v cur="${CURQ:-0}" \
+            -v left="$(( total - ndone ))" -v n="$LAST15" 'BEGIN {
+            h = left * per - cur; if (h < 0) h = 0
+            hrs = h / (n / 900) / 3600
+            days = hrs >= 48 ? sprintf(" (~%.0f days)", hrs / 24) : ""
+            printf "  Estimate   at least ~%.0f h%s of fetching left at this rate: %d quarters at\n", hrs, days, left
+            printf "             %s'"'"'s %d headers each, and later quarters are larger; plus about\n", q, per
+            printf "             2.5 h of nightly pause per weekday\n" }'
     fi
 
     local r id mode st started finished landed chosen err label="Runs"

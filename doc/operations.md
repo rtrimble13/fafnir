@@ -1973,6 +1973,18 @@ quarter at a time.
   (200 a commit) stays. A build cut short is rolled back whole. A restart re-reads
   the current quarter's index and skips what landed. Never `kill -9` it: that leaves
   the run at `started`.
+- **EDGAR errors.** One filing the SEC will not serve after the loader's own
+  retries (an HTTP 502, say) ends the run with exit 75. If that run landed new
+  headers, the worker tries again a minute later and starts its count of failures
+  over. Runs that land nothing (EDGAR is really down, or one filing never answers)
+  wait 10 minutes each, and the worker gives up after six in a row. `start` resumes
+  after that. On its first day (2026-12-04) the backfill landed about 2 headers a
+  second, and a single 502 ended a run every 10 to 30 minutes. That made the
+  original rule, six exit-75 runs in a row whatever they landed, end the backfill
+  within two hours (3.20.1 fixed this before release).
+- **The estimate is a floor.** `status` prices every quarter left at the size of
+  the last finished one. EDGAR grew for years after 1993, so the true figure is
+  higher until the late quarters.
 - **Intervals arrive at the end.** Headers landed just before an interruption are
   built into intervals only by the final `--rebuild`, so `classification_missing`
   falls only then.
