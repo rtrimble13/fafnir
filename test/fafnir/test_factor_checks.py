@@ -212,7 +212,9 @@ def test_imputation_rate_trips_when_most_of_a_style_is_imputed(run):
 
 
 def test_a_check_names_what_it_cannot_see():
-    assert "cap-weighted mean" in fc.NOT_CHECKED["factor_standardization"]
+    # A version 1 run's exposure file carries no cap (fu's fixtures are version 1).
+    assert "cap-weighted mean" in fc.not_checked(1)["factor_standardization"]
+    assert "factor_standardization" not in fc.not_checked(2)
     assert set(fc.ALL_CHECKS) == {
         *fc.RUN_CHECKS,
         "factor_store_register",

@@ -248,6 +248,15 @@ upkeep fafnir ingest rates
 echo "==> Classification (EDGAR)"
 upkeep fafnir ingest classification --nightly
 
+# The attributes fafnir holds only as of today (exchange, vendor category, trading
+# currency, fund and ETF flags), recorded as they change (ADR 0030), so the history
+# fu's estimation universe cannot read today accrues from the first snapshot on.
+# After the universe steps of the vendor night, so it records the night's state.
+# Upkeep: a failure must not cost the night its marts; attribute_snapshot_stale
+# says so.
+echo "==> Attribute snapshot"
+upkeep fafnir ingest attribute-snapshot
+
 # The factor store's retention (ADR 0026 §7): the files of runs superseded more
 # than 30 days ago, and loaded run artifacts older than [factor]
 # artifact_retention_days. Footers only (--quick): the checksums are `fafnir factor

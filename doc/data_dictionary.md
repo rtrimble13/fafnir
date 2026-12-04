@@ -57,6 +57,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
 | [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
+| [`core.security_attribute_snapshot`](#attribute-snapshot-migration-0054-adr-0030) | table | `(security_id, snapshot_date)` | `ingest attribute-snapshot` | not run yet |
 | [`core.v_security_classification`](#corev_security_classification--the-classification-readers-see-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_raw`](#martv_daily_price_raw--unadjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
 | [`mart.v_daily_price_adjusted`](#martv_daily_price_adjusted--adjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
@@ -833,6 +834,38 @@ the data library to check them.
 and ref ones, `fafnir_ops` all; `fafnir_app` reads the map (in ref) and reaches the
 history only through mart.
 
+### Attribute snapshot (migration 0054, ADR 0030)
+
+`core.security_attribute_snapshot`: the attributes fafnir holds only as of today,
+recorded as they change, so their history accrues from the first snapshot on
+([ADR 0030](adr/0030-estimation-universe-attributes-point-in-time.md)). Written by
+`fafnir ingest attribute-snapshot`, a nightly upkeep step. **Grain:**
+`(security_id, snapshot_date)`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id` | BIGINT, FK `core.security` | |
+| `snapshot_date` | DATE | The day the state was recorded: the run's date in US Eastern time. A row holds from it until the security's next row. |
+| `exchange_code` | TEXT | `core.security.exchange_code` that day. |
+| `vendor_category` | TEXT | The category of the security's Sharadar row (open link, else latest; `stocks` before `funds`) that day. |
+| `trading_currency` | TEXT | `core.security.currency` that day. |
+| `is_etf`, `is_fund` | BOOLEAN | `core.security`'s flags that day. |
+| `ingestion_run_id` | BIGINT, FK `ops.ingestion_run` | The snapshot run that recorded the row. |
+| `recorded_at` | TIMESTAMPTZ | When it was written. |
+
+**What a row means.** The first snapshot writes a row for every security; a later one
+writes a row only for a security whose five attributes differ (`IS DISTINCT FROM`)
+from its latest row. A second run on the same day replaces that day's rows with the
+state it finds and drops a change undone within the day. A snapshot is never written
+behind a later one. The five values are exactly `mart.v_security_universe`'s
+`exchange_code_current`, `vendor_category_current`, `trading_currency_current`,
+`is_etf_current` and `is_fund_current` that day (a test holds the two equal).
+**Nothing before the first snapshot is known**, and nothing is inferred.
+
+**Privileges:** 0001's default privileges for `core`: `fafnir_ingest` writes,
+`fafnir_read` and `fafnir_ops` read; `fafnir_app` reaches it through
+`mart.v_security_attribute_snapshot`.
+
 ## Schema: `mart`
 
 ### `mart.v_daily_price_adjusted` — adjusted OHLCV (VIEW)
@@ -1509,6 +1542,19 @@ the stored `NUMERIC`.
   26 seconds in the database, of which about 20 are `mart.fn_daily_market_cap`
   ([sizing](plans/factor-platform-sizing.md)).
 
+### SEC filings and the attribute snapshot (VIEWS)
+
+Migration 0054, [ADR 0030](adr/0030-estimation-universe-attributes-point-in-time.md).
+What `panel_filings` and `panel_attribute_snapshots` read
+([duk.md](duk.md#panel--bulk-point-in-time-reads-with-a-lineage-block)).
+Definer-rights views, never `security_invoker`, granted to the three read roles.
+
+| Object | One row per | Columns |
+|---|---|---|
+| `mart.v_security_cik` | `security_id` with a CIK | `security_id`, `cik` (ten digits, zero-padded), `cik_source` (`sharadar`: the security's Sharadar row, open link else latest; `master`: `core.security.cik`, Sharadar holding none), `cik_conflict` (both sources hold a CIK and they differ). The rule of the classification loader (ADR 0028). Not dated: a CIK is an issuer's for life. |
+| `mart.v_security_filing` | `(security_id, cik, accession_no)` | `security_id`, `cik`, `filing_date` (EDGAR's index date), `form_type` (as the index writes it), `accession_no`, `ingestion_run_id`, `fetched_at`: every landed header (`landing.edgar_filing_header`), once per security its CIK belongs to. **Not every filing a company made**: at most one header per CIK and quarter from the quarterly indexes, preferring a status form (the 10-K and 10-Q family, 20-F, 40-F, 6-K), and one more where the nightly finds a status form for a quarter that had none. |
+| `mart.v_security_attribute_snapshot` | `(security_id, snapshot_date)` | `security_id`, `snapshot_date`, `exchange_code`, `vendor_category`, `trading_currency`, `is_etf`, `is_fund`, `ingestion_run_id`, `recorded_at`: `core.security_attribute_snapshot` as is. |
+
 ---
 
 ## Schema: `ref`
@@ -1840,9 +1886,10 @@ A check marked † had written no row by 2026-10-31.
 | `classification_flip` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `valid_from`: a code that changes and changes back within four quarters |
 | `classification_stale` (0052) | `dq run` | `landing.edgar_filing_header` | `cik`: a live security whose latest landed header is over six quarters old |
 | `classification_disagrees` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `edgar`, `sharadar`: today's filed code differs from Sharadar's row (info) |
+| `attribute_snapshot_stale` (0054) | `dq run` (no security) | `core.security_attribute_snapshot` | `step`: the snapshot has begun and has not succeeded for more than four days (warn). A warehouse where it has never recorded a row is not judged |
 | `factor_coverage` (M6) | `factor load` (a loaded run's warnings; an error refuses the load and is recorded on its `ops.ingestion_run`), `dq run` | `factor.run` (no security) | `run_id` with `date` (a session with no exposure rows, error), `summary` (the files' counts are not the manifest's, error) or `security_id` (a hole in one security's coverage, warn); on the nightly `model`, `from`, `to` in place of `run_id`. Judged on `factor.run` and its exposure files |
 | `factor_estu_size` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | `run_id` (or `model`) with `date`: `n_estu` more than 25% from its trailing 63-session median (warn). Judged on `factor.regression_stat` |
-| `factor_standardization` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`, `factor`: a style's equal-weighted standard deviation over the estimation universe is not 1 within 1e-4 (error). The cap-weighted mean is not checked: the files carry no market cap. Judged on the exposure files |
+| `factor_standardization` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`, `factor`: a style's equal-weighted standard deviation over the estimation universe is not 1 within 1e-4 (error); with `moment` `cap_weighted_mean`, its cap-weighted mean is not 0 within 1e-4 (error; contract version 2 files, which carry `market_cap`); with `factor` `market_cap`, some estimation-universe rows of a date have a cap and others none (error). A version 1 file carries no cap, so its mean is not checked. Judged on the exposure files |
 | `factor_industry_constraint` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`: the cap-weighted industry returns of the regression do not sum to 0 within 1e-9 (error). Judged on `factor.factor_return` and the exposure files |
 | `factor_index_consistency` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`, `factor`, `method`: a level is not level(t-1) x (1 + factor return) within 1e-9, or not the base level on the base date (error). Judged on `factor.index_level` |
 | `factor_return_outlier` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | with `date`, `factor`: a return beyond 8 standard deviations of the factor's previous 252 (warn). Judged on `factor.factor_return` |
@@ -2220,7 +2267,7 @@ current values: a recomputed run replaces the row. Diagnostics are kept per run.
 | `diagnostic.diagnostic_id` | BIGINT identity PK | A surrogate: the natural key has optional parts. |
 | `run_id`, `model_id`, `trade_date`, `factor_id` | | `model_id`, `trade_date` and `factor_id` are NULL where the statistic has none. Unique together with `scope` and `name`, NULLs counting as equal. |
 | `scope`, `name` | TEXT CHECK | `exposure`, `return`, `risk` or `research`; the statistic (`coverage`, `vif`, `r2`, `bias_stat`). |
-| `value`, `threshold`, `breached` | DOUBLE PRECISION, DOUBLE PRECISION, BOOLEAN | `breached` is what the daily alert reads. `fu` writes it NULL for a statistic with no threshold; the loader stores that as false. |
+| `value`, `threshold`, `breached` | DOUBLE PRECISION, DOUBLE PRECISION, BOOLEAN | `value` NULL where the statistic is undefined (`fu` writes null, never NaN; a NaN is stored NULL). `threshold`: the alert level, and for a bias statistic the band's half-width around 1. `breached` is what the daily alert reads; `fu`'s diagnostics (its M8) always write it, and the loader stores a missing one as false. A whole-run statistic has no `trade_date`, a model-wide one no `factor_id` (ADR 0026, amendment of 2026-12-03). |
 | `run_id` (every table) | UUID FK | The run that produced the row. |
 
 ### The factor store (Parquet files under `[factor] store_dir`)
@@ -2243,13 +2290,14 @@ and its amendment); every file is zstd-compressed and sorted by `security_id` th
 |---|---|---|---|
 | exposure | `security_id`, `date` | int64, date32 | One row per covered security and session. A row dated `d` holds what is known at the close of `d`. |
 | | `<style>` (one per style factor of the model) | float32 | The final exposure the next session's regression uses (after orthogonalization and re-standardization). Null: the style is absent that date. |
-| | `<style>__transformed` | float32 | Only for the styles the model's `config.artifact.transformed_stored_for` names (v1: `residual_volatility`, `nonlinear_size`): the exposure before orthogonalization. The loader refuses a file with any other set. For the other styles it is recovered from the run's `factor.diagnostic` rows `restandardize_shift` and `restandardize_scale` (scope `exposure`): transformed = final x scale + shift, on rows whose `imputed` bit is clear (`fu`'s ADR 0006, amendment). |
+| | `<style>__transformed` | float32 | Only for the styles whose rule is `stored` (contract version 2: `config.artifact.transformed_rule`; version 1: `transformed_stored_for`; v1 model: `residual_volatility`, `nonlinear_size`): the exposure before orthogonalization. The loader refuses a file with any other set. A style whose rule is `equal` has no column and its transformed value is the final one; one whose rule is `recovered` has it from the run's `factor.diagnostic` rows `restandardize_shift` and `restandardize_scale` (scope `exposure`): transformed = final x scale + shift, on rows whose `imputed` bit is clear (`fu`'s ADR 0006, amendment). Version 2 refuses a run where a recovered style lacks those rows on a date it has exposures. |
 | | `industry_code` | string | The model's industry factor code at the close of `d`. |
 | | `industry_carried_back` | bool | The industry came from a code carried back before the security's first filing (ADR 0028). |
 | | `in_estu` | bool | In the estimation universe at the close of `d`. |
-| | `imputed` | int32 | One bit per style, in the model's `position` order: the exposure was imputed. |
+| | `imputed` | int32 | A bitmask: bit *i* (value 2^*i*) is the model's *i*-th style in factor `position` order (styles only), set where that exposure was imputed. Stated in the manifest schema from contract version 2. |
 | | `total_return`, `return_imputed` | double, bool | The return over `d`, decimal; imputed for a delisting. |
 | | `regression_weight` | double | The row's weight in the regression for `d`, normalized to sum 1; proportional to the square root of its market cap. Null: not in it. |
+| | `market_cap` | double | Contract version 2: the market cap the row's exposures were standardized with. Every estimation-universe row has one; a row outside it may not. Absent from version 1 files. |
 | | `specific_return` | double | The return over `d` the factors do not explain. |
 | | `specific_risk`, `specific_risk_structural` | double, bool | The daily specific volatility forecast at the close of `d`; whether it came from the structural fallback. |
 | | `covered` | bool | False on a security's exit row: it left the coverage universe on `d` with a return. |
@@ -2259,9 +2307,10 @@ and its amendment); every file is zstd-compressed and sorted by `security_id` th
 | | `knowledge_date`, `estimated_fundamentals` | date32, bool | When the fundamental inputs were known; whether that date is estimated (ADR 0018). |
 | | `run_id` | string | |
 
-A file is never rewritten. The market cap is not in the files, so a check that
-needs it (the cap-weighted mean of `factor_standardization`) cannot be made from
-them.
+A file is never rewritten. A contract version 1 file carries no market cap, so the
+cap-weighted mean of `factor_standardization` cannot be checked on its rows; a version
+2 file carries `market_cap` and is checked ([ADR 0026, amendment of
+2026-12-03](adr/0026-factor-outputs-load-from-run-artifacts.md)).
 
 ---
 

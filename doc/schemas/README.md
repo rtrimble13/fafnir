@@ -8,14 +8,23 @@ repositories, with a new version number in the file.
 
 | File | What it describes | Version field |
 |---|---|---|
-| [`factor-manifest.schema.json`](factor-manifest.schema.json) | `manifest.json` of a run artifact: what `fu` computed, from what inputs, into which files | `contract_version` (1) |
+| [`factor-manifest.schema.json`](factor-manifest.schema.json) | `manifest.json` of a run artifact: what `fu` computed, from what inputs, into which files | `contract_version` (2; 1 still read) |
 | [`factor-registry.schema.json`](factor-registry.schema.json) | The registry file `fu` exports and `fafnir factor registry sync` loads: factors and model versions | `registry_version` (1) |
 
 [`examples/`](examples/) holds one small valid file of each. The example manifest
 is for the example registry's model, so its `model.config_hash` is that model's.
 File names, checksums, row counts and column names in the example manifest are
-illustrative: no such run exists, and the column names of the Parquet files are
-fixed when `fu` writes them (its milestone M5), not here.
+illustrative: no such run exists. Its exposure file's columns follow `fu`'s layout,
+with `market_cap` as contract version 2 requires.
+
+**Contract version 2** ([ADR 0026, amendment of
+2026-12-03](../adr/0026-factor-outputs-load-from-run-artifacts.md)): every exposure
+file has a `market_cap` column (`double`), the cap its exposures were standardized
+with; the `imputed` column's bit *i* is the model's *i*-th style in position order;
+and the model's registry configuration carries `config.artifact.transformed_rule`,
+a `stored` | `equal` | `recovered` rule for every style (the example registry's
+model has one, which is why its hash changed with version 2). Version 1 manifests
+are still loaded, with the cap-weighted mean unchecked.
 
 The manifest's paths are relative to the artifact directory. An exposure file's
 `model=` path segment is `<name>.<version>` (`model=us_equity_v1.1`; ADR 0026,

@@ -91,6 +91,7 @@ skills one at a time and does not fit a Python package.
 | M2 | Factor schema foundations: the `factor` schema, the Parquet store's layout and register, roles and grants, the manifest schema; development first | fafnir | — | R2, R3, R4, R6, R9 |
 | M3 | Bulk point-in-time panel reads in `duk`, each with a lineage block | fafnir | M0a, M0b | R5, R6, R7 |
 | M4 | `fu` exposure engine: data layer on `duk`, universe, descriptor framework, v1 descriptors, winsorize, standardize, impute, orthogonalize | fu | M1, M3 | R1, R2, R5, R9 |
+| M4b | The estimation universe's attributes ([ADR 0030](../adr/0030-estimation-universe-attributes-point-in-time.md); fu ADR 0003 amendment): SEC filer status on the date from landed EDGAR forms (`panel_filings`), a nightly snapshot of the exchange, vendor category, fund flags and trading currency, and the measurement for the pilot review | fafnir, fu | M0b, M3, M4 | R1, R2, R6, R7, R11 |
 | M5 | `fu` estimation engine: constrained weighted least squares, factor and specific returns, regression statistics, pure-factor portfolios, index levels, the EWMA risk model, the run-artifact writer | fu | M4 | R1, R3, R4, R5, R6 |
 | M6 | Loader and store: `fafnir factor load`, store management, factor DQ checks | fafnir | M2, M5 (the artifact contract) | R2, R3, R4, R6, R11, R12 |
 | M7 | The `duk` factor read API and its usage docs | fafnir | M6 | R7, R10 |
@@ -129,7 +130,7 @@ Work stops at each of these until the owner approves.
 |---|---|---|
 | Planning approval | any build work (M1 on) | this roadmap, the per-repository roadmaps, the ADRs, the test strategy, the sizing report |
 | M0b review | M9 | classification coverage by year, unmatched and carried-back counts, a sample of changes checked by hand ([roadmap](factor-platform-roadmap.md#m0b--point-in-time-classification-history)) |
-| Pilot review | the full backfill | one year of `us_equity_v1`: diagnostics, DQ results, measured size and time against the estimates |
+| Pilot review | the full backfill | one year of `us_equity_v1`: diagnostics, DQ results, measured size and time against the estimates; and the ESTU attribute measurement (fu's `scripts/measure_estu_attributes.py`, [ADR 0030](../adr/0030-estimation-universe-attributes-point-in-time.md)): the ESTU-dates on which the SEC filer status and the current category disagree, and those on which today's attributes and the snapshot disagree. A material difference stops the backfill for a decision |
 | Independent audit | the full backfill | a reviewer who did not write the estimation code checks it against the methodology and the point-in-time standard |
 | Production load | loading full history into production | explicit confirmation; also for any DROP, TRUNCATE or unscoped DELETE or UPDATE at any time |
 | Phase 4 sign-off | handover | full-history diagnostics; the comparison against Kenneth French's published factors; a run reproduced from its manifest; the traceability matrix |

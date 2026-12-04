@@ -2017,6 +2017,7 @@ it (`source_ref`); the filing itself is
 | `classification_flip` | `warn` | judgement on the two headers: `dq accept` with the evidence |
 | `classification_stale` | `warn` | **`dq recheck`** when a recent header lands; `dq accept` for a company that stopped filing |
 | `classification_disagrees` | `info` | **`dq recheck`** when they agree; else `dq accept`: disagreement is expected sometimes |
+| `attribute_snapshot_stale` (0054) | `warn` | **`dq recheck`** once the snapshot has run again; never `dq accept`: a stopped snapshot is a defect |
 
 None is repaired by editing a row. A code is what the SEC's header gave; a wrong
 interval is fixed by the building rules (a branch and a PR, standing rule 7) and
@@ -2057,6 +2058,18 @@ A live security whose CIK's latest landed header was filed over six quarters ago
 stopped filing (a foreign private issuer files once a year, a shell may not file) is
 accepted; a company still filing is the nightly not reaching it, so read the
 `daily-index` runs (`ops.ingestion_run`, `source = 'edgar'`).
+
+### `attribute_snapshot_stale` (0054, ADR 0030)
+
+`warn`, no security: the nightly attribute snapshot has recorded rows before and has
+not succeeded for more than four days (`detail.last_success`, `first_snapshot`,
+`last_change`). Read its runs (`ops.ingestion_run`, `endpoint =
+'attribute-snapshot'`): a failed run carries its error; no run at all is the nightly
+not reaching the step. Repair is running it
+(`sudo -u fafnir /opt/fafnir/.venv/bin/fafnir ingest attribute-snapshot`), then
+**`dq recheck`**. What it cannot repair: a change made while the snapshot was stopped
+is dated the day it is finally recorded. Say so in the resolve note; there is no
+back-filling it.
 
 ### `classification_disagrees`
 

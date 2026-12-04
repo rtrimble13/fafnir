@@ -15,6 +15,10 @@ dates, for a set of fields, with what it read recorded. Each read here returns a
   and the attributes held only as of today (each named ``*_current``).
 - ``panel_classification``: the SIC intervals of ADR 0028, not a daily panel.
 - ``panel_rates``: the risk-free rate and return per NYSE session (ADR 0027).
+- ``panel_filings``: every landed EDGAR filing header of the securities, up to
+  the range's end, from which fu reads each one's SEC filer status (ADR 0030).
+- ``panel_attribute_snapshots``: the exchange, vendor category, trading currency
+  and fund flags fafnir recorded for the securities, as they changed (ADR 0030).
 
 Numbers are float64 here: the consumer is a statistical model. The exact reads
 portfolio accounting uses (``--exact``) are unchanged. Every lineage block is built
@@ -674,6 +678,196 @@ def panel_rates(*, dsn: str, start_date: str | date, end_date: str | date) -> Pa
     return Panel(_table(columns, rows), lineage)
 
 
+# ---------------------------------------------------------------------------
+# panel_filings and panel_attribute_snapshots (ADR 0030, migration 0054)
+# ---------------------------------------------------------------------------
+#: The securities a read covers: those named, else those with a bar in the range.
+_RANGE_SECURITIES = """
+    SELECT DISTINCT p.security_id FROM mart.v_daily_price_raw p
+     WHERE p.trade_date >= %(start)s AND p.trade_date <= %(end)s
+       AND (%(ids)s::bigint[] IS NULL OR p.security_id = ANY(%(ids)s::bigint[]))
+"""
+
+_FILINGS_SQL = f"""
+    SELECT f.security_id, f.cik, f.filing_date, f.form_type,
+           f.ingestion_run_id, f.fetched_at AS loaded_at
+      FROM mart.v_security_filing f
+     WHERE f.filing_date <= %(end)s
+       AND (CASE WHEN %(ids)s::bigint[] IS NULL
+                 THEN f.security_id IN ({_RANGE_SECURITIES})
+                 ELSE f.security_id = ANY(%(ids)s::bigint[]) END)
+     ORDER BY f.security_id, f.filing_date, f.form_type, f.accession_no
+"""
+
+#: About how many headers a security has landed: one a quarter, 1993 to today.
+_FILINGS_PER_SECURITY = 140
+
+
+def _guard_filings(kwargs: dict) -> None:
+    _range(kwargs.get("start_date"), kwargs.get("end_date"), "panel_filings")
+    ids = _ids(kwargs.get("security_ids"))
+    n = len(ids) if ids is not None else _UNIVERSE_ESTIMATE
+    _refuse_over_api("panel_filings", n * _FILINGS_PER_SECURITY)
+
+
+def _filing_columns():
+    import pyarrow as pa
+
+    return [
+        ("security_id", pa.int64()),
+        ("cik", pa.string()),
+        ("filing_date", pa.date32()),
+        ("form_type", pa.string()),
+    ]
+
+
+@_served(guard=_guard_filings)
+def panel_filings(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+    security_ids: Optional[list[int]] = None,
+) -> Panel:
+    """Every landed EDGAR filing header of the securities, up to ``end_date``.
+
+    The contract of fu's ADR 0003 (its M4b amendment). One row per header in
+    ``landing.edgar_filing_header`` (ADR 0028) whose CIK is a security's
+    (``mart.v_security_cik``), for every security with a bar in
+    ``[start_date, end_date]``, or for ``security_ids`` when given, with
+    ``filing_date <= end_date``: every such filing, those before ``start_date``
+    included, so the reader knows the status in force when the range begins. A CIK
+    that is several securities' gives one row per security. Columns, in order:
+    ``security_id`` (int64), ``cik`` (string, ten digits), ``filing_date``
+    (date32, EDGAR's index date), ``form_type`` (string, as the index writes it).
+    Ordered by security, filing date and form type.
+
+    What it is not: every filing a company made. The loader lands at most one
+    header per CIK and quarter, preferring a report that states the filer status
+    (the 10-K and 10-Q family, 20-F, 40-F, 6-K), and the nightly adds one where a
+    quarter has none; a status change is dated by the quarter's landed filing.
+    """
+    start, end = _range(start_date, end_date, "panel_filings")
+    ids = _ids(security_ids)
+    columns = _filing_columns() + _lineage_columns()
+    with _connect(dsn) as conn:
+        table = _read(
+            conn, _FILINGS_SQL, {"start": start, "end": end, "ids": ids}, columns
+        )
+    headers = _state_of(table, "landing.edgar_filing_header")
+    table = table.drop_columns(["ingestion_run_id", "loaded_at"])
+    return Panel(
+        table,
+        _lineage(
+            "panel_filings",
+            [
+                "mart.v_security_filing",
+                "mart.v_security_cik",
+                "mart.v_daily_price_raw",
+            ],
+            [headers],
+            {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "security_ids": ids,
+            },
+        ),
+    )
+
+
+_SNAPSHOT_SQL = f"""
+    WITH rows AS (
+        SELECT a.security_id, a.snapshot_date, a.exchange_code, a.vendor_category,
+               a.trading_currency, a.is_etf, a.is_fund, a.ingestion_run_id,
+               a.recorded_at,
+               lead(a.snapshot_date) OVER (PARTITION BY a.security_id
+                                           ORDER BY a.snapshot_date) AS next_date
+          FROM mart.v_security_attribute_snapshot a
+         WHERE (CASE WHEN %(ids)s::bigint[] IS NULL
+                     THEN a.security_id IN ({_RANGE_SECURITIES})
+                     ELSE a.security_id = ANY(%(ids)s::bigint[]) END)
+           AND a.snapshot_date <= %(end)s
+    )
+    SELECT security_id, greatest(snapshot_date, %(start)s) AS snapshot_date,
+           exchange_code, vendor_category, trading_currency, is_etf, is_fund,
+           ingestion_run_id, recorded_at AS loaded_at
+      FROM rows
+     WHERE snapshot_date >= %(start)s
+        OR next_date IS NULL OR next_date > %(start)s
+     ORDER BY security_id, snapshot_date
+"""
+
+
+def _guard_snapshots(kwargs: dict) -> None:
+    start, end = _range(
+        kwargs.get("start_date"), kwargs.get("end_date"), "panel_attribute_snapshots"
+    )
+    ids = _ids(kwargs.get("security_ids"))
+    n = len(ids) if ids is not None else _UNIVERSE_ESTIMATE
+    # A row in force when the range begins, and a change now and then after it.
+    _refuse_over_api("panel_attribute_snapshots", n * (2 + (end - start).days // 365))
+
+
+def _snapshot_columns():
+    import pyarrow as pa
+
+    return [
+        ("security_id", pa.int64()),
+        ("snapshot_date", pa.date32()),
+        ("exchange_code", pa.string()),
+        ("vendor_category", pa.string()),
+        ("trading_currency", pa.string()),
+        ("is_etf", pa.bool_()),
+        ("is_fund", pa.bool_()),
+    ]
+
+
+@_served(guard=_guard_snapshots)
+def panel_attribute_snapshots(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+    security_ids: Optional[list[int]] = None,
+) -> Panel:
+    """The recorded attributes of the securities over the range (ADR 0030).
+
+    The layout fu's ``scripts/measure_estu_attributes.py --snapshot`` reads, one row
+    per security and ``snapshot_date``: ``security_id`` (int64), ``snapshot_date``
+    (date32), ``exchange_code``, ``vendor_category``, ``trading_currency``
+    (string), ``is_etf``, ``is_fund`` (bool). The snapshot records a row only when
+    something changes, so the rows here are each security's state in force on
+    ``start_date``, dated ``start_date``, and every change recorded after it up to
+    ``end_date``, dated the day it was recorded: ``snapshot_date`` is the first day
+    in the range the row's attributes were held. A security with nothing recorded
+    by ``end_date`` (the snapshot began later, or it was never snapshotted) has no
+    row: nothing is inferred before the first snapshot. Securities: those with a
+    bar in the range, or ``security_ids``.
+    """
+    start, end = _range(start_date, end_date, "panel_attribute_snapshots")
+    ids = _ids(security_ids)
+    columns = _snapshot_columns() + _lineage_columns()
+    with _connect(dsn) as conn:
+        table = _read(
+            conn, _SNAPSHOT_SQL, {"start": start, "end": end, "ids": ids}, columns
+        )
+    recorded = _state_of(table, "core.security_attribute_snapshot")
+    table = table.drop_columns(["ingestion_run_id", "loaded_at"])
+    return Panel(
+        table,
+        _lineage(
+            "panel_attribute_snapshots",
+            ["mart.v_security_attribute_snapshot", "mart.v_daily_price_raw"],
+            [recorded],
+            {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "security_ids": ids,
+            },
+        ),
+    )
+
+
 #: The bulk reads by the name ``duk panel`` takes.
 PANELS = {
     "prices": panel_prices,
@@ -681,4 +875,6 @@ PANELS = {
     "universe": panel_universe,
     "classification": panel_classification,
     "rates": panel_rates,
+    "filings": panel_filings,
+    "attribute-snapshots": panel_attribute_snapshots,
 }

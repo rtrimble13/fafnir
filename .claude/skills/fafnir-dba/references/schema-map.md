@@ -51,6 +51,7 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `core.economic_series` | `series_id`; one row per FRED series, with its quote convention and `duk yc` tenor (0050) |
 | `core.economic_observation` | `(series_id, obs_date, vintage_date)`; a revision is a new vintage, never an update. `vintage_source`: `observed` (fafnir saw it published) or `estimated` (the next weekday, for a backfill) |
 | `landing.edgar_filing_header` | `(cik, accession_no)`; one SEC filing header read, with the SIC code it gives that CIK (0052) |
+| `core.security_attribute_snapshot` | `(security_id, snapshot_date)`; a row per change of the five attributes fafnir holds only as of today (0054, ADR 0030) |
 | `core.security_classification_history` | `(security_id, scheme, valid_from)`; SIC intervals, inclusive, never overlapping. `knowledge_source`: `filed` or `carried_back` (before the first matched filing; look-ahead, marked) |
 | `ref.industry_map_version`, `ref.industry_map` | `map_version`; `(map_version, scheme, code)`. SIC to Fama-French 49 and model industries; a version never changes |
 | `factor.run` | `run_id`; one row per run of `fu` loaded (M6), never deleted. `status` `promoted`, or `superseded` once a later run recomputed every session it held; `manifest` and `inputs` are the run's lineage |
@@ -115,6 +116,9 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_classification_history` | each security's SIC intervals (0052, ADR 0028) | live |
 | `mart.fn_classification_as_of(as_of, map_version)` | per security, the code in force on a date, and its industries in a map version; no `valid_to` (known only later) | live — **the backtest read** |
 | `mart.v_classification_state`, `mart.v_industry_map_version` | the history's size and last load; the map versions and their provenance | live |
+| `mart.v_security_cik` | each security's CIK, the classification loader's rule (0054, ADR 0030) | live |
+| `mart.v_security_filing` | every landed EDGAR header, per security its CIK belongs to: what `panel_filings` reads (0054) | live |
+| `mart.v_security_attribute_snapshot` | exchange, vendor category, trading currency, fund flags, recorded as they change (0054) | live; history only from the first snapshot |
 | `mart.fn_total_return_panel(start, end, ids)` | per security and bar: raw and adjusted close, total return from the previous bar, `sessions_spanned`, market cap (0053, ADR 0025) | live — **the bulk price read**; a year of everything is tens of seconds |
 | `mart.v_daily_price_lineage` | each bar's raw close and volume with the run that wrote it (0053) | live |
 | `mart.v_statement_item_versions` | every statement version, one row per line item, NULLs kept (0053) | live — filter on `statement` and `item` |

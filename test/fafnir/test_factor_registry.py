@@ -20,7 +20,7 @@ EXAMPLE = SCHEMAS / "examples" / "factor-registry.example.json"
 
 #: The example model's hash. Pinned: ``fu`` computes the same hash from the same
 #: file, so a change here is a change to the contract between the two.
-EXAMPLE_HASH = "96a1667afc6f0701f16651c7d8b9e21f3890043ac97a227310d192ff585a6eda"
+EXAMPLE_HASH = "0001f1cc35eca239ca028e1ca6a2223c66be87c7a8de9ecfd514c3bbc3fe7016"
 
 
 @pytest.fixture()

@@ -1189,6 +1189,56 @@ def ingest_rates(ctx, series, since, backfill, estimate_vintage, dry_run, as_jso
         raise click.exceptions.Exit(1)
 
 
+@ingest.command("attribute-snapshot")
+@click.option(
+    "--date",
+    "day",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="The snapshot's date (default: today, US Eastern). Never behind a "
+    "snapshot already recorded.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Count what would be recorded; write nothing."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_attribute_snapshot(ctx, day, dry_run, as_json):
+    """Record the attributes fafnir holds only as of today, as they change (ADR 0030).
+
+    \b
+      fafnir ingest attribute-snapshot --dry-run
+      fafnir ingest attribute-snapshot            # nightly
+
+    Each security's exchange, vendor category, trading currency and fund and ETF
+    flags, exactly as fu's estimation universe reads them today, go into
+    core.security_attribute_snapshot: every security on the first snapshot, then a
+    row only where something changed. History starts with the first snapshot; none
+    is inferred before it.
+    """
+    import json as _json
+
+    from fafnir.ingest import attribute_snapshot
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        try:
+            result = attribute_snapshot.take_snapshot(
+                database, day=day.date() if day else None, dry_run=dry_run
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+        return
+    head = "Dry run: nothing written." if dry_run else "Recorded."
+    click.echo(
+        f"{head} Snapshot {result.snapshot_date} (US Eastern): "
+        f"{result.securities} securities, {result.first_rows} first rows, "
+        f"{result.changed} changed."
+    )
+
+
 @ingest.command("classification")
 @click.option(
     "--backfill",

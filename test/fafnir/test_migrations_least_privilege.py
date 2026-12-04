@@ -255,6 +255,11 @@ CLIENT_MART_RELATIONS = (
     "mart.v_statement_item_versions",
     "mart.v_security_universe",
     "mart.v_panel_input_state",
+    # SEC filings and the attribute snapshot (0054, ADR 0030): each security's CIK,
+    # its landed EDGAR headers, and its recorded attributes.
+    "mart.v_security_cik",
+    "mart.v_security_filing",
+    "mart.v_security_attribute_snapshot",
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -317,6 +322,8 @@ FORBIDDEN_TO_APP = (
     # mart.v_classification_history exposes the intervals.
     "core.security_classification_history",
     "landing.edgar_filing_header",
+    # The attribute snapshot (0054): mart.v_security_attribute_snapshot exposes it.
+    "core.security_attribute_snapshot",
 )
 
 
@@ -437,7 +444,9 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
                     OR c.relname IN ('v_industry_map_version',
                                      'v_daily_price_lineage',
                                      'v_statement_item_versions',
-                                     'v_security_universe', 'v_panel_input_state'))
+                                     'v_security_universe', 'v_panel_input_state',
+                                     'v_security_cik', 'v_security_filing',
+                                     'v_security_attribute_snapshot'))
                AND coalesce(c.reloptions::text, '') LIKE '%security_invoker=true%'
             """)
         assert not invoker, invoker

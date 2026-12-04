@@ -4,8 +4,8 @@
 - Date: 2026-12-02
 - Implemented by: migration 0049, `fafnir factor registry sync` and the manifest
   schema (fafnir 3.13.0); `fafnir factor load`, `runs`, `verify`, `promote` and
-  `purge` (`fafnir.ingest.factors`, fafnir 3.19.0; amendment below). Milestones M2
-  and M6 of the
+  `purge` (`fafnir.ingest.factors`, fafnir 3.19.0; amendment below); contract
+  version 2 (fafnir 3.20.0; amendment below). Milestones M2, M6 and M4b of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md)
 - Related: [ADR 0015](0015-multi-vendor-provenance-and-precedence.md) (provenance on
   every row), [ADR 0023](0023-factor-data-platform.md),
@@ -241,3 +241,57 @@ something this ADR left open, or departs from it:
    (`fafnir/factor/schemas/`), and a test holds them byte-equal: `doc/schemas`
    stays the authoritative home `fu` vendors from.
 
+
+## Amendment (2026-12-03): contract version 2, and what fu's diagnostics write
+
+Found by M6, decided with M4b ([ADR 0030](0030-estimation-universe-attributes-point-in-time.md));
+fafnir 3.20.0. `doc/schemas/factor-manifest.schema.json` is now version 2.
+
+**What version 2 adds**, field by field (`fu` copies the schema and examples):
+
+1. **`contract_version`**: `1` or `2` (was `const: 1`). `fu` writes 2.
+2. **`market_cap`** (`double`) in every exposure file, required by the schema when
+   `contract_version` is 2: the market cap the row's exposures were standardized
+   with, so `factor_standardization` checks the cap-weighted mean of each style
+   over the estimation universe (0 within `1e-4`) as well as the equal-weighted
+   standard deviation. Null rules: every estimation-universe row has a cap; a row
+   outside it may have none. A date on which some estimation-universe rows have a
+   cap and others none is a DQ error (`factor_standardization`, factor
+   `market_cap`), and its mean is not judged.
+3. **The `imputed` bit order**, stated in the schema: bit *i* (value 2^*i*) is the
+   model's *i*-th style in factor position order (the registry's `position`,
+   styles only).
+4. **`config.artifact.transformed_rule`** in the model's registry configuration (so
+   in its hash): a map from every style to `stored` (its own
+   `<style>__transformed` column), `equal` (no column; the transformed value is the
+   final one) or `recovered` (no column; recovered from the run's
+   `restandardize_shift` and `restandardize_scale` diagnostics). A version 2 run of
+   a model without it, or with a style missing or unknown, is refused (exit 3), as
+   is one whose `transformed_stored_for`, where given, disagrees with it. Every
+   `recovered` style must have both rows on every date it has exposures: a style
+   that lost them is refused, where version 1 could not tell it from an `equal`
+   style.
+
+**Version 1 is still read**, as before: no `market_cap`, so the cap-weighted mean is
+not checked and every load says so in `not_checked`; the transformed rule is
+`transformed_stored_for` alone. It is kept because `fu`'s committed fixtures
+(`test/fixtures/factor/`) are version 1 and nothing has been produced in
+production. It can be withdrawn once `fu` writes version 2 and the fixtures are
+regenerated from it.
+
+**`fu_diagnostics`.** `fu`'s diagnostics (its M8, ADR 0008 amendment) record the
+thresholds configuration a run used as a manifest input shaped like `fu_state`:
+`read` `fu_diagnostics`, `fafnir_version` `"none"`, one source with
+`relation` `fu_diagnostics`, `max_ingestion_run_id` and `latest_loaded_at` null,
+`sha256`, and `configuration` (the thresholds; outside the model hash, part of the
+run's identity). The lineage block allows extra keys on the block and its sources,
+so it loads exactly as `fu_state` does, and is stored in `factor.run.inputs`.
+
+**The diagnostic rows `fu` writes, stored as written:** `date` null for a whole-run
+statistic (`factor.diagnostic.trade_date` NULL; the reader allows undated rows in
+`diagnostic.parquet` alone, and a file of nothing but whole-run rows takes its date
+range from the manifest); `factor_code` null for a model-wide statistic
+(`factor_id` NULL); `value` null, never NaN, where a statistic is undefined (a NaN
+is stored NULL too); `breached` always written (the loader's fallback of item 4
+above stays for version 1 runs); and for a bias statistic, `threshold` is the band's
+half-width around 1. The natural key treats NULLs as equal (migration 0049).

@@ -142,6 +142,15 @@ def warehouse(db):
             "(%s, 'sic', %s, %s, %s, 'filed', 'edgar', '0000900107-24-000001')",
             (sid, code, start, end),
         )
+    # A landed EDGAR header for the issuer's CIK (0052), and an attribute snapshot
+    # recorded a while ago (0054): what panel_filings and panel_attribute_snapshots
+    # read.
+    db.execute(
+        "INSERT INTO landing.edgar_filing_header (cik, accession_no, form_type, "
+        "filing_date, sic_code, header_layout) VALUES ('0000900107', "
+        "'0000900107-24-000001', '10-K', '2024-02-01', '5961', 'bracketed')"
+    )
+    repo.write_attribute_snapshot(db, today - timedelta(days=500), None)
     maintenance.refresh_marts(db)
     return {"sid": sid, "secondary": secondary, "today": today}
 
@@ -246,6 +255,19 @@ def _cases(w) -> list[tuple[str, dict]]:
         ("panel_universe", {"start_date": year_ago, "end_date": today}),
         ("panel_classification", {}),
         ("panel_rates", {"start_date": "2024-01-02", "end_date": "2024-01-05"}),
+        # The filer-status and attribute-snapshot reads (0054, ADR 0030).
+        (
+            "panel_filings",
+            {
+                "start_date": year_ago,
+                "end_date": today.isoformat(),
+                "security_ids": [sid, w["secondary"]],
+            },
+        ),
+        (
+            "panel_attribute_snapshots",
+            {"start_date": year_ago, "end_date": today.isoformat()},
+        ),
     ]
 
 

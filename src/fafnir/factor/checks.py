@@ -12,10 +12,11 @@ engine without being redesigned (ADR 0029 §5). A check returns
 :class:`Condition` s; ``error`` ones stop a load, ``warn`` ones are reported and
 flagged and do not.
 
-What one check cannot see is said, not guessed. The exposure file carries no
-market cap, so the cap-weighted half of ``factor_standardization`` is not checked
-(:data:`NOT_CHECKED` says so in every report); the equal-weighted standard
-deviation, which needs no cap, is.
+What one check cannot see is said, not guessed. A contract version 1 exposure file
+carries no market cap, so the cap-weighted half of ``factor_standardization`` is
+not checked for its rows (:func:`not_checked` says so in the report); version 2
+carries ``market_cap`` and both halves are checked. The equal-weighted standard
+deviation needs no cap and is checked for both.
 """
 
 from __future__ import annotations
@@ -32,6 +33,9 @@ import pandas as pd
 #: estimation universe is 1 within this (fu standardizes in float64 and stores
 #: float32, so a few parts in 10^7 is rounding).
 STANDARDIZATION_SD_TOL = 1e-4
+#: The cap-weighted mean of a style's final exposures over the estimation universe
+#: is 0 within this (contract version 2; float32 values, float64 caps).
+STANDARDIZATION_MEAN_TOL = 1e-4
 #: Fewer estimation-universe values than this on a date: the moment is not judged.
 STANDARDIZATION_MIN_N = 10
 #: |sum of cap share x industry return| is zero within this (both float64).
@@ -54,15 +58,26 @@ IMPUTATION_RATE_MAX = 0.50
 
 #: What the run-level checks do not verify, reported with every result.
 NOT_CHECKED = {
-    "factor_standardization": (
-        "the cap-weighted mean is not checked: the exposure file carries no market "
-        "cap (fafnir ADR 0029 amendment)"
-    ),
     "factor_coverage": (
         "coverage is judged against the run's own rows and summary, not against "
         "the warehouse's universe"
     ),
 }
+#: What they do not verify for a contract version 1 run, besides.
+NOT_CHECKED_V1 = {
+    "factor_standardization": (
+        "the cap-weighted mean is not checked: a contract version 1 exposure file "
+        "carries no market cap (fafnir ADR 0026, amendment 2026-12-03)"
+    ),
+}
+
+
+def not_checked(contract_version: int) -> dict:
+    """What a run of this contract version's checks leave unverified."""
+    out = dict(NOT_CHECKED)
+    if contract_version < 2:
+        out.update(NOT_CHECKED_V1)
+    return out
 
 
 @dataclass(frozen=True)
@@ -234,32 +249,71 @@ def check_estu_size(run: RunData) -> list[Condition]:
 # factor_standardization
 # ---------------------------------------------------------------------------
 def check_standardization(run: RunData) -> list[Condition]:
-    """Each style's final exposures have an equal-weighted (population) standard
-    deviation of 1 over the estimation universe on every date, within
-    :data:`STANDARDIZATION_SD_TOL`. A style absent on a date (every value null) is
-    not judged; fu leaves a style out rather than fill it (its ADR 0005)."""
+    """Each style's final exposures over the estimation universe have, on every
+    date, an equal-weighted (population) standard deviation of 1 within
+    :data:`STANDARDIZATION_SD_TOL` and, where the rows carry ``market_cap``
+    (contract version 2), a cap-weighted mean of 0 within
+    :data:`STANDARDIZATION_MEAN_TOL`. A style absent on a date (every value null) is
+    not judged; fu leaves a style out rather than fill it (its ADR 0005). On a date
+    whose estimation-universe rows carry a cap on some rows and not others, the cap
+    is missing where the contract needs it: an error, and the mean is not judged."""
     if run.exposure is None:
         return []
     estu = run.exposure[run.exposure["in_estu"]]
+    has_cap = "market_cap" in estu.columns
     out = []
+    if has_cap:
+        counts = estu.groupby("date")["market_cap"].agg(
+            n="size", with_cap=lambda c: int(c.notna().sum())
+        )
+        partial = counts[(counts["with_cap"] > 0) & (counts["with_cap"] < counts["n"])]
+        for d, row in partial.iterrows():
+            out.append(
+                Condition(
+                    "factor_standardization",
+                    "error",
+                    _key(run, date=d, factor="market_cap"),
+                    {
+                        "estu_rows": int(row["n"]),
+                        "rows_without_market_cap": int(row["n"] - row["with_cap"]),
+                    },
+                )
+            )
+        judged_dates = set(counts.index[counts["with_cap"] == counts["n"]])
     for style in run.styles:
         if style not in estu.columns:
             continue
-        values = estu[["date", style]].dropna()
+        cols = ["date", style, "market_cap"] if has_cap else ["date", style]
+        values = estu[cols].dropna(subset=[style])
         if values.empty:
             continue
-        grouped = values.groupby("date")[style]
+        grouped = values.groupby("date")
         stats = pd.DataFrame(
             {
                 "n": grouped.size(),
-                "sd": grouped.apply(lambda s: float(np.std(s.to_numpy(float), ddof=0))),
+                "sd": grouped[style].apply(
+                    lambda s: float(np.std(s.to_numpy(float), ddof=0))
+                ),
             }
         )
-        bad = stats[
-            (stats["n"] >= STANDARDIZATION_MIN_N)
-            & ((stats["sd"] - 1.0).abs() > STANDARDIZATION_SD_TOL)
-        ]
-        for d, row in bad.iterrows():
+        if has_cap:
+            cap = values["market_cap"].to_numpy(float)
+            weighted = (
+                pd.DataFrame(
+                    {
+                        "date": values["date"].to_numpy(),
+                        "w": cap,
+                        "wx": cap * values[style].to_numpy(float),
+                    }
+                )
+                .groupby("date")[["w", "wx"]]
+                .sum()
+            )
+            mean = weighted["wx"] / weighted["w"].where(weighted["w"] > 0)
+            stats["mean"] = mean.where(mean.index.isin(list(judged_dates)))
+        enough = stats["n"] >= STANDARDIZATION_MIN_N
+        bad_sd = stats[enough & ((stats["sd"] - 1.0).abs() > STANDARDIZATION_SD_TOL)]
+        for d, row in bad_sd.iterrows():
             out.append(
                 Condition(
                     "factor_standardization",
@@ -272,6 +326,25 @@ def check_standardization(run: RunData) -> list[Condition]:
                     },
                 )
             )
+        if has_cap:
+            bad_mean = stats[
+                enough
+                & stats["mean"].notna()
+                & (stats["mean"].abs() > STANDARDIZATION_MEAN_TOL)
+            ]
+            for d, row in bad_mean.iterrows():
+                out.append(
+                    Condition(
+                        "factor_standardization",
+                        "error",
+                        _key(run, date=d, factor=style, moment="cap_weighted_mean"),
+                        {
+                            "cap_weighted_mean": _finite(row["mean"]),
+                            "n": int(row["n"]),
+                            "tolerance": STANDARDIZATION_MEAN_TOL,
+                        },
+                    )
+                )
     return out
 
 

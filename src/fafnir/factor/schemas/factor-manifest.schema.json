@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/rtrimble13/fafnir/blob/main/doc/schemas/factor-manifest.schema.json",
-  "title": "fu run artifact manifest, contract version 1",
-  "description": "manifest.json of a run artifact that fu writes and `fafnir factor load` reads (fafnir ADR 0026 section 2; fu ADR 0006). This file in rtrimble13/fafnir is the authoritative copy; fu vendors it, and each repository tests a fixture manifest against it. A change to it is a new contract_version, made in both repositories together.",
+  "title": "fu run artifact manifest, contract version 2",
+  "description": "manifest.json of a run artifact that fu writes and `fafnir factor load` reads (fafnir ADR 0026 section 2; fu ADR 0006). This file in rtrimble13/fafnir is the authoritative copy; fu vendors it, and each repository tests a fixture manifest against it. A change to it is a new contract_version, made in both repositories together. Version 2 (fafnir ADR 0026, amendment 2026-12-03; ADR 0030): every exposure file carries a market_cap column (double), the market cap the row's exposures were standardized with, so the loader checks the cap-weighted mean of each style; the imputed column is a bitmask whose bit i is the model's i-th style in factor position order; and the model's configuration (config.artifact.transformed_rule, in the registry) names, for every style, how its transformed exposure is found: stored, equal or recovered. Version 1 is still read, without the cap-weighted check and with transformed_stored_for alone.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -11,8 +11,8 @@
   ],
   "properties": {
     "contract_version": {
-      "const": 1,
-      "description": "The version of this contract: the file layout and this schema."
+      "enum": [1, 2],
+      "description": "The version of this contract: the file layout and this schema. fu writes 2; 1 is the first layout, still read."
     },
     "run_id": {
       "type": "string",
@@ -86,6 +86,32 @@
       "additionalProperties": false
     }
   },
+  "allOf": [
+    {
+      "$comment": "Contract version 2: every exposure file has a market_cap column of type double.",
+      "if": { "properties": { "contract_version": { "const": 2 } } },
+      "then": {
+        "properties": {
+          "outputs": {
+            "items": {
+              "if": { "properties": { "dataset": { "const": "exposure" } } },
+              "then": {
+                "properties": {
+                  "columns": {
+                    "contains": {
+                      "type": "object",
+                      "required": ["name", "type"],
+                      "properties": { "name": { "const": "market_cap" }, "type": { "const": "double" } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "date": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
@@ -103,7 +129,7 @@
       "additionalProperties": true,
       "required": ["read", "relations", "sources", "read_at", "fafnir_version", "args"],
       "properties": {
-        "read": { "type": "string", "description": "The bulk read: panel_prices, panel_statements, panel_universe, panel_classification, rates, calendar_days." },
+        "read": { "type": "string", "description": "The bulk read: panel_prices, panel_statements, panel_universe, panel_classification, panel_rates, panel_filings, panel_attribute_snapshots, rates, calendar_days." },
         "relations": {
           "type": "array",
           "items": { "type": "string" },
@@ -155,7 +181,8 @@
               "name": { "type": "string", "minLength": 1 },
               "type": { "type": "string", "minLength": 1, "description": "The Arrow type as its name: int64, date32[day], float, double, bool, string, list<item: double>." }
             }
-          }
+          },
+          "description": "The file's columns. An exposure file's imputed column is a bitmask: bit i (value 2^i) is set when the model's i-th style, in factor position order (the registry's position, styles only), was imputed on the row."
         }
       },
       "allOf": [

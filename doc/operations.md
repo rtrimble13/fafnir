@@ -1997,6 +1997,35 @@ rates and before `db refresh-marts`, as upkeep.
 To rebuild every interval from what is landed (after a fix to the building rules):
 `fafnir ingest classification --rebuild`. It reads nothing from EDGAR.
 
+## The attribute snapshot
+
+`fafnir ingest attribute-snapshot` records, per security, the exchange, the vendor
+category, the trading currency and the fund and ETF flags, the attributes fafnir holds
+only as of today and that `fu`'s estimation universe reads that way
+([ADR 0030](adr/0030-estimation-universe-attributes-point-in-time.md)). Their history
+exists only from the first snapshot on, so the step runs every night, after the
+classification (`scripts/daily_update.sh`, an upkeep step).
+
+```bash
+F=/opt/fafnir/.venv/bin/fafnir
+sudo -u fafnir $F ingest attribute-snapshot --dry-run     # counts; writes nothing
+sudo -u fafnir $F ingest attribute-snapshot               # the first one: every security
+sudo -u fafnir $F ingest attribute-snapshot --json        # nightly: the changes
+```
+
+The first run writes a row for every security (about 34,000); each later run writes
+a row only for a security whose attributes changed, dated the run's day in US
+Eastern time. Running it twice on a day replaces that day's rows; it refuses a
+`--date` behind a snapshot already recorded. `attribute_snapshot_stale` flags a
+snapshot that has begun and not succeeded for more than four days: a change made
+while it is stopped is recorded when it next runs, dated that day. Check the run with
+`SELECT * FROM ops.ingestion_run WHERE endpoint = 'attribute-snapshot' ORDER BY
+started_at DESC LIMIT 3`.
+
+`duk panel attribute-snapshots -s D -e D -o DIR` exports it for `fu`'s
+`scripts/measure_estu_attributes.py --snapshot`, the measurement the M9 pilot review
+reads.
+
 ## The factor registry
 
 The factor platform ([master roadmap](plans/operation-fafnir-master-roadmap.md)) is
@@ -2136,7 +2165,7 @@ is not the stored one. Both sides compute it the same way:
 The name, the version label, the status and the index definitions are not in the
 document: none of them changes a number. `fafnir.factor.registry.config_hash` is
 the implementation, and the example file's model hashes to
-`96a1667afc6f0701f16651c7d8b9e21f3890043ac97a227310d192ff585a6eda`, which a test
+`0001f1cc35eca239ca028e1ca6a2223c66be87c7a8de9ecfd514c3bbc3fe7016`, which a test
 pins on this side and `fu` reproduces on its own.
 
 ---
@@ -2163,8 +2192,11 @@ Four steps, and a failure in any of the first three changes nothing a reader see
    against its sha256, rows, columns, Arrow types and dates; no file it does not
    list. Then the registry: the model version by name and version, with the
    manifest's `config_hash`; every factor and index the files name is the model's;
-   the exposure files carry exactly the transformed columns
-   `config.artifact.transformed_stored_for` names; every date is an NYSE session. A
+   the exposure files carry exactly the transformed columns the model's rule stores
+   (contract version 2: `config.artifact.transformed_rule`, a rule for every style,
+   and a `market_cap` column; version 1: `transformed_stored_for`), and a style whose
+   transformed value is recovered has its `restandardize_*` diagnostics on every
+   date; every date is an NYSE session (a whole-run diagnostic has none). A
    draft model's research runs load; its daily and backfill runs wait for it to be
    published.
 2. **Stage.** The security-level files are copied into `<store_dir>/.staging/<run_id>/`

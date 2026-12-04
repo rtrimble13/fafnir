@@ -6,7 +6,8 @@ Three steps, each runnable alone:
 1. **Select.** Read a form index (a quarter's, or a day's) and keep the filings
    of CIKs fafnir knows: a security's, through its Sharadar row or the master,
    or a Sharadar common-stock or fundamentals row's. Per CIK and quarter, the
-   first 10-K or 10-Q (or a variant), else the first filing of any form.
+   first report (a 10-K or 10-Q or a variant, or a 20-F, 40-F or 6-K; ADR 0030),
+   else the first filing of any form.
 2. **Fetch.** Read each chosen filing's header and land the SIC code it gives
    that CIK in ``landing.edgar_filing_header``. A header already landed is not
    read again, so a run that stops resumes where it stopped.
@@ -44,7 +45,13 @@ from fafnir.db.connection import Database
 from fafnir.ingest.runlog import RunLog
 from fafnir.logging_config import get_logger
 from fafnir.sources.base import SourceError
-from fafnir.sources.edgar import EdgarClient, EdgarNotFound, IndexEntry, choose_per_cik
+from fafnir.sources.edgar import (
+    REPORT_FORMS,
+    EdgarClient,
+    EdgarNotFound,
+    IndexEntry,
+    choose_per_cik,
+)
 
 logger = get_logger("ingest.classification")
 
@@ -398,10 +405,10 @@ def load_classification(
         The daily indexes from the day after the watermark (or ``days``) to
         ``today``; with no watermark yet, from the first day of ``today``'s
         quarter, the one the backfill leaves to it. Per CIK, a filing is read when
-        the CIK has no header landed for the filing's quarter yet, or it is a 10-K
-        or 10-Q and none of the quarter's is. A weekday with no index is a holiday
-        when it is older than ``UNPUBLISHED_DAYS`` before ``today``, and not yet
-        published otherwise: the watermark stops before it.
+        the CIK has no header landed for the filing's quarter yet, or it is a report
+        (``REPORT_FORMS``) and none of the quarter's is. A weekday with no index is a
+        holiday when it is older than ``UNPUBLISHED_DAYS`` before ``today``, and not
+        yet published otherwise: the watermark stops before it.
     ``rebuild``
         Step 3 alone, from the landed headers; no request is made.
 
@@ -545,7 +552,7 @@ def _nightly(
         chosen = []
         for entry in choose_per_cik(mine).values():
             forms = held.get(entry.cik)
-            has_report = any(re.match(r"^10-?[KQ]", f) for f in forms or [])
+            has_report = any(REPORT_FORMS.match(f) for f in forms or [])
             if forms is None or (entry.is_report and not has_report):
                 chosen.append(entry)
         result.chosen += len(chosen)
