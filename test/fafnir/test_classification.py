@@ -20,7 +20,8 @@ from fafnir.dq import checks
 from fafnir.dq import recheck as dq_recheck
 from fafnir.ingest import classification as cls
 from fafnir.ingest.classification import Interval, build_intervals, for_security
-from fafnir.sources.edgar import EdgarClient
+from fafnir.sources.base import TransientSourceError
+from fafnir.sources.edgar import EdgarClient, IndexEntry, ParsedHeader
 
 D = date
 
@@ -169,6 +170,9 @@ class FakeEdgar:
         # How a file EDGAR does not hold is answered: 404, or 403 with the
         # archive's AccessDenied document, as the real EDGAR does (2026-12-04).
         self.missing = 404
+        # Accession -> how many more requests for it answer 502 (the client makes
+        # four a read): 4 fails one read, a large number every read (#322).
+        self.failing: dict[str, int] = {}
 
     def _missing(self):
         if self.missing == 403:
@@ -200,6 +204,9 @@ class FakeEdgar:
             )
             return _Resp(200, text.encode())
         acc = url.rsplit("/", 1)[1][:-4]
+        if self.failing.get(acc, 0) > 0:
+            self.failing[acc] -= 1
+            return _Resp(502)
         for cik, form, day, a, sic in self.filings:
             if a == acc:
                 text = HEADER.format(
@@ -521,6 +528,179 @@ def test_the_as_of_read_has_no_look_ahead(amzn):
     early = _as_of(db, D(2023, 3, 1))
     assert early[sid]["knowledge_source"] == "carried_back" and twin not in early
     assert _as_of(db, D(2023, 1, 31)) == {}
+
+
+# -- a header EDGAR will not serve (#322) ---------------------------------------
+
+
+@pytest.mark.integration
+def test_a_header_unanswered_once_is_read_again_and_lands(amzn):
+    db, sid, _, fake = amzn
+    q3 = next(f[3] for f in fake.filings if f[2] == D(2023, 8, 9))
+    fake.failing[q3] = 4  # one read's four requests
+    result = cls.load_classification(
+        db,
+        _client(fake),
+        mode="backfill",
+        from_quarter=(2023, 2),
+        to_quarter=(2024, 1),
+        today=D(2024, 6, 1),
+    )
+    assert result.unanswered == [] and result.fetched == 4
+    assert db.fetchval("SELECT count(*) FROM landing.edgar_filing_header") == 4
+    assert repo.get_watermark(db, "edgar", "filing-headers") == D(2024, 3, 31)
+
+
+@pytest.mark.integration
+def test_a_header_never_answered_is_recorded_and_the_rest_of_the_run_stands(amzn):
+    # 2026-12-04: one filing EDGAR answered 502 or 504 ended a backfill run every 5
+    # to 75 minutes, and the run's last unsaved batch with it.
+    db, sid, _, fake = amzn
+    q3 = next(f for f in fake.filings if f[2] == D(2023, 8, 9))
+    fake.failing[q3[3]] = 10**6
+    result = cls.load_classification(
+        db,
+        _client(fake),
+        mode="backfill",
+        from_quarter=(2023, 2),
+        to_quarter=(2024, 1),
+        today=D(2024, 6, 1),
+    )
+    assert result.unanswered == [f"{q3[0].zfill(10)}/{q3[3]}"]
+    assert db.fetchval("SELECT count(*) FROM landing.edgar_filing_header") == 3
+    # The quarter counts as read: the watermark passes it.
+    assert repo.get_watermark(db, "edgar", "filing-headers") == D(2024, 3, 31)
+    # Without 2023Q3's header the 2731 interval runs on to the Q4 change.
+    assert _history(db, sid)[-1] == ("5961", D(2023, 11, 8), None, "filed")
+    run = db.fetchone("SELECT status, params FROM ops.ingestion_run")
+    assert run["status"] == "success"
+    assert run["params"]["result"]["unanswered_filings"] == result.unanswered
+    # Re-read over its quarter once EDGAR serves it; the watermark stays put.
+    fake.failing.clear()
+    again = cls.load_classification(
+        db,
+        _client(fake),
+        mode="backfill",
+        from_quarter=(2023, 3),
+        to_quarter=(2023, 3),
+        today=D(2024, 6, 1),
+    )
+    assert again.landed == 1 and again.unanswered == []
+    assert repo.get_watermark(db, "edgar", "filing-headers") == D(2024, 3, 31)
+
+
+@pytest.mark.integration
+def test_the_nightly_passes_over_a_header_never_answered_too(amzn):
+    db, _, _, fake = amzn
+    repo.set_watermark(db, "edgar", "daily-index", D(2024, 5, 1))
+    bad = acc(1018724)
+    fake.filings.append(("1018724", "8-K", D(2024, 5, 2), bad, "5961"))
+    fake.failing[bad] = 10**6
+    result = cls.load_classification(
+        db, _client(fake), mode="nightly", today=D(2024, 5, 7)
+    )
+    assert result.unanswered == [f"0001018724/{bad}"]
+    # The day counts as read; 05-03 has no index (a holiday here) and 05-06's is
+    # not out yet, so the watermark stops at 05-03.
+    assert result.days[0] == "2024-05-02"
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 3)
+
+
+# The reading rules, without a database: a fake client and repository.
+
+
+def _entries(n):
+    return [
+        IndexEntry(
+            "10-Q",
+            "SYNTHETIC",
+            f"{i:010d}",
+            D(2024, 5, 1),
+            f"edgar/data/{i}/{i:010d}-24-{i:06d}.txt",
+        )
+        for i in range(1, n + 1)
+    ]
+
+
+class _Client:
+    """``fail`` maps a CIK to the number of reads that fail for it."""
+
+    def __init__(self, fail):
+        self.fail = dict(fail)
+        self.reads = []
+        self.pauses = []
+        self.bytes_downloaded = 0
+
+    def filing_header(self, entry):
+        self.reads.append(entry.cik)
+        if self.fail.get(entry.cik, 0) > 0:
+            self.fail[entry.cik] -= 1
+            raise TransientSourceError(f"{entry.path}: no answer (HTTP 502)")
+        return ParsedHeader("1311", "OIL", "legacy", True)
+
+    def pause(self, seconds):
+        self.pauses.append(seconds)
+
+
+class _Run:
+    run_id = None
+    rows_inserted = 0
+    bytes_downloaded = 0
+
+    def checkpoint(self):
+        pass
+
+
+@pytest.fixture
+def no_db(monkeypatch):
+    landed = []
+    monkeypatch.setattr(repo, "landed_edgar_accessions", lambda db, keys: set())
+    monkeypatch.setattr(
+        repo,
+        "land_edgar_headers",
+        lambda db, rows, ingestion_run_id: landed.extend(rows) or len(rows),
+    )
+    return landed
+
+
+def _fetch(client, entries):
+    result = cls.ClassificationResult(mode="backfill", dry_run=False)
+    cls._fetch(None, client, _Run(), entries, result, limit=None)
+    return result
+
+
+def test_a_read_that_fails_is_retried_once_after_a_pause(no_db):
+    client = _Client({"0000000002": 1, "0000000004": 5})
+    result = _fetch(client, _entries(5))
+    assert client.pauses == [cls.UNANSWERED_PAUSE]
+    assert client.reads.count("0000000002") == 2  # answered the second time
+    assert result.unanswered == ["0000000004/0000000004-24-000004"]
+    assert result.landed == 4 and len(no_db) == 4
+
+
+def test_many_failures_in_a_row_end_the_run_and_land_what_was_read(no_db):
+    n = cls.UNANSWERED_IN_A_ROW
+    entries = _entries(cls.BATCH + n + 5)  # more than one batch read first
+    fail = {e.cik: 99 for e in entries[cls.BATCH + 3 : cls.BATCH + 3 + n]}
+    with pytest.raises(TransientSourceError, match=f"{n} filings in a row"):
+        _fetch(_Client(fail), entries)
+    # The whole first batch and the three after it: none of it is lost.
+    assert len(no_db) == cls.BATCH + 3
+
+
+def test_scattered_failures_end_the_run_past_their_share(no_db):
+    entries = _entries(1000)
+    # Every 40th fails for good: 25 of 1,000, over the 2% ceiling of 20, and
+    # never ten in a row.
+    fail = {e.cik: 99 for e in entries[::40]}
+    with pytest.raises(TransientSourceError, match="25 of 1000 filings unanswered"):
+        _fetch(_Client(fail), entries)
+    assert len(no_db) == 975  # what did answer is landed
+    # At the ceiling the run stands and records them.
+    no_db.clear()
+    fail = {e.cik: 99 for e in entries[::50]}
+    result = _fetch(_Client(fail), entries)
+    assert len(result.unanswered) == 20 and len(no_db) == 980
 
 
 @pytest.mark.integration

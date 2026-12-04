@@ -225,3 +225,22 @@ the first **report** (`fafnir.sources.edgar.REPORT_FORMS`: the 10-K and 10-Q fam
 backfill and the nightly alike. The headers still give the SIC code as before;
 only which filing a foreign filer's quarter lands changes. Nothing had been loaded,
 so no landed history moves.
+
+## Amendment (2026-12-04): a header EDGAR will not serve is passed over and recorded
+
+On its first day the backfill hit a filing EDGAR would not serve, an HTTP 502 or
+504 after the client's four tries, every 5 to 75 minutes. Each one ended the run
+(#322). The loader now passes
+such a header over and reads it once more at the end of its quarter or day. If it is
+still unanswered, the header is recorded in the run (`params.result.unanswered_filings`)
+and the quarter or day still counts as read.
+
+This is decision 4's rule in the loader's terms: what was not read is not invented.
+No interval is made from the missing header. The interval before it simply runs
+until the CIK's next header, so a change of code is seen one filing late, at worst a
+quarter. Re-reading the quarter (`--backfill --from Q --to Q`) lands the header
+later, and the next build dates the change correctly.
+
+Many headers unanswered still end the run as before (`TransientSourceError`, the
+CLI's exit 75): ten in a row, or more than 2% of a quarter's reads after the second
+read. That is EDGAR out of reach, not one file.
