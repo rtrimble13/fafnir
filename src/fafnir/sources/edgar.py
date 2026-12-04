@@ -8,8 +8,8 @@ Two kinds of read, both public files under ``https://www.sec.gov/Archives/edgar/
     the path of the full submission. The gzip of ``form.idx`` (5.7 MB against
     57 MB for 2024 Q1, measured 2026-12-03).
 ``daily-index/YYYY/QTRn/form.YYYYMMDD.idx``
-    The same for one day, the date written ``YYYYMMDD``. Absent (404) for a day
-    EDGAR did not open.
+    The same for one day, the date written ``YYYYMMDD``. Absent for a day EDGAR
+    did not open, and for one not yet published.
 ``data/<cik>/<accession>.txt``
     A full submission. Only its SGML header is wanted, which ends within the
     first few kilobytes: the client asks for a byte range and stops reading at
@@ -69,8 +69,16 @@ _HEADER_END = re.compile(rb"</(?:SEC|IMS)-HEADER>", re.IGNORECASE)
 REPORT_FORMS = re.compile(r"^10-?[KQ]")
 
 
+#: How EDGAR's archive answers for a file it does not hold: a 403 carrying its
+#: storage's own "AccessDenied" error document, not a 404 (seen 2026-12-04 for a
+#: holiday's daily index and for one not yet published). A client the SEC refuses
+#: gets the SEC's HTML page instead, which stays an error.
+_MISSING_OBJECT = b"<Code>AccessDenied</Code>"
+
+
 class EdgarNotFound(SourceError):
-    """The file is not on EDGAR (404): a day with no index, a withdrawn filing."""
+    """The file is not on EDGAR: a day with no index, a withdrawn filing. A 404, or
+    the archive's 403 for a file it does not hold (``_MISSING_OBJECT``)."""
 
 
 @dataclass(frozen=True)
@@ -343,8 +351,10 @@ class EdgarClient:
             self.request_count += 1
             try:
                 status = resp.status_code
-                if status == 404:
-                    raise EdgarNotFound(f"{url}: not on EDGAR (404)")
+                if status == 404 or (
+                    status == 403 and _MISSING_OBJECT in resp.content[:2048]
+                ):
+                    raise EdgarNotFound(f"{url}: not on EDGAR (HTTP {status})")
                 if status == 429 or status >= 500:
                     last = f"HTTP {status}"
                     if not is_last:

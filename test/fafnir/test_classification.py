@@ -151,6 +151,13 @@ INDEX_HEAD = (
 )
 
 
+#: EDGAR's answer for a file it does not hold (the body of a real 403, 2026-12-04).
+S3_ACCESS_DENIED = (
+    b'<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code>'
+    b"<Message>Access Denied</Message><RequestId>X</RequestId></Error>"
+)
+
+
 class FakeEdgar:
     """EDGAR as the tests want it: filings by quarter, and the headers they carry.
     ``filings`` are ``(cik, form, filing_date, accession, sic)``; ``sic`` None
@@ -159,6 +166,14 @@ class FakeEdgar:
     def __init__(self, filings):
         self.filings = list(filings)
         self.requests = []
+        # How a file EDGAR does not hold is answered: 404, or 403 with the
+        # archive's AccessDenied document, as the real EDGAR does (2026-12-04).
+        self.missing = 404
+
+    def _missing(self):
+        if self.missing == 403:
+            return _Resp(403, S3_ACCESS_DENIED)
+        return _Resp(404)
 
     def _index(self, rows) -> bytes:
         lines = [
@@ -179,7 +194,7 @@ class FakeEdgar:
             day = D(*map(int, (url[-12:-8], url[-8:-6], url[-6:-4])))
             rows = [f for f in self.filings if f[2] == day]
             if not rows:
-                return _Resp(404)
+                return self._missing()
             text = (
                 self._index(rows).decode().replace(f"{day:%Y-%m-%d}", f"{day:%Y%m%d}")
             )
@@ -201,7 +216,7 @@ class FakeEdgar:
                         "",
                     )
                 return _Resp(200, text.encode())
-        return _Resp(404)
+        return self._missing()
 
 
 class _Resp:
@@ -440,6 +455,47 @@ def test_the_nightly_reads_the_days_index_and_extends_the_history(amzn):
         ("5961", D(2023, 11, 8), D(2024, 5, 5), "filed"),
         ("6199", D(2024, 5, 6), None, "filed"),
     ]
+
+
+@pytest.mark.integration
+def test_a_recent_day_with_no_index_is_waited_for_not_passed_over(amzn):
+    # At the nightly's hour (about 03:30 UTC) the index of the day before is often
+    # not out yet. EDGAR answers a missing index with a 403 and its AccessDenied
+    # document: absence, not a refusal. The day before ``today`` is waited for.
+    db, _, _, fake = amzn
+    fake.missing = 403
+    repo.set_watermark(db, "edgar", "daily-index", D(2024, 5, 1))
+    fake.filings.append(("1018724", "8-K", D(2024, 5, 2), acc(1018724), "5961"))
+    result = cls.load_classification(
+        db, _client(fake), mode="nightly", today=D(2024, 5, 7)
+    )
+    # 05-03 is past: a holiday. 05-06, the day before today, is not published yet.
+    assert result.days == ["2024-05-02", "2024-05-03 (no index)"]
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 3)
+
+
+@pytest.mark.integration
+def test_the_first_nightly_starts_at_the_quarters_first_day(amzn):
+    # With no watermark the nightly once read ``today`` alone, never published at
+    # its hour, so the watermark never started. It reads the quarter instead: the
+    # backfill reads only quarters that are complete.
+    db, sid, _, fake = amzn
+    fake.missing = 403
+    fake.filings += [
+        ("1018724", "8-K", D(2024, 3, 28), acc(1018724), "4000"),  # Q1: the backfill's
+        ("1018724", "10-Q", D(2024, 4, 2), acc(1018724), "6199"),
+    ]
+    result = cls.load_classification(
+        db, _client(fake), mode="nightly", today=D(2024, 4, 5)
+    )
+    assert result.days == [
+        "2024-04-01 (no index)",
+        "2024-04-02",
+        "2024-04-03 (no index)",
+    ]
+    assert result.fetched == 1
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 4, 3)
+    assert _history(db, sid)[-1][:2] == ("6199", D(2024, 4, 2))
 
 
 @pytest.mark.integration
