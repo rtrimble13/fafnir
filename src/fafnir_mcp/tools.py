@@ -1063,6 +1063,133 @@ def treasury_rates(
 
 
 # ---------------------------------------------------------------------------
+# The factor API (roadmap M7): the reads behind `duk factor`
+# ---------------------------------------------------------------------------
+_FACTOR_NOTE = (
+    "Floating-point estimates of a statistical model; there is no exact form. "
+    "provenance names the model version (name, version, status, config_hash), the "
+    "dates read, the run ids the rows came from, and notes on what the rows cannot "
+    "say: read them before using the numbers."
+)
+
+
+def _factor_envelope(panel, cap: int, **extra) -> dict:
+    rows = [
+        {k: _plain_float(v) for k, v in row.items()} for row in panel.table.to_pylist()
+    ]
+    return envelope(
+        rows,
+        max_rows=cap,
+        provenance=jsonable(panel.lineage),
+        note=_FACTOR_NOTE,
+        **extra,
+    )
+
+
+def factor_models(*, dsn: str, model: Optional[str] = None) -> dict:
+    """The factor registry, as ``duk factor models``: one row per model version and
+    factor, in position order, with each factor's first fully observed date."""
+    from duk.datasource.factors import factor_models as read
+
+    try:
+        panel = read(dsn=dsn, model=model)
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    return _factor_envelope(panel, DEFAULT_MAX_ROWS)
+
+
+def factor_exposures(
+    *,
+    dsn: str,
+    symbols: Optional[list[str]] = None,
+    date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    model: Optional[str] = None,
+    raw: bool = False,
+    limit: Optional[int] = None,
+) -> dict:
+    """Exposures per security and session, as ``duk factor exposures``: symbols
+    over start_date..end_date, or a date for a cross-section (symbols narrow it).
+    Each style's final exposure, its transformed exposure by the model's declared
+    rule, and whether it was imputed."""
+    from duk.datasource.factors import factor_exposures as read
+
+    cap = clamp_limit(limit, DEFAULT_MAX_ROWS)
+    named = [_resolve_named(dsn, s) for s in symbols or []]
+    labels = {sid: label for label, sid in named}
+    try:
+        panel = read(
+            dsn=dsn,
+            model=model,
+            security_ids=[sid for _, sid in named] or None,
+            date=_parse_date(date, "date"),
+            start_date=_parse_date(start_date, "start_date"),
+            end_date=_parse_date(end_date, "end_date"),
+            raw=raw,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    answer = _factor_envelope(panel, cap)
+    if labels:
+        for row in answer["rows"]:
+            row["symbol"] = labels.get(row.get("security_id"))
+    return answer
+
+
+def factor_returns(
+    *,
+    dsn: str,
+    start_date: str,
+    end_date: str,
+    model: Optional[str] = None,
+    factors: Optional[list[str]] = None,
+    cumulative: bool = False,
+    limit: Optional[int] = None,
+) -> dict:
+    """Factor returns per session, as ``duk factor returns``: decimal, with
+    standard errors and t-statistics, and the compounded return with cumulative."""
+    from duk.datasource.factors import factor_returns as read
+
+    cap = clamp_limit(limit, DEFAULT_MAX_ROWS)
+    try:
+        panel = read(
+            dsn=dsn,
+            model=model,
+            start_date=_parse_date(start_date, "start_date"),
+            end_date=_parse_date(end_date, "end_date"),
+            factors=factors,
+            cumulative=cumulative,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    return _factor_envelope(panel, cap)
+
+
+def factor_covariance(
+    *,
+    dsn: str,
+    date: str,
+    model: Optional[str] = None,
+    correlation: bool = False,
+) -> dict:
+    """The factor covariance (or correlation) matrix in force on a date, as
+    ``duk factor covariance``: one row per factor, one column per factor."""
+    from duk.datasource.factors import factor_covariance as read
+
+    try:
+        panel = read(
+            dsn=dsn,
+            model=model,
+            date=_parse_date(date, "date"),
+            correlation=correlation,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    return _factor_envelope(panel, DEFAULT_MAX_ROWS)
+
+
+# ---------------------------------------------------------------------------
 # ops profile -- the operational record (migration 0021, ADR 0010)
 # ---------------------------------------------------------------------------
 

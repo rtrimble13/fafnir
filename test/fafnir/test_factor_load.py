@@ -23,6 +23,7 @@ from click.testing import CliRunner
 
 from fafnir import cli
 from fafnir.db import repository as repo
+from fafnir.db import seed
 from fafnir.dq import checks as dq
 from fafnir.factor import artifact as fa
 from fafnir.factor import checks as fc
@@ -33,9 +34,9 @@ from fafnir.ingest import factors as loader
 pytestmark = pytest.mark.integration
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "factor"
-RUN1 = "b1bec0f8-d3ed-5bce-be21-a589b086a58e"
-RUN2 = "413e4467-ac49-557b-a25f-49d0eb38bce5"
-RUN2B = "24c93a95-514a-5135-91a3-0299f108005a"
+RUN1 = "3c98ddbb-891f-50f1-9527-26319a8a9af4"
+RUN2 = "bee08892-7a8c-5064-96c0-f732cc11510d"
+RUN2B = "07697714-7de2-54fb-81c4-72b8d6df92b4"
 FACTOR_TABLES = """
     factor.diagnostic, factor.index_level, factor.index_def,
     factor.factor_covariance, factor.regression_stat, factor.factor_return,
@@ -46,9 +47,8 @@ FACTOR_TABLES = """
 
 @pytest.fixture()
 def fdb(db):
-    """The test database with the factor schema emptied, and 2020's weekdays as
-    NYSE sessions for the test's duration (fu's golden fixture counts every weekday
-    a session; see the fixtures' README)."""
+    """The test database with the factor schema emptied, and 2020's NYSE sessions
+    (the test seed holds 2023-2024 only) for the test's duration."""
 
     def empty():
         db.execute("ALTER TABLE factor.model_def DISABLE TRIGGER USER")
@@ -58,19 +58,17 @@ def fdb(db):
         db.execute("ALTER TABLE factor.model_factor ENABLE TRIGGER USER")
 
     empty()
-    day, added = dt.date(2020, 1, 1), []
-    while day.year == 2020:
-        if day.weekday() < 5:
-            row = db.fetchone(
-                """
-                INSERT INTO ref.trading_calendar (exchange_code, trade_date, is_open)
-                VALUES ('NYSE', %s, true) ON CONFLICT DO NOTHING RETURNING trade_date
-                """,
-                (day,),
-            )
-            if row:
-                added.append(day)
-        day += dt.timedelta(days=1)
+    added = []
+    for day in seed.trading_days(2020, 2020):
+        row = db.fetchone(
+            """
+            INSERT INTO ref.trading_calendar (exchange_code, trade_date, is_open)
+            VALUES ('NYSE', %s, true) ON CONFLICT DO NOTHING RETURNING trade_date
+            """,
+            (day,),
+        )
+        if row:
+            added.append(day)
     yield db
     empty()
     db.execute(
@@ -153,7 +151,7 @@ def test_fus_runs_load_and_a_second_load_changes_nothing(fdb, load, store):
             "SELECT count(DISTINCT trade_date) FROM factor.current_run "
             "WHERE model_id IS NOT NULL"
         )
-        == 16 + 7
+        == 15 + 7  # NYSE sessions: Memorial Day (2020-05-25) is not one
     )
     for p in repo.factor_partitions(fdb):
         published = store.published(p["path"])
@@ -170,7 +168,7 @@ def test_fus_runs_load_and_a_second_load_changes_nothing(fdb, load, store):
         (RUN1,),
     )
     assert run["status"] == "promoted" and run["ingestion_run_id"] is not None
-    assert run["fu_git_sha"].startswith("893b22d")
+    assert run["fu_git_sha"].startswith("7d93069")
 
 
 def test_every_factor_check_passes_on_what_was_loaded(fdb, load, store):
@@ -253,10 +251,10 @@ def test_every_date_is_a_session(fdb, load):
     _sync(fdb)
     fdb.execute(
         "DELETE FROM ref.trading_calendar WHERE exchange_code = 'NYSE' "
-        "AND trade_date = '2020-05-25'"
+        "AND trade_date = '2020-05-27'"
     )
     result = load("run1")
-    assert result.exit_code == 3 and "2020-05-25" in result.message
+    assert result.exit_code == 3 and "2020-05-27" in result.message
 
 
 # -- atomicity: a failure at each step leaves nothing visible --------------------------

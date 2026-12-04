@@ -23,8 +23,10 @@ file has a `market_cap` column (`double`), the cap its exposures were standardiz
 with; the `imputed` column's bit *i* is the model's *i*-th style in position order;
 and the model's registry configuration carries `config.artifact.transformed_rule`,
 a `stored` | `equal` | `recovered` rule for every style (the example registry's
-model has one, which is why its hash changed with version 2). Version 1 manifests
-are still loaded, with the cap-weighted mean unchecked.
+model has one, which is why its hash changed with version 2). The schema still lists
+version 1, so fu's vendored copy need not change, but fafnir's loader refuses it
+([ADR 0026, amendment of 2026-12-04](../adr/0026-factor-outputs-load-from-run-artifacts.md)):
+fu 0.6.0 and later write version 2.
 
 The manifest's paths are relative to the artifact directory. An exposure file's
 `model=` path segment is `<name>.<version>` (`model=us_equity_v1.1`; ADR 0026,

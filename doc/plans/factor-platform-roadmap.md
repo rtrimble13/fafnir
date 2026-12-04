@@ -694,8 +694,10 @@ criterion is met against `fu`'s own artifacts (`test/fixtures/factor`, from `fu`
 M5): they load, a second load is a no-op, and every check passes on them.
 Departures are in [ADR 0026's](../adr/0026-factor-outputs-load-from-run-artifacts.md)
 and [ADR 0029's](../adr/0029-factor-pipeline-operations.md) amendments; the one to
-act on is that the exposure file carries no market cap, so the cap-weighted mean of
-`factor_standardization` is not checked.
+act on was that the exposure file carried no market cap, so the cap-weighted mean of
+`factor_standardization` was not checked. Closed in v3.21.0: fu 0.6.0 writes
+contract version 2, the fixtures are its runs, the mean is always judged, and
+version 1 is refused (ADR 0026, amendment 2026-12-04).
 
 **Scope.** `fafnir factor load` and the commands around it, the Parquet store's
 management, and the factor DQ checks. Decisions: ADRs 0024, 0026, 0029. R-IDs:
@@ -751,6 +753,23 @@ second load is a no-op, and every DQ check passes on it.
 ---
 
 ## M7 — The duk factor API
+
+**Status (2026-12-04): built in v3.21.0, not yet run on the host.** Migration 0055
+(`mart.v_factor_model_config`, the configuration a reader needs to apply each style's
+declared transformed-value rule), `duk.datasource.factors` (eight served reads),
+`duk factor models|exposures|returns|specific|covariance|indices|runs|diagnostics`,
+and the MCP tools `factor_models`, `factor_exposures`, `factor_returns`,
+`factor_covariance`. Departures, in the [ADR 0026 amendment of
+2026-12-04](../adr/0026-factor-outputs-load-from-run-artifacts.md): a migration where
+the plan expected none; the store is found by `FAFNIR_FACTOR_STORE` or `[factor]
+store_dir` on the serving host; a missing value is served as null; `duk factor runs`
+gives each run's code and configuration lineage, its input lineage staying on the
+operations tier; a model that declares no transformed-value rule has only its stored
+styles' transformed exposures served. Also in v3.21.0: the fixtures are fu 0.6.0's
+contract version 2 runs, version 1 is retired, and the load and the reads are
+verified end to end on them (`market_cap` and every declared rule). Open on the
+host: the exit criterion's development-store run, and the read timing on a year of
+real exposure files.
 
 **Scope.** Reads of factor data through `duk`, as library functions, a command
 group, served reads over the HTTP API, and MCP tools. R-IDs: R7, R10. Depends on:

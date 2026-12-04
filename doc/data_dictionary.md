@@ -98,7 +98,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`factor.factor_def`, `factor.model_def`, `factor.model_factor`, `factor.index_def`](#the-registry-factorfactor_def-factormodel_def-factormodel_factor-factorindex_def) | tables | `factor_id`; `model_id`; `(model_id, factor_id)`; `index_id` | `factor registry sync` | 0 (0049; nothing loaded yet) |
 | [`factor.run`, `factor.current_run`, `factor.partition`](#the-run-record-factorrun-factorcurrent_run-factorpartition) | tables | `run_id`; `(model_id, trade_date)`; `partition_id` | `factor load` (M6) | 0 |
 | [`factor.factor_return`, `factor.regression_stat`, `factor.factor_covariance`, `factor.index_level`, `factor.diagnostic`](#the-results-factorfactor_return-factorregression_stat-factorfactor_covariance-factorindex_level-factordiagnostic) | tables | see the section | `factor load` (M6) | 0 |
-| [`mart.v_factor_*`](#the-factor-platforms-views-views) | views (10) | the factor table's | — | — |
+| [`mart.v_factor_*`](#the-factor-platforms-views-views) | views (11) | the factor table's | — | — |
 
 The mart functions are `mart.fn_statements_as_of` (two forms),
 `mart.fn_fundamentals_ttm`, `mart.fn_fundamental_panel`,
@@ -1422,7 +1422,10 @@ Added by 0039 (#109); 0040 completes its industry aliases. **Grain:** one row pe
 
 Migration 0049, [ADR 0024](adr/0024-factor-storage-postgres-and-parquet.md). The
 read seam over the [`factor` schema](#schema-factor): definer rights, never
-`security_invoker`. Nothing reads them yet; `duk factor ...` will (milestone M7).
+`security_invoker`. `duk factor ...` and the MCP tools `factor_models`,
+`factor_exposures`, `factor_returns` and `factor_covariance` read them (milestone M7,
+[duk.md](duk.md#factor--the-factor-api)); `mart.v_factor_model_config` is migration
+0055's.
 
 | View | One row per | Columns |
 |---|---|---|
@@ -1436,6 +1439,7 @@ read seam over the [`factor` schema](#schema-factor): definer rights, never
 | `mart.v_factor_diagnostic` | diagnostic | `run_id`, `model_id`, `model_name`, `model_version`, `trade_date`, `scope`, `name`, `factor_id`, `factor_code`, `value`, `threshold`, `breached` |
 | `mart.v_factor_partition` | current Parquet file | `partition_id`, `run_id`, `dataset`, `model_id`, `year`, `path`, `sha256`, `row_count`, `date_from`, `date_to`, `columns`. Files with `is_current` false are left out. |
 | `mart.v_factor_current_run` | model version and session | `model_id` (NULL: raw descriptors), `trade_date`, `run_id` |
+| `mart.v_factor_model_config` | model version | `model_id`, `model_name`, `model_version`, `model_family`, `model_status`, `config_hash`, `start_date`, `config` (the full configuration as published; 0055). A reader needs `config.artifact` to serve a style's transformed exposure by the rule the model declares ([ADR 0026, amendment of 2026-12-04](adr/0026-factor-outputs-load-from-run-artifacts.md)). |
 
 Units are the tables': returns are decimal (0.01 is 1%), covariance is daily
 variance.
@@ -2290,14 +2294,14 @@ and its amendment); every file is zstd-compressed and sorted by `security_id` th
 |---|---|---|---|
 | exposure | `security_id`, `date` | int64, date32 | One row per covered security and session. A row dated `d` holds what is known at the close of `d`. |
 | | `<style>` (one per style factor of the model) | float32 | The final exposure the next session's regression uses (after orthogonalization and re-standardization). Null: the style is absent that date. |
-| | `<style>__transformed` | float32 | Only for the styles whose rule is `stored` (contract version 2: `config.artifact.transformed_rule`; version 1: `transformed_stored_for`; v1 model: `residual_volatility`, `nonlinear_size`): the exposure before orthogonalization. The loader refuses a file with any other set. A style whose rule is `equal` has no column and its transformed value is the final one; one whose rule is `recovered` has it from the run's `factor.diagnostic` rows `restandardize_shift` and `restandardize_scale` (scope `exposure`): transformed = final x scale + shift, on rows whose `imputed` bit is clear (`fu`'s ADR 0006, amendment). Version 2 refuses a run where a recovered style lacks those rows on a date it has exposures. |
+| | `<style>__transformed` | float32 | Only for the styles whose rule is `stored` (`config.artifact.transformed_rule`; in `us_equity_v1`: `residual_volatility`, `nonlinear_size`): the exposure before orthogonalization. The loader refuses a file with any other set. A style whose rule is `equal` has no column and its transformed value is the final one; one whose rule is `recovered` has it from the run's `factor.diagnostic` rows `restandardize_shift` and `restandardize_scale` (scope `exposure`): transformed = final x scale + shift, on rows whose `imputed` bit is clear (`fu`'s ADR 0006, amendment). Version 2 refuses a run where a recovered style lacks those rows on a date it has exposures. |
 | | `industry_code` | string | The model's industry factor code at the close of `d`. |
 | | `industry_carried_back` | bool | The industry came from a code carried back before the security's first filing (ADR 0028). |
 | | `in_estu` | bool | In the estimation universe at the close of `d`. |
 | | `imputed` | int32 | A bitmask: bit *i* (value 2^*i*) is the model's *i*-th style in factor `position` order (styles only), set where that exposure was imputed. Stated in the manifest schema from contract version 2. |
 | | `total_return`, `return_imputed` | double, bool | The return over `d`, decimal; imputed for a delisting. |
 | | `regression_weight` | double | The row's weight in the regression for `d`, normalized to sum 1; proportional to the square root of its market cap. Null: not in it. |
-| | `market_cap` | double | Contract version 2: the market cap the row's exposures were standardized with. Every estimation-universe row has one; a row outside it may not. Absent from version 1 files. |
+| | `market_cap` | double | The market cap the row's exposures were standardized with (contract version 2). Every estimation-universe row has one; a row outside it may not. |
 | | `specific_return` | double | The return over `d` the factors do not explain. |
 | | `specific_risk`, `specific_risk_structural` | double, bool | The daily specific volatility forecast at the close of `d`; whether it came from the structural fallback. |
 | | `covered` | bool | False on a security's exit row: it left the coverage universe on `d` with a return. |
@@ -2307,10 +2311,31 @@ and its amendment); every file is zstd-compressed and sorted by `security_id` th
 | | `knowledge_date`, `estimated_fundamentals` | date32, bool | When the fundamental inputs were known; whether that date is estimated (ADR 0018). |
 | | `run_id` | string | |
 
-A file is never rewritten. A contract version 1 file carries no market cap, so the
-cap-weighted mean of `factor_standardization` cannot be checked on its rows; a version
-2 file carries `market_cap` and is checked ([ADR 0026, amendment of
-2026-12-03](adr/0026-factor-outputs-load-from-run-artifacts.md)).
+A file is never rewritten. Every file carries `market_cap`, so the cap-weighted mean
+of `factor_standardization` is always checked; contract version 1, which had no
+market cap, is retired and refused ([ADR 0026, amendments of 2026-12-03 and
+2026-12-04](adr/0026-factor-outputs-load-from-run-artifacts.md)).
+
+**What a reader gets** (`duk factor exposures`, `factor_exposures`; M7). A reader
+never opens a file the register does not name, and keeps only the rows whose
+`(date, run_id)` is the session's current run in `mart.v_factor_current_run`, so a
+superseded run never reaches it. A missing value is served as null, never NaN. The
+exposure read's columns:
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id`, `date`, `run_id` | int64, date32, string | As in the file. |
+| `in_estu`, `covered`, `industry_code`, `industry_carried_back` | bool, bool, string, bool | As in the file. |
+| `market_cap` | double | Present only when the files are contract version 2. |
+| `imputed` | int32 | The file's bitmask. |
+| `<style>` | double | The final exposure (the file's float32, widened). |
+| `<style>__transformed` | double | By the model's declared rule (`config.artifact.transformed_rule`): `stored` the file's column, `equal` the final exposure, `recovered` final x `restandardize_scale` + `restandardize_shift` of the current run for that date. Null for an imputed value, and for every style of a model that declares no rule (contract version 1 models: only `transformed_stored_for` is served). |
+| `<style>__imputed` | bool | Bit *i* of `imputed`, *i* the style's place among the styles in position order. |
+
+`--raw` returns the descriptor file's columns as stored. `duk factor specific`
+returns `security_id`, `date`, `run_id`, `covered`, `in_estu`, `total_return`,
+`return_imputed`, `specific_return`, `specific_risk`, `specific_risk_structural` and
+`regression_weight`.
 
 ---
 

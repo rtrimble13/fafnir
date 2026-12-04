@@ -129,6 +129,7 @@ with no database connection at all through the host's HTTP API
 | `tc [EXCHANGE]` | a venue's sessions, or which venues have a calendar | ✅ `ref.trading_calendar` | ✖ db only |
 | `yc` | treasury yield curve | ✅ `mart.v_treasury_rate` / `mart.fn_treasury_rate_as_of` (⤳ FMP until loaded) | ✅ FMP |
 | `panel NAME` | a bulk point-in-time read (`prices`, `statements`, `universe`, `classification`, `rates`) as Parquet with its lineage block; [below](#panel--bulk-point-in-time-reads-with-a-lineage-block) | ✅ `mart.fn_total_return_panel` / `mart.v_statement_item_versions` / `mart.v_security_universe` / … | ✖ db only |
+| `factor NOUN` | factor data: `models`, `exposures`, `returns`, `specific`, `covariance`, `indices`, `runs`, `diagnostics`, each with a provenance block; [below](#factor--the-factor-api) | ✅ `mart.v_factor_*` and the factor store | ✖ db only |
 | `rc` | return calculations from an input file | source-agnostic | source-agnostic |
 | `ti` | technical indicators (sma/ema/rsi/macd) from a file | source-agnostic | source-agnostic |
 
@@ -952,6 +953,85 @@ rows is refused there (*would return about N rows … Read it over a database co
 on the host*), never answered with part of a table. `scripts/time_panel_reads.py`
 times one year of prices and the key statement items on the host, for the sizing
 report.
+
+## `factor` — the factor API
+
+What `fafnir factor load` stored from `fu`'s runs (roadmap milestone M7; ADRs
+[0024](adr/0024-factor-storage-postgres-and-parquet.md) and
+[0026](adr/0026-factor-outputs-load-from-run-artifacts.md)): the registry, the
+security-level panels from the factor store, and the small results from the
+`factor` schema's `mart` views. fafnir 3.21.0, migration 0055.
+
+| Command | Library read | Returns |
+|---|---|---|
+| `duk factor models` | `factor_models(model=None)` | one row per model version and factor, in position order: status, configuration hash, role, first fully observed date |
+| `duk factor exposures SYMBOL… -s -e` / `--date D` | `factor_exposures(security_ids, start_date, end_date \| date, raw=False)` | per security and session: each style's final exposure, its transformed exposure, whether it was imputed; `in_estu`, `covered`, industry; `--raw` the descriptors |
+| `duk factor returns [--factor F] -s -e` | `factor_returns(start_date, end_date, factors=None, cumulative=False)` | factor returns with standard errors and t-statistics; `--cumulative` adds the compounded return |
+| `duk factor specific SYMBOL… -s -e` | `factor_specific(security_ids, start_date, end_date)` | specific returns, specific risk (daily) and whether it is structural |
+| `duk factor covariance --date D` | `factor_covariance(date, correlation=False)` | the matrix in force on `D`, labelled; `--correlation` |
+| `duk factor indices [--factor F] -s -e` | `factor_indices(start_date, end_date, factors=None)` | pure-factor index levels and returns |
+| `duk factor runs [--since D]` | `factor_runs(model=None, since=None)` | each run's type, dates, status, fu version, commit and configuration hash |
+| `duk factor diagnostics --date D` / `--run R` | `factor_diagnostics(date \| run_id, breached_only=False)` | stored diagnostics and their breaches |
+
+```bash
+duk factor models
+duk factor exposures --date 2026-11-30 -o exposures.csv     # the cross-section
+duk factor exposures AAPL MSFT -s 2026-11-02 -e 2026-11-30 --json
+duk factor exposures sid:2 --date 2026-11-30 --raw           # raw descriptors
+duk factor returns --factor momentum,value -s 2026-01-02 -e 2026-11-30 --cumulative
+duk factor specific AAPL -s 2026-11-02 -e 2026-11-30
+duk factor covariance --date 2026-11-30 --correlation
+duk factor indices --factor momentum -s 2026-01-02 -e 2026-11-30 --csv
+duk factor runs --since 2026-11-01
+duk factor diagnostics --date 2026-11-30 --breached
+duk factor returns --model us_equity_v1@1 -s 2026-11-02 -e 2026-11-30
+```
+
+**Which model.** `--model NAME@VERSION` names one version. `--model NAME` is that
+model's production version; with no `--model`, the production version of the one
+model that has one. A name or version that is not registered is refused with the
+nearest names (*unknown version us_equity_v1@2 (nearest: us_equity_v1@1)*), and a
+read of a version that is not production says so in its first note.
+
+**The provenance block.** Every read answers with one beside its rows: the model
+version (name, version, status, `config_hash`), whether it is the production
+version, the dates read (`start_date`/`end_date`, or `as_of` for the covariance),
+the run ids the rows came from, `notes`, and a line saying the numbers are
+estimates. `--json` prints one object, `{"provenance": …, "rows": […]}`. CSV prints
+the rows on stdout and the provenance on stderr as `#` lines; `-o FILE.csv` writes
+`FILE.provenance.json` beside the file. A table is headed by it.
+
+**What the notes say.** A factor whose first fully observed date is after the start
+of the range is named (*growth: first fully observed on 2001-03-30; on earlier dates
+its exposures are partly imputed*); factors whose date is not measured yet are listed
+together. A covariance asked for on a day with none is the latest before it, and the
+note says which day.
+
+**Three rules the reads keep:**
+
+- **Only current runs.** For each session the run `mart.v_factor_current_run` names
+  is the only one read, so a run superseded by a backfill of its dates never reaches
+  a reader, even where its file is still registered for other dates.
+- **The transformed exposure by the declared rule.** The model's
+  `config.artifact.transformed_rule` says, per style, whether the transformed
+  exposure is stored in its own column, equal to the final exposure, or recovered as
+  final x `restandardize_scale` + `restandardize_shift` from that run's diagnostics
+  for the date. An imputed value has none (null). A model that declares no rule (none
+  can load runs since contract version 1 was retired) has only its stored styles
+  served; the rest are null, and a note says why. The rule is never guessed from the
+  files.
+- **Missing is null.** fu writes a missing float as NaN; the reads serve null.
+
+**No `--exact`.** Every number is a floating-point estimate of a statistical model;
+there is no exact decimal form to print. The help of every command says so.
+
+**Where it runs.** The small results come from `mart`. The security-level reads
+(`exposures`, `specific`) open the factor store on the host that serves the read: the
+directory named by `FAFNIR_FACTOR_STORE`, else `[factor] store_dir` of that process's
+`~/.fafnirrc`. Over the HTTP API that is the API service's environment, never a
+client's argument, and a request estimated at more than 250,000 rows is refused as
+the bulk reads' are. The MCP read profile has `factor_models`, `factor_exposures`,
+`factor_returns` and `factor_covariance` ([agent.md](agent.md)).
 
 ## Reading dead issuers
 

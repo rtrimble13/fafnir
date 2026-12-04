@@ -265,15 +265,11 @@ _RESTANDARDIZE = ("restandardize_shift", "restandardize_scale")
 
 
 def _transformed_rule(art, label: str, artifact_cfg: dict, styles) -> dict:
-    """Each style's transformed-value rule. Contract version 2 needs
-    ``config.artifact.transformed_rule`` naming every style and nothing else; a
-    version 1 run has ``transformed_stored_for`` alone, and its other styles'
-    rule is whatever the run's diagnostics show (the gap version 2 closes)."""
+    """Each style's transformed-value rule: ``config.artifact.transformed_rule``
+    naming every style and nothing else (contract version 2; version 1, which had
+    ``transformed_stored_for`` alone, is retired)."""
     stored_for = artifact_cfg.get("transformed_stored_for")
     rule = artifact_cfg.get("transformed_rule")
-    if art.contract_version < 2:
-        stored = set(stored_for or [])
-        return {s: ("stored" if s in stored else None) for s in styles}
     if not isinstance(rule, dict):
         raise ArtifactInvalid(
             f"model {label}: contract version 2 needs config.artifact.transformed_rule, "
@@ -313,7 +309,7 @@ def _validate_exposure_columns(art, row, styles, industries, diag) -> None:
     diagnostics has them on every date it has exposures. Contract version 2 adds
     a ``market_cap`` column (double) and a declared rule for every style
     (:data:`TRANSFORMED_RULES`), so a recovered style that lost its diagnostics is
-    refused rather than missed."""
+    refused rather than missed. Version 1 is retired."""
     label = f"{row['name']}.{row['version']}"
     artifact_cfg = (row["config"] or {}).get("artifact") or {}
     stored = set(artifact_cfg.get("transformed_stored_for") or [])
@@ -344,21 +340,15 @@ def _validate_exposure_columns(art, row, styles, industries, diag) -> None:
         for need in EXPOSURE_FIXED:
             if need not in names:
                 raise ArtifactInvalid(f"{out.path}: no {need} column")
-        if art.contract_version >= 2:
-            kinds = dict(out.columns)
-            if kinds.get("market_cap") != "double":
-                raise ArtifactInvalid(
-                    f"{out.path}: contract version 2 needs a market_cap column of "
-                    "type double"
-                )
+        kinds = dict(out.columns)
+        if kinds.get("market_cap") != "double":
+            raise ArtifactInvalid(
+                f"{out.path}: contract version 2 needs a market_cap column of "
+                "type double"
+            )
     if not art.files("exposure"):
         return
-    if art.contract_version >= 2:
-        recovered = {s for s, r in rules.items() if r == "recovered"}
-    elif "transformed_recovered_from" in artifact_cfg:
-        recovered = None  # version 1: the styles the diagnostics show
-    else:
-        return
+    recovered = {s for s, r in rules.items() if r == "recovered"}
     import pyarrow.parquet as pq
 
     if diag is None:
@@ -366,8 +356,6 @@ def _validate_exposure_columns(art, row, styles, industries, diag) -> None:
     else:
         sub = diag[(diag["scope"] == "exposure") & diag["name"].isin(_RESTANDARDIZE)]
         diag_rows = set(zip(sub["name"], sub["factor_code"], sub["date"]))
-    if recovered is None:
-        recovered = {code for _, code, _ in diag_rows}
     for out in art.files("exposure"):
         frame = pq.read_table(out.abspath, columns=["date", *sorted(recovered)])
         frame = frame.to_pandas()
@@ -385,8 +373,8 @@ def _validate_exposure_columns(art, row, styles, industries, diag) -> None:
 # The checks' data
 # ---------------------------------------------------------------------------
 def _exposure_columns(styles: list[str]) -> list[str]:
-    """The exposure columns the checks read. ``market_cap`` is version 2's: a
-    reader leaves it out of a version 1 file's rows."""
+    """The exposure columns the checks read (contract version 2: ``market_cap``
+    is in every exposure file)."""
     return [
         "security_id",
         "date",
@@ -613,7 +601,7 @@ def load_artifact(
         data = _run_data(db, store, art, ctx)
         conditions = fchecks.run_checks(data)
         result.conditions = [c.as_dict() for c in conditions]
-        result.not_checked = fchecks.not_checked(art.contract_version)
+        result.not_checked = fchecks.not_checked()
         errors = [c for c in conditions if c.severity == "error"]
         if dry_run:
             result.status = "dry_run"

@@ -59,7 +59,7 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `factor.partition` | `partition_id`; one row per Parquet file in the store, `path` relative to `[factor] store_dir`, with its `sha256`; `is_current` false once its run is superseded |
 | `factor.factor_return`, `factor.regression_stat`, `factor.factor_covariance`, `factor.index_level` | `(model_id[, factor_id], trade_date)`, `(index_id, trade_date)`: current values; a recomputing run replaces the row |
 | `factor.diagnostic` | per run: `(run_id, model_id, trade_date, scope, name, factor_id)` |
-| the factor store (files) | `<store_dir>/exposure/model=<model_id>/year=YYYY/<run_id>.parquet` and `descriptor/year=YYYY/...`; `.staging/` is a load in progress. Read through `factor.partition` only; never edit a file (data_dictionary.md, "The factor store") |
+| the factor store (files) | `<store_dir>/exposure/model=<model_id>/year=YYYY/<run_id>.parquet` and `descriptor/year=YYYY/...`; `.staging/` is a load in progress. Read through `factor.partition` only; never edit a file (data_dictionary.md, "The factor store"). `duk factor exposures` reads them, current runs only, under `FAFNIR_FACTOR_STORE` or `[factor] store_dir` |
 | `meta.schema_migration` | `version` |
 
 **What landing actually keeps.** `landing.fmp_raw` holds the payloads for prices,
@@ -123,6 +123,8 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_daily_price_lineage` | each bar's raw close and volume with the run that wrote it (0053) | live |
 | `mart.v_statement_item_versions` | every statement version, one row per line item, NULLs kept (0053) | live — filter on `statement` and `item` |
 | `mart.v_security_universe` | lifecycle events, share-class role and today's attributes as `*_current` (0053) | live |
+| `mart.v_factor_*` (0049) | the factor registry, runs, factor returns, regression statistics, covariance (packed), index levels, diagnostics, the current files and the current run per session: what `duk factor` reads | live |
+| `mart.v_factor_model_config` | each model version's full configuration as published; `config.artifact` declares how each style's transformed exposure is served (0055, M7) | live |
 | `mart.v_panel_input_state` | per fact table, its highest run, latest load and size: what a bulk read's lineage reports (0053) | live — scans the tables it names |
 
 **`core.daily_price` is partitioned by year.** A per-security probe of it —

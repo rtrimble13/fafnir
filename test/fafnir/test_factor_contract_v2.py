@@ -4,13 +4,12 @@ Version 2 adds a ``market_cap`` column to the exposure file, so the loader check
 the cap-weighted half of ``factor_standardization``, and makes the model's
 configuration name every style's transformed-value rule
 (``config.artifact.transformed_rule``), so a recovered style that lost its
-diagnostics is refused. Version 1 is still read, as before.
+diagnostics is refused. Version 1 is retired (amendment 2026-12-04): the loader
+refuses it.
 
-The unit tests build a small run by hand: fu's fixture artifacts are version 1,
-and their exposures were standardized with caps the files do not carry. The
-integration tests turn fu's run1 into a version 2 artifact and check that every
-version 2 rule refuses what it should; a version 2 run that passes waits for fu to
-write version 2 (fixtures README).
+The unit tests build a small run by hand. The integration tests load fu's own
+version 2 artifacts (fu 0.6.0; fixtures README), and variants of run1 that break
+one version 2 rule each.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ import re
 import shutil
 from pathlib import Path
 
-# The loader tests' fixtures: the emptied factor schema with 2020's weekdays as
-# sessions, the store, and the load call.
+# The loader tests' fixtures: the emptied factor schema with 2020's NYSE sessions,
+# the store, and the load call.
 from test.fafnir.test_factor_load import fdb, load, store  # noqa: F401
 
 import numpy as np
@@ -102,22 +101,24 @@ def test_an_estu_row_without_a_cap_is_an_error_and_its_day_is_not_judged():
     assert found[0].detail["rows_without_market_cap"] == 1
 
 
-def test_a_version_1_run_is_judged_on_its_sd_alone():
+def test_an_exposure_file_without_market_cap_is_an_error():
     run = _run(with_cap=False)
-    e = run.exposure
-    e.loc[e["date"] == run.sessions[2], "alpha"] += 0.5
-    assert fc.check_standardization(run) == []
-    assert "factor_standardization" in fc.not_checked(1)
-    assert "factor_standardization" not in fc.not_checked(2)
+    found = fc.check_standardization(run)
+    assert [(c.check, c.severity, c.key["factor"]) for c in found] == [
+        ("factor_standardization", "error", "market_cap")
+    ]
+    assert "factor_standardization" not in fc.not_checked()
 
 
 # -- the loader's version 2 rules --------------------------------------------------
 def _registry_doc(rule) -> dict:
     """fu's fixture registry with ``rule`` as the model's transformed_rule (None:
-    none), rehashed."""
+    no rule at all), rehashed."""
     doc = json.loads((FIXTURES / "registry.json").read_text("utf-8"))
     model = doc["models"][0]
-    if rule is not None:
+    if rule is None:
+        model["config"]["artifact"].pop("transformed_rule", None)
+    else:
         model["config"]["artifact"]["transformed_rule"] = rule
     try:
         fr.load_registry(json.dumps(doc))
@@ -128,16 +129,10 @@ def _registry_doc(rule) -> dict:
 
 
 def _fixture_rule() -> dict:
-    """The rule fu's fixture run follows: two stored, Size equal, the rest
+    """The rule fu's fixture model declares: two stored, Size equal, the rest
     recovered from the run's restandardize_* diagnostics."""
     doc = json.loads((FIXTURES / "registry.json").read_text("utf-8"))
-    model = doc["models"][0]
-    stored = set(model["config"]["artifact"]["transformed_stored_for"])
-    styles = [f["code"] for f in model["factors"] if f["role"] == "style"]
-    return {
-        s: "stored" if s in stored else ("equal" if s == "size" else "recovered")
-        for s in styles
-    }
+    return dict(doc["models"][0]["config"]["artifact"]["transformed_rule"])
 
 
 def _sync_doc(db, doc) -> None:
@@ -149,30 +144,37 @@ def _sync_doc(db, doc) -> None:
         repo.apply_factor_registry_sync(db, plan)
 
 
-def _as_v2(tmp_path: Path, doc: dict, cap: float | None = 1.0, rule_rows=True) -> Path:
-    """fu's run1 as a version 2 artifact of ``doc``'s model: every exposure row a
-    ``market_cap`` of ``cap`` (None: no column), the manifest naming the rehashed
-    model. ``rule_rows`` False drops the beta style's restandardize_* rows."""
+_KEEP = object()
+
+
+def _variant(tmp_path: Path, doc: dict, cap=_KEEP, rule_rows=True) -> Path:
+    """fu's run1 (version 2) naming ``doc``'s model, with one thing changed:
+    ``cap`` a number sets every exposure row's ``market_cap`` to it, None drops the
+    column; ``rule_rows`` False drops the beta style's restandardize_* rows."""
     art = tmp_path / "artifacts" / "run1"
     shutil.copytree(FIXTURES / "run1", art)
     manifest = json.loads((art / "manifest.json").read_text())
-    manifest["contract_version"] = 2
     manifest["model"]["config_hash"] = doc["models"][0]["config_hash"]
     for out in manifest["outputs"]:
         path = art / out["path"]
-        if out["dataset"] == "exposure" and cap is not None:
+        if out["dataset"] == "exposure" and cap is not _KEEP:
             table = pq.read_table(path)
-            table = table.append_column(
-                "market_cap", pa.array([cap] * table.num_rows, pa.float64())
-            )
+            table = table.drop_columns(["market_cap"])
+            if cap is not None:
+                table = table.append_column(
+                    "market_cap", pa.array([cap] * table.num_rows, pa.float64())
+                )
             pq.write_table(table, path, compression="zstd")
         elif out["dataset"] == "diagnostic" and not rule_rows:
-            table = pq.read_table(path).to_pandas()
-            drop = table["name"].str.startswith("restandardize_") & (
-                table["factor_code"] == "beta"
+            table = pq.read_table(path)
+            frame = table.to_pandas()
+            drop = frame["name"].str.startswith("restandardize_") & (
+                frame["factor_code"] == "beta"
             )
             pq.write_table(
-                pa.Table.from_pandas(table[~drop], preserve_index=False),
+                pa.Table.from_pandas(frame[~drop], preserve_index=False).cast(
+                    table.schema
+                ),
                 path,
                 compression="zstd",
             )
@@ -192,10 +194,29 @@ class TestTheLoaderReadsVersion2:
     def _db(self, fdb, load, tmp_path):  # noqa: F811 -- the imported fixtures
         self.fdb, self.load, self.tmp = fdb, load, tmp_path
 
+    def test_fus_version_2_run_loads_with_the_cap_weighted_mean_judged(self):
+        _sync_doc(self.fdb, json.loads((FIXTURES / "registry.json").read_text()))
+        result = self.load("run1")
+        assert (result.status, result.exit_code) == ("loaded", 0), result.message
+        assert result.conditions == []
+        assert "factor_standardization" not in result.not_checked
+
+    def test_a_version_1_manifest_is_refused_naming_version_2(self):
+        doc = json.loads((FIXTURES / "registry.json").read_text())
+        _sync_doc(self.fdb, doc)
+        art = _variant(self.tmp, doc)
+        manifest = json.loads((art / "manifest.json").read_text())
+        manifest["contract_version"] = 1
+        (art / "manifest.json").write_text(json.dumps(manifest))
+        result = self.load(art)
+        assert (result.status, result.exit_code) == ("invalid", 3)
+        assert "contract_version 1 is retired" in result.message
+        assert fa.FU_WRITES_V2 in result.message
+
     def test_a_run_whose_caps_do_not_weight_its_exposures_to_zero_is_refused(self):
         doc = _registry_doc(_fixture_rule())
         _sync_doc(self.fdb, doc)
-        result = self.load(_as_v2(self.tmp, doc, cap=1.0))
+        result = self.load(_variant(self.tmp, doc, cap=1.0))
         # Equal caps make the cap-weighted mean the equal-weighted one, which fu's
         # standardization does not set to zero.
         assert (result.status, result.exit_code) == ("dq_failed", 4), result.message
@@ -210,14 +231,14 @@ class TestTheLoaderReadsVersion2:
     def test_version_2_needs_the_market_cap_column(self):
         doc = _registry_doc(_fixture_rule())
         _sync_doc(self.fdb, doc)
-        result = self.load(_as_v2(self.tmp, doc, cap=None))
+        result = self.load(_variant(self.tmp, doc, cap=None))
         assert (result.status, result.exit_code) == ("invalid", 3)
         assert "market_cap" in result.message
 
     def test_version_2_needs_a_rule_for_every_style(self):
         no_rule = _registry_doc(None)
         _sync_doc(self.fdb, no_rule)
-        result = self.load(_as_v2(self.tmp, no_rule))
+        result = self.load(_variant(self.tmp, no_rule))
         assert result.exit_code == 3 and "transformed_rule" in result.message
 
     def test_a_rule_that_disagrees_with_the_stored_columns_is_refused(self):
@@ -225,13 +246,13 @@ class TestTheLoaderReadsVersion2:
         rule["nonlinear_size"] = "recovered"
         doc = _registry_doc(rule)
         _sync_doc(self.fdb, doc)
-        result = self.load(_as_v2(self.tmp, doc))
+        result = self.load(_variant(self.tmp, doc))
         assert result.exit_code == 3 and "transformed_stored_for" in result.message
 
     def test_a_recovered_style_without_its_diagnostics_is_refused(self):
         doc = _registry_doc(_fixture_rule())
         _sync_doc(self.fdb, doc)
-        result = self.load(_as_v2(self.tmp, doc, rule_rows=False))
+        result = self.load(_variant(self.tmp, doc, rule_rows=False))
         assert result.exit_code == 3
         assert "restandardize" in result.message and "beta" in result.message
 
@@ -245,8 +266,8 @@ def test_fus_diagnostic_rows_and_their_configuration_load_as_written(
     factor, an undefined value as null (never NaN), ``breached`` always, and for a
     bias statistic its band's half-width as ``threshold``; and records its
     diagnostics configuration as a ``fu_diagnostics`` input shaped like
-    ``fu_state``. A version 1 run (fu's fixtures) carries them as well as a version
-    2 one: the rows are the diagnostic file's, not the contract version's."""
+    ``fu_state``. fu's run1 carries both; two rows are added for the null value and
+    the bias band, which this run happens not to have."""
     from test.fafnir.test_factor_load import RUN1, _rewrite, _sync
 
     _sync(fdb)
@@ -259,7 +280,7 @@ def test_fus_diagnostic_rows_and_their_configuration_load_as_written(
             {
                 "date": None,
                 "scope": "return",
-                "name": "share_abs_t_over_2",
+                "name": "share_abs_t_over_2_test",
                 "factor_code": None,
                 "value": None,
                 "threshold": None,
@@ -269,7 +290,7 @@ def test_fus_diagnostic_rows_and_their_configuration_load_as_written(
             {
                 "date": None,
                 "scope": "risk",
-                "name": "bias_statistic",
+                "name": "bias_statistic_test",
                 "factor_code": "size",
                 "value": 1.12,
                 "threshold": 0.31,
@@ -282,26 +303,10 @@ def test_fus_diagnostic_rows_and_their_configuration_load_as_written(
     ).cast(pq.read_schema(art / "diagnostic.parquet"))
     _rewrite(art, "diagnostic.parquet", table)
     manifest = json.loads((art / "manifest.json").read_text())
-    configuration = {"version": "1", "bias_z": 2.0}
-    manifest["inputs"].append(
-        {
-            "read": "fu_diagnostics",
-            "relations": ["fu-diagnostics:1"],
-            "sources": [
-                {
-                    "relation": "fu_diagnostics",
-                    "max_ingestion_run_id": None,
-                    "latest_loaded_at": None,
-                    "sha256": "0" * 64,
-                    "configuration": configuration,
-                }
-            ],
-            "read_at": "2026-12-03T00:00:00Z",
-            "fafnir_version": "none",
-            "args": {"version": "1"},
-        }
-    )
-    (art / "manifest.json").write_text(json.dumps(manifest))
+    (written,) = [b for b in manifest["inputs"] if b["read"] == "fu_diagnostics"]
+    configuration = written["sources"][0]["configuration"]
+    undated = int(diag["date"].isna().sum())
+    assert undated > 0  # fu's own whole-run rows, besides the two added here
 
     result = load(art)
     assert (result.status, result.exit_code) == ("loaded", 0), result.message
@@ -311,10 +316,24 @@ def test_fus_diagnostic_rows_and_their_configuration_load_as_written(
         "WHERE d.run_id = %s AND d.trade_date IS NULL ORDER BY d.name",
         (RUN1,),
     )
-    assert [tuple(r.values()) for r in rows] == [
-        ("bias_statistic", None, "size", 1.12, 0.31, False),
-        ("share_abs_t_over_2", None, None, None, None, False),
-    ]
+    assert len(rows) == undated + 2
+    found = {(r["name"], r["code"]): tuple(r.values()) for r in rows}
+    assert found[("bias_statistic_test", "size")] == (
+        "bias_statistic_test",
+        None,
+        "size",
+        1.12,
+        0.31,
+        False,
+    )
+    assert found[("share_abs_t_over_2_test", None)] == (
+        "share_abs_t_over_2_test",
+        None,
+        None,
+        None,
+        None,
+        False,
+    )
     inputs = fdb.fetchval("SELECT inputs FROM factor.run WHERE run_id = %s", (RUN1,))
     (block,) = [b for b in inputs if b["read"] == "fu_diagnostics"]
     assert block["sources"][0]["configuration"] == configuration

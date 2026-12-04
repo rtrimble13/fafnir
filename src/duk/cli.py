@@ -3936,6 +3936,675 @@ def panel(
 
 
 # ---------------------------------------------------------------------------
+# `duk factor`: the factor API (roadmap M7; fafnir ADRs 0024, 0026)
+# ---------------------------------------------------------------------------
+_FACTOR_ESTIMATES = (
+    "Every number is a floating-point estimate of a statistical model: there is "
+    "no exact decimal form, so these commands have no --exact."
+)
+
+
+def _factor_value(value):
+    """A factor read's value as JSON or CSV carries it: dates as ISO text, a NaN
+    (never stored, but never let through) as null."""
+    if isinstance(value, (dt.date, dt.datetime)):
+        return value.isoformat()
+    if isinstance(value, float) and value != value:
+        return None
+    return value
+
+
+def _factor_rows(table) -> list[dict]:
+    return [{k: _factor_value(v) for k, v in row.items()} for row in table.to_pylist()]
+
+
+def _provenance_lines(prov: dict) -> list[str]:
+    """The provenance block as the lines a table heads with and CSV writes to
+    stderr: the model version, the dates, the runs, then each note."""
+    model = prov.get("model")
+    if model:
+        head = (
+            f"model {model['name']}@{model['version']} ({model['status']}), "
+            f"config {model['config_hash'][:12]}"
+        )
+    else:
+        head = "no model (raw descriptors)" if prov.get("dataset") else "all models"
+    span = None
+    if prov.get("as_of"):
+        span = f"as of {prov['as_of']}"
+    elif prov.get("start_date"):
+        span = (
+            prov["start_date"]
+            if prov["start_date"] == prov.get("end_date")
+            else f"{prov['start_date']}..{prov['end_date']}"
+        )
+    runs = prov.get("run_ids") or []
+    lines = [" · ".join(p for p in (head, span) if p)]
+    lines.append(f"runs: {', '.join(runs)}" if runs else "runs: none")
+    lines.extend(f"note: {n}" for n in prov.get("notes") or [])
+    return lines
+
+
+def _emit_factor(
+    panel,
+    *,
+    console,
+    output,
+    quiet,
+    logger,
+    default_name,
+    labels=None,
+    table_columns=None,
+    title,
+):
+    """A factor read's rows and provenance, as JSON (one object: provenance and
+    rows), CSV (rows on stdout, provenance on stderr as ``#`` lines; a file gets a
+    ``.provenance.json`` beside it) or a table headed by the provenance."""
+    rows = _factor_rows(panel.table)
+    if labels:
+        rows = [{"symbol": labels.get(r.get("security_id")), **r} for r in rows]
+    prov = panel.lineage
+    if rows:
+        columns = list(rows[0])
+    else:
+        columns = (["symbol"] if labels else []) + list(panel.table.column_names)
+
+    def csv_text():
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=columns, lineterminator="\n")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: "" if v is None else v for k, v in row.items()})
+        return buffer.getvalue()
+
+    def json_text():
+        return json.dumps({"provenance": prov, "rows": rows})
+
+    if output:
+        path = Path(output)
+        fmt = "json" if console == "json" else "csv"
+        if path.is_dir():
+            path = path / f"{default_name}.{fmt}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if fmt == "json":
+            path.write_text(json_text() + "\n", encoding="utf-8")
+        else:
+            path.write_text(csv_text(), encoding="utf-8")
+            side = path.with_name(f"{path.stem}.provenance.json")
+            side.write_text(
+                json.dumps(prov, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+        logger.info(f"Data written to {path}")
+        if not quiet:
+            click.echo(f"Data written to {path}", err=console == "json")
+    if quiet:
+        return
+    if console == "json":
+        click.echo(json_text())
+        return
+    if console == "csv":
+        click.echo(csv_text().rstrip("\n"))
+        click.echo("\n".join(f"# {line}" for line in _provenance_lines(prov)), err=True)
+        return
+    lines = _provenance_lines(prov)
+    if not rows:
+        click.echo(lines[0])
+        for line in lines[1:]:
+            click.echo(line)
+        click.echo("No rows.")
+        return
+    shown = table_columns or columns
+    echo_table(
+        [{k: r.get(k) for k in shown} for r in rows],
+        shown,
+        title=f"{title} — {lines[0]}",
+        notes=lines[1:],
+        footer=tables.plural(len(rows), "row"),
+    )
+
+
+def _factor_options(func):
+    """--model, the output flags, -o, -q and -v: every `duk factor` command's."""
+    options = [
+        click.option(
+            "--model",
+            metavar="NAME[@VERSION]",
+            help="The model version (default: the production version of the "
+            "one model that has one; NAME alone: its production version)",
+        ),
+        click.option(
+            "-v",
+            "--verbose",
+            is_flag=True,
+            help="Print log output to the console (default: log file only)",
+        ),
+        click.option("-q", "--quiet", is_flag=True, help="Suppress stdout"),
+        click.option(
+            "--table", "output_table", is_flag=True, help="Output a bordered table"
+        ),
+        click.option("--csv", "output_csv", is_flag=True, help="Output CSV"),
+        click.option(
+            "--json",
+            "output_json",
+            is_flag=True,
+            help="Output one JSON object: the provenance and the rows",
+        ),
+        click.option(
+            "-o",
+            "--output",
+            type=click.Path(),
+            help="Write to a file (CSV beside FILE.provenance.json, or one JSON "
+            "object); a directory gets factor_<command>.<ext>",
+        ),
+    ]
+    for option in reversed(options):
+        func = option(func)
+    return func
+
+
+def _factor_read(ctx, read, verbose, **kwargs):
+    """Run one read of duk.datasource.factors, or exit 1 with its message."""
+    logger = ctx.obj.get("logger", logging.getLogger("duk"))
+    if verbose:
+        enable_console_logging(logger)
+    _refuse_vendor_source(ctx, "factor", what="factor data")
+    require_source_credentials(ctx, "db")
+    cfg = ctx.obj["config"]
+    from duk.datasource import factors as ds_factors
+
+    try:
+        return ds_factors.READS[read](dsn=cfg.dsn, **kwargs), logger
+    except ds_base.DataSourceError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except Exception as exc:
+        logger.error(f"Failed to read factor {read}: {exc}")
+        click.echo(f"Error: Failed to read factor {read}: {exc}", err=True)
+        sys.exit(1)
+
+
+def _factor_list(values) -> list[str] | None:
+    out = []
+    for value in values or ():
+        out.extend(v.strip() for v in value.split(",") if v.strip())
+    return out or None
+
+
+@main.group()
+@click.pass_context
+def factor(ctx):
+    """
+    Factor data: the registry, exposures, returns, risk and diagnostics.
+
+    What `fafnir factor load` stored from fu's runs, read through the warehouse
+    (fafnir ADRs 0024, 0026). Every command takes --model NAME[@VERSION]
+    (default: the production version) and heads its output with a provenance
+    block: the model version and its configuration hash, the dates read, the run
+    ids the rows came from, and notes on what the rows cannot say (a factor not
+    yet fully observed, a model that is not the production version). Only each
+    session's current run is read.
+
+    Every number is a floating-point estimate of a statistical model: there is no
+    exact decimal form, so these commands have no --exact. The warehouse only
+    (-S db). Security-level reads (exposures, specific) open the factor store on
+    the host that serves them.
+    """
+
+
+@factor.command("models")
+@_factor_options
+@click.pass_context
+def factor_models_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output
+):
+    """
+    The registry: each model version's factors, in position order.
+
+    One row per model version and factor: its status (draft, published,
+    production, superseded), configuration hash, start date, and each factor's
+    role, family, status and first fully observed date (empty until measured).
+    --model NAME lists that model's versions; NAME@VERSION one version.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(ctx, "models", verbose, model=model)
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_models",
+        title="Factor models",
+        table_columns=[
+            "model_name",
+            "model_version",
+            "model_status",
+            "position",
+            "factor_code",
+            "role",
+            "factor_status",
+            "first_observed_date",
+        ],
+    )
+
+
+@factor.command("exposures")
+@click.argument("symbols", metavar="[SYMBOL]...", nargs=-1)
+@_factor_options
+@click.option(
+    "--symbols-file",
+    type=click.File("r"),
+    help="Read more SYMBOLs from a file ('-' for stdin)",
+)
+@click.option("--date", "day", metavar="YYYY-MM-DD", help="One session")
+@click.option("-s", "--start-date", help="First session (YYYY-MM-DD)")
+@click.option("-e", "--end-date", help="Last session (YYYY-MM-DD)")
+@click.option(
+    "--raw",
+    is_flag=True,
+    help="The model-independent raw descriptors instead of exposures",
+)
+@click.pass_context
+def factor_exposures_cmd(
+    ctx,
+    symbols,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    symbols_file,
+    day,
+    start_date,
+    end_date,
+    raw,
+):
+    """
+    Exposures per security and session.
+
+    SYMBOLs (as for `duk mc`: tickers, cik:/isin:/cusip:, sid:, TICKER@DATE)
+    over -s..-e, or --date for the whole cross-section on one session (SYMBOLs
+    narrow it). Per style in position order: the final exposure the regression
+    used, its transformed exposure (by the model's declared rule: stored, equal
+    to the final, or recovered from the run's restandardization; empty for an
+    imputed value) and whether it was imputed; with in_estu, covered, industry
+    and the run each row came from. --raw reads the raw descriptors instead.
+
+    \b
+    Examples:
+      duk factor exposures --date 2026-11-30 -o exposures.csv
+      duk factor exposures AAPL MSFT -s 2026-11-02 -e 2026-11-30 --json
+      duk factor exposures sid:2 --date 2026-11-30 --raw
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    arguments = list(symbols) + (
+        _symbols_from_file(symbols_file) if symbols_file else []
+    )
+    if day and (start_date or end_date):
+        raise click.UsageError("--date, or -s and -e: not both")
+    if not day and not (start_date and end_date):
+        raise click.UsageError("name --date, or -s and -e")
+    if not day and not arguments:
+        raise click.UsageError(
+            "name SYMBOLs for a range, or --date for a cross-section"
+        )
+    labels = None
+    ids = None
+    if arguments:
+        _refuse_vendor_source(ctx, "factor", what="factor data")
+        require_source_credentials(ctx, "db")
+        securities = _mc_securities(ctx, arguments)
+        ids = [sid for _, sid in securities]
+        labels = {sid: label for label, sid in securities}
+    panel, logger = _factor_read(
+        ctx,
+        "exposures",
+        verbose,
+        model=model,
+        security_ids=ids,
+        date=day,
+        start_date=start_date,
+        end_date=end_date,
+        raw=raw,
+    )
+    styles = (
+        []
+        if raw
+        else [
+            c
+            for c in panel.table.column_names
+            if not c.endswith(("__transformed", "__imputed"))
+            and f"{c}__transformed" in panel.table.column_names
+        ]
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_descriptors" if raw else "factor_exposures",
+        labels=labels,
+        title="Raw descriptors" if raw else "Exposures",
+        table_columns=(
+            None
+            if raw
+            else [
+                *(["symbol"] if labels else []),
+                "security_id",
+                "date",
+                "in_estu",
+                *styles,
+            ]
+        ),
+    )
+
+
+@factor.command("returns")
+@_factor_options
+@click.option(
+    "--factor",
+    "factors",
+    multiple=True,
+    help="Factor codes (repeatable or comma-separated; default: every factor)",
+)
+@click.option("-s", "--start-date", required=True, help="First session (YYYY-MM-DD)")
+@click.option("-e", "--end-date", required=True, help="Last session (YYYY-MM-DD)")
+@click.option(
+    "--cumulative",
+    is_flag=True,
+    help="Add each factor's compounded return from the first session",
+)
+@click.pass_context
+def factor_returns_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    factors,
+    start_date,
+    end_date,
+    cumulative,
+):
+    """
+    Factor returns per session, decimal, with standard errors and t-statistics.
+
+    \b
+    Example:
+      duk factor returns --factor momentum,value -s 2026-01-02 -e 2026-11-30 \\
+          --cumulative
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(
+        ctx,
+        "returns",
+        verbose,
+        model=model,
+        factors=_factor_list(factors),
+        start_date=start_date,
+        end_date=end_date,
+        cumulative=cumulative,
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_returns",
+        title="Factor returns",
+        table_columns=[
+            "trade_date",
+            "factor_code",
+            "factor_return",
+            "std_error",
+            "t_stat",
+            *(["cumulative_return"] if cumulative else []),
+        ],
+    )
+
+
+@factor.command("specific")
+@click.argument("symbols", metavar="SYMBOL...", nargs=-1, required=True)
+@_factor_options
+@click.option("-s", "--start-date", required=True, help="First session (YYYY-MM-DD)")
+@click.option("-e", "--end-date", required=True, help="Last session (YYYY-MM-DD)")
+@click.pass_context
+def factor_specific_cmd(
+    ctx,
+    symbols,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    start_date,
+    end_date,
+):
+    """
+    Specific returns and specific risk per security and session.
+
+    Specific risk is daily: the EWMA of the security's own specific returns, or
+    the structural fallback where its history is short (specific_risk_structural).
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    _refuse_vendor_source(ctx, "factor", what="factor data")
+    require_source_credentials(ctx, "db")
+    securities = _mc_securities(ctx, list(symbols))
+    panel, logger = _factor_read(
+        ctx,
+        "specific",
+        verbose,
+        model=model,
+        security_ids=[sid for _, sid in securities],
+        start_date=start_date,
+        end_date=end_date,
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_specific",
+        title="Specific returns",
+        labels={sid: label for label, sid in securities},
+    )
+
+
+@factor.command("covariance")
+@_factor_options
+@click.option(
+    "--date",
+    "day",
+    required=True,
+    metavar="YYYY-MM-DD",
+    help="The matrix in force on this session (the latest on or before it)",
+)
+@click.option("--correlation", is_flag=True, help="The correlation matrix instead")
+@click.pass_context
+def factor_covariance_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    day,
+    correlation,
+):
+    """
+    The factor covariance matrix, labelled, in daily variance units.
+
+    One row per factor, one column per factor, both in position order.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(
+        ctx, "covariance", verbose, model=model, date=day, correlation=correlation
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_correlation" if correlation else "factor_covariance",
+        title="Factor correlation" if correlation else "Factor covariance",
+    )
+
+
+@factor.command("indices")
+@_factor_options
+@click.option(
+    "--factor",
+    "factors",
+    multiple=True,
+    help="Factor codes (repeatable or comma-separated; default: every factor)",
+)
+@click.option("-s", "--start-date", required=True, help="First session (YYYY-MM-DD)")
+@click.option("-e", "--end-date", required=True, help="Last session (YYYY-MM-DD)")
+@click.pass_context
+def factor_indices_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    factors,
+    start_date,
+    end_date,
+):
+    """Factor-mimicking (pure-factor) index levels and returns per session."""
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(
+        ctx,
+        "indices",
+        verbose,
+        model=model,
+        factors=_factor_list(factors),
+        start_date=start_date,
+        end_date=end_date,
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_indices",
+        title="Factor indices",
+        table_columns=["trade_date", "factor_code", "method", "level", "index_return"],
+    )
+
+
+@factor.command("runs")
+@_factor_options
+@click.option("--since", metavar="YYYY-MM-DD", help="Runs ending on or after this day")
+@click.pass_context
+def factor_runs_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output, since
+):
+    """
+    The runs fafnir promoted, oldest first, with their code and configuration.
+
+    Each run's fu version and commit, configuration hash, row counts and status
+    (promoted, or superseded by a later run of the same dates). The input lineage
+    of each run (what fu read) is the operations tier's: `fafnir factor runs`.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(ctx, "runs", verbose, model=model, since=since)
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_runs",
+        title="Factor runs",
+        table_columns=[
+            "run_id",
+            "model_name",
+            "model_version",
+            "run_type",
+            "date_from",
+            "date_to",
+            "status",
+            "fu_version",
+        ],
+    )
+
+
+@factor.command("diagnostics")
+@_factor_options
+@click.option("--date", "day", metavar="YYYY-MM-DD", help="The run current that day")
+@click.option("--run", "run_id", metavar="RUN_ID", help="Every row of one run")
+@click.option("--breached", is_flag=True, help="Only diagnostics that breached")
+@click.pass_context
+def factor_diagnostics_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    day,
+    run_id,
+    breached,
+):
+    """
+    Stored diagnostics and their breaches (fu ADR 0008).
+
+    --date: the rows of the run current on that session, dated that day or
+    whole-run. --run: every row of one run.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    if bool(day) == bool(run_id):
+        raise click.UsageError("name --date or --run")
+    panel, logger = _factor_read(
+        ctx,
+        "diagnostics",
+        verbose,
+        model=model,
+        date=day,
+        run_id=run_id,
+        breached_only=breached,
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_diagnostics",
+        title="Factor diagnostics",
+        table_columns=[
+            "trade_date",
+            "scope",
+            "name",
+            "factor_code",
+            "value",
+            "threshold",
+            "breached",
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
 # `duk rc` and `duk ti ...`: compute on a price file
 #
 # The five commands differ only in what they compute. Reading the file, checking

@@ -5,7 +5,8 @@
 - Implemented by: migration 0049, `fafnir factor registry sync` and the manifest
   schema (fafnir 3.13.0); `fafnir factor load`, `runs`, `verify`, `promote` and
   `purge` (`fafnir.ingest.factors`, fafnir 3.19.0; amendment below); contract
-  version 2 (fafnir 3.20.0; amendment below). Milestones M2, M6 and M4b of the
+  version 2 (fafnir 3.20.0; amendment below); migration 0055 and the reads of
+  `duk factor` (fafnir 3.21.0; amendment below). Milestones M2, M6, M4b and M7 of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md)
 - Related: [ADR 0015](0015-multi-vendor-provenance-and-precedence.md) (provenance on
   every row), [ADR 0023](0023-factor-data-platform.md),
@@ -272,12 +273,8 @@ fafnir 3.20.0. `doc/schemas/factor-manifest.schema.json` is now version 2.
    that lost them is refused, where version 1 could not tell it from an `equal`
    style.
 
-**Version 1 is still read**, as before: no `market_cap`, so the cap-weighted mean is
-not checked and every load says so in `not_checked`; the transformed rule is
-`transformed_stored_for` alone. It is kept because `fu`'s committed fixtures
-(`test/fixtures/factor/`) are version 1 and nothing has been produced in
-production. It can be withdrawn once `fu` writes version 2 and the fixtures are
-regenerated from it.
+**Version 1 was still read** until fu wrote version 2; it is retired by the
+amendment of 2026-12-04 below.
 
 **`fu_diagnostics`.** `fu`'s diagnostics (its M8, ADR 0008 amendment) record the
 thresholds configuration a run used as a manifest input shaped like `fu_state`:
@@ -292,6 +289,69 @@ statistic (`factor.diagnostic.trade_date` NULL; the reader allows undated rows i
 `diagnostic.parquet` alone, and a file of nothing but whole-run rows takes its date
 range from the manifest); `factor_code` null for a model-wide statistic
 (`factor_id` NULL); `value` null, never NaN, where a statistic is undefined (a NaN
-is stored NULL too); `breached` always written (the loader's fallback of item 4
-above stays for version 1 runs); and for a bias statistic, `threshold` is the band's
+is stored NULL too); `breached` always written; and for a bias statistic, `threshold` is the band's
 half-width around 1. The natural key treats NULLs as equal (migration 0049).
+
+## Amendment (2026-12-04): reading what was loaded (M7)
+
+`duk factor` and the reads behind it (`duk.datasource.factors`) are the read side of
+this decision. Five points the plan did not settle:
+
+1. **A reader applies the declared rule, so it needs the configuration.**
+   `mart.v_factor_model` deliberately left the configuration out. A reader of the
+   exposure files cannot serve a style's transformed exposure correctly without
+   `config.artifact`: guessing the rule from which columns and `restandardize_*`
+   rows happen to exist would read a recovered style that lost its diagnostics as
+   "equal", a silently wrong number. Migration 0055 adds
+   `mart.v_factor_model_config`, the configuration as published. A model that
+   declares no `transformed_rule` (a contract version 1 model) has only its
+   `transformed_stored_for` styles served; the others' transformed values are null,
+   and the read says so.
+2. **Only the current run is read.** Every security-level read keeps only the rows
+   whose `(date, run_id)` is the session's current run, and every small read joins
+   `mart.v_factor_current_run` likewise, so a superseded run never reaches a reader,
+   even through a file still registered for the dates the later run did not cover.
+3. **Missing is null.** fu writes a missing float as NaN; the reads serve null, as
+   every other read and JSON carry a missing value.
+4. **The store is the serving host's.** A security-level read opens files under
+   `FAFNIR_FACTOR_STORE`, else `[factor] store_dir` of the reading process's
+   configuration. Over the HTTP API that is the API service's environment; a client
+   never names a path.
+5. **Run lineage on the read seam is the code's and the configuration's.** `duk
+   factor runs` reads `mart.v_factor_run` (fu version and commit, configuration
+   hash, row counts, status). The input lineage of a run, `factor.run.inputs`,
+   stays on the operations tier (`fafnir factor runs`), as migration 0049 placed it.
+
+## Amendment (2026-12-04): contract version 1 retired; version 2 verified end to end
+
+fu 0.6.0 (rtrimble13/fu#7) writes contract version 2, and `test/fixtures/factor/` is
+now three version 2 runs it produced (its README names the commit). With them:
+
+1. **The loader refuses version 1** (exit 3), with a message naming version 2 and
+   the fu release that writes it (`fafnir.factor.artifact.FU_WRITES_V2`, 0.6.0).
+   Nothing was ever produced in production under version 1, so nothing stored needs
+   it. The checks no longer have a version 1 path: `factor_standardization` always
+   judges the cap-weighted mean, and an exposure file without `market_cap` is an
+   error, never a mean left unjudged. `not_checked` reports only coverage's limit.
+2. **The schema still lists 1** in `contract_version`'s enum. The schema is shared:
+   fu vendors it byte for byte (fu's CLAUDE.md, invariant 10) and still validates
+   older artifacts it reads back. Taking 1 out would force a re-vendoring for no gain
+   in safety, because the loader is where a version is accepted or refused, and it
+   refuses 1. A future contract version that drops 1 from the schema does so with
+   fu in step.
+3. **The reads keep their rule for a model that declares none** (amendment
+   2026-12-04, M7, item 1): only its `transformed_stored_for` styles' transformed
+   values are served, the others null with a note. No such model has runs in
+   production, and none can now load one; the rule stays so a registry entry
+   without `transformed_rule` never has one guessed.
+4. **Verified end to end on fu's output:** all three runs load; a second load
+   changes nothing; every factor DQ check passes, with the cap-weighted mean judged
+   (`factor_standardization` is not in `not_checked`); run2b supersedes run2; and
+   `duk factor exposures` serves `market_cap` exactly as written and every style's
+   transformed value by its declared rule (stored columns as written, Size equal to
+   the final exposure, the others recovered from the run's `restandardize_*`
+   diagnostics), matching the artifacts. fu's own whole-run diagnostic rows and its
+   `fu_diagnostics` block load as written.
+5. **The tests' calendar.** fu's golden fixture keeps only NYSE sessions since fu
+   0.4.0, so the tests add 2020's NYSE sessions (fafnir's own calendar rules), not
+   every weekday.

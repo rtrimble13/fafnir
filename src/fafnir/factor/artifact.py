@@ -5,7 +5,8 @@ both before anything is staged (§3, step 1, the part that needs no registry):
 
 - ``manifest.json`` parses and validates against the manifest schema
   (``doc/schemas/factor-manifest.schema.json``; the package carries a copy that a
-  test holds equal), and its ``contract_version`` is one this fafnir reads;
+  test holds equal), and its ``contract_version`` is one this fafnir reads (2;
+  version 1 is retired);
 - every file the manifest lists exists inside the artifact, matches its sha256, row
   count, column names and Arrow types, and the date range it claims;
 - nothing else is in the directory, so a file the manifest does not vouch for is
@@ -30,8 +31,12 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Optional
 
-#: The manifest contract versions this fafnir loads (ADR 0026 §2).
-CONTRACT_VERSIONS = (1, 2)
+#: The manifest contract versions this fafnir loads (ADR 0026 §2). Version 1 is
+#: retired (ADR 0026, amendment 2026-12-04): the shared schema still lists it, so
+#: fu's vendored copy need not change, and the loader refuses it here.
+CONTRACT_VERSIONS = (2,)
+#: The fu release that first writes contract version 2.
+FU_WRITES_V2 = "0.6.0"
 
 #: The model-wide files: one each, at ``<dataset>.parquet`` (ADR 0026 §1).
 SMALL_DATASETS = (
@@ -253,6 +258,13 @@ def open_artifact(directory: Path | str) -> Artifact:
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ArtifactInvalid(f"manifest.json is not JSON: {exc}") from exc
     _validate_schema(manifest)
+    if manifest["contract_version"] == 1:
+        raise ArtifactInvalid(
+            "contract_version 1 is retired: fafnir loads contract version 2, which "
+            f"fu {FU_WRITES_V2} and later writes (its exposure files carry market_cap "
+            "and its model declares every style's transformed_rule; fafnir ADR 0026, "
+            "amendment 2026-12-04). Recompute the run with a current fu."
+        )
     if manifest["contract_version"] not in CONTRACT_VERSIONS:
         raise ArtifactInvalid(
             f"contract_version {manifest['contract_version']} is not one this "

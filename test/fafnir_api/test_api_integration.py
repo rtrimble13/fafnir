@@ -26,7 +26,7 @@ from psycopg.conninfo import make_conninfo
 from duk import identifiers
 from duk.cli import main as duk_main
 from duk.datasource import db as ds_db
-from duk.datasource.base import ApiAddress, DataSourceError
+from duk.datasource.base import ApiAddress, DataSourceError, Panel
 from fafnir.cli import main as fafnir_main
 from fafnir.db import maintenance
 from fafnir.db import repository as repo
@@ -268,10 +268,40 @@ def _cases(w) -> list[tuple[str, dict]]:
             "panel_attribute_snapshots",
             {"start_date": year_ago, "end_date": today.isoformat()},
         ),
+        # The factor API (M7), over fu's fixture runs (test/duk/factor_support.py).
+        ("factor_models", {}),
+        ("factor_exposures", {"date": date(2020, 6, 10)}),
+        (
+            "factor_exposures",
+            {
+                "security_ids": [1003],
+                "start_date": "2020-06-01",
+                "end_date": "2020-06-12",
+            },
+        ),
+        ("factor_exposures", {"date": "2020-06-10", "raw": True}),
+        (
+            "factor_specific",
+            {
+                "security_ids": [1003],
+                "start_date": "2020-06-08",
+                "end_date": "2020-06-16",
+            },
+        ),
+        (
+            "factor_returns",
+            {"start_date": "2020-06-01", "end_date": "2020-06-16", "cumulative": True},
+        ),
+        ("factor_covariance", {"date": "2020-06-16", "correlation": True}),
+        ("factor_indices", {"start_date": "2020-05-15", "end_date": "2020-06-16"}),
+        ("factor_runs", {}),
+        ("factor_diagnostics", {"date": "2020-06-10"}),
     ]
 
 
-def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(warehouse, address):
+def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(
+    warehouse, factor_loaded, address
+):
     cases = _cases(warehouse)
     assert {name for name, _ in cases} == set(ds_db.SERVED_READS), (
         "a served read has no case here: add one, so its result is known to "
@@ -282,15 +312,15 @@ def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(warehouse, addre
         read = getattr(ds_db, name)
         over_dsn = read(dsn=DSN, **kwargs)
         over_api = read(dsn=address, **kwargs)
-        if name in ("rates", "classification") or name.startswith("panel_"):
-            # A lineage block is stamped with the time of its own read: the two
-            # reads differ there by construction, and nowhere else.
+        if name in ("rates", "classification") or isinstance(over_dsn, Panel):
+            # A lineage or provenance block is stamped with the time of its own
+            # read: the two reads differ there by construction, and nowhere else.
             for answer in (over_dsn, over_api):
                 lineage = (
-                    answer.lineage if name.startswith("panel_") else answer["lineage"]
+                    answer.lineage if isinstance(answer, Panel) else answer["lineage"]
                 )
                 assert isinstance(lineage.pop("read_at"), str), name
-        if name.startswith("panel_"):
+        if isinstance(over_dsn, Panel):
             assert over_dsn.table.num_rows > 0, name
         _same(over_dsn, over_api, f"{name}({kwargs})")
         if over_dsn is None or (hasattr(over_dsn, "__len__") and len(over_dsn) == 0):

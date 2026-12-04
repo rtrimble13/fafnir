@@ -79,7 +79,7 @@ def test_the_packaged_schemas_are_doc_schemas(name):
 @pytest.mark.parametrize("name", ["run1", "run2", "run2b"])
 def test_fus_artifacts_meet_the_contract(name):
     art = fa.open_artifact(FIXTURES / name)
-    assert art.manifest["contract_version"] == 1
+    assert art.manifest["contract_version"] == 2
     assert {o.dataset for o in art.outputs} == {
         "descriptor",
         "exposure",
@@ -212,9 +212,9 @@ def test_imputation_rate_trips_when_most_of_a_style_is_imputed(run):
 
 
 def test_a_check_names_what_it_cannot_see():
-    # A version 1 run's exposure file carries no cap (fu's fixtures are version 1).
-    assert "cap-weighted mean" in fc.not_checked(1)["factor_standardization"]
-    assert "factor_standardization" not in fc.not_checked(2)
+    # Contract version 2 carries market_cap: both halves of the standardization
+    # check are judged, and only coverage's limit is reported.
+    assert set(fc.not_checked()) == {"factor_coverage"}
     assert set(fc.ALL_CHECKS) == {
         *fc.RUN_CHECKS,
         "factor_store_register",
