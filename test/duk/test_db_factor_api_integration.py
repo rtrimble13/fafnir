@@ -12,7 +12,6 @@ off as complete, and a model resolved to the wrong version.
 from __future__ import annotations
 
 import datetime as dt
-import json
 import math
 from pathlib import Path
 from test.duk import factor_support as fs
@@ -143,7 +142,9 @@ def test_a_cross_section_is_every_row_of_the_current_run_that_day(factor_loaded)
     assert set(table.column("date").to_pylist()) == {day}
     assert prov["start_date"] == prov["end_date"] == day.isoformat()
     names = table.column_names
-    assert names[:9] == [
+    # Contract version 2: market_cap, the cap each row was standardized with, sits
+    # before the imputed mask.
+    assert names[:10] == [
         "security_id",
         "date",
         "run_id",
@@ -151,32 +152,20 @@ def test_a_cross_section_is_every_row_of_the_current_run_that_day(factor_loaded)
         "covered",
         "industry_code",
         "industry_carried_back",
+        "market_cap",
         "imputed",
         STYLES[0],
-    ] or names[:8] == [
-        "security_id",
-        "date",
-        "run_id",
-        "in_estu",
-        "covered",
-        "industry_code",
-        "industry_carried_back",
-        "imputed",
     ]
     for style in STYLES:
         assert names.index(f"{style}__transformed") == names.index(style) + 1
         assert names.index(f"{style}__imputed") == names.index(style) + 2
-    # Contract version 1 files carry no market cap, and the read needs none.
-    assert "market_cap" not in names
 
 
 def _imputed_rows(table, style):
     return [i for i, v in enumerate(table.column(f"{style}__imputed").to_pylist()) if v]
 
 
-def test_a_version_1_model_serves_its_stored_styles_and_says_the_rest_are_not(
-    factor_loaded,
-):
+def test_market_cap_and_the_stored_transformed_styles_are_fus_values(factor_loaded):
     sids = _sids(_file(fs.RUN1))
     table, prov = ds_db.factor_exposures(
         dsn=factor_loaded["dsn"],
@@ -186,6 +175,10 @@ def test_a_version_1_model_serves_its_stored_styles_and_says_the_rest_are_not(
     )
     raw = _file(fs.RUN1).sort_by([("security_id", "ascending"), ("date", "ascending")])
     assert table.num_rows == raw.num_rows
+    got_cap = table.column("market_cap").to_pylist()
+    file_cap = raw.column("market_cap").to_pylist()
+    assert all(g is not None for g in got_cap)
+    assert all(math.isclose(g, f, rel_tol=1e-12) for g, f in zip(got_cap, file_cap))
     for style in ("nonlinear_size", "residual_volatility"):
         got = table.column(f"{style}__transformed").to_pylist()
         stored = raw.column(f"{style}__transformed").to_pylist()
@@ -195,11 +188,27 @@ def test_a_version_1_model_serves_its_stored_styles_and_says_the_rest_are_not(
                 assert g is None
             else:
                 assert math.isclose(g, s, rel_tol=1e-6)
-    for style in ("size", "beta", "growth"):
-        assert table.column(f"{style}__transformed").null_count == table.num_rows
+    # fu 0.6.0's model declares every style's rule: nothing is left undeclared.
     assert prov["transformed_rule"]["nonlinear_size"] == "stored"
-    assert prov["transformed_rule"]["beta"] is None
-    assert any("declares no transformed-value rule" in n for n in prov["notes"])
+    assert prov["transformed_rule"]["size"] == "equal"
+    assert prov["transformed_rule"]["beta"] == "recovered"
+    assert not any("declares no transformed-value rule" in n for n in prov["notes"])
+
+
+def test_a_model_without_a_declared_rule_serves_only_its_stored_styles():
+    # No run of such a model loads (contract version 1 is retired), and none is in
+    # production; a registry entry without a rule still never has one guessed.
+    m = {
+        "name": "m",
+        "version": "1",
+        "styles": ["size", "nonlinear_size", "beta"],
+        "config": {"artifact": {"transformed_stored_for": ["nonlinear_size"]}},
+    }
+    assert F._declared_rules(m) == {
+        "size": None,
+        "nonlinear_size": "stored",
+        "beta": None,
+    }
 
 
 def test_the_imputed_bits_are_the_styles_in_position_order(factor_loaded):
@@ -268,37 +277,10 @@ def test_a_missing_store_file_is_an_error_not_an_empty_answer(factor_loaded):
 
 # -- the declared rule ----------------------------------------------------------------
 @pytest.fixture()
-def declared(factor_calendar, migrated_dsn, tmp_path, monkeypatch):
-    """run1 loaded under a model whose configuration declares every style's rule."""
-    rule = {s: "recovered" for s in STYLES}
-    rule.update(size="equal", nonlinear_size="stored", residual_volatility="stored")
-    artifact = {
-        "transformed_rule": rule,
-        "transformed_stored_for": ["nonlinear_size", "residual_volatility"],
-        "transformed_recovered_from": [
-            "diagnostic:exposure/restandardize_shift",
-            "diagnostic:exposure/restandardize_scale",
-        ],
-    }
-    doc = fs.registry_doc("draft", artifact=artifact)
-    fs.sync(factor_calendar, doc)
-    art = tmp_path / "run1"
-    import shutil
-
-    shutil.copytree(fs.FIXTURES / "run1", art)
-    manifest = json.loads((art / "manifest.json").read_text())
-    manifest["model"]["config_hash"] = doc["models"][0]["config_hash"]
-    (art / "manifest.json").write_text(json.dumps(manifest))
-    from fafnir.factor.store import Store
-    from fafnir.ingest import factors as loader
-
-    root = tmp_path / "store"
-    result = loader.load_artifact(migrated_dsn, Store(root), art)
-    assert result.exit_code == 0, result.message
-    fs.sync(factor_calendar, fs.registry_doc("published", artifact=artifact))
-    factor_calendar.execute("UPDATE factor.model_def SET status = 'production'")
-    monkeypatch.setenv(F.STORE_ENV, str(root))
-    return {"dsn": migrated_dsn}
+def declared(factor_loaded):
+    """fu's runs loaded under its own model, which declares every style's rule
+    (fu 0.6.0, contract version 2): two stored, Size equal, the rest recovered."""
+    return factor_loaded
 
 
 def test_each_declared_rule_is_applied_exactly(declared):

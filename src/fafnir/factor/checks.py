@@ -12,11 +12,11 @@ engine without being redesigned (ADR 0029 §5). A check returns
 :class:`Condition` s; ``error`` ones stop a load, ``warn`` ones are reported and
 flagged and do not.
 
-What one check cannot see is said, not guessed. A contract version 1 exposure file
-carries no market cap, so the cap-weighted half of ``factor_standardization`` is
-not checked for its rows (:func:`not_checked` says so in the report); version 2
-carries ``market_cap`` and both halves are checked. The equal-weighted standard
-deviation needs no cap and is checked for both.
+What one check cannot see is said, not guessed (:func:`not_checked`). Every
+exposure file carries ``market_cap`` (contract version 2; version 1, which had none,
+is retired), so both halves of ``factor_standardization`` are always checked: the
+cap-weighted mean and the equal-weighted standard deviation. A file without
+``market_cap`` is an error, never a mean left unjudged.
 """
 
 from __future__ import annotations
@@ -63,21 +63,11 @@ NOT_CHECKED = {
         "the warehouse's universe"
     ),
 }
-#: What they do not verify for a contract version 1 run, besides.
-NOT_CHECKED_V1 = {
-    "factor_standardization": (
-        "the cap-weighted mean is not checked: a contract version 1 exposure file "
-        "carries no market cap (fafnir ADR 0026, amendment 2026-12-03)"
-    ),
-}
 
 
-def not_checked(contract_version: int) -> dict:
-    """What a run of this contract version's checks leave unverified."""
-    out = dict(NOT_CHECKED)
-    if contract_version < 2:
-        out.update(NOT_CHECKED_V1)
-    return out
+def not_checked() -> dict:
+    """What a run's checks leave unverified."""
+    return dict(NOT_CHECKED)
 
 
 @dataclass(frozen=True)
@@ -251,18 +241,28 @@ def check_estu_size(run: RunData) -> list[Condition]:
 def check_standardization(run: RunData) -> list[Condition]:
     """Each style's final exposures over the estimation universe have, on every
     date, an equal-weighted (population) standard deviation of 1 within
-    :data:`STANDARDIZATION_SD_TOL` and, where the rows carry ``market_cap``
-    (contract version 2), a cap-weighted mean of 0 within
-    :data:`STANDARDIZATION_MEAN_TOL`. A style absent on a date (every value null) is
-    not judged; fu leaves a style out rather than fill it (its ADR 0005). On a date
-    whose estimation-universe rows carry a cap on some rows and not others, the cap
-    is missing where the contract needs it: an error, and the mean is not judged."""
+    :data:`STANDARDIZATION_SD_TOL` and a cap-weighted mean of 0 within
+    :data:`STANDARDIZATION_MEAN_TOL`, weighted by the row's ``market_cap``. Exposure
+    rows without a ``market_cap`` column are an error and the mean is not judged.
+    A style absent on a date (every value null) is not judged; fu leaves a style
+    out rather than fill it (its ADR 0005). On a date whose estimation-universe rows
+    carry a cap on some rows and not others, the cap is missing where the contract
+    needs it: an error, and the mean is not judged."""
     if run.exposure is None:
         return []
     estu = run.exposure[run.exposure["in_estu"]]
     has_cap = "market_cap" in estu.columns
     out = []
-    if has_cap:
+    if not has_cap:
+        out.append(
+            Condition(
+                "factor_standardization",
+                "error",
+                _key(run, factor="market_cap"),
+                {"reason": "no market_cap column (contract version 2 needs one)"},
+            )
+        )
+    else:
         counts = estu.groupby("date")["market_cap"].agg(
             n="size", with_cap=lambda c: int(c.notna().sum())
         )

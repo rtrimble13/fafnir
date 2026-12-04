@@ -19,14 +19,15 @@ from typing import Optional
 import pytest
 
 from fafnir.db import repository as repo
+from fafnir.db import seed
 from fafnir.factor import registry as fr
 from fafnir.factor.store import Store
 from fafnir.ingest import factors as loader
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "factor"
-RUN1 = "b1bec0f8-d3ed-5bce-be21-a589b086a58e"
-RUN2 = "413e4467-ac49-557b-a25f-49d0eb38bce5"
-RUN2B = "24c93a95-514a-5135-91a3-0299f108005a"
+RUN1 = "3c98ddbb-891f-50f1-9527-26319a8a9af4"
+RUN2 = "bee08892-7a8c-5064-96c0-f732cc11510d"
+RUN2B = "07697714-7de2-54fb-81c4-72b8d6df92b4"
 FACTOR_TABLES = """
     factor.diagnostic, factor.index_level, factor.index_def,
     factor.factor_covariance, factor.regression_stat, factor.factor_return,
@@ -43,22 +44,20 @@ def empty_factor_schema(db) -> None:
     db.execute("ALTER TABLE factor.model_factor ENABLE TRIGGER USER")
 
 
-def add_2020_weekdays(db) -> list[dt.date]:
-    """2020's weekdays as NYSE sessions (fu's golden fixture counts every weekday
-    a session, Memorial Day among them); returns the days added."""
-    day, added = dt.date(2020, 1, 1), []
-    while day.year == 2020:
-        if day.weekday() < 5:
-            row = db.fetchone(
-                """
-                INSERT INTO ref.trading_calendar (exchange_code, trade_date, is_open)
-                VALUES ('NYSE', %s, true) ON CONFLICT DO NOTHING RETURNING trade_date
-                """,
-                (day,),
-            )
-            if row:
-                added.append(day)
-        day += dt.timedelta(days=1)
+def add_2020_sessions(db) -> list[dt.date]:
+    """2020's NYSE sessions (the test seed holds 2023-2024 only); returns the days
+    added."""
+    added = []
+    for day in seed.trading_days(2020, 2020):
+        row = db.fetchone(
+            """
+            INSERT INTO ref.trading_calendar (exchange_code, trade_date, is_open)
+            VALUES ('NYSE', %s, true) ON CONFLICT DO NOTHING RETURNING trade_date
+            """,
+            (day,),
+        )
+        if row:
+            added.append(day)
     return added
 
 
@@ -106,10 +105,10 @@ def load_fixture_runs(db, dsn: str, store_root: Path) -> Store:
 
 @pytest.fixture()
 def factor_calendar(db):
-    """The factor schema emptied, and 2020's weekdays as NYSE sessions, for the
-    test's duration."""
+    """The factor schema emptied, and 2020's NYSE sessions, for the test's
+    duration."""
     empty_factor_schema(db)
-    added = add_2020_weekdays(db)
+    added = add_2020_sessions(db)
     yield db
     empty_factor_schema(db)
     remove_days(db, added)
