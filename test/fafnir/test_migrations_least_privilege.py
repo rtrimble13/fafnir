@@ -260,6 +260,9 @@ CLIENT_MART_RELATIONS = (
     "mart.v_security_cik",
     "mart.v_security_filing",
     "mart.v_security_attribute_snapshot",
+    # The model configuration (0055, M7): config.artifact declares how each style's
+    # transformed exposure is served.
+    "mart.v_factor_model_config",
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -446,7 +449,8 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
                                      'v_statement_item_versions',
                                      'v_security_universe', 'v_panel_input_state',
                                      'v_security_cik', 'v_security_filing',
-                                     'v_security_attribute_snapshot'))
+                                     'v_security_attribute_snapshot',
+                                     'v_factor_model_config'))
                AND coalesce(c.reloptions::text, '') LIKE '%security_invoker=true%'
             """)
         assert not invoker, invoker
@@ -888,7 +892,9 @@ def test_the_factor_views_have_definer_rights_and_hide_the_manifest(
               FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname = 'mart' AND left(c.relname, 9) = 'v_factor_'
             """)
-        assert len(views) == 10, views
+        # 0049's ten, and 0055's model configuration (M7).
+        assert len(views) == 11, views
+        assert "v_factor_model_config" in {v["relname"] for v in views}
         assert not [
             v["relname"]
             for v in views

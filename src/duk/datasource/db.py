@@ -2719,16 +2719,22 @@ def classification(
     }
 
 
+# The duk factor API (roadmap M7) likewise: its reads register themselves here.
 # The bulk panel reads (ADR 0025) live in their own module and register themselves
 # in SERVED_READS when it loads. Loaded here, last, so that every importer of this
 # module, the HTTP API's server among them, serves them.
+from duk.datasource import factors as _factors  # noqa: E402
 from duk.datasource import panels as _panels  # noqa: E402
 
 
 def __getattr__(name: str):
-    """``db.panel_prices`` and the other bulk reads, as every served read is
-    reached here (``getattr(db, name)`` for a name in :data:`SERVED_READS`).
-    Looked up on use: ``panels`` may still be loading when this module finishes."""
-    if name.startswith("panel_") and name in SERVED_READS:
-        return getattr(_panels, name)
+    """``db.panel_prices``, ``db.factor_exposures`` and the other reads that live
+    in their own modules, as every served read is reached here (``getattr(db,
+    name)`` for a name in :data:`SERVED_READS`). Looked up on use: those modules
+    may still be loading when this one finishes."""
+    if name in SERVED_READS:
+        if name.startswith("panel_"):
+            return getattr(_panels, name)
+        if hasattr(_factors, name):
+            return getattr(_factors, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

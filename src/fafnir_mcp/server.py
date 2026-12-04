@@ -437,6 +437,85 @@ def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
             limit=limit,
         )
 
+    # -- the factor API (roadmap M7): the reads behind `duk factor` -------------
+    @server.tool()
+    @_surfaced
+    def factor_models(model: Optional[str] = None) -> dict:
+        """The factor registry: each model version's factors in position order.
+
+        One row per model version and factor: the version's status (draft,
+        published, production, superseded) and configuration hash, and each
+        factor's role (market, industry, style) and first fully observed date
+        (null until measured). model is NAME or NAME@VERSION.
+        """
+        return T.factor_models(dsn=dsn, model=model)
+
+    @server.tool()
+    @_surfaced
+    def factor_exposures(
+        symbols: Optional[list[str]] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        model: Optional[str] = None,
+        raw: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Factor exposures per security and session, from fafnir's factor store.
+
+        symbols (tickers or cik:/isin:/cusip:/sid:) over start_date..end_date, or a
+        date for the whole cross-section (symbols narrow it). Per style: the final
+        exposure, its transformed exposure (null when imputed or when the model
+        declares no rule) and whether it was imputed; with in_estu and industry.
+        raw=true returns the raw descriptors instead. model defaults to the
+        production version. Read provenance.notes before using the numbers.
+        """
+        return T.factor_exposures(
+            dsn=dsn,
+            symbols=symbols,
+            date=date,
+            start_date=start_date,
+            end_date=end_date,
+            model=model,
+            raw=raw,
+            limit=limit,
+        )
+
+    @server.tool()
+    @_surfaced
+    def factor_returns(
+        start_date: str,
+        end_date: str,
+        model: Optional[str] = None,
+        factors: Optional[list[str]] = None,
+        cumulative: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Factor returns per session: decimal, with standard errors and
+        t-statistics; cumulative=true adds each factor's compounded return from
+        start_date. factors narrows to factor codes (see factor_models)."""
+        return T.factor_returns(
+            dsn=dsn,
+            start_date=start_date,
+            end_date=end_date,
+            model=model,
+            factors=factors,
+            cumulative=cumulative,
+            limit=limit,
+        )
+
+    @server.tool()
+    @_surfaced
+    def factor_covariance(
+        date: str, model: Optional[str] = None, correlation: bool = False
+    ) -> dict:
+        """The factor covariance matrix in force on a date (the latest stored on or
+        before it), daily variance units, one row and one column per factor in
+        position order; correlation=true gives correlations instead."""
+        return T.factor_covariance(
+            dsn=dsn, date=date, model=model, correlation=correlation
+        )
+
     if profile == "ops":
         _register_ops_tools(server, dsn)
 

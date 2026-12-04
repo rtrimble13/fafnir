@@ -47,6 +47,11 @@ READ_TOOLS = {
     "trading_calendar",
     # Treasury rates and the risk-free return (ADR 0027).
     "treasury_rates",
+    # The factor API (roadmap M7): the registry, exposures, returns, covariance.
+    "factor_models",
+    "factor_exposures",
+    "factor_returns",
+    "factor_covariance",
 }
 
 # The operational record, and free-form reads. These need fafnir_ops (0021).
