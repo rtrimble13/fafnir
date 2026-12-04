@@ -259,6 +259,23 @@ def test_retries_run_out_as_a_transient_error_and_a_404_is_absence():
         client.daily_index(date(2024, 1, 2))
 
 
+def test_the_archives_403_for_a_file_it_does_not_hold_is_absence():
+    # EDGAR answers a missing file (a holiday's or an unpublished day's index, a
+    # withdrawn filing) with a 403 and its storage's AccessDenied document.
+    denied = (
+        b'<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code>'
+        b"<Message>Access Denied</Message></Error>"
+    )
+    client, _ = _client(_Session(_Response(403, denied)))
+    assert client.daily_index(date(2026, 12, 4)) is None
+    # The SEC's own refusal page stays an error: it is not absence.
+    refused = b"<html><body>Your Request Originates from an Undeclared Automated Tool"
+    client, _ = _client(_Session(_Response(403, refused)))
+    with pytest.raises(SourceError, match="HTTP 403") as info:
+        client.daily_index(date(2026, 12, 3))
+    assert not isinstance(info.value, edgar.EdgarNotFound)
+
+
 def test_the_client_throttles_to_its_rate(monkeypatch):
     """Nine requests at eight a second: the ninth waits for the window."""
     clock = {"now": 100.0}

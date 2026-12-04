@@ -1239,7 +1239,17 @@ backoff, honouring Retry-After. It needs outbound HTTPS to `www.sec.gov`.
 filed: on the order of 20,000 to 25,000 CIKs over up to 135 quarters, which ADR 0028
 puts at about a million headers. At 8 a second that is about 35 hours, so it is run
 over several nights in `--from`/`--to` slices or with `--limit`; it resumes from what
-is landed. The nightly reads a day's index and a few hundred headers.
+is landed. The nightly reads a day's index and a few hundred headers. Its first run
+(no `daily-index` watermark yet) starts at the first day of the current quarter, the
+one the backfill leaves to it.
+
+**A missing file is a 403.** EDGAR's archive answers for a file it does not hold (a
+holiday's daily index, one not yet published, a withdrawn filing) with HTTP 403 and
+its storage's `AccessDenied` XML document, not a 404; the client reads that as
+absence. Any other 403 (the SEC's HTML page for a refused client) is an error. The
+nightly runs around 03:30 UTC, the evening before in New York, so the index of the
+day before may not be out yet: a day that recent with no index is waited for, and the
+watermark stops before it.
 
 **Points in time.** A code takes effect on the filing date at which it first
 appears, and never earlier. Before a security's first matched filing the earliest
