@@ -2,7 +2,7 @@
 
 ## What runs, and why the order is load-bearing
 
-Two scheduled jobs, one after the other, after US settlement. Both are
+Three scheduled jobs, one after the other, after US settlement. All are
 incremental and idempotent — a missed day is caught up on the next run.
 
 1. **The daily load**, `fafnir-daily` (`scripts/daily_update.sh`, `daily.log`).
@@ -56,10 +56,20 @@ incremental and idempotent — a missed day is caught up on the next run.
    `refresh-marts` then refreshes the factor panel. It is `upkeep`-wrapped: a
    fundamentals failure warns and never costs the night's prices.
 
-2. **DQ**, `fafnir-dq` (`scripts/run_dq_checks.sh`, `dq.log`): `dq run` (the SQL
+2. **The factor step**, `fafnir-factors` (`scripts/factor_update.sh`, `factors.log`,
+   22:50 ET, `After=fafnir-daily.service`, `Before=fafnir-dq.service`, `MemoryMax=2G`;
+   ADR 0029 §3). `fafnir factor nightly`: fu compute for the production model's
+   sessions after its last promoted one, up to the latest session whose price load
+   is complete, then `factor load` and `fu diagnose`; the summary is
+   `factor-nightly.json` beside the logs. It is the
+   [fafnir-factors skill](../../fafnir-factors/SKILL.md)'s to triage. A failed
+   factor step never touches the night's prices, and the DQ sweep still runs.
+
+3. **DQ**, `fafnir-dq` (`scripts/run_dq_checks.sh`, `dq.log`): `dq run` (the SQL
    checks, the fundamentals checks since #102, then dorq per `[dq] engine`), then
    `dq list`. Its timer is 23:00 ET, but
-   the unit is `After=fafnir-daily.service`, so it starts when the load ends. A
+   the unit is `After=fafnir-daily.service fafnir-factors.service`, so it starts when
+   the load and the factor step end. A
    DQ failure (dorq exiting) does not mark the load failed.
 
    It is the night's **only** `dq run`. Up to v1.4.0 the daily ran one too, so

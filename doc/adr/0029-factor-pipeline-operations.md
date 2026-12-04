@@ -3,7 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-02
 - Implemented by: the nine factor checks and the store's backups and retention
-  (fafnir 3.19.0, milestone M6; amendment below); P1 and M10 not yet. Milestones
+  (fafnir 3.19.0, milestone M6; amendment below); the nightly step, its units,
+  monitoring and the `fafnir-factors` skill (fafnir 3.22.0, M10's fafnir side;
+  second amendment below); P1 (the host's rescale) done by the operator. Milestones
   P1, M6 and M10 of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md)
 - Related: [ADR 0010](0010-on-host-operations-agent.md) (the on-host operations
@@ -211,4 +213,54 @@ skill. The six analysis skills live in alpha-tango.
 7. **`fafnir factor verify`** exits 0 when the store matches its register (after
    any repair) and 4 when a problem remains, the code `fafnir factor load` uses for
    a failed check.
+
+## Amendment (2026-12-04): the nightly step as M10 built it
+
+1. **The deciding is Python, the script is a wrapper.** `scripts/factor_update.sh`
+   runs `fafnir factor nightly` (`src/fafnir/factor/nightly.py`), which plans,
+   checks fu's identity, runs `fu compute`, loads in-process with the M6 loader,
+   and runs `fu diagnose`. The script only keeps two steps from overlapping
+   (`flock` on `<log_dir>/factor_update.lock`), puts the night's summary in the log
+   as one line, and passes the exit status on. The logic is tested as functions,
+   not through bash.
+2. **"Complete price load" is a measured rule.** §3 step 1 computes "the sessions
+   since the last promoted run". The last session computed is the latest one whose
+   raw bar count is at least `[factor] nightly_min_bar_share` (0.95) of the median
+   count of the five sessions before it. The night of 2026-12-02 was killed inside
+   the price load and left bars for 1 of 5,826 ETFs; a session like that is never
+   computed, and the next night computes it once its load is complete.
+3. **The deployed fu's identity is checked first.** `fu registry export` with the
+   configured maps and settings must give the production version's name, version
+   and `config_hash`; otherwise the step stops at `fu_config_mismatch` (exit 3)
+   before computing. The loader would refuse the run anyway, after the work.
+4. **A night computes at most `nightly_max_sessions` (10) sessions.** A longer gap,
+   and a production version with no history, stop the step with exit 1: they are a
+   backfill, run by hand (operations.md), not something to fit into the nightly's
+   ten minutes.
+5. **Exit codes, as built.** `0`: loaded; loaded with a diagnostic breach (§3: the
+   load is kept; the summary, `fafnir factor status` and the morning email carry
+   it); nothing to do; no production model yet. `1`: a gap, no history, no
+   complete session, `fu diagnose` failing (the load is kept), or unexpected. `2`:
+   a `[factor]` setting missing. `3`: the identity check, or fu or the loader
+   refusing an input. `4`: an output invariant or a factor DQ check. A code from fu
+   outside 1-4 is reported as 1.
+6. **§3 step 3's "load of its summary" is the artifact's.** Since fu 0.5.0 a run's
+   diagnostics are in its artifact (`diagnostic.parquet`) and the load stores them;
+   `fu diagnose` judges them and its result goes in the night's summary
+   (`<log_dir>/factor-nightly.json` and a line of `factor-nightly.jsonl`), which
+   `fafnir factor status` reads. Nothing else is loaded.
+7. **Ordering.** The timer is 22:50 ET with no jitter: after `fafnir-daily`'s
+   latest start (22:30 plus 300 s) and before `fafnir-dq`'s earliest (23:00).
+   `fafnir-factors.service` is `After=fafnir-daily.service`, `Before=fafnir-dq.service`,
+   and `fafnir-dq.service` gained `After=fafnir-factors.service`.
+   `TimeoutStartSec=1h` guards against a hung read; it is not the budget.
+8. **§4's conditions live in `fafnir factor status`**, which prints each as a `!!`
+   line: the last step's non-zero exit; a production model's latest session behind
+   the last complete price session; an error-severity factor flag; a breach in the
+   latest run; the store's filesystem at 85%. `scripts/monitor.sh`'s new `factors`
+   section reports them; `scripts/collect_facts.sh` adds a FACTORS section and the
+   unit's result to the morning evidence.
+9. **fu on the host** is a checkout of its release tag at `/opt/fu` owned by
+   `fafnir`, with its own venv and an editable install (releasing.md, "Deploying
+   fu"), so the commit fu records in each manifest is the checkout's.
 

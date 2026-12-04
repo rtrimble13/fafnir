@@ -190,6 +190,26 @@ default_output_type = "csv"
 # Days a run's artifact is kept after its load, and a superseded run's Parquet
 # files after they were superseded.
 # artifact_retention_days = 30
+#
+# The nightly factor step (scripts/factor_update.sh, `fafnir factor nightly`; ADR
+# 0029 §3). It computes the production version of nightly_model with the fu at
+# fu_bin, reading through fu_dsn (a fafnir_app member, never a writable role;
+# FAFNIR_FU_DSN wins). The maps and fu_config are part of the model's hash: they
+# must be the files the production version was published with, or the night stops
+# at fu_config_mismatch. Until a version is production the step does nothing.
+# nightly_model = "us_equity_v1"
+# fu_bin = "/opt/fu/.venv/bin/fu"
+# fu_dsn = "host=/var/run/postgresql dbname=fafnir user=fu_app"
+# fu_state_dir = "/mnt/fafnir-data/fu-state"
+# fu_sic_map = "/etc/fafnir/factor/sic-to-ff49.csv"
+# fu_industry_map = "/etc/fafnir/factor/ff49-to-model.csv"
+# fu_config = ""          # a JSON file of model settings, if published with one
+# fu_diagnostics = ""     # a diagnostics thresholds file, if not fu's defaults
+# The most sessions one night computes; a longer gap is a backfill, by hand.
+# nightly_max_sessions = 10
+# A session's price load counts as complete at this share of the median bar count
+# of the five sessions before it. Never lowered to get a session computed.
+# nightly_min_bar_share = 0.95
 
 [fred]
 # Treasury rates come from FRED through the dismal command (rtrimble13/dismal;

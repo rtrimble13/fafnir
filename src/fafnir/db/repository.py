@@ -8932,6 +8932,106 @@ def factor_sessions(
     ]
 
 
+def factor_production_model(db: Database, name: str) -> Optional[dict]:
+    """The production version of the named model, or None (the nightly's model)."""
+    return db.fetchone(
+        """
+        SELECT model_id, name, version, config_hash, start_date
+          FROM factor.model_def
+         WHERE name = %s AND status = 'production'
+        """,
+        (name,),
+    )
+
+
+def factor_production_models(db: Database) -> list[dict]:
+    """Every production model version with its last current session."""
+    return db.fetchall("""
+        SELECT m.model_id, m.name, m.version, m.config_hash,
+               (SELECT max(c.trade_date) FROM factor.current_run c
+                 WHERE c.model_id = m.model_id) AS last_session
+          FROM factor.model_def m
+         WHERE m.status = 'production'
+         ORDER BY m.name
+        """)
+
+
+def factor_last_current_session(db: Database, model_id: int) -> Optional[date]:
+    """The model's latest session with a current (promoted) run."""
+    return db.fetchval(
+        "SELECT max(trade_date) FROM factor.current_run WHERE model_id = %s",
+        (model_id,),
+    )
+
+
+def recent_open_sessions(
+    db: Database, on_or_before: date, n: int, exchange_code: str = "NYSE"
+) -> list[date]:
+    """The exchange's ``n`` latest open sessions on or before a date, newest first."""
+    return [
+        r["trade_date"]
+        for r in db.fetchall(
+            """
+            SELECT trade_date FROM ref.trading_calendar
+             WHERE exchange_code = %s AND is_open AND trade_date <= %s
+             ORDER BY trade_date DESC LIMIT %s
+            """,
+            (exchange_code, on_or_before, n),
+        )
+    ]
+
+
+def daily_bar_counts(db: Database, days: Sequence[date]) -> dict:
+    """Raw bars held per trade date, for each of ``days`` (0 for a date with none).
+
+    Bounded by the dates' range as well as the list, so the planner prunes
+    ``core.daily_price``'s yearly partitions."""
+    if not days:
+        return {}
+    counts = {d: 0 for d in days}
+    for r in db.fetchall(
+        """
+        SELECT trade_date, count(*) AS bars FROM core.daily_price
+         WHERE trade_date BETWEEN %s AND %s AND trade_date = ANY(%s)
+         GROUP BY trade_date
+        """,
+        (min(days), max(days), list(days)),
+    ):
+        counts[r["trade_date"]] = r["bars"]
+    return counts
+
+
+def factor_open_flag_counts(db: Database) -> list[dict]:
+    """Open factor flags (``factor_*`` checks) by check and severity."""
+    return db.fetchall(r"""
+        SELECT check_name, severity, count(*) AS flags
+          FROM ops.data_quality_flag
+         WHERE resolved_at IS NULL AND check_name LIKE 'factor\_%'
+         GROUP BY check_name, severity
+         ORDER BY check_name, severity
+        """)
+
+
+def factor_latest_breaches(db: Database, model_id: int) -> list[dict]:
+    """The breached diagnostics of the model's most recently loaded promoted run."""
+    return db.fetchall(
+        """
+        WITH latest AS (
+            SELECT run_id FROM factor.run
+             WHERE model_id = %s AND status = 'promoted'
+             ORDER BY loaded_at DESC LIMIT 1)
+        SELECT d.run_id::text AS run_id, d.trade_date, d.scope, d.name,
+               f.code AS factor_code, d.value, d.threshold
+          FROM factor.diagnostic d
+          JOIN latest l ON l.run_id = d.run_id
+          LEFT JOIN factor.factor_def f ON f.factor_id = d.factor_id
+         WHERE d.breached
+         ORDER BY d.trade_date NULLS FIRST, d.scope, d.name, f.code
+        """,
+        (model_id,),
+    )
+
+
 def factor_previous_session(
     db: Database, before: date, exchange_code: str = "NYSE"
 ) -> Optional[date]:

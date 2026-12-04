@@ -18,9 +18,9 @@
 SHELL=/bin/bash
 FAFNIR_HOME=/opt/fafnir
 
-# Daily incremental update (Mon-Fri evening, after settlement), then the
-# data-quality sweep over what it loaded -- one entry, so DQ starts when the load
-# ends. cron has no ordering: a DQ entry on its own clock started while the load
+# Daily incremental update (Mon-Fri evening, after settlement), then the nightly
+# factor step (scripts/factor_update.sh, ADR 0029 §3), then the data-quality sweep
+# over what they loaded -- one entry, so each starts when the one before ends. cron has no ordering: a DQ entry on its own clock started while the load
 # was still running (it takes over an hour) and judged a half-loaded night, every
 # security not yet loaded looking stale. `;`, not `&&`: as under systemd (the
 # fafnir-dq unit is After=, not Requires=, fafnir-daily), DQ still runs after a
@@ -30,7 +30,7 @@ FAFNIR_HOME=/opt/fafnir
 # the factor panel's refresh (#106): no entry of their own. Re-running the
 # fundamentals backfill (scripts/backfill_fundamentals.sh) is done by hand, in the
 # day, never from here.
-30 22 * * 1-5  set -a; . /etc/fafnir/fafnir.env; set +a; cd $FAFNIR_HOME && { scripts/daily_update.sh >> var/fafnir/log/cron_daily.log 2>&1; scripts/run_dq_checks.sh >> var/fafnir/log/cron_dq.log 2>&1; }
+30 22 * * 1-5  set -a; . /etc/fafnir/fafnir.env; set +a; cd $FAFNIR_HOME && { scripts/daily_update.sh >> var/fafnir/log/cron_daily.log 2>&1; scripts/factor_update.sh >> var/fafnir/log/cron_factors.log 2>&1; scripts/run_dq_checks.sh >> var/fafnir/log/cron_dq.log 2>&1; }
 
 # Weekly reconciliation over a rotating sample (Sunday).
 0 6 * * 0      set -a; . /etc/fafnir/fafnir.env; set +a; cd $FAFNIR_HOME && scripts/reconcile.sh AAPL,MSFT,SPY,BRK-B >> var/fafnir/log/cron_reconcile.log 2>&1

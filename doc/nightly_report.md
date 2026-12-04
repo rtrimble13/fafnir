@@ -47,7 +47,8 @@ pipeline configuration.
 
 ```
 fafnir-daily.timer          Mon–Fri 22:30 ET
-fafnir-dq.timer             Mon–Fri 23:00 ET   After=fafnir-daily.service
+fafnir-factors.timer        Mon–Fri 22:50 ET   After=fafnir-daily.service, Before=fafnir-dq.service
+fafnir-dq.timer             Mon–Fri 23:00 ET   After=fafnir-daily.service fafnir-factors.service
 fafnir-dump.timer           Mon–Sat 04:00 ET
 fafnir-backup-offsite.timer Mon–Sat 04:45 ET
 fafnir-report.timer         Tue–Sat 06:15 ET   ← this
