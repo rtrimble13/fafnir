@@ -1990,7 +1990,7 @@ rates and before `db refresh-marts`, as upkeep.
 |---|---|---|
 | `EDGAR needs a declared User-Agent` | `[edgar] user_agent` unset | Set it (above) |
 | Exit 75, `no answer after retries` | An outage, or the SEC throttling | Nothing: the next night catches up from the daily-index watermark |
-| `HTTP 403` | The SEC refused the client, usually for its User-Agent or its rate | Check the user agent; lower `rate_per_sec` |
+| `HTTP 403` | The SEC refused the client, usually for its User-Agent or its rate. (A missing file's 403, EDGAR's `AccessDenied` XML, is read as absence since 3.18.1, not reported) | Check the user agent; lower `rate_per_sec` |
 | `classification_stale` on a security | Its latest header is over six quarters old | A company that stopped filing, or a CIK the nightly does not reach: `fafnir classification show` |
 | `classification_flip` | A code changed and changed back within four quarters | Read both headers on EDGAR; a header error is accepted with the evidence |
 

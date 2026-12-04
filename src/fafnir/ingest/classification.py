@@ -55,6 +55,11 @@ ENDPOINT_NIGHTLY = "daily-index"
 FIRST_QUARTER = (1993, 1)
 #: Headers landed per commit: the unit a stopped backfill loses at most.
 BATCH = 200
+#: The nightly runs at about 03:30 UTC, the evening before in New York, when the
+#: index of the day before ``today`` may not be published yet. A day this recent
+#: with no index is waited for (the watermark stops before it), never taken for a
+#: holiday and passed over.
+UNPUBLISHED_DAYS = 1
 
 
 # ---------------------------------------------------------------------------
@@ -391,10 +396,12 @@ def load_classification(
         with ``ciks`` or a ``limit`` that stopped the run.
     ``nightly``
         The daily indexes from the day after the watermark (or ``days``) to
-        ``today``. Per CIK, a filing is read when the CIK has no header landed
-        for the filing's quarter yet, or it is a 10-K or 10-Q and none of the
-        quarter's is. A weekday with no index is a holiday when it is past, and
-        not yet published when it is ``today``: the watermark stops before it.
+        ``today``; with no watermark yet, from the first day of ``today``'s
+        quarter, the one the backfill leaves to it. Per CIK, a filing is read when
+        the CIK has no header landed for the filing's quarter yet, or it is a 10-K
+        or 10-Q and none of the quarter's is. A weekday with no index is a holiday
+        when it is older than ``UNPUBLISHED_DAYS`` before ``today``, and not yet
+        published otherwise: the watermark stops before it.
     ``rebuild``
         Step 3 alone, from the landed headers; no request is made.
 
@@ -510,7 +517,9 @@ def _nightly(
 ) -> set[str]:
     if not days:
         mark = repo.get_watermark(db, SOURCE, ENDPOINT_NIGHTLY)
-        start = mark + timedelta(days=1) if mark else today
+        # Without a watermark, ``today`` alone was read: never published at the
+        # nightly's hour, so the watermark never started (2026-12-04).
+        start = mark + timedelta(days=1) if mark else quarter_start(quarter_of(today))
         days = [start + timedelta(days=n) for n in range((today - start).days + 1)]
     touched: set[str] = set()
     for day in days:
@@ -520,8 +529,8 @@ def _nightly(
             continue
         entries = client.daily_index(day)
         if entries is None:
-            if day >= today:
-                break  # not published yet: tomorrow's run reads it
+            if day >= today - timedelta(days=UNPUBLISHED_DAYS):
+                break  # not published yet: a later run reads it
             result.days.append(f"{day} (no index)")
             if not partial and not dry_run:
                 repo.set_watermark(db, SOURCE, ENDPOINT_NIGHTLY, day)
