@@ -219,6 +219,50 @@ where verifiers read the brief two ways. They follow its wording.
   another currency is not a source for the bar's price; a stored volume off by a
   constant factor against the only source is `unverifiable`.
 
+The rules below were decided on Phase 1 cycle `2026-12-04-bars` (2026-12-05, #267),
+where verifiers read the brief two ways. They follow its wording.
+
+- **Who confirms a stored dividend on the item's date.** A dividend whose ex-date is
+  the item's date is part of the unit. It is confirmed when a record independent of the
+  market-data vendors states its amount and ex-date: the issuer's own declaration (a
+  press release, an 8-K, a fund sponsor's distribution notice or page, a Section 19(a)
+  notice) or the listing venue's dividend record (Nasdaq's dividend history, an NYSE
+  notice). A list that has not caught up yet (Yahoo's, lagging by days) does not
+  contradict it. Aggregator and data sites (stockanalysis.com and the like) republish
+  vendor feeds, possibly the very feed that was stored, so they neither confirm nor
+  contradict it. With no independent record, the dividend is not confirmed and the unit
+  is `unverifiable`, unless the dividend is shown wrong under the rule above.
+- **A split or consolidation ratio's tolerance.** A stored ratio is judged against the
+  issuer's stated ratio (plan of arrangement, 8-K, 6-K, press release). It is
+  `split_wrong` when the adjustment it implies differs from the issuer's by more than the
+  price tolerance (0.5%), say 1:8 stored as 1:10. Within 0.5% it is the issuer's ratio in
+  the vendor's encoding and not shown wrong; give both ratios in the note. A source's
+  split list that disagrees with the issuer does not outweigh the issuer.
+- **Which stored prices a filing's period range bounds.** A filing's high and low bound
+  every trade only when the filing says they are sale prices ("high and low sales
+  prices", "intraday", "as reported on the consolidated tape"). Then a stored high above
+  the range's high, or a stored low below its low, beyond tolerance, is `bad_price`, like
+  a close outside it. A range of "high and low" or "stock prices" that does not say sale
+  or closing prices may be of closing prices: it bounds the stored close only, and a
+  stored high or low outside it is not shown wrong.
+- **A source's flat rows in a close-only era.** When a source's rows in the window have
+  open = high = low = close on days it shows trading, as a rule (Yahoo's daily series
+  for many securities before the mid-1990s), that source carries only a close: its open,
+  high and low repeat the close and are not observations. They show a stored open, high
+  or low neither right nor wrong. Judge the close against it; if the stored open, high or
+  low can be checked against no source that observes them, and are not shown wrong, the
+  unit is `unverifiable`, with the stored and source values in the note. A flat row on a
+  single day among non-flat rows is that day's real range and stays evidence.
+- **Settled by the wording** (2026-12-04-bars): a bar before listing that is another,
+  identified instrument's (the units' bar on the Class A shares before they traded
+  separately) is `wrong_history`, not `phantom_bar`; a Form 25 alone does not make a
+  security gone when the same stock kept trading OTC and the issuer kept filing; a
+  stored volume of 0 on a session a source shows traded, with no source stating the
+  day's volume, is `matches_source` with the volume named as unchecked; `missing_bar`
+  and `stale_feed` need only a proven trade, however small (the "both tiny" tolerance is
+  for a stored bar's volume); the issuer's split ratio between the stored and the
+  sources' prices, with the split stored nowhere, is `scale_error`.
+
 ## Verdicts
 
 One JSON object per item, one per line, written to your output file:
