@@ -23,9 +23,11 @@
 #   * While the loader runs, the worker checks the same every 20 s. When the
 #     nightly comes due, it interrupts the loader (SIGINT), waits out the
 #     nightly, and resumes by itself afterwards.
-#   * Backstop: the unit has Conflicts=fafnir-daily.service. If the daily
-#     starts anyway (by hand, say), systemd stops the backfill first. That
-#     stop is final: run `start` again once the night is over.
+#   * A daily started by hand is caught by the same check: the worker
+#     interrupts the loader within 20 s and waits it out. The unit has no
+#     Conflicts=fafnir-daily.service: systemd would stop the whole worker,
+#     paused or not, every night at the daily's start, and nothing would
+#     resume it (2026-12-05).
 #
 # Stopping is safe at any point. `stop` (and every interruption) sends SIGINT:
 # the loader unwinds, its run is marked failed ("KeyboardInterrupt"), and every
@@ -336,7 +338,6 @@ cmd_start() {
         --setenv=FAFNIR_LOG_DIR=/var/log/fafnir \
         -p StandardOutput="append:$LOG" -p StandardError="append:$LOG" \
         -p KillSignal=SIGINT -p TimeoutStopSec=180 \
-        -p Conflicts=fafnir-daily.service -p Before=fafnir-daily.service \
         -p Nice=10 -p MemoryMax=2G -p CollectMode=inactive-or-failed \
         -p NoNewPrivileges=yes -p ProtectSystem=full -p ProtectHome=read-only \
         -p PrivateTmp=yes \
