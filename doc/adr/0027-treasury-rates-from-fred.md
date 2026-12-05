@@ -187,5 +187,24 @@ network access to it nor a key. What the first `fafnir ingest rates --backfill
 --dry-run` on the host must confirm: that `dismal fred data --raw --meta` answers
 in the shape tested; each series' title, units and first observation (the "From"
 column in §1 is from memory, and `DTB3`, `DGS3`, `DGS7` and `DGS20` are not in
-`dismal`'s bundled catalogue); and the roadmap's exit check that the 2024 return
-compounds to within 10 basis points of the bill's published annual average.
+`dismal`'s bundled catalogue); and the roadmap's exit check on the 2024 return.
+
+### The 2024 check, on the host's backfill (2026-12-05)
+
+Read through `duk.datasource.panels.panel_rates` from the host's API (fafnir
+3.22.1, `core.economic_observation` through ingestion run 1904). Every session from
+1999 to 2026 has a rate and a return; none is NULL; one or two a year are carried
+over a bond-market holiday (Columbus Day, Veterans Day). Before 2026 every vintage is
+`estimated`, as §2 expects of a backfill.
+
+The roadmap first stated the check as "within 10 basis points of the bill's published
+annual average". That compares a return with a bank-discount rate, and they differ
+by more than ten points for reasons that are not errors: ACT/360 against a calendar
+year, a discount on face against a yield on price, and daily compounding. For 2024
+the average discount over the 240 days published is 4.976 percent; the session
+returns compound to 5.252 percent, 28 points above it. The check is restated as like
+for like: the holding return of a 91-day bill bought at the average discount,
+`(1 / (1 − d̄/100 × 91/360))^(365/91) − 1`, is 5.208 percent, and the compounded
+return is 4.4 points above it (it also covers 368 calendar days, the return to the
+first session of 2025; scaled to 366 the gap is about 1.5 points). The check passes.
+2023 (5.283 against 5.308) and 2025 (4.236 against 4.234) agree as closely.
