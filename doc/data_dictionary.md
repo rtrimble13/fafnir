@@ -2307,7 +2307,7 @@ and its amendment); every file is zstd-compressed and sorted by `security_id` th
 | | `covered` | bool | False on a security's exit row: it left the coverage universe on `d` with a return. |
 | | `run_id` | string | The run that wrote the row. |
 | descriptor | `security_id`, `date` | int64, date32 | |
-| | one column per descriptor (`log_cap`, `beta`, `book_to_price`, ...) | float32 | Model-independent raw descriptors. |
+| | one column per descriptor (`log_cap`, `beta`, `book_to_price`, ...) | float32 | Model-independent raw descriptors. The loader refuses a column that no registered model version names in a factor's `descriptor_weights` (a modelled run: its own model's), or one stored as another type. A model may name a descriptor the run does not store (`size_cubed`, which fu derives). |
 | | `knowledge_date`, `estimated_fundamentals` | date32, bool | When the fundamental inputs were known; whether that date is estimated (ADR 0018). |
 | | `run_id` | string | |
 

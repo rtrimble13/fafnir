@@ -355,3 +355,23 @@ now three version 2 runs it produced (its README names the commit). With them:
 5. **The tests' calendar.** fu's golden fixture keeps only NYSE sessions since fu
    0.4.0, so the tests add 2020's NYSE sessions (fafnir's own calendar rules), not
    every weekday.
+
+## Amendment (2026-12-05): a descriptor column is a registered descriptor
+
+The loader checked every factor code a small table names against the model, but
+read a descriptor file's columns only for their names and types as the manifest
+declared them. A run could therefore store a descriptor nothing in the registry
+defines (a research signal written beside the model's own) and the store would
+serve it as if it were defined, with no definition behind it (R6).
+
+Step 1 now holds each descriptor file to the registry. Its columns other than
+`security_id`, `date` (both required), `knowledge_date`, `estimated_fundamentals`
+and `run_id` are descriptors; each must be a key of some factor's
+`descriptor_weights` in the run's model version, or, for a descriptor-only run, in
+any registered model version, and must be float32 (ADR 0024 §2). The check is a
+subset, not equality: a model may weight a descriptor fu derives and does not store
+(`nonlinear_size` on `size_cubed`). A run that stores a new descriptor loads once
+the factor that uses it is registered (`fu registry export`, then
+`fafnir factor registry sync`). fu's runs already satisfy it; the three fixture
+runs load unchanged.
+

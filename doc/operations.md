@@ -2276,7 +2276,10 @@ Four steps, and a failure in any of the first three changes nothing a reader see
    (`config.artifact.transformed_rule`, a rule for every style, and a `market_cap`
    column: contract version 2; a version 1 manifest is refused), and a style whose
    transformed value is recovered has its `restandardize_*` diagnostics on every
-   date; every date is an NYSE session (a whole-run diagnostic has none). A
+   date; every descriptor column of a descriptor file is a float32 descriptor a
+   registered model names (its own model's for a modelled run, any registered
+   version's for a descriptor-only run); every date is an NYSE session (a
+   whole-run diagnostic has none). A
    draft model's research runs load; its daily and backfill runs wait for it to be
    published.
 2. **Stage.** The security-level files are copied into `<store_dir>/.staging/<run_id>/`

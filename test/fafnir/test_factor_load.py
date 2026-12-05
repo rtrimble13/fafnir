@@ -247,6 +247,58 @@ def test_the_transformed_columns_are_the_models(fdb, load, tmp_path):
     assert "transformed columns" in result.message
 
 
+def _descriptor_file(art: Path) -> str:
+    return next(
+        o.path for o in fa.open_artifact(art).outputs if o.dataset == "descriptor"
+    )
+
+
+def test_a_descriptor_no_registered_model_names_is_refused(fdb, load, tmp_path):
+    """A research descriptor fu stored beside the model's own would otherwise be
+    loaded with no definition behind it (R6)."""
+    import pyarrow as pa
+
+    _sync(fdb)
+    art = _copy(tmp_path, "run1")
+    rel = _descriptor_file(art)
+    table = pq.read_table(art / rel)
+    table = table.append_column(
+        "my_research_signal", pa.array([0.5] * table.num_rows, pa.float32())
+    )
+    _rewrite(art, rel, table)
+    fa.open_artifact(art)  # the contract alone does not know the registry
+    before = _state(fdb)
+    result = load(art)
+    assert (result.status, result.exit_code) == ("invalid", 3)
+    assert "'my_research_signal' is not one model" in result.message
+    assert _state(fdb) == before
+
+
+def test_a_descriptor_stored_wider_than_float32_is_refused(fdb, load, tmp_path):
+    import pyarrow as pa
+
+    _sync(fdb)
+    art = _copy(tmp_path, "run1")
+    rel = _descriptor_file(art)
+    table = pq.read_table(art / rel)
+    i = table.schema.get_field_index("beta")
+    table = table.set_column(i, "beta", table.column("beta").cast(pa.float64()))
+    _rewrite(art, rel, table)
+    result = load(art)
+    assert result.exit_code == 3
+    assert "'beta' is double" in result.message
+
+
+def test_a_model_may_name_a_descriptor_its_run_does_not_store(fdb):
+    """nonlinear_size is weighted on size_cubed, which fu derives and does not
+    store: the check is a subset, so fu's own runs (loaded above) pass."""
+    _sync(fdb)
+    model = repo.factor_model_by_label(fdb, "us_equity_v1", "1")
+    codes = repo.factor_descriptor_codes(fdb, model["model_id"])
+    assert "size_cubed" in codes and "beta" in codes
+    assert repo.factor_descriptor_codes(fdb) == codes
+
+
 def test_every_date_is_a_session(fdb, load):
     _sync(fdb)
     fdb.execute(
