@@ -135,6 +135,33 @@ def test_securities_are_named_by_ticker_or_sid(factor_loaded):
     assert {r["security_id"] for r in json.loads(by_sid.stdout)["rows"]} == {1003}
 
 
+def test_specific_reads_its_securities_from_a_file(factor_loaded, tmp_path):
+    """A portfolio's securities, one or more per line, as `duk factor exposures`
+    takes them; the file and the arguments together."""
+    fs.security_named(factor_loaded["db"], "ZZFA", 1003)
+    listing = tmp_path / "ids.txt"
+    listing.write_text("sid:1003\n", encoding="utf-8")
+    args = ("-s", "2020-06-08", "-e", "2020-06-12", "--json")
+    from_file = _duk(factor_loaded, "specific", "--symbols-file", str(listing), *args)
+    assert from_file.exit_code == 0, from_file.output
+    named = _duk(factor_loaded, "specific", "ZZFA", *args)
+    assert named.exit_code == 0, named.output
+    rows = json.loads(from_file.stdout)["rows"]
+    assert rows and {r["security_id"] for r in rows} == {1003}
+    strip = [{k: v for k, v in r.items() if k != "symbol"} for r in rows]
+    assert strip == [
+        {k: v for k, v in r.items() if k != "symbol"}
+        for r in json.loads(named.stdout)["rows"]
+    ]
+    both = _duk(
+        factor_loaded, "specific", "ZZFA", "--symbols-file", str(listing), *args
+    )
+    assert both.exit_code == 0, both.output
+    assert len(json.loads(both.stdout)["rows"]) == len(rows)  # named twice, read once
+    none = _duk(factor_loaded, "specific", *args)
+    assert none.exit_code == 2 and "--symbols-file" in none.output
+
+
 def test_a_refused_read_exits_1_with_its_message(factor_loaded):
     result = _duk(
         factor_loaded, "covariance", "--date", "2020-06-10", "--model", "nope"
