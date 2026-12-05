@@ -1967,9 +1967,11 @@ quarter at a time.
   `fafnir-dq` are idle with no queued job and neither timer fires within 30 minutes,
   three checks in a row. While the loader runs it checks every 20 seconds; when the
   nightly comes due it interrupts the loader, waits the night out and resumes by
-  itself, about 05:45 UTC on weekdays. The unit also has
-  `Conflicts=fafnir-daily.service`: a daily started by hand stops the backfill
-  first, for good. Run `start` again after it.
+  itself, about 05:45 UTC on weekdays. A daily started by hand is caught the same
+  way, within 20 seconds. Before 3.22.3 the unit had `Conflicts=fafnir-daily.service`,
+  which stopped the paused worker for good at every daily's start (2026-12-05, 03:31
+  UTC); a backfill started with an older copy of the script needs `start` again each
+  morning.
 - **Stopping.** `stop`, like every interruption, sends SIGINT: the loader unwinds,
   its run is marked `failed` (`KeyboardInterrupt`), and every header batch committed
   (200 a commit) stays. A build cut short is rolled back whole. A restart re-reads
