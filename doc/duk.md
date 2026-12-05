@@ -1084,6 +1084,12 @@ The bulk reads (`panel_prices`, `panel_statements`, `panel_universe`,
 `panel_classification`, `panel_rates`) are in
 [`panel`](#panel--bulk-point-in-time-reads-with-a-lineage-block).
 
+Any of the read modules may be imported first: `from duk.datasource import panels`
+(what fu's data layer does), `duk.datasource.factors` or `duk.datasource.db`. Before
+3.22.2, importing `panels` first raised `ImportError` (a circular import through
+`db` and `factors`), so fu could not read the warehouse with fafnir 3.21.0 to 3.22.1;
+`test/duk/test_import_order.py` holds every read module to importing on its own.
+
 `duk.datasource.db.statements()` and `.factor_row()` are the reads behind `fs` and
 `fa`, returning plain dicts with the warehouse's exact decimals; the MCP tools call
 them too.
