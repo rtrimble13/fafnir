@@ -1368,6 +1368,14 @@ def ingest_classification(
             f"{out['not_on_edgar']} not on EDGAR"
             + (" (stopped at --limit)" if out["stopped_at_limit"] else "")
         )
+        if out["unanswered"]:
+            shown = out["unanswered_filings"][:5]
+            more = out["unanswered"] - len(shown)
+            click.echo(
+                f"  unanswered    {out['unanswered']} EDGAR did not serve on two "
+                f"reads, passed over: {', '.join(shown)}"
+                + (f" and {more} more (--json)" if more else "")
+            )
     click.echo(
         f"  securities    {out['securities_changed']} changed, "
         f"{out['securities_unchanged']} unchanged, "
