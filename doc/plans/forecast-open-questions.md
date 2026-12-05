@@ -1,0 +1,318 @@
+# Operation Fafnir — Forecasts: open questions (Phase 1 memo)
+
+- Status: **Phase 1 — open. Gate G0 not passed.** No plan, ADR, migration, issue or
+  production code is written until every question below is decided or deferred by
+  the owner.
+- Started: 2026-12-05. Branch `claude/sweet-keller-p1hpf0`.
+- Each question: the decision, the evidence, the options, a recommendation, and
+  **the owner's decision with its date**. Spike results are recorded here; spike
+  code is throwaway and is never merged.
+
+## Contents
+
+- [Phase 0: discovery note](#phase-0-discovery-note)
+- [Spikes](#spikes)
+- [Q1 — Engine: is arima-garch the right tool?](#q1--engine-is-arima-garch-the-right-tool)
+- [Q2 — The catalog of estimates and forecasts](#q2--the-catalog-of-estimates-and-forecasts)
+- [Q6 — Coverage, levels and history](#q6--coverage-levels-and-history)
+- [Q3, Q4, Q5, Q7–Q10 — later batches](#q3-q4-q5-q7q10--later-batches)
+- [Q11 — Delisting returns (added in Phase 0)](#q11--delisting-returns-added-in-phase-0)
+- [Decisions log](#decisions-log)
+
+---
+
+## Phase 0: discovery note
+
+Checked on 2026-12-05 against `main` of every repository (fafnir 3.22.4 at
+`77f6b5e`). The live API reports **3.22.1**, so the host is three patch releases
+behind `main`.
+
+**Confirmed.** The layers (landing, core, mart, ref, ops, meta, plus `factor`
+from migration 0049), with `mart` as the read seam (ADR 0009). Unadjusted prices
+with adjustment on read (ADR 0001/0004/0015). The 1998 survivorship floor (ADR
+0016). Bitemporal SF1 (ADR 0018/0019). SFP funds. The factor pattern: panel reads
+with lineage (ADR 0025), run artifacts (0026), Postgres plus Parquet (0024), and
+`fafnir-factors` after `fafnir-daily` and before `fafnir-dq`, with `MemoryMax=2G`,
+a 1 h timeout and a 10-minute budget (0029). ADR 0022 releases. Next free numbers:
+**ADR 0031**, **migration 0056**. `mart.fn_risk_free` is loaded on the host:
+7,024 sessions from 1999-01-04 to 2026-12-04, every row with `vintage_source =
+estimated`. This was read over the API.
+
+**Corrected.**
+- The host rescale (P1) is **done**: ADR 0029 records it, and dorq-efficacy calls
+  2026-12-03 "the first ordinary night on the 8 GB host". The sizing report and
+  both roadmaps still say otherwise, and the vCPU count is not recorded.
+- `factor-platform-roadmap.md`'s status table still lists most milestones as "not
+  started", while their sections say built (M0a–M10's fafnir side). **M9
+  (backfill) and M12 (handover) are open**, and fu's M9 is "not started".
+- fafnir has **no CHANGELOG**: releases are GitHub releases.
+- fu is **0.8.1**, not 0.8.0.
+- ADR 0028's point-in-time SIC is "**not yet loaded or reviewed**". ADR 0030's
+  attributes are point in time only from now on; look-ahead is accepted for v1.
+- `panel_prices` has **no open, high or low**: only raw and adjusted close.
+  Adjusted OHLC exists per security in `mart.v_daily_price_adjusted` (`duk ph
+  --adj`).
+- **fafnir has no delisting return.** Only fu imputes one, and it reaches fafnir
+  only as `return_imputed` in fu's loaded specific panel (see Q11).
+- The only macro data is Treasury rates. `core.economic_series` is CHECK-limited
+  to two Treasury quote conventions, so CPI or VIX needs a migration (the macro
+  effort's).
+- dorq is 0.18.0, still in M7: its strict precision was 0.378 against a 0.85 bar,
+  and recall is not met. It reads no Parquet. Its stale-value checks (DQ5xx)
+  **apply only to OHLCV**, not to point series.
+- alpha-tango has no "golden fixture". It has synthetic JSON fixtures plus manual
+  "golden cases".
+- portable `po`'s "supplied" expected returns have no format yet, and the `po`
+  stub's help text still cites portopt, which contradicts its ADR 0061.
+
+**arima-garch (v1.3.0, `493d6c9`).** All seven review defects are **closed**, and
+each fix was checked in the code:
+
+| # | Fixed by | Note |
+|---|---|---|
+| 128 | #148 | |
+| 129 | #147 | |
+| 130 | #146 | |
+| 131 | #145 | |
+| 134 | #150 | |
+| 135 | #149 | |
+| 140 | #156, #159 | MA invertibility is reported, not enforced |
+
+No issues are open. Phase 0 found **unfiled defects on this project's path**:
+- **The CLI always exits 0.** CLI11 discards the callbacks' return value, and
+  `main` returns 0 (`src/cli/main.cpp:41,179`).
+- **Fits are not reproducible.** `Engine::fit` sets the optimizer seed to 0, which
+  means `std::random_device` (`src/api/Engine.cpp:44`, `Optimizer.cpp:294`).
+- **ARIMA(0,0,0) has no mean term.**
+- **Student-t degrees of freedom are fixed by the user, not estimated**, and are
+  left out of AIC/BIC.
+- **The model JSON omits the distribution**, so a simulation from a saved model is
+  Normal.
+- **A failed save or write is only a warning.**
+
+**Blockers.**
+1. Survivorship-free scoring needs a delisting return that only fu produces (Q11).
+2. Sector and peer aggregates need point-in-time SIC, which is not loaded (ADR
+   0028).
+3. Range-based estimators need a new, additive bulk OHLC read.
+4. arima-garch, as it stands, cannot be a production engine: exit codes,
+   determinism, the missing mean and fixed df.
+
+None of these blocks Phase 1.
+
+## Spikes
+
+Throwaway, read-only, in a scratch directory, never merged. Real data is read
+only through fafnir's served reads (the HTTP API, a `mart`-only role, at most
+250,000 rows a request), and results stay in scratch. Nothing touches the
+production host without the operator.
+
+| Spike | For | What | Needs from the operator |
+|---|---|---|---|
+| S1 timing | Q1(d), Q5 | Fit time per series at 1,250 and 2,500 observations for GARCH(1,1)-t and GJR(1,1)-t, in arima-garch (built here) and in Python `arch`; 4 cores here, extrapolated to the host | The host's vCPU count and a light CPU benchmark run there, to scale the result |
+| S2 cross-check | Q1(e) | arima-garch against `arch` on simulated series and on about 50 real securities: parameters, log-likelihood, 1–252-step variance, within stated tolerances | Nothing |
+| S3 dorq | Q4 | The current dorq binary, built here unchanged, over volatility-forecast series exported as log point series, with injected faults (×100, stale run, gaps, zero or negative, spike) | Nothing |
+| S4 size pilot | Q3(f), Q5 | Lean and full designs written to Parquet for about 500 securities over one real year, read through the API; bytes per security-date extrapolated | Re-measure the host: `df -h` on the three volumes, database size, `nproc`, `free -g`. Optionally, the same pilot over a DSN for the full universe |
+
+## Q1 — Engine: is arima-garch the right tool?
+
+**Decision.** Which software estimates and forecasts the GARCH family, and where
+the rest of the engine lives.
+
+**Evidence (Phase 0; S1 and S2 to confirm).** arima-garch has plain GARCH(p,q)
+only, with Normal or Student-t errors. It lacks the following:
+- GJR and EGARCH;
+- skewed-t and GED;
+- variance targeting;
+- df estimation;
+- a mean term at ARIMA(0,0,0);
+- standard errors or a Hessian;
+- quantile and VaR output;
+- warm starts;
+- a batch mode or bindings;
+- a filter-only CLI path;
+- deterministic fits;
+- working exit codes.
+
+Its optimizer is Nelder–Mead with a penalty for stationarity, and `ag fit` always
+runs a bootstrap diagnostic (3 × 1,000 replications under t). On the other side,
+Python's `arch` (Sheppard) has GARCH, GJR (`o=1`), EGARCH, Student-t, Hansen
+skewed-t, GED, standard errors, analytic multi-step forecasts, fixed-parameter
+filtering and starting values. It is the most widely used reference
+implementation. Whether its variance-targeting support suits us is to be confirmed
+in S2. The rest of the engine (realized estimators, EWMA, HAR, returns, CMAs,
+scoring, artifacts) is Python on fu's pattern under every option except A.
+
+**Options.**
+
+| | Option | Cost and risk |
+|---|---|---|
+| A | arima-garch alone | Everything above, plus all of the non-GARCH work, in C++. Rejected |
+| B | Python engine; arima-garch as the GARCH engine, fixed and extended; `arch` as the test oracle | About 10 arima-garch changes on the critical path before G2. A subprocess per series, or new bindings, for about 1.6 M fits per model. Two implementations of every model to keep in step |
+| C | Extend fu | Breaks fu's scope and invariants (a factor model). Rejected |
+| **D′** | **Python engine; `arch` as the GARCH engine; arima-garch as the independent cross-check in CI** (a reversed oracle) | One third-party dependency, pinned. arima-garch needs only the fixes that make it a trustworthy reference (determinism, exit codes, mean term, df estimation), and they are off the critical path. It keeps a clear role and gets an ADR log and roadmap |
+
+**Recommendation: D′, confirmed by S1 and S2.** Revert to B only if S2 shows
+`arch` is materially wrong somewhere arima-garch is right, or if S1 shows `arch`
+cannot fit the backfill into a reasonable window on the host. The prompt's
+hypothesis was B, with an oracle "unless the spike shows arima-garch cannot be
+brought to standard at a reasonable cost". Phase 0 already shows the gap is large,
+and that the oracle is the more complete tool.
+
+**Owner's decision:** _pending_.
+
+## Q2 — The catalog of estimates and forecasts
+
+**Decision.** The families, horizons, levels, cadence and promotion benchmark for
+v1.
+
+**Evidence.**
+- fafnir supports these today, through the bulk reads:
+  - close-to-close total returns, with splits, dividends and spin-offs;
+  - the risk-free rate per session;
+  - point-in-time market capitalization;
+  - bitemporal SF1, for CMA building blocks at the aggregate level;
+  - the Treasury curve, DGS1MO through DGS30.
+- Range-based estimators (Parkinson, Garman–Klass, Rogers–Satchell, Yang–Zhang)
+  and HAR on range-based realized variance need adjusted OHLC in a **new bulk
+  read**. That read is additive, in fafnir.
+- fu already stores beta and residual volatility, as style descriptors, and a
+  daily specific risk. Do not duplicate them.
+- `po` wants μ and σ, through "supplied". Backtests want point-in-time panels.
+  CMAs want 5–10-year asset-class figures.
+- Inflation expectations, VIX and factor premia wait on the other efforts (Q9).
+
+**Options.**
+1. **The v1 catalog, trimmed (recommended):**
+   - **Realized estimates**, stored, as of t:
+     - trailing total and excess returns over 1, 3, 6, 12, 36 and 60 months;
+     - close-to-close volatility over 21, 63 and 252 sessions;
+     - EWMA volatility (λ = 0.94);
+     - Yang–Zhang and Parkinson volatility, over 21 and 63 sessions;
+     - downside semideviation.
+   - **Volatility forecasts**, security and aggregate:
+     - EWMA as the benchmark;
+     - GARCH(1,1)-t and GJR(1,1)-skew-t;
+     - HAR-RV.
+
+     Stored as next-day variance plus parameters, with 1–252 sessions derived
+     (Q3(f)). Above 63 sessions, blended toward a peer-shrunk long-run variance
+     by a fixed rule. VaR/ES at 95% and 99%, for 1 and 10 days, from the fitted
+     distribution.
+   - **Security return forecasts**, 21, 63, 126 and 252 sessions, month-end:
+     - the shrunk historical mean (James–Stein toward the peer mean) as the
+       benchmark;
+     - CAPM-implied, rf + shrunk β × ERP.
+
+     Each is stored with its predictive standard deviation. No 1- or 5-day
+     return "signal": zero excess return is the stated forecast.
+   - **Long horizon, 3, 5 and 10 years.** Aggregate and asset-class volatility
+     and CMAs, month-end. The CMAs are:
+     - equity by building blocks, with a stated inflation stand-in until the
+       macro effort lands;
+     - Treasuries by starting yield plus roll-down;
+     - cash;
+     - a reverse-optimization cross-check;
+     - bands around each.
+   - **Asset-class covariance** for the CMAs (Q7).
+   - **Later:**
+     - EGARCH;
+     - combinations;
+     - filtered historical simulation;
+     - Nyblom;
+     - factor-implied returns (Q9).
+2. **The prompt's full catalog in v1.** That includes combinations, EGARCH, FHS,
+   1- and 5-day return forecasts, and security-level 3–10-year volatility. It
+   costs more storage, compute and scoring for little added value.
+3. **Volatility only in v1.** Realized estimates and volatility forecasts, with
+   returns and CMAs in a v2. This is the smallest and fastest to the first useful
+   output, but `po` and the CMAs wait.
+
+**Recommendation: 1.** Horizons are 1, 5, 21, 63, 126 and 252 sessions, and 3, 5
+and 10 years. Each family names its benchmark, and a model is promoted only if it
+beats that benchmark out of sample.
+
+**Owner's decision:** _pending_.
+
+## Q6 — Coverage, levels and history
+
+**Decision.** The securities, aggregates and asset classes covered, and the date
+from which forecasts start.
+
+**Evidence.**
+- The coverage universe is about 5,300 securities a day, with delisted securities
+  kept from 1998.
+- Panel reads and fu start on 1999-01-04, and rates are loaded from that day.
+- PIT SIC is not loaded (ADR 0028), so sector and industry aggregates, and peer
+  shrinkage, would use today's classification until it is. Size buckets can use
+  PIT market capitalization now.
+- Asset-class proxies:
+  - US equity: the market aggregate, from 1999;
+  - Treasuries: the curve, from 1999;
+  - cash: DTB3;
+  - international, credit, TIPS, REITs and commodities: SFP ETFs with inception
+    dates mostly in 2001–2007, to be measured.
+
+  Before their ETFs list, those classes have no proxy. Nothing is spliced.
+
+**Options.**
+1. **Recommended:**
+   - **Securities.** Common stock, ETFs and funds in fafnir's coverage universe
+     while they trade. A security needs 252 sessions of history for the
+     estimates, and 504 for a GARCH fit; EWMA and HAR start at 63.
+   - **Aggregates.** The cap-weighted market, five PIT size buckets, and SIC
+     sectors. The sectors are gated on ADR 0028's load, with today's
+     classification refused, not used.
+   - **CMA asset classes.**
+     - US equity and US Treasuries, at three duration buckets, plus cash, from
+       2001.
+     - International developed, emerging, investment-grade credit, high yield,
+       TIPS, REITs and commodities, each from its proxy's inception plus warm-up.
+     - The gaps are stated in every CMA table.
+   - **History.** Realized estimates from 1999. Forecast origins from
+     **2001-01-02**, which gives two years of warm-up.
+2. **The same coverage, but sector aggregates on today's SIC now**, flagged as
+   look-ahead. This is faster, but it is a known look-ahead in a backtest panel.
+3. **Narrower:** the ESTU only, without ETFs, and US asset classes only for CMAs.
+   This is cheaper, but `po` loses ETF coverage and the CMAs lose most classes.
+
+**Recommendation: 1.**
+
+**Owner's decision:** _pending_.
+
+## Q3, Q4, Q5, Q7–Q10 — later batches
+
+They are asked once Q1, Q2 and Q6 are decided. Evidence gathered so far:
+
+- **Q3.** Hypotheses stand: a new schema, a `forecast/` area in the store, and a
+  sibling loader. A loader generalized with the factor platform's would touch code
+  that M9 still depends on.
+- **Q4.** dorq lacks Parquet input and stale-value checks for point series, so
+  "stale runs" in job 2 belong to the SQL checks unless S3 shows otherwise.
+- **Q5.** The host is already 8 GB, and the vCPU count is unknown. The factor
+  platform's backfill (M9) has not run, so the disk projections are still
+  estimates. Both are re-measured by the operator for S4.
+
+## Q11 — Delisting returns (added in Phase 0)
+
+Invariant 2 (§5) requires horizons that span a delisting to be scored "with the
+delisting return included as fafnir and `fu` impute it". fafnir imputes none. fu's
+imputed return exists in fafnir only inside a loaded fu run, as `return_imputed`
+in `duk factor specific`. That ties scoring to the factor platform, whose backfill
+(M9) has not started, and conflicts with independence (RV14).
+
+The options are:
+- (a) read fu's imputed return through `duk factor`, so scoring through delistings
+  waits on M9;
+- (b) move the imputation rule into fafnir as a `mart` function both use. That is
+  a shared change, coordinated by issue with the factor platform;
+- (c) the engine applies fu's published rule (fu ADR 0003) itself. That is a
+  second implementation, which invariant 3 forbids in spirit.
+
+To be asked in batch 2, with a recommendation of (b).
+
+## Decisions log
+
+| Question | Decision | Date | Decided by |
+|---|---|---|---|
+| — | — | — | — |
