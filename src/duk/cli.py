@@ -4371,8 +4371,13 @@ def factor_returns_cmd(
 
 
 @factor.command("specific")
-@click.argument("symbols", metavar="SYMBOL...", nargs=-1, required=True)
+@click.argument("symbols", metavar="[SYMBOL]...", nargs=-1)
 @_factor_options
+@click.option(
+    "--symbols-file",
+    type=click.File("r"),
+    help="Read more SYMBOLs from a file ('-' for stdin)",
+)
 @click.option("-s", "--start-date", required=True, help="First session (YYYY-MM-DD)")
 @click.option("-e", "--end-date", required=True, help="Last session (YYYY-MM-DD)")
 @click.pass_context
@@ -4386,19 +4391,33 @@ def factor_specific_cmd(
     output_csv,
     output_json,
     output,
+    symbols_file,
     start_date,
     end_date,
 ):
     """
     Specific returns and specific risk per security and session.
 
-    Specific risk is daily: the EWMA of the security's own specific returns, or
-    the structural fallback where its history is short (specific_risk_structural).
+    SYMBOLs (as for `duk mc`: tickers, cik:/isin:/cusip:, sid:, TICKER@DATE), or
+    read them from --symbols-file, one or more per line, for a portfolio's
+    securities. Specific risk is daily: the EWMA of the security's own specific
+    returns, or the structural fallback where its history is short
+    (specific_risk_structural).
+
+    \b
+    Examples:
+      duk factor specific AAPL MSFT -s 2026-11-02 -e 2026-11-30 --json
+      duk factor specific --symbols-file ids.txt -s 2026-11-02 -e 2026-11-30 -o specific.csv
     """
     console = output_format(ctx, output_table, output_csv, output_json)
+    arguments = list(symbols) + (
+        _symbols_from_file(symbols_file) if symbols_file else []
+    )
+    if not arguments:
+        raise click.UsageError("name at least one SYMBOL, or give --symbols-file.")
     _refuse_vendor_source(ctx, "factor", what="factor data")
     require_source_credentials(ctx, "db")
-    securities = _mc_securities(ctx, list(symbols))
+    securities = _mc_securities(ctx, arguments)
     panel, logger = _factor_read(
         ctx,
         "specific",
