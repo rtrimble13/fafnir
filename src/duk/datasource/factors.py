@@ -46,15 +46,35 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+# The bulk panel module's argument helpers, looked up when a read runs rather than
+# bound here: ``duk.datasource.panels`` imports ``db``, which imports this module
+# last, so when ``panels`` is the first module imported (as fu's data layer does) it
+# is still loading at this point and has none of these names yet. Binding the module
+# and reading its attributes on use breaks that cycle.
+from duk.datasource import panels as _panels  # noqa: E402
 from duk.datasource.base import DataSourceError, Panel
 from duk.datasource.db import _connect, _parse_date, _served
-from duk.datasource.panels import (
-    _UNIVERSE_ESTIMATE,
-    _ids,
-    _range,
-    _refuse_over_api,
-    _sessions,
-)
+
+
+def _range(start_date, end_date, read: str):
+    return _panels._range(start_date, end_date, read)
+
+
+def _ids(security_ids):
+    return _panels._ids(security_ids)
+
+
+def _sessions(start, end) -> int:
+    return _panels._sessions(start, end)
+
+
+def _refuse_over_api(read: str, estimate: int) -> None:
+    _panels._refuse_over_api(read, estimate)
+
+
+def _universe_estimate() -> int:
+    return _panels._UNIVERSE_ESTIMATE
+
 
 #: Said by every read's provenance, and by every command's help.
 ESTIMATES = (
@@ -913,7 +933,7 @@ def _guard_panel(read: str):
             kwargs.get("date"), kwargs.get("start_date"), kwargs.get("end_date"), read
         )
         ids = _ids(kwargs.get("security_ids"))
-        n = len(ids) if ids is not None else _UNIVERSE_ESTIMATE
+        n = len(ids) if ids is not None else _universe_estimate()
         _refuse_over_api(read, n * _sessions(start, end))
 
     return guard

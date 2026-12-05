@@ -261,7 +261,10 @@ from the warehouse); `ingestion.md`; `operations.md` (first load, a missing key)
 - `duk yc -S db -n 5` prints the curve; `mart.fn_risk_free` returns a row for
   every session from 1998-01-02.
 - The risk-free return for 2024 compounds to within 10 basis points of the
-  3-month bill's published annual average.
+  holding return of a 91-day bill bought at the 3-month bill's published annual
+  average discount, `(1 / (1 − d̄/100 × 91/360))^(365/91) − 1` (a return against a
+  return; the average discount itself is about 28 points lower for 2024 by
+  convention alone). Passed on the host's backfill, 4.4 points (ADR 0027).
 
 ---
 
