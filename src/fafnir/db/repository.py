@@ -8897,6 +8897,21 @@ def factor_model_factors(db: Database, model_id: int) -> list[dict]:
     )
 
 
+def factor_descriptor_codes(db: Database, model_id: Optional[int] = None) -> set[str]:
+    """The descriptors a model version names (the keys of its factors'
+    ``descriptor_weights``), or, with no model, those any registered version names."""
+    rows = db.fetchall(
+        """
+        SELECT DISTINCT jsonb_object_keys(descriptor_weights) AS code
+          FROM factor.model_factor
+         WHERE jsonb_typeof(descriptor_weights) = 'object'
+           AND (%(model_id)s::bigint IS NULL OR model_id = %(model_id)s::bigint)
+        """,
+        {"model_id": model_id},
+    )
+    return {r["code"] for r in rows}
+
+
 def factor_index_defs(db: Database, model_id: int) -> dict:
     """The model's indices by (factor code, method): id, base date and level."""
     return {

@@ -86,6 +86,12 @@ EXPOSURE_FIXED = (
     "run_id",
 )
 
+#: A descriptor file's columns that are not descriptors (fafnir ADR 0024 §2): the
+#: first two are required, the rest are what fu writes beside the values. Every
+#: other column is a descriptor, and must be one a registered model names.
+DESCRIPTOR_FIXED = ("security_id", "date")
+DESCRIPTOR_BESIDE = ("knowledge_date", "estimated_fundamentals", "run_id")
+
 
 class DQFailed(RuntimeError):
     """An ``error`` factor DQ condition on the staged data (exit 4)."""
@@ -182,6 +188,7 @@ def _validate_registry(db: Database, art: Artifact) -> _Context:
 
     model = m["model"]
     if model is None:
+        _validate_descriptor_columns(db, art, None, None)
         return _Context(None, None, {}, [], set(), {}, sessions)
     label = f"{model['name']}.{model['version']}"
     row = repo.factor_model_by_label(db, model["name"], model["version"])
@@ -189,6 +196,7 @@ def _validate_registry(db: Database, art: Artifact) -> _Context:
         raise ArtifactInvalid(
             f"model {label} is not in the registry (fafnir factor registry sync)"
         )
+    _validate_descriptor_columns(db, art, row["model_id"], label)
     if row["config_hash"] != model["config_hash"]:
         raise ArtifactInvalid(
             f"model {label}: the manifest's config_hash {model['config_hash']} is not "
@@ -253,6 +261,49 @@ def _validate_registry(db: Database, art: Artifact) -> _Context:
     return _Context(
         row["model_id"], label, factor_ids, styles, industries, index_defs, sessions
     )
+
+
+def _validate_descriptor_columns(
+    db: Database, art: Artifact, model_id: Optional[int], label: Optional[str]
+) -> None:
+    """Every descriptor column is a descriptor the registry knows, stored as float32.
+
+    A modelled run's descriptors are its model's (a key of a factor's
+    ``descriptor_weights`` in that model version); a descriptor-only run's are any
+    registered model version's. A column no registered definition names would be
+    stored without lineage (R6) and served as if it were defined, so it is refused,
+    as a factor code no model has is refused in ``factor_return``. A model may
+    name a descriptor its run does not store (fu derives some from others), so the
+    file's set is checked as a subset, not for equality."""
+    files = art.files("descriptor")
+    if not files:
+        return
+    known = repo.factor_descriptor_codes(db, model_id)
+    whose = f"model {label}" if label is not None else "any registered model version"
+    for out in files:
+        kinds = dict(out.columns)
+        for need in DESCRIPTOR_FIXED:
+            if need not in kinds:
+                raise ArtifactInvalid(f"{out.path}: no {need} column")
+        values = [
+            n
+            for n in out.column_names
+            if n not in DESCRIPTOR_FIXED and n not in DESCRIPTOR_BESIDE
+        ]
+        unknown = [n for n in values if n not in known]
+        if unknown:
+            raise ArtifactInvalid(
+                f"{out.path}: descriptor {unknown[0]!r} is not one {whose} names "
+                "(a factor's descriptor_weights in the registry); register the "
+                "factor that uses it (fu registry export, fafnir factor registry "
+                "sync) before loading a run that stores it"
+            )
+        wrong = [n for n in values if kinds[n] != "float"]
+        if wrong:
+            raise ArtifactInvalid(
+                f"{out.path}: descriptor {wrong[0]!r} is {kinds[wrong[0]]}, "
+                "not float (float32; fafnir ADR 0024 §2)"
+            )
 
 
 #: How a style's transformed exposure is found, in a version 2 model's
