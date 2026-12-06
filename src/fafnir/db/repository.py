@@ -10251,19 +10251,22 @@ def indicator_registry_state(db: Database) -> Any:
           LEFT JOIN core.indicator_release r ON r.release_id = s.release_id
          ORDER BY s.code
         """)
+    # ORDER BY names the qualified date column: an unqualified effective_from
+    # would match the ::text output alias and sort by collation, under which
+    # en_US puts '-infinity' after '2027-01-01'.
     states = {row["indicator_id"]: row for row in db.fetchall("""
-            SELECT DISTINCT ON (indicator_id) indicator_id, state,
-                   effective_from::text AS effective_from
-              FROM core.indicator_lifecycle
-             ORDER BY indicator_id, effective_from DESC
+            SELECT DISTINCT ON (l.indicator_id) l.indicator_id, l.state,
+                   l.effective_from::text AS effective_from
+              FROM core.indicator_lifecycle l
+             ORDER BY l.indicator_id, l.effective_from DESC
             """)}
     records: dict = {}
     classified = db.fetchall("""
-        SELECT DISTINCT ON (indicator_id, basis) indicator_id, basis, panel, source,
-               method, evidence, is_record_of_use,
-               effective_from::text AS effective_from
-          FROM core.indicator_classification
-         ORDER BY indicator_id, basis, effective_from DESC
+        SELECT DISTINCT ON (c.indicator_id, c.basis) c.indicator_id, c.basis, c.panel,
+               c.source, c.method, c.evidence, c.is_record_of_use,
+               c.effective_from::text AS effective_from
+          FROM core.indicator_classification c
+         ORDER BY c.indicator_id, c.basis, c.effective_from DESC
         """)
     for row in classified:
         records.setdefault(row["indicator_id"], {})[row["basis"]] = row
