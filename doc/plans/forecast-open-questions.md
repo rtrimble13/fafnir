@@ -21,6 +21,7 @@
 - [Q8 — Cadence](#q8--cadence-asked-in-batch-3)
 - [Q10 — Names](#q10--names-asked-in-batch-3)
 - [Q4 — Diagnostics and DQ](#q4--diagnostics-and-data-quality-asked-in-batch-4)
+- [Q4b — dorq primary](#q4b--making-dorq-primary-workable-follow-up-to-q4-asked-in-batch-5)
 - [Q9 — Dependencies](#q9--dependencies-on-the-in-flight-efforts-asked-in-batch-4)
 - [Q5 — Capacity](#q5--capacity-asked-once-s4-and-the-operators-measurements-are-in)
 - [Q11 — Delisting returns (added in Phase 0)](#q11--delisting-returns-added-in-phase-0)
@@ -602,7 +603,50 @@ that is stated as a known limitation (invariant 7).
   through the morning report.
 - 2. The same, but computed in fafnir (SQL and Python) rather than in the engine.
 
-**Owner's decision:** _pending_ (batch 4).
+**Owner's decision (2026-12-06):**
+- **Job 1: option 1**, produce and flag.
+- **Job 2: option 3, dorq primary** for per-series anomalies, against the memo's
+  recommendation.
+- **Job 3: option 1**, in norn, in two layers.
+
+Job 2's choice raises Q4b.
+
+## Q4b — Making dorq primary workable (follow-up to Q4, asked in batch 5)
+
+**What "dorq primary" cannot cover.**
+- (i) **The set-based invariants.** Covariance positive semi-definite, manifest
+  agreeing with the rows, coverage counted against the universe, and
+  term-structure consistency across columns. These are not per-series anomalies,
+  and dorq has no way to express them.
+- (ii) **The two gaps S3 measured.** Stale runs on point series, and a single
+  missing session. Closing them needs dorq code, which this project may not
+  write. They would be dorq issues 1 and 2.
+- (iii) **dorq is not yet validated.** It is 0.378 strict precision on bars
+  against a 0.85 bar. If a dorq error could block a nightly promotion, a false
+  positive would stall production.
+
+**Options, interim cover.**
+1. **Recommended.**
+   - (i) stays in the loader's checks and fafnir's SQL framework, because dorq
+     cannot do it.
+   - For (ii), two narrow interim SQL checks, stale runs of three or more and
+     sessions missing against the calendar. Each is tagged for retirement when
+     dorq ships the matching issue.
+   - dorq runs with the config-only profile from the first production load. Its
+     findings go to a forecast-only flag namespace that dorq-efficacy's sampling
+     does not draw, so its validation is untouched.
+2. No interim checks. Accept the two gaps until dorq ships. Stale runs and
+   single gaps would go undetected in the meantime.
+3. Start dorq only after its bars cutover decision. SQL covers everything until
+   then.
+
+**Options, gating.**
+1. **Recommended.** dorq findings flag rows and alert; they never block a
+   promotion. Promotion is gated only by the loader's structural checks. This is
+   revisited once dorq meets its own cutover bar.
+2. An error-level dorq finding blocks the run's promotion.
+
+**Owner's decision:** _pending_ (batch 5).
 
 ## Q9 — Dependencies on the in-flight efforts (asked in batch 4)
 
@@ -632,7 +676,7 @@ that is stated as a known limitation (invariant 7).
 2. Phase C with (i) only. VIX and growth are dropped.
 3. No macro milestones. The fixed assumptions stay.
 
-**Owner's decision:** _pending_ (batch 4).
+**Owner's decision (2026-12-06): option 1.** Phase C waits on the macro effort, read by vintage: breakeven and survey inflation, VIX, and real growth. Until then the CMAs use fixed inflation and real-growth assumptions set in the model configuration, stated as assumptions in every table.
 
 ## Q5 — Capacity (asked once S4 and the operator's measurements are in)
 
@@ -748,3 +792,5 @@ security that fu never covers: funds and ETFs, and securities without statements
 | Q3 | `forecast` schema, sibling store and loader, own contract, series = registry definition, store state and derive horizons | 2026-12-06 | owner |
 | Q8 | Daily vol and realized; month-end rest; monthly refit on ≤2,520-session rolling window, daily filter | 2026-12-06 | owner |
 | Q10 | `norn`, `forecast`, `duk forecast`, RV / VM-A / VM-B / VP | 2026-12-06 | owner |
+| Q4 | Input DQ: produce and flag. Output DQ: dorq primary for per-series anomalies (see Q4b). Evaluation: in norn, two layers | 2026-12-06 | owner |
+| Q9 | Phase C on the macro effort (inflation, VIX, growth); fixed stated assumptions until then | 2026-12-06 | owner |
