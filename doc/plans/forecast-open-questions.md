@@ -646,7 +646,13 @@ Job 2's choice raises Q4b.
    revisited once dorq meets its own cutover bar.
 2. An error-level dorq finding blocks the run's promotion.
 
-**Owner's decision:** _pending_ (batch 5).
+**Owner's decision (2026-12-06):**
+- **Cover: option 1.** Set-based checks in the loader and SQL. Two interim SQL
+  checks (stale runs, missing sessions), tagged for retirement when dorq ships
+  the features. dorq from the first production load, in a forecast-only flag
+  namespace.
+- **Gating: option 1.** dorq flags and alerts and never blocks a promotion;
+  revisited at dorq's cutover.
 
 ## Q9 — Dependencies on the in-flight efforts (asked in batch 4)
 
@@ -793,4 +799,5 @@ security that fu never covers: funds and ETFs, and securities without statements
 | Q8 | Daily vol and realized; month-end rest; monthly refit on ≤2,520-session rolling window, daily filter | 2026-12-06 | owner |
 | Q10 | `norn`, `forecast`, `duk forecast`, RV / VM-A / VM-B / VP | 2026-12-06 | owner |
 | Q4 | Input DQ: produce and flag. Output DQ: dorq primary for per-series anomalies (see Q4b). Evaluation: in norn, two layers | 2026-12-06 | owner |
+| Q4b | Interim SQL for set-based checks and dorq's two gaps; dorq flags in its own namespace, never blocks promotion | 2026-12-06 | owner |
 | Q9 | Phase C on the macro effort (inflation, VIX, growth); fixed stated assumptions until then | 2026-12-06 | owner |
