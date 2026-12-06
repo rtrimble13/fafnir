@@ -1403,15 +1403,16 @@ an issue on the macro effort, not here.
 ---
 ## Drafted issues
 
-Created at G1 in `rtrimble13/fafnir` unless marked otherwise. Keys (`A2.1`) are
-for cross-reference here and become issue numbers when filed. Every issue
+Filed at G1 (2026-12-06) in `rtrimble13/fafnir`, each with its issue number beside
+its key; Phase B's at GB, the dorq issues by A10.2. Keys (`A2.1`) are for
+cross-reference here. Every issue
 carries `op-forecasts` and its `milestone:` label; `owner:operator` marks a host
 action, and **every operator issue starts with a logical dump**. "Implements"
 names the ADRs the issue puts into code.
 
 ### VP1 issues
 
-**VP1.1 — Grow the backup and data volumes to 160 GB**
+**VP1.1 — Grow the backup and data volumes to 160 GB** ([#354](https://github.com/rtrimble13/fafnir/issues/354))
 Labels: `op-forecasts`, `milestone:VP1`, `owner:operator`. RV16. Implements: ADR
 0037. Blocked by: —. Goal: room for both stores, their backup copies and the
 dumps (memo Q5).
@@ -1421,7 +1422,7 @@ dumps (memo Q5).
 - [ ] Root disk above 3 GB free (`df -h /`), or fafnir#331's move done.
 - [ ] The three `df -h` outputs pasted in a comment.
 
-**VP1.2 — Install norn and prepare its account, role and directories**
+**VP1.2 — Install norn and prepare its account, role and directories** ([#355](https://github.com/rtrimble13/fafnir/issues/355))
 Labels: `op-forecasts`, `milestone:VP1`, `owner:operator`. RV16. Implements: ADR
 0032, 0037. Blocked by: norn's first release (VM-A6), A2.3. Goal: everything
 VM-A11 assumes on the host.
@@ -1433,7 +1434,7 @@ VM-A11 assumes on the host.
 
 ### VM-A2 issues
 
-**A2.1 — Migration 0056: the forecast schema, its grants and the mart views**
+**A2.1 — Migration 0056: the forecast schema, its grants and the mart views** ([#356](https://github.com/rtrimble13/fafnir/issues/356))
 Labels: `op-forecasts`, `milestone:VM-A2`. RV4, RV7, RV17. Implements: ADR 0031,
 0032. Blocked by: G1. Goal: the seventeen tables of [VM-A2](#tables-migration-0056-with-a-downsql),
 their constraints, triggers, grants and the sixteen views.
@@ -1444,7 +1445,7 @@ their constraints, triggers, grants and the sixteen views.
 - [ ] The data dictionary's `forecast` section documents every table, column and view; the docs gate passes.
 - [ ] Minor release (ADR 0022).
 
-**A2.2 — Contract version 1 and `fafnir forecast registry sync`**
+**A2.2 — Contract version 1 and `fafnir forecast registry sync`** ([#357](https://github.com/rtrimble13/fafnir/issues/357))
 Labels: `op-forecasts`, `milestone:VM-A2`. RV4, RV7. Implements: ADR 0033.
 Blocked by: A2.1. Goal: the contract norn vendors, and the registry's one writer.
 - [ ] `doc/schemas/forecast-manifest.schema.json` (`contract_version` 1) and `forecast-registry.schema.json` (`registry_version` 1), with examples that validate.
@@ -1453,7 +1454,7 @@ Blocked by: A2.1. Goal: the contract norn vendors, and the registry's one writer
 - [ ] It refuses: a change to a published version; a status moving backward; an unknown `fu_model_ref`; retiring a series a production version names. Each refusal has a test.
 - [ ] `[forecast]` keys in `etc/fafnirrc` with comments; `forecast_store_dir` and `forecast_artifact_dir` added to `fafnir config get`'s keys for the scripts; `operations.md` documents the sync.
 
-**A2.3 — Apply migration 0056 in production**
+**A2.3 — Apply migration 0056 in production** ([#358](https://github.com/rtrimble13/fafnir/issues/358))
 Labels: `op-forecasts`, `milestone:VM-A2`, `owner:operator`. RV17. Implements:
 ADR 0032. Blocked by: A2.1, A2.2 released.
 - [ ] Logical dump taken.
@@ -1463,7 +1464,7 @@ ADR 0032. Blocked by: A2.1, A2.2 released.
 
 ### VM-A3 issues
 
-**A3.1 — `panel_bars`: a bulk point-in-time read of adjusted OHLC**
+**A3.1 — `panel_bars`: a bulk point-in-time read of adjusted OHLC** ([#359](https://github.com/rtrimble13/fafnir/issues/359))
 Labels: `op-forecasts`, `milestone:VM-A3`. RV2, RV5. Implements: ADR 0035.
 Blocked by: G1. Goal: the read of [VM-A3](#vm-a3--panel_bars).
 - [ ] An additive migration with `mart.fn_bars_panel` and its grants; `panel_prices` and `mart.fn_total_return_panel` unchanged.
@@ -1471,7 +1472,7 @@ Blocked by: G1. Goal: the read of [VM-A3](#vm-a3--panel_bars).
 - [ ] Tests: adjusted OHLC across a split and a dividend by hand; `close_adj`, `prev_trade_date` and `sessions_spanned` equal to `panel_prices`' on every fixture row; `ohlc_degenerate` true for a NAV bar; lineage; DSN and API agree; the API row guard.
 - [ ] `duk.md` and the data dictionary updated. Minor release.
 
-**A3.2 — Apply the `panel_bars` migration and time it on the host**
+**A3.2 — Apply the `panel_bars` migration and time it on the host** ([#360](https://github.com/rtrimble13/fafnir/issues/360))
 Labels: `op-forecasts`, `milestone:VM-A3`, `owner:operator`. RV5, RV16.
 Implements: ADR 0035. Blocked by: A3.1 released.
 - [ ] Logical dump taken.
@@ -1480,7 +1481,7 @@ Implements: ADR 0035. Blocked by: A3.1 released.
 
 ### VM-A7 issues
 
-**A7.1 — `fafnir forecast load`, `runs` and `verify`, with designation and the structural checks**
+**A7.1 — `fafnir forecast load`, `runs` and `verify`, with designation and the structural checks** ([#361](https://github.com/rtrimble13/fafnir/issues/361))
 Labels: `op-forecasts`, `milestone:VM-A7`. RV3, RV4, RV15, RV17. Implements: ADR
 0032, 0033, 0034. Blocked by: A2.2; norn's fixture artifacts (VM-A6).
 - [ ] Validate → stage → check → promote → rename, promotions under an advisory lock; the factor loader untouched (only generic helpers such as `sha256_file` imported, the list confirmed against `fafnir.factor` as it then stands).
@@ -1490,7 +1491,7 @@ Labels: `op-forecasts`, `milestone:VM-A7`. RV3, RV4, RV15, RV17. Implements: ADR
 - [ ] Each of the seven structural checks trips on its fixture; all pass on norn's fixtures.
 - [ ] Exit codes as the table; `operations.md` documents the commands.
 
-**A7.2 — `promote`, `purge`, retention and the backup mirror**
+**A7.2 — `promote`, `purge`, retention and the backup mirror** ([#362](https://github.com/rtrimble13/fafnir/issues/362))
 Labels: `op-forecasts`, `milestone:VM-A7`. RV16, RV17. Implements: ADR 0032.
 Blocked by: A7.1.
 - [ ] `fafnir forecast promote` refuses without an evaluation report run id per challenger series (or, for `us_cma_v1`, the owner's recorded review); the previous production version becomes `superseded`.
@@ -1500,7 +1501,7 @@ Blocked by: A7.1.
 
 ### VM-A8 issues
 
-**A8.1 — Targets, the pending register and its rescoring; accuracy and diagnostics**
+**A8.1 — Targets, the pending register and its rescoring; accuracy and diagnostics** ([#363](https://github.com/rtrimble13/fafnir/issues/363))
 Labels: `op-forecasts`, `milestone:VM-A8`. RV3, RV6. Implements: ADR 0033, 0034.
 Blocked by: A7.1; norn's scoring fixture (VM-A8).
 - [ ] `security_target` files stored; pending rows registered in `forecast.pending_target`; `aggregate_target` replaced by key.
@@ -1511,7 +1512,7 @@ Blocked by: A7.1; norn's scoring fixture (VM-A8).
 
 ### VM-A9 issues
 
-**A9.1 — `duk forecast`: reads, derived horizons, HTTP API, MCP and `duk.md`**
+**A9.1 — `duk forecast`: reads, derived horizons, HTTP API, MCP and `duk.md`** ([#364](https://github.com/rtrimble13/fafnir/issues/364))
 Labels: `op-forecasts`, `milestone:VM-A9`. RV5, RV13. Implements: ADR 0034, 0038.
 Blocked by: A7.1 (A8.1 for `accuracy`).
 - [ ] The eleven commands with the flags and columns of [VM-A9](#commands), the lineage columns and the provenance block; `--model NAME[@VERSION][:METHOD]` and its method rule; `--targets` on `realized`; `duk.datasource.forecasts.READS`.
@@ -1521,7 +1522,7 @@ Blocked by: A7.1 (A8.1 for `accuracy`).
 - [ ] Served over the API with the row guard; the eleven MCP tools in the read profile, each with its cap.
 - [ ] `doc/duk.md`: the seven worked examples, run against the fixture in CI.
 
-**A9.2 — Release `duk forecast` to the host**
+**A9.2 — Release `duk forecast` to the host** ([#365](https://github.com/rtrimble13/fafnir/issues/365))
 Labels: `op-forecasts`, `milestone:VM-A9`, `owner:operator`. RV5. Implements: ADR
 0038. Blocked by: A9.1 released.
 - [ ] Logical dump taken.
@@ -1530,14 +1531,14 @@ Labels: `op-forecasts`, `milestone:VM-A9`, `owner:operator`. RV5. Implements: AD
 
 ### VM-A10 issues
 
-**A10.1 — The stored forecast checks and the two interim checks**
+**A10.1 — The stored forecast checks and the two interim checks** ([#366](https://github.com/rtrimble13/fafnir/issues/366))
 Labels: `op-forecasts`, `milestone:VM-A10`. RV15. Implements: ADR 0036. Blocked
 by: A7.1.
 - [ ] `forecast_bounds`, `forecast_coverage`, `forecast_ewma_floor_boundary`, `forecast_store_register`, `forecast_run_gap`, `forecast_pending_resolvable`, `forecast_pending_age` as `detect_*`/`check_*` pairs, with catalogue rows and playbooks; runnable scoped to a night's runs and whole.
 - [ ] `forecast_stale_run` and `forecast_missing_session` with `retire_on` naming dorq issues D1 and D2.
 - [ ] Each trips on its fixture and passes on the clean fixture.
 
-**A10.2 — The dorq forecast profile step and its namespace; file the five dorq issues**
+**A10.2 — The dorq forecast profile step and its namespace; file the five dorq issues** ([#367](https://github.com/rtrimble13/fafnir/issues/367))
 Labels: `op-forecasts`, `milestone:VM-A10`. RV15, RV14. Implements: ADR 0036.
 Blocked by: A7.1, A2.1.
 - [ ] `etc/dorq-forecast.toml.example` with the settings S3 measured, key names checked against the installed dorq's `dorq config show`.
@@ -1546,7 +1547,7 @@ Blocked by: A7.1, A2.1.
 - [ ] A dorq failure is a warning in the summary and leaves the night's status unchanged.
 - [ ] Issues D1–D5 filed in `rtrimble13/dorq`; their URLs in ADR 0036 and in the interim checks' `retire_on`.
 
-**A10.3 — Install the dorq forecast profile on the host**
+**A10.3 — Install the dorq forecast profile on the host** ([#368](https://github.com/rtrimble13/fafnir/issues/368))
 Labels: `op-forecasts`, `milestone:VM-A10`, `owner:operator`. RV15. Implements:
 ADR 0036. Blocked by: A10.2 released.
 - [ ] Logical dump taken.
@@ -1556,7 +1557,7 @@ ADR 0036. Blocked by: A10.2 released.
 
 ### VM-A11 issues
 
-**A11.1 — The pilot (G3)**
+**A11.1 — The pilot (G3)** ([#369](https://github.com/rtrimble13/fafnir/issues/369))
 Labels: `op-forecasts`, `milestone:VM-A11`, `owner:operator`. RV1, RV2, RV3,
 RV16. Implements: ADR 0034, 0037. Blocked by: A8.1, A9.2, A10.1, G2.
 - [ ] Logical dump taken.
@@ -1565,14 +1566,14 @@ RV16. Implements: ADR 0034, 0037. Blocked by: A8.1, A9.2, A10.1, G2.
 - [ ] The pilot report: accuracy against benchmarks; structural, stored and dorq results; fallback, refusal and pending counts; bytes, Postgres growth, time and peak memory against the sizing report.
 - [ ] The owner's G3 decision recorded here.
 
-**A11.2 — Independent audit of walk-forward, point-in-time and scoring (G4)**
+**A11.2 — Independent audit of walk-forward, point-in-time and scoring (G4)** ([#370](https://github.com/rtrimble13/fafnir/issues/370))
 Labels: `op-forecasts`, `milestone:VM-A11`. RV2, RV3. Implements: ADR 0034.
 Blocked by: A11.1.
 - [ ] Reviewer named (a separate agent session or a person) who wrote none of the code.
 - [ ] Checked against norn's methodology: origins use only data known at the close; refits on the rolling window; targets exclude nothing that died; pending and refusal rules; designation and the as-of read.
 - [ ] Findings filed as issues; the owner's G4 decision recorded here.
 
-**A11.3 — Full history into production, and the promotions (G5)**
+**A11.3 — Full history into production, and the promotions (G5)** ([#371](https://github.com/rtrimble13/fafnir/issues/371))
 Labels: `op-forecasts`, `milestone:VM-A11`, `owner:operator`. RV1, RV16.
 Implements: ADR 0034, 0037. Blocked by: A11.2, VP1.1, VP1.2.
 - [ ] Logical dump taken; the owner's explicit G5 confirmation linked.
@@ -1581,7 +1582,7 @@ Implements: ADR 0034, 0037. Blocked by: A11.2, VP1.1, VP1.2.
 - [ ] `fafnir forecast promote` for each model (dry run, then `--yes`) with its evaluation report or the owner's review.
 - [ ] `fafnir forecast verify` clean; `forecast_run_gap` silent from 2001-01-02.
 
-**A11.4 — The measurement report**
+**A11.4 — The measurement report** ([#372](https://github.com/rtrimble13/fafnir/issues/372))
 Labels: `op-forecasts`, `milestone:VM-A11`. RV16. Implements: ADR 0037. Blocked
 by: A11.3.
 - [ ] Bytes per security-date by dataset; store and backup-copy size; Postgres growth; load time per year; peak memory of norn and the loader.
@@ -1589,26 +1590,26 @@ by: A11.3.
 
 ### VM-A12 issues
 
-**A12.1 — `fafnir forecast nightly|status`, the script and the units**
+**A12.1 — `fafnir forecast nightly|status`, the script and the units** ([#373](https://github.com/rtrimble13/fafnir/issues/373))
 Labels: `op-forecasts`, `milestone:VM-A12`. RV9. Implements: ADR 0037. Blocked
 by: A7.2, A8.1, A10.2.
 - [ ] The preflight and the seven steps; a night's origins in one `daily` run, provenance decided per origin by the loader; exit codes and statuses as listed; `forecast-nightly.json` with every field, and `forecast-nightly.jsonl`.
 - [ ] `scripts/forecast_update.sh`, `fafnir-forecasts.{service,timer}.in` (23:10 ET, no jitter, `After=postgresql.service fafnir-dq.service`, `MemoryMax=2G`, `TimeoutStartSec=30min`), `install_timers.sh` and `crontab.example`.
 - [ ] Tests on a fake norn: each status; a month-end refit night; a missed night caught up, its earlier origin `backfilled` and tonight's `live` in one run; `norn_config_mismatch`; a directory on the root filesystem refused (exit 2).
 
-**A12.2 — Monitoring, the morning report and the runbooks**
+**A12.2 — Monitoring, the morning report and the runbooks** ([#374](https://github.com/rtrimble13/fafnir/issues/374))
 Labels: `op-forecasts`, `milestone:VM-A12`. RV9. Implements: ADR 0037. Blocked
 by: A12.1.
 - [ ] `monitor.sh` `forecasts` section; `collect_facts.sh` `FORECASTS`; `nightly_report.sh` item.
 - [ ] `operations.md`, "The nightly forecast step", with every runbook of [VM-A12](#runbooks-docoperationsmd-the-nightly-forecast-step); `releasing.md`, "Deploying norn".
 
-**A12.3 — The `fafnir-forecasts` skill**
+**A12.3 — The `fafnir-forecasts` skill** ([#375](https://github.com/rtrimble13/fafnir/issues/375))
 Labels: `op-forecasts`, `milestone:VM-A12`. RV12. Implements: ADR 0037. Blocked
 by: A12.2.
 - [ ] `.claude/skills/fafnir-forecasts/SKILL.md` with the standing rules, and `references/commands.md`, `daily-check.md`, `triage.md`.
 - [ ] An agent, given only the skill, triages each status of A12.1's tests to the right runbook.
 
-**A12.4 — Enable the nightly forecast timer**
+**A12.4 — Enable the nightly forecast timer** ([#376](https://github.com/rtrimble13/fafnir/issues/376))
 Labels: `op-forecasts`, `milestone:VM-A12`, `owner:operator`. RV9. Implements:
 ADR 0037. Blocked by: A11.3, A12.1–A12.3 released.
 - [ ] Logical dump taken.
@@ -1617,7 +1618,7 @@ ADR 0037. Blocked by: A11.3, A12.1–A12.3 released.
 
 ### VM-A14 issues
 
-**A14.1 — Phase A handover: dictionary, guide and traceability (G6)**
+**A14.1 — Phase A handover: dictionary, guide and traceability (G6)** ([#377](https://github.com/rtrimble13/fafnir/issues/377))
 Labels: `op-forecasts`, `milestone:VM-A14`. RV8, RV11. Implements: —. Blocked
 by: A11.4, A12.4.
 - [ ] Data dictionary check passes against the deployed schema, including the five datasets and `mart.fn_bars_panel`.
@@ -1691,7 +1692,7 @@ Acceptance:
 
 ### A finding for the factor platform (information only)
 
-**F1 — Parquet dictionary encoding costs about 40% on float columns**
+**F1 — Parquet dictionary encoding costs about 40% on float columns** ([#378](https://github.com/rtrimble13/fafnir/issues/378))
 Repository: `rtrimble13/fafnir`, for the factor effort. Labels: `op-forecasts`
 (origin), no milestone: the factor platform's to triage. Not to be acted on by
 this project (RV14).

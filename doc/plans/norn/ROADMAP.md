@@ -92,7 +92,7 @@ publishes `v0.1.0`; the drafts in fafnir are replaced by pointers.
 
 #### Drafted issues
 
-**A1-1 — Create the package skeleton and the command surface**
+**A1-1 — Create the package skeleton and the command surface** ([norn#1](https://github.com/rtrimble13/norn/issues/1))
 - Labels: `op-forecasts`, `milestone:VM-A1`
 - Goal: an installable `norn` whose every command parses, prints the JSON envelope and
   says which milestone builds it.
@@ -105,7 +105,7 @@ publishes `v0.1.0`; the drafts in fafnir are replaced by pointers.
   - [ ] `norn.errors.ExitCode` has the seven codes; a test asserts their values
   - [ ] the module layout matches `CLAUDE.md`, with `norn.evaluation.generic` importing nothing from norn
 
-**A1-2 — CI, the version gate and release automation**
+**A1-2 — CI, the version gate and release automation** ([norn#2](https://github.com/rtrimble13/norn/issues/2))
 - Labels: `op-forecasts`, `milestone:VM-A1`
 - Goal: every version on `main` is a release, enforced by CI.
 - RV-IDs: RV9, RV11. ADRs: 0001. Blocked by: A1-1.
@@ -116,7 +116,7 @@ publishes `v0.1.0`; the drafts in fafnir are replaced by pointers.
   - [ ] the release workflow tags and publishes on merge; `v0.1.0` appears after the first merge
   - [ ] a placeholder `crosscheck` job exists and is skipped until A4-13 lands
 
-**A1-3 — Move the planning drafts in and replace them in fafnir**
+**A1-3 — Move the planning drafts in and replace them in fafnir** ([norn#3](https://github.com/rtrimble13/norn/issues/3))
 - Labels: `op-forecasts`, `milestone:VM-A1`
 - Goal: one copy of norn's founding documents, in norn.
 - RV-IDs: RV8, RV11. ADRs: 0001. Blocked by: A1-1.
@@ -126,7 +126,7 @@ publishes `v0.1.0`; the drafts in fafnir are replaced by pointers.
   - [ ] a fafnir pull request replaces each draft under `doc/plans/norn/` with a pointer
   - [ ] `docs/performance-budgets.md` states the nightly and backfill budgets from fafnir's sizing report and ADR 0037
 
-**A1-4 — Bootstrap and install scripts**
+**A1-4 — Bootstrap and install scripts** ([norn#4](https://github.com/rtrimble13/norn/issues/4))
 - Labels: `op-forecasts`, `milestone:VM-A1`
 - Goal: a clean clone reaches `make check` with one script; the host installs a release with another.
 - RV-IDs: RV9. ADRs: 0001. Blocked by: A1-1.
@@ -164,7 +164,7 @@ from a released fafnir.
 
 #### Drafted issues
 
-**A4-1 — The data layer: `DukSource` and `FixtureSource`**
+**A4-1 — The data layer: `DukSource` and `FixtureSource`** ([norn#5](https://github.com/rtrimble13/norn/issues/5))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: every read norn makes, in one module, returning panels plus lineage blocks.
 - RV-IDs: RV2, RV4. ADRs: 0006. Blocked by: A1-1; the `panel_bars` part by fafnir VM-A3.
@@ -176,7 +176,7 @@ from a released fafnir.
   - [ ] `panel_classification` is read only when the configuration enables sectors, and the gate refuses otherwise
   - [ ] the open error-level DQ flags read in bulk (fafnir ADR 0036 §1); if `duk` has no such read, an issue in fafnir adds it and this box waits on it
 
-**A4-2 — The golden fixture and its generator**
+**A4-2 — The golden fixture and its generator** ([norn#6](https://github.com/rtrimble13/norn/issues/6))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: one synthetic, reviewable fixture every test and example runs on.
 - RV-IDs: RV10. ADRs: 0006. Blocked by: A4-1 (the column contract).
@@ -187,7 +187,7 @@ from a released fafnir.
   - [ ] the planted failed fit fails for a stated reason code
   - [ ] it writes the database seed and the expected bulk reads for fafnir's CI (the expected outputs follow in A6-2)
 
-**A4-3 — The coverage universe**
+**A4-3 — The coverage universe** ([norn#7](https://github.com/rtrimble13/norn/issues/7))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: who is covered on each origin, decided once, with every shortfall counted.
 - RV-IDs: RV1, RV2. ADRs: 0004. Blocked by: A4-1.
@@ -197,7 +197,7 @@ from a released fafnir.
   - [ ] the instrument type before the first attribute snapshot is the `*_current` attribute, recorded as a limitation
   - [ ] the golden fixture's delisted names are present up to their last bar
 
-**A4-4 — Realized estimators**
+**A4-4 — Realized estimators** ([norn#8](https://github.com/rtrimble13/norn/issues/8))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: the Phase A realized estimates, from the one total-return definition.
 - RV-IDs: RV1. ADRs: 0003, 0004. Blocked by: A4-1, A4-2.
@@ -207,7 +207,7 @@ from a released fafnir.
   - [ ] one value of each worked by hand on the fixture
   - [ ] range estimators refused with `no_range` for a fund priced at NAV and for a window over the configured share of `ohlc_degenerate` bars; counted, never zero; a stock's single one-trade bar used as printed
 
-**A4-5 — EWMA volatility state**
+**A4-5 — EWMA volatility state** ([norn#9](https://github.com/rtrimble13/norn/issues/9))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: the benchmark's daily state and its derived horizons.
 - RV-IDs: RV1. ADRs: 0003, 0005. Blocked by: A4-3.
@@ -216,7 +216,7 @@ from a released fafnir.
   - [ ] the derived horizon is h times the next-session variance (closed form, tested)
   - [ ] the day-over-day ratio is never below √λ on the fixture (fafnir's SQL check, asserted here too)
 
-**A4-6 — GARCH-t and GJR-skew-t fits through `arch`**
+**A4-6 — GARCH-t and GJR-skew-t fits through `arch`** ([norn#10](https://github.com/rtrimble13/norn/issues/10))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: accepted fits on the rolling window, with norn's acceptance checks.
 - RV-IDs: RV1. ADRs: 0002, 0005. Blocked by: A4-3.
@@ -227,7 +227,7 @@ from a released fafnir.
   - [ ] fits are byte-identical across two runs and two processes
   - [ ] `arch`'s forecast functions are not used for any stored value
 
-**A4-7 — The fixed-parameter filter, κ, the term structure, the cap and blend, VaR and ES**
+**A4-7 — The fixed-parameter filter, κ, the term structure, the cap and blend, VaR and ES** ([norn#11](https://github.com/rtrimble13/norn/issues/11))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: everything after the fit, in norn's code, from the methodology.
 - RV-IDs: RV1. ADRs: 0002, 0005. Blocked by: A4-6.
@@ -239,7 +239,7 @@ from a released fafnir.
   - [ ] VaR and ES at 95% and 99%, 1 and 10 days, from the fitted distribution; the 10-day scaling is labelled an approximation
   - [ ] the standardized quantile and ES constants at 95% and 99% stored with each fit's parameters, for `duk`'s derive-on-read (fafnir ADR 0032 §3)
 
-**A4-8 — HAR-RV**
+**A4-8 — HAR-RV** ([norn#12](https://github.com/rtrimble13/norn/issues/12))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: HAR re-estimated at month-end, its 1-, 5- and 21-session values stored daily.
 - RV-IDs: RV1. ADRs: 0003, 0005. Blocked by: A4-4 (the realized measure).
@@ -248,7 +248,7 @@ from a released fafnir.
   - [ ] recovers known coefficients on a simulated HAR process
   - [ ] where the realized measure needs a range and the bar has none, refused with `no_range`
 
-**A4-9 — Aggregates: the market and size buckets**
+**A4-9 — Aggregates: the market and size buckets** ([norn#13](https://github.com/rtrimble13/norn/issues/13))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: point-in-time aggregates whose returns feed every model at the aggregate level.
 - RV-IDs: RV1, RV2. ADRs: 0004. Blocked by: A4-3.
@@ -258,7 +258,7 @@ from a released fafnir.
   - [ ] a configuration asking for sector aggregates exits 3 naming fafnir ADR 0028's gate
   - [ ] an aggregate with a pending member has a pending target (exercised in A8-1)
 
-**A4-10 — The walk-forward driver and the fallback rule**
+**A4-10 — The walk-forward driver and the fallback rule** ([norn#14](https://github.com/rtrimble13/norn/issues/14))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: daily origins, month-end refits and the recorded fallback, in one place.
 - RV-IDs: RV2, RV9. ADRs: 0005. Blocked by: A4-6, A4-7, A4-8.
@@ -268,7 +268,7 @@ from a released fafnir.
   - [ ] fallback steps 1–3 of ADR 0005 with `fallback_max_age_months` from the configuration; each fallback row carries its code and reason
   - [ ] an unknown failure is an error (exit 1), never mapped to the nearest reason code
 
-**A4-11 — Synthetic recovery tests**
+**A4-11 — Synthetic recovery tests** ([norn#15](https://github.com/rtrimble13/norn/issues/15))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: the centrepiece test: known processes, recovered parameters and forecasts.
 - RV-IDs: RV10. ADRs: 0002. Blocked by: A4-6, A4-7, A4-8.
@@ -277,7 +277,7 @@ from a released fafnir.
   - [ ] a planted one-session misalignment of returns is detected
   - [ ] runs in CI in under a minute
 
-**A4-12 — The leakage test**
+**A4-12 — The leakage test** ([norn#16](https://github.com/rtrimble13/norn/issues/16))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: outputs at t do not move when anything after t does.
 - RV-IDs: RV2. ADRs: 0005, 0006. Blocked by: A4-10.
@@ -286,7 +286,7 @@ from a released fafnir.
   - [ ] a statement perturbed after its period end but before its knowledge date is caught
   - [ ] every reader in `norn.data` is in the test; adding a read without extending it fails a check
 
-**A4-13 — The two-layer cross-check against arima-garch**
+**A4-13 — The two-layer cross-check against arima-garch** ([norn#17](https://github.com/rtrimble13/norn/issues/17))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: an independent implementation checks norn's GARCH path on every pull request.
 - RV-IDs: RV10. ADRs: 0002. Blocked by: A4-7; **arima-garch VM-A0 released**.
@@ -298,7 +298,7 @@ from a released fafnir.
   - [ ] the committed series include simulated GARCH-t and a sample of real-shaped synthetic series; no real data is committed
   - [ ] the tolerance chosen for layer 2 is recorded in an ADR 0002 amendment
 
-**A4-14 — Timing and memory on a synthetic year**
+**A4-14 — Timing and memory on a synthetic year** ([norn#18](https://github.com/rtrimble13/norn/issues/18))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: evidence that the estimation core fits the budgets before artifacts are written.
 - RV-IDs: RV16. ADRs: 0005. Blocked by: A4-10.
@@ -329,7 +329,7 @@ reported beside the CMAs.
 
 #### Drafted issues
 
-**A5-1 — Security-return benchmarks**
+**A5-1 — Security-return benchmarks** ([norn#19](https://github.com/rtrimble13/norn/issues/19))
 - Labels: `op-forecasts`, `milestone:VM-A5`
 - Goal: the shrunk mean and the CAPM-implied return, month-end, with predictive standard deviations.
 - RV-IDs: RV1, RV13. ADRs: 0003. Blocked by: VM-A4 (A4-3, A4-9).
@@ -340,7 +340,7 @@ reported beside the CMAs.
   - [ ] one security worked by hand for each
   - [ ] no 1- or 5-session return forecast is produced
 
-**A5-2 — Asset-class proxies**
+**A5-2 — Asset-class proxies** ([norn#20](https://github.com/rtrimble13/norn/issues/20))
 - Labels: `op-forecasts`, `milestone:VM-A5`
 - Goal: one return series per class, from its stated proxy, never spliced.
 - RV-IDs: RV1. ADRs: 0004. Blocked by: A4-1, A4-9.
@@ -349,7 +349,7 @@ reported beside the CMAs.
   - [ ] Treasury duration buckets from the curve read as of each origin
   - [ ] a class before its proxy lists is absent, and its absence is listed in the output
 
-**A5-3 — CMAs and bands**
+**A5-3 — CMAs and bands** ([norn#21](https://github.com/rtrimble13/norn/issues/21))
 - Labels: `op-forecasts`, `milestone:VM-A5`
 - Goal: 3-, 5- and 10-year assumptions per class, geometric and arithmetic, with bands.
 - RV-IDs: RV1, RV13. ADRs: 0003, 0008. Blocked by: A5-2.
@@ -359,7 +359,7 @@ reported beside the CMAs.
   - [ ] geometric and arithmetic forms; bands per the methodology
   - [ ] changing an assumption changes the model hash (tested)
 
-**A5-4 — Asset-class covariance**
+**A5-4 — Asset-class covariance** ([norn#22](https://github.com/rtrimble13/norn/issues/22))
 - Labels: `op-forecasts`, `milestone:VM-A5`
 - Goal: Ledoit–Wolf and EWMA covariance over the classes present, PSD or refused.
 - RV-IDs: RV1, RV13. ADRs: 0003, 0004. Blocked by: A5-2.
@@ -369,7 +369,7 @@ reported beside the CMAs.
   - [ ] a planted non-PSD input is refused (exit 4), never repaired
   - [ ] symmetric to machine precision; packed upper triangle in the artifact
 
-**A5-5 — Reverse-optimization cross-check and long-horizon volatility**
+**A5-5 — Reverse-optimization cross-check and long-horizon volatility** ([norn#23](https://github.com/rtrimble13/norn/issues/23))
 - Labels: `op-forecasts`, `milestone:VM-A5`
 - Goal: implied returns from stated reference weights beside the CMAs; 3-, 5- and 10-year volatility.
 - RV-IDs: RV1, RV13. ADRs: 0003. Blocked by: A5-3, A5-4.
@@ -402,7 +402,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
 
 #### Drafted issues
 
-**A6-1 — Vendor the contract and the model hash**
+**A6-1 — Vendor the contract and the model hash** ([norn#24](https://github.com/rtrimble13/norn/issues/24))
 - Labels: `op-forecasts`, `milestone:VM-A6`
 - Goal: fafnir's schemas, byte for byte, and one `config_hash`.
 - RV-IDs: RV4, RV7. ADRs: 0006, 0008. Blocked by: fafnir VM-A2 released.
@@ -413,7 +413,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] norn's term structure, cap and blend, and VaR/ES reproduce the expected derived values in the contract's examples, the same values `duk.datasource.forecast_horizons` is held to (fafnir ADR 0038)
   - [ ] no other module computes a hash of a model
 
-**A6-2 — The artifact writer and manifest**
+**A6-2 — The artifact writer and manifest** ([norn#25](https://github.com/rtrimble13/norn/issues/25))
 - Labels: `op-forecasts`, `milestone:VM-A6`
 - Goal: complete, self-describing artifacts in the contract's layout and encoding.
 - RV-IDs: RV4. ADRs: 0006. Blocked by: A6-1, VM-A4.
@@ -426,7 +426,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] bytes per security-date measured on the synthetic year and recorded
   - [ ] the golden fixture's expected outputs (the artifact and the expected `duk forecast` reads) generated and committed for fafnir to copy
 
-**A6-3 — Run state, the derived run id and `norn compute`**
+**A6-3 — Run state, the derived run id and `norn compute`** ([norn#26](https://github.com/rtrimble13/norn/issues/26))
 - Labels: `op-forecasts`, `milestone:VM-A6`
 - Goal: a run that starts from the previous run's state and names itself from its inputs.
 - RV-IDs: RV4, RV9. ADRs: 0006. Blocked by: A6-2.
@@ -437,7 +437,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] a dirty checkout refused unless `--allow-dirty` (research only)
   - [ ] `--run-type daily` writes `live`; `backfill` and `research` write `backfilled`
 
-**A6-4 — `norn backfill` in chunks**
+**A6-4 — `norn backfill` in chunks** ([norn#27](https://github.com/rtrimble13/norn/issues/27))
 - Labels: `op-forecasts`, `milestone:VM-A6`
 - Goal: long ranges in month-end-aligned chunks with a lookback buffer, resumable.
 - RV-IDs: RV9, RV16. ADRs: 0005, 0009. Blocked by: A6-3.
@@ -447,7 +447,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] chunked output equals one run within the reproduction tolerance
   - [ ] peak memory depends on the chunk size, measured at two sizes
 
-**A6-5 — `norn run reproduce`**
+**A6-5 — `norn run reproduce`** ([norn#28](https://github.com/rtrimble13/norn/issues/28))
 - Labels: `op-forecasts`, `milestone:VM-A6`
 - Goal: re-run any manifest and prove the match.
 - RV-IDs: RV4. ADRs: 0006. Blocked by: A6-3.
@@ -456,7 +456,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] a changed input marker, state or diagnostics configuration is reported by name
   - [ ] a mismatch exits 6
 
-**A6-6 — Model versions and the registry export**
+**A6-6 — Model versions and the registry export** ([norn#29](https://github.com/rtrimble13/norn/issues/29))
 - Labels: `op-forecasts`, `milestone:VM-A6`
 - Goal: `us_vol_v1@1`, `us_ret_v1@1`, `us_cma_v1@1` defined and exported as fafnir reads them.
 - RV-IDs: RV7. ADRs: 0008. Blocked by: A6-1.
@@ -467,7 +467,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] `norn registry export` validates against the vendored schema
   - [ ] a published version whose configuration no longer hashes to its value is refused (exit 3)
 
-**A6-7 — The lifecycle commands**
+**A6-7 — The lifecycle commands** ([norn#30](https://github.com/rtrimble13/norn/issues/30))
 - Labels: `op-forecasts`, `milestone:VM-A6`
 - Goal: series and model versions added and retired without a schema change.
 - RV-IDs: RV7, RV9. ADRs: 0008, 0009. Blocked by: A6-6.
@@ -502,7 +502,7 @@ backfilled; fafnir loads a fixture score artifact.
 
 #### Drafted issues
 
-**A8-1 — Realized targets, maturity and the pending rule**
+**A8-1 — Realized targets, maturity and the pending rule** ([norn#31](https://github.com/rtrimble13/norn/issues/31))
 - Labels: `op-forecasts`, `milestone:VM-A8`
 - Goal: targets built only after maturity, survivorship-free, with pending and refused counted.
 - RV-IDs: RV2, RV3. ADRs: 0003, 0007. Blocked by: A6-3.
@@ -513,7 +513,7 @@ backfilled; fafnir loads a fixture score artifact.
   - [ ] an aggregate with a pending member is pending
   - [ ] a later score run resolves a pending target when the return arrives and recomputes the aggregates it touches (fixture: the second delisting's return added)
 
-**A8-2 — The generic evaluation layer**
+**A8-2 — The generic evaluation layer** ([norn#32](https://github.com/rtrimble13/norn/issues/32))
 - Labels: `op-forecasts`, `milestone:VM-A8`
 - Goal: one implementation of every forecast test, importing nothing from norn.
 - RV-IDs: RV3, RV6. ADRs: 0007. Blocked by: A1-1.
@@ -523,7 +523,7 @@ backfilled; fafnir loads a fixture score artifact.
   - [ ] the HAC lag count has no default; a test that h-session callers pass ≥ h − 1
   - [ ] a test: the module imports nothing else from norn
 
-**A8-3 — The model evaluation layer and accuracy aggregates**
+**A8-3 — The model evaluation layer and accuracy aggregates** ([norn#33](https://github.com/rtrimble13/norn/issues/33))
 - Labels: `op-forecasts`, `milestone:VM-A8`
 - Goal: every series scored against its target and its benchmark, aggregated with its denominators.
 - RV-IDs: RV3, RV6. ADRs: 0007. Blocked by: A8-1, A8-2.
@@ -534,7 +534,7 @@ backfilled; fafnir loads a fixture score artifact.
   - [ ] fit diagnostics: Ljung–Box on z and z², sign bias for GJR, convergence and fallback rates by reason, persistence and κ distributions, refit-to-refit parameter change, HAR coefficient signs, term-structure consistency
   - [ ] fu's one-day risk forecasts scored when the fixture holds a fu run; absent fu runs are reported, not zero
 
-**A8-4 — Thresholds, `norn diagnose` and `norn score`**
+**A8-4 — Thresholds, `norn diagnose` and `norn score`** ([norn#34](https://github.com/rtrimble13/norn/issues/34))
 - Labels: `op-forecasts`, `milestone:VM-A8`
 - Goal: alerts from exit codes, thresholds outside the model hash.
 - RV-IDs: RV6, RV9. ADRs: 0007, 0009. Blocked by: A8-3.
@@ -544,7 +544,7 @@ backfilled; fafnir loads a fixture score artifact.
   - [ ] `norn score` is idempotent for the same as-of
   - [ ] first thresholds written, marked for review at G3
 
-**A8-5 — The evaluation report for promotion**
+**A8-5 — The evaluation report for promotion** ([norn#35](https://github.com/rtrimble13/norn/issues/35))
 - Labels: `op-forecasts`, `milestone:VM-A8`
 - Goal: the evidence a model version is published on, reproducible from stored runs.
 - RV-IDs: RV3. ADRs: 0003, 0007. Blocked by: A8-3.
@@ -570,7 +570,7 @@ time, memory and bytes against fafnir's sizing report.
 
 #### Drafted issues
 
-**A11-1 — The pilot and its report (G3)**
+**A11-1 — The pilot and its report (G3)** ([norn#36](https://github.com/rtrimble13/norn/issues/36))
 - Labels: `op-forecasts`, `milestone:VM-A11`
 - Goal: 1–3 years of every Phase A family on the real universe, with the evidence G3 reviews.
 - RV-IDs: RV1, RV3, RV16. ADRs: 0003, 0005, 0007. Blocked by: VM-A8, fafnir VM-A9 and VM-A10, G2.
@@ -580,7 +580,7 @@ time, memory and bytes against fafnir's sizing report.
   - [ ] measured time, memory and bytes against the sizing report
   - [ ] the thresholds of A8-4 reviewed and amended in ADR 0007 if changed
 
-**A11-2 — Close the independent audit (G4)**
+**A11-2 — Close the independent audit (G4)** ([norn#37](https://github.com/rtrimble13/norn/issues/37))
 - Labels: `op-forecasts`, `milestone:VM-A11`
 - Goal: a reviewer who did not write the code checks walk-forward, point-in-time and scoring against the methodology.
 - RV-IDs: RV2, RV3, RV10. ADRs: 0005, 0007. Blocked by: A11-1.
@@ -589,7 +589,7 @@ time, memory and bytes against fafnir's sizing report.
   - [ ] each fix has a test that fails on the audited release
   - [ ] the owner signs off G4
 
-**A11-3 — Publish the first versions on the pilot's evidence**
+**A11-3 — Publish the first versions on the pilot's evidence** ([norn#38](https://github.com/rtrimble13/norn/issues/38))
 - Labels: `op-forecasts`, `milestone:VM-A11`
 - Goal: `us_vol_v1`, `us_ret_v1` and `us_cma_v1` published, with each challenger `active` only where it beat its benchmark.
 - RV-IDs: RV3, RV7. ADRs: 0003, 0008. Blocked by: A11-2.
@@ -600,7 +600,7 @@ time, memory and bytes against fafnir's sizing report.
   - [ ] `norn model publish --yes` run by the owner's decision; registry files handed to the operator
   - [ ] an ADR records the evaluation and the decision
 
-**A11-4 — The full backfill (G5)**
+**A11-4 — The full backfill (G5)** ([norn#39](https://github.com/rtrimble13/norn/issues/39))
 - Labels: `op-forecasts`, `milestone:VM-A11`, `owner:operator`
 - Goal: full history from 2001-01-02, in chunks, outside the nightly window and never beside fu's M9 backfill.
 - RV-IDs: RV1, RV16. ADRs: 0005, 0006. Blocked by: A11-3, VP1, G5.
@@ -627,7 +627,7 @@ skills, before G6.
 
 #### Drafted issues
 
-**A12-1 — The `add-series` skill and runbook**
+**A12-1 — The `add-series` skill and runbook** ([norn#40](https://github.com/rtrimble13/norn/issues/40))
 - Labels: `op-forecasts`, `milestone:VM-A12`
 - Goal: an agent adds a series from specification to a draft model version, handing host steps to fafnir.
 - RV-IDs: RV7, RV12. ADRs: 0008, 0009. Blocked by: A11-1.
@@ -637,7 +637,7 @@ skills, before G6.
   - [ ] refusals table: each exit code and message the commands give, and what it means
   - [ ] cites `docs/runbooks/add-series.md`; hands host steps to `fafnir-forecasts`
 
-**A12-2 — The `retire-series` skill and runbook**
+**A12-2 — The `retire-series` skill and runbook** ([norn#41](https://github.com/rtrimble13/norn/issues/41))
 - Labels: `op-forecasts`, `milestone:VM-A12`
 - Goal: soft retirement, through a new version when the series is in production.
 - RV-IDs: RV7, RV12. ADRs: 0008, 0009. Blocked by: A11-1.
@@ -646,7 +646,7 @@ skills, before G6.
   - [ ] the purge described only as fafnir's operator command, after the owner confirms
   - [ ] cites `docs/runbooks/retire-series.md`
 
-**A12-3 — The `promote-model` skill and runbooks**
+**A12-3 — The `promote-model` skill and runbooks** ([norn#42](https://github.com/rtrimble13/norn/issues/42))
 - Labels: `op-forecasts`, `milestone:VM-A12`
 - Goal: a draft version to production, with every gate the owner holds.
 - RV-IDs: RV9, RV12. ADRs: 0003, 0008, 0009. Blocked by: A11-3.
@@ -655,7 +655,7 @@ skills, before G6.
   - [ ] never proposes a challenger as `active` without an evaluation report showing it beat its benchmark
   - [ ] cites `docs/runbooks/new-model-version.md` and `docs/runbooks/reproduce-run.md`
 
-**A12-4 — Exercise the skills on a real series**
+**A12-4 — Exercise the skills on a real series** ([norn#43](https://github.com/rtrimble13/norn/issues/43))
 - Labels: `op-forecasts`, `milestone:VM-A12`
 - Goal: the master's definition of done: a real series added and retired end to end by an agent.
 - RV-IDs: RV7, RV12. ADRs: 0008. Blocked by: A12-1, A12-2.
@@ -680,7 +680,7 @@ report; G6 signed off.
 
 #### Drafted issues
 
-**A14-1 — Complete the documentation**
+**A14-1 — Complete the documentation** ([norn#44](https://github.com/rtrimble13/norn/issues/44))
 - Labels: `op-forecasts`, `milestone:VM-A14`
 - Goal: a reader can use and audit norn without the code.
 - RV-IDs: RV8. ADRs: all. Blocked by: A12-4.
@@ -689,7 +689,7 @@ report; G6 signed off.
   - [ ] the artifact contract reference generated from the vendored schema
   - [ ] every ADR *Accepted*, with amendments for what building changed
 
-**A14-2 — G6 evidence from norn**
+**A14-2 — G6 evidence from norn** ([norn#45](https://github.com/rtrimble13/norn/issues/45))
 - Labels: `op-forecasts`, `milestone:VM-A14`
 - Goal: norn's rows of the traceability matrix, with evidence in each.
 - RV-IDs: RV4, RV11, RV16. ADRs: 0006. Blocked by: A11-4.

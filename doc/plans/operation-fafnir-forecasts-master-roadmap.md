@@ -206,6 +206,19 @@ dorq, fu, fit and dismal have no milestone:
   instead.
 - **dismal**: belongs to the macro effort.
 
+**Issues** (filed at G1, 2026-12-06), one GitHub milestone per roadmap milestone, labels
+`op-forecasts` and `milestone:VM-xx`, `owner:operator` for host actions:
+
+| Repository | Issues | Milestones |
+|---|---|---|
+| fafnir | #354–#377 (Phase A), #378 (a finding for the factor platform, information only) | VP1, VM-A2, A3, A7, A8, A9, A10, A11, A12, A14 |
+| norn | norn#1–norn#45 | VM-A1, A4, A5, A6, A8, A11, A12, A14 |
+| arima-garch | #162–#171 | VM-A0 |
+| alpha-tango | #15–#18 | VM-A13 |
+
+Phase B's and Phase C's issues are filed at GB and when the macro effort serves its
+inputs; the dorq issues D1–D5 by fafnir A10.2.
+
 ## Dependencies
 
 ```
