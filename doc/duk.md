@@ -3,6 +3,46 @@
 `duk` is fafnir's primary read client. It keeps its original command surface and
 adds a global `--source/-S` to choose between the warehouse and a vendor's API.
 
+## Installing duk alone
+
+A Linux machine that only reads the warehouse (a workstation, through the
+[HTTP API](#without-a-tunnel-the-http-api) or the SSH tunnel) needs no PostgreSQL,
+no `fafnir` user and no nightly units. `scripts/install_duk.py` installs fafnir's
+distribution into a private virtual environment and links `duk` alone onto PATH;
+the server's commands (`fafnir`, `fafnir-api`, `fafnir-mcp`) stay inside it,
+unused. duk and the warehouse are one distribution and one version
+([ADR 0011](adr/0011-versioning.md)), so install the release the host runs.
+It needs Python 3.11 or later and `python3-venv`; it is standard library only and
+Linux only.
+
+```bash
+# Without a checkout: fetch the script, then install a release (no git needed)
+curl -fsSLO https://raw.githubusercontent.com/rtrimble13/fafnir/v3.22.5/scripts/install_duk.py
+python3 install_duk.py --ref v3.22.5
+
+# Or from a checkout: installs that checkout's code (a copy, not an editable link)
+python3 scripts/install_duk.py
+```
+
+| Default | Where |
+|---|---|
+| The environment | `~/.local/share/duk/venv` (`$XDG_DATA_HOME/duk`; `--prefix DIR`) |
+| The `duk` command | a link in `~/.local/bin` (`--bin-dir DIR`) |
+
+- It checks that the installed `duk --version` is the version asked for, and stops
+  if it is not.
+- It never overwrites a `duk` it did not link: another file or link of that name
+  in the bin directory is refused.
+- It writes no configuration. Point `duk` at the warehouse with `FAFNIR_API_URL`
+  and `FAFNIR_API_KEY`, or `[api] fafnir_url` and `fafnir_key` in `~/.dukrc`
+  ([Configuration](#configuration); a starting file is
+  [`etc/api/dukrc.example`](../etc/api/dukrc.example)), then `duk ph AAPL -n 5`.
+- `--with mcp` adds the MCP server, for an agent on the same machine
+  ([From Claude Code on a laptop](#from-claude-code-on-a-laptop)).
+- **Upgrade** by running it again with the new `--ref` (or after `git pull`); the
+  environment is reused, and `--fresh` rebuilds it. **Remove** it with
+  `rm -r ~/.local/share/duk ~/.local/bin/duk`.
+
 ## Sources
 
 | Source | Reads from | When to use |
