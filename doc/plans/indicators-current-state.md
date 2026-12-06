@@ -310,7 +310,7 @@ or differs from its previous vintage: ALFRED's realtime periods).
 | PAYEMS | 862 | 1955-05-06 | 1,055 | 528,176 | 13,697 | 13.0 | 1,054 | 23 | 35 |
 | GDPC1 | 421 | 1991-12-04 | 319 | 102,737 | 4,190 | 13.1 | 319 | 19 | 120 |
 | ICSA | 909 | 2009-05-28 | 3,126 | 2,423,312 | 7,811 | 2.5 | 1,120 | 9 | 5 |
-| T10Y3M | 3,174 | 2014-01-27 | 11,233 | <!-- T10Y3M_SNAP --> | <!-- T10Y3M_CHANGE --> | <!-- T10Y3M_RATIO --> | <!-- T10Y3M_REV --> | <!-- T10Y3M_MAX --> | <!-- T10Y3M_LAG --> |
+| T10Y3M | 3,174 | 2014-01-27 | 11,233 | 30,569,579 | 11,236 | 1.0 | 2 | 1 | 0 |
 
 Reading the table:
 
@@ -320,6 +320,9 @@ Reading the table:
   monthly and quarterly series and the week's Saturday for ICSA. PAYEMS at 35 days is the
   first Friday of the next month; GDPC1 at 120 days is the advance estimate about 30
   days after the quarter ends.
+- **ALFRED dates a daily spread on its own observation day**: T10Y3M's median lag is
+  0 days (90th percentile 1). Its `realtime_start` cannot be read as "public before the
+  session opened", which is why a value is used only from the next session (Q8).
 - Values in the first vintage of a series carry its whole back history as known on that
   date, already revised: ICSA's first vintage (2009-05-28) holds values back to 1967.
 

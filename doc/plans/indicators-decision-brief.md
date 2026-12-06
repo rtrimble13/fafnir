@@ -1,8 +1,9 @@
 # Economic indicators: decision brief for Gate A
 
-- Status: **awaiting the owner's decisions. Nothing here is decided, and nothing is
-  planned until every question is answered** (Operation Fafnir: Economic Indicators,
-  §7 and §8). Written 2026-12-05.
+- Status: **Gate A decided, 2026-12-05 and 2026-12-06.** Every question is answered;
+  the [owner's decisions](#gate-a-decisions) are recorded below and are the rule where
+  they differ from a recommendation in the body. Phase 1 (the planning set) moves them
+  into the master roadmap's decision log and the ADRs. Written 2026-12-05.
 - Facts and their labels (DOCUMENTED, MEASURED, UNVERIFIED) are in the
   [current-state survey](indicators-current-state.md); this brief cites it as "CS".
 - Each question gives the context, the options, a recommendation with its evidence, the
@@ -13,6 +14,7 @@
 
 ## Contents
 
+- [Gate A decisions](#gate-a-decisions)
 - [The decisions at a glance](#the-decisions-at-a-glance)
 - [Q1. Capabilities](#q1-which-capabilities-do-indicators-create)
 - [Q2. Inventory](#q2-a-reasonably-complete-inventory)
@@ -29,7 +31,34 @@
 - [Q13. Operations](#q13-operations)
 - [What each open question blocks](#what-each-open-question-blocks)
 
+## Gate A decisions
+
+The owner's answers, given through structured questions. **Bold** marks where the
+answer differs from or adds to the recommendation.
+
+| Q | Date | Decision | Consequence for Phase 1 |
+|---|---|---|---|
+| Q1 | 2026-12-05 | The four capabilities, plus real-time vs revised research, macro betas, a real-time recession probit and Sahm example with a skill, and regime-conditional premia | As recommended |
+| Q2 | 2026-12-05, 2026-12-06 | **No paid data feeds at this time.** The lists stand: 27 core series and 2 labels in v1, 12 extended later through the add-series workflow | Public substitutes only; licence reading for UMCSENT and BAA10Y before load |
+| Q3 | 2026-12-06 | ADR 0027's path generalised: a dismal full-vintage mode, a new landing table, append-only `(series, obs_date, realtime_start)`, a restartable per-series backfill, an incremental nightly step, production loads by the operator | As recommended |
+| Q4 | 2026-12-06 | (a) fafnir's SQL checks own the gate; dorq in shadow with fafnir's profiles; no dorq change. (b) A new generic time-series module and `fu.diagnostics.macro` in fu | As recommended; no dorq roadmap |
+| Q5 | 2026-12-06 | No volume grows for this project; the pilot measures size and time against the estimate | As recommended |
+| Q6 | 2026-12-05 | A new registry and vintage tables **beside** `core.economic_series`; desired state in a reviewed inventory file, applied by `fafnir indicators sync`, run by the operator; an append-only audit; purge operator-only | An ADR superseding ADR 0027's amendment §3 for indicators only |
+| Q7 | 2026-12-05 | Canonical and empirical records; one panel at a time, plus "none" and "label"; effective-dated reclassification; NBER monthly dates | As recommended |
+| Q8 | 2026-12-05 | ALFRED realtime periods; a flagged conservative lag rule before coverage, excluded by default from real-time reads; the Real-Time Data Set later; a date plus a release time; **next session** by default, a same-session opt-in later | Measured since: ALFRED dates a daily spread on its own day, so the next-session rule is required, not only cautious |
+| Q9 | 2026-12-05, 2026-12-06 | As recommended, **plus three composites in v1 (leading, coincident, lagging)**, built CB-style: each component's monthly change standardised by its own expanding-window volatility, equal weights, cumulated, computed per as-of date so each composite has vintages | A composite ADR; composites are versioned derived series with lineage (ADR 0019 pattern) |
+| Q10 | 2026-12-06 | FRED/ALFRED first; BLS and BEA direct only where FRED lacks a series and as a DQ cross-check; a licence field; no paid data; US only, with a geography column | As recommended |
+| Q11 | 2026-12-06 | `duk macro series|panel|obs|vintages|calendar`; vendor modes through dismal store nothing; bulk reads require `as_of` or `latest`; the CLI defaults to latest and says so; the same reads over the API and MCP | As recommended |
+| Q12 fu | 2026-12-06 | Diagnostics now (macro attribution on the existing model, and candidate macro betas measured); **a macro style factor through fu's add-factor workflow is an optional later milestone**, taken only if the diagnostics show it adds explanatory power; no time-series model family | fu ADR 0002 and fafnir's `model_family` untouched |
+| Q12 regime | 2026-12-06 | **A statistical regime model** (Markov switching on the composites), **estimated in fu and stored in fafnir nightly** as a versioned derived series, served by `duk macro` and MCP. Filtered probabilities only, from as-of panels, with parameters re-estimated on an expanding window ending at T; smoothed probabilities only in evaluation and labelled; NBER dates only as labels; it classifies the present and does not forecast (EI-R15) | A fu regime module and model version; a fafnir loader, table, DQ and read for regime artifacts (separate from the factor artifacts); ADRs in fu and fafnir |
+| Q12 portable | 2026-12-06 | ADR 0062 and a roadmap entry; no code | As recommended |
+| Q12 alpha-tango | 2026-12-06 | v1 skills: `economic-dashboard`, `recession-indicators`, **`business-cycle-regime`** (reads the stored regime series) | alpha-tango ADR 0003 records the domain and three skills |
+| Q12 others | 2026-12-06 | Legacy `duk`, `fred`, `bls`, `bea` untouched. **fit and arima-garch in scope "only as appropriate"; a change to either needs a compelling reason**: fafnir's panels carry their design obligations (arima-garch: one series' regressors lagged to t−1 as CSV; fit: NSA CPI for index ratios), and each gets a short roadmap note, proposed at Gate B; no code | Two roadmap notes for Gate B review |
+| Q13 | 2026-12-06 | Nightly, after the rates step; alerting through the nightly report and DQ; a new `fafnir-indicators` skill; operator actions agreed (BLS and BEA keys, outbound hosts, the pinned dismal, production backfills by the operator after a logical dump). **dismal adopts release-on-merge** | A dismal ADR (0021) superseding its ADR 0006; its first release precedes fafnir's dependence on the vintage mode |
+
 ## The decisions at a glance
+
+The recommendations as first written. Where they differ, the decisions above rule.
 
 | Q | Recommendation in one line |
 |---|---|
@@ -332,11 +361,11 @@ ways (CS, Measurements):
 | PAYEMS | monthly, heavily revised | 862 | 1,055 | 528,176 | 13,697 | 13.0 |
 | GDPC1 | quarterly, comprehensive revisions | 421 | 319 | 102,737 | 4,190 | 13.1 |
 | ICSA | weekly | 909 (from 2009) | 3,126 | 2,423,312 | 7,811 | 2.5 |
-| T10Y3M | daily | 3,174 (from 2014) | 11,233 | <!-- T10Y3M_SNAP --> | <!-- T10Y3M_CHANGE --> | <!-- T10Y3M_RATIO --> |
+| T10Y3M | daily, rarely revised | 3,174 (from 2014) | 11,233 | 30,569,579 | 11,236 | 1.0 |
 
 Change-only rows are exactly ALFRED's realtime periods (`output_type=1`), the
-representation Q8 recommends. **Snapshots are 40 to 300 times larger and are not
-considered further**: a single daily series would need tens of millions of rows.
+representation Q8 recommends. **Snapshots are 40 to 2,700 times larger and are not
+considered further**: one daily series, T10Y3M, would need 30.6 million rows.
 
 ### Estimate (labelled: an estimate until the pilot measures it)
 
