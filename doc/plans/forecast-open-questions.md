@@ -688,8 +688,26 @@ Job 2's choice raises Q4b.
 ## Q5 — Capacity (asked once S4 and the operator's measurements are in)
 
 - S4 started 2026-12-06.
-- The operator re-measures the host: `df -h` on the three volumes, the database
-  size, `nproc`, `free -g`, and the S1 CPU benchmark.
+**The host, re-measured by the operator on 2026-12-06:**
+
+| Item | 2026-12-02 (sizing report) | 2026-12-06 |
+|---|---|---|
+| CPU | 2 vCPU | **4 vCPU** |
+| Memory | 3.7 GiB, swapping | **7 GiB**; 3 used, 4 available; 1 GiB swap, unused |
+| Database | 29 GB | 29 GB |
+| Data volume `/mnt/fafnir-data` | 79 GB, 31 GB used | 79 GB, 31 GB used, 44 GB free (41%) |
+| Backup volume `/var/backups/fafnir` | 79 GB, 47 GB used | 79 GB, 47 GB used, 29 GB free (63%) |
+| Root disk | 38 GB, 28 GB used (79%) | 38 GB, **30 GB used, 5.9 GB free (84%)** |
+
+- The rescale to 4 vCPU / 8 GB is confirmed.
+- The data volume has not grown, which is consistent with fu's backfill (M9) not
+  having been loaded. The factor platform's projection of +11–16 GB is still
+  ahead of us.
+- **The root disk grew 2 GB in four days and is at 84%.** That is not this
+  project's, but it is a shared host risk. It goes to the operator as a separate
+  item, never into the forecast store, which is on the data volume.
+- Still to come: S4's bytes per security-date. The S1 CPU benchmark on the host
+  is optional; the host has the same vCPU count as the spike machine.
 
 ## Q1 — reconfirmation (asked in batch 6)
 
