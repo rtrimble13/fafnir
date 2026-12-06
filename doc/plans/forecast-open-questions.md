@@ -1,8 +1,9 @@
 # Operation Fafnir — Forecasts: open questions (Phase 1 memo)
 
-- Status: **Phase 1 complete: every question decided by the owner on
-  2026-12-06. Awaiting Gate G0 approval of this memo.** No plan, ADR, migration,
-  issue or production code is written before G0 is passed.
+- Status: **Complete. Gate G0 passed 2026-12-06** (approved by the owner). The
+  planning set built from these decisions is the
+  [master roadmap](operation-fafnir-forecasts-master-roadmap.md) and the documents
+  it links.
 - Started: 2026-12-05. Branch `claude/sweet-keller-p1hpf0`.
 - Each question: the decision, the evidence, the options, a recommendation, and
   **the owner's decision with its date**. Spike results are recorded here; spike
