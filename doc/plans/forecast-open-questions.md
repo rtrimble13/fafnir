@@ -23,6 +23,7 @@
 - [Q4 — Diagnostics and DQ](#q4--diagnostics-and-data-quality-asked-in-batch-4)
 - [Q4b — dorq primary](#q4b--making-dorq-primary-workable-follow-up-to-q4-asked-in-batch-5)
 - [Q9 — Dependencies](#q9--dependencies-on-the-in-flight-efforts-asked-in-batch-4)
+- [Q1 — reconfirmation](#q1--reconfirmation-asked-in-batch-6)
 - [Q5 — Capacity](#q5--capacity-asked-once-s4-and-the-operators-measurements-are-in)
 - [Q11 — Delisting returns (added in Phase 0)](#q11--delisting-returns-added-in-phase-0)
 - [Q11b — Phase A scoring before M9](#q11b--phase-a-scoring-before-m9-follow-up-to-q11-asked-in-batch-3)
@@ -690,9 +691,104 @@ Job 2's choice raises Q4b.
 - The operator re-measures the host: `df -h` on the three volumes, the database
   size, `nproc`, `free -g`, and the S1 CPU benchmark.
 
-## Q1 — reconfirmation
+## Q1 — reconfirmation (asked in batch 6)
 
-Pending S1 and S2.
+**S1/S2 result (2026-12-06).**
+- **Setup.** arch 9.0.0 (Python 3.13) against arima-garch `493d6c9`, built out of
+  tree. Data: 50 real securities, 2010–2024, from `panel_prices` (lineage:
+  `core.daily_price` up to ingestion run 415), plus 20 simulated GARCH-t series.
+  Host: 4 vCPU Xeon @ 2.3 GHz, CPU score about 5.0 by `cpu_bench.py`.
+- **Speed.**
+  - Per fit, single core: arch GARCH-t took about 20 ms, GJR-t about 28 ms and
+    GJR-skew-t 34–57 ms.
+  - For about 1.6 M fits per model on 4 cores: about 2.2 h, 3.2 h and 4.4–5 h.
+  - The daily fixed-parameter update takes about 10–15 s for 5,300 series, or
+    microseconds from the stored state.
+  - **`ag fit` cannot skip its bootstrap diagnostics:** 0.85–1.8 s a fit, 4–9.5
+    days for the backfill. The `ag` library without them is as fast as arch.
+- **Recovery** on simulated GARCH-t: arch and `ag` are equivalent. Bias is ≤ 0.004
+  and RMSE about 0.014–0.022 on every parameter.
+- **Agreement on 50 real series.**
+  - Parameters agree in median to about 1e-3. Log-likelihoods agree within 1e-3
+    relative for all 50, after correcting `ag`'s Normal log-likelihood, which
+    omits −½·log 2π per observation.
+  - **Long-horizon forecasts do not agree.** Thirty series differ by more than 1%
+    at some horizon (28 of 50 at 63–252 sessions under t). The cause is the
+    likelihood definitions: arch starts the recursion from a backcast; `ag`
+    starts from an unconditional value with ε²₋₁ = 0. Each tool's parameters
+    maximise its own definition, and the gaps track the difference in α+β
+    (correlation 0.83). The worst case was a 47% gap at 252 sessions, with
+    persistence 0.9917 against 0.9966.
+  - **One genuine `ag` miss.** On one series under Normal errors, `ag` converged
+    to a local optimum that is worse under both definitions.
+- **arima-garch defects, confirmed by experiment.**
+  - Every handler failure exits 0, with the error printed on stdout.
+  - Repeated fits differ at about 1e-5, because of a clock-seeded restart RNG.
+  - The model JSON embeds a wall-clock time.
+  - Forecasts are written at six significant digits.
+  - The Normal log-likelihood constant is missing.
+  - Unverified: Ljung–Box on squared residuals after a fit looks like it runs on
+    unstandardised residuals.
+- **arch features.**
+  - Confirmed: GJR, EGARCH (multi-step by simulation only), Hansen skew-t, GED,
+    `fix()`, starting values, the backcast argument, and analytic GARCH and GJR
+    forecasts.
+  - **Missing: variance targeting.**
+  - **Caution:** GJR's analytic multi-step forecast assumes a symmetric
+    distribution (asymmetry weight 0.5). Under skew-t that weight is
+    E[z²·1{z<0}], which is not 0.5, so the multi-step forecast would be silently
+    wrong.
+  - Fits are byte-identical across runs and processes.
+
+**What this means.**
+- Neither revert condition named in the Q1 recommendation holds. arch was not
+  wrong anywhere `ag` was right; the one real disagreement was `ag`'s. And arch
+  fits the backfill in hours. **D′ stands.**
+- Three sub-decisions follow:
+  - variance targeting;
+  - the GJR-skew-t term structure;
+  - how the CI cross-check is defined, given that fitted forecasts legitimately
+    differ by initialisation.
+- Methodology note for Phase 2: the initialisation of the variance recursion
+  moves long-horizon forecasts materially when persistence is near 1. That
+  supports the Q2 cap and blend rule above 63 sessions, which must be stated with
+  numbers.
+
+**Options.**
+
+*Q1-a: confirm the engine.*
+1. **Recommended:** **confirm D′.**
+2. Reopen Q1.
+
+*Q1-b: variance targeting.*
+1. **Recommended:** **not in v1.** Persistence is controlled by the Q2 cap and
+   blend rule instead.
+2. Implement it as a small arch volatility subclass in norn, with its own
+   closed-form tests.
+
+*Q1-c: the GJR-skew-t multi-step forecast.*
+1. **Recommended:** norn computes κ = E[z²·1{z<0}] for each fit's skew-t
+   parameters, numerically, and stores it with the parameters. Every horizon is
+   derived from the exact persistence α + β + γκ, on read under Q3(f). A test
+   checks κ = 0.5 for a symmetric t, and checks against simulation for a skewed
+   one.
+2. Use simulation forecasts for GJR-skew-t. Slow, and not derivable on read.
+3. Drop skew-t. GJR-t only.
+
+*Q1-d: the arima-garch cross-check in CI.*
+1. **Recommended:** two layers.
+   - **At fixed parameters**, the filtered variances and every horizon's
+     forecast agree to 1e-10 relative, with matched initialisation.
+   - **At fit level**, each tool's parameters are evaluated under both
+     likelihood definitions. A material shortfall by either tool is a finding,
+     never averaged away.
+
+   The arima-garch defects are filed as issues after G1. The exit code, the
+   restart seed, the Normal constant, the JSON timestamp and forecast precision
+   come first: the cross-check depends on them. The Ljung–Box question goes in
+   as an investigation.
+2. Compare fitted forecasts directly, with a looser tolerance. This would hide
+   the initialisation difference rather than control it.
 
 ## Q11 — Delisting returns (added in Phase 0)
 
