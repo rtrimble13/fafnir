@@ -10,10 +10,10 @@
   | Repository | Its roadmap | Its ADRs (accepted 2026-12-06) |
   |---|---|---|
   | `rtrimble13/fafnir` (this one) | [indicators-roadmap.md](indicators-roadmap.md) | [0031](../adr/0031-indicator-registry-lifecycle-and-classification.md) to [0036](../adr/0036-regime-probabilities-from-fu-artifacts.md) |
-  | `rtrimble13/dismal` | `docs/roadmap.md` (new) | `docs/adr/` 0021 (release-on-merge, supersedes 0006), 0022 (full-vintage and release-calendar output) |
-  | `rtrimble13/fu` | `ROADMAP.md` | `docs/adr/` 0011 (indicator diagnostics), 0012 (the regime model) |
-  | `rtrimble13/alpha-tango` | `docs/roadmap.md` | `docs/adr/0003` (the macro-research domain) |
-  | `rtrimble13/portable` | `docs/roadmap.md` | `docs/adr/0062` (indicators are read through `duk`) |
+  | `rtrimble13/dismal` | [`docs/roadmap.md`](https://github.com/rtrimble13/dismal/blob/main/docs/roadmap.md) | `docs/adr/` 0021 (release-on-merge, supersedes 0006), 0022 (full-vintage and release-calendar output) |
+  | `rtrimble13/fu` | [`ROADMAP.md`](https://github.com/rtrimble13/fu/blob/main/ROADMAP.md) | `docs/adr/` 0011 (indicator diagnostics), 0012 (the regime model) |
+  | `rtrimble13/alpha-tango` | [`docs/roadmap.md`](https://github.com/rtrimble13/alpha-tango/blob/main/docs/roadmap.md) | `docs/adr/0003` (the macro-research domain) |
+  | `rtrimble13/portable` | [`docs/roadmap.md`](https://github.com/rtrimble13/portable/blob/main/docs/roadmap.md) | `docs/adr/0062` (indicators are read through `duk`) |
   | `rtrimble13/dorq` | none: no dorq change in this operation | — |
   | `rtrimble13/fit`, `rtrimble13/arima-garch` | the roadmap notes in [Appendix B](#appendix-b-roadmap-notes-for-fit-and-arima-garch), applied after Gate B (rtrimble13/fit#10, rtrimble13/arima-garch#160) | — |
 
@@ -106,25 +106,25 @@ The owner's Gate A answers, in summary. They are dated in the
 
 | ID | Milestone | Repository | Depends on | R-IDs |
 |---|---|---|---|---|
-| EI-P1 | Operator readiness: `BLS_API_KEY` and `BEA_API_KEY` in `/etc/fafnir/fafnir.env`; outbound access to `api.bls.gov` and `apps.bea.gov`; the pinned dismal release installed; free disk and memory measured | operator | EI-1's release (for the pin) | EI-R14 |
-| EI-1 | dismal: release-on-merge; the full-vintage FRED mode and release-calendar outputs under a versioned JSON contract with raw text values; contract tests on synthetic fixtures; BLS and BEA paths for series FRED lacks; its first release | dismal | — | EI-R2, EI-R4, EI-R5, EI-R10, EI-R11 |
-| EI-2 | Registry, lifecycle, classification, audit, vintage, landing and release-calendar tables (one migration); the inventory file and `fafnir indicators sync\|add\|retire\|reclassify\|status`; the catalogue generator and its CI drift check; a Treasury regression test | fafnir | — (EI-1's contract for the landing shape) | EI-R1, EI-R2, EI-R4, EI-R7, EI-R8 |
-| EI-3 | The registry-driven loader `fafnir ingest indicators`; landing; restartable backfill; lag rules and bounds set from the data | fafnir | EI-1, EI-2 | EI-R2, EI-R3, EI-R4, EI-R9 |
-| EI-4 | Mart: as-of and latest reads; native, session and month-end grids with age; transforms within one vintage; derived spreads and ratios; state views; lineage blocks; fafnir's leakage test | fafnir | EI-2 (EI-3 for real data) | EI-R1, EI-R3, EI-R4 |
-| EI-5 | Indicator DQ checks; dorq shadow profiles; the nightly report section | fafnir | EI-3 | EI-R10, EI-R13 |
-| EI-6 | `duk macro` (warehouse and vendor modes), the HTTP API reads, the MCP `read` and `ops` tools | fafnir | EI-4 | EI-R5 |
-| EI-7 | fu: a generic time-series diagnostics layer and `fu.diagnostics.macro`; the leakage test extended; on demand through `fu macro series\|betas\|predict\|premia`; the owner reviews the first results | fu | EI-6 (fixtures before) | EI-R6, EI-R10 |
-| EI-8 | Backfill: the pilot of six series, the pilot review, the full core load with the owner's confirmation | fafnir, operator | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 |
-| EI-9 | Automation: the nightly step, the report section, the `fafnir-indicators` skill, runbooks | fafnir | EI-8 | EI-R9, EI-R12 |
-| EI-13 | Composites: leading, coincident and lagging, CB-style, per as-of date, stored with vintages | fafnir | EI-8 (the pilot for method checks) | EI-R1, EI-R3, EI-R4 |
-| EI-14 | The regime model: fu's model kind and nightly run; fafnir's contract, loader, tables, DQ and reads; the owner reviews before the first version is published | fu, fafnir, operator | EI-13, EI-7 | EI-R1, EI-R3, EI-R6, EI-R15 |
-| EI-10 | alpha-tango's macro-research domain: ADR 0003; `economic-dashboard` and `recession-indicators` after EI-6 and EI-13; `business-cycle-regime` after EI-14 | alpha-tango | EI-6, EI-13, EI-14 | EI-R12 |
+| [EI-P1](https://github.com/rtrimble13/fafnir/milestone/18) | Operator readiness: `BLS_API_KEY` and `BEA_API_KEY` in `/etc/fafnir/fafnir.env`; outbound access to `api.bls.gov` and `apps.bea.gov`; the pinned dismal release installed; free disk and memory measured | operator | EI-1's release (for the pin) | EI-R14 |
+| [EI-1](https://github.com/rtrimble13/dismal/milestone/1) | dismal: release-on-merge; the full-vintage FRED mode and release-calendar outputs under a versioned JSON contract with raw text values; contract tests on synthetic fixtures; BLS and BEA paths for series FRED lacks; its first release | dismal | — | EI-R2, EI-R4, EI-R5, EI-R10, EI-R11 |
+| [EI-2](https://github.com/rtrimble13/fafnir/milestone/19) | Registry, lifecycle, classification, audit, vintage, landing and release-calendar tables (one migration); the inventory file and `fafnir indicators sync\|add\|retire\|reclassify\|status`; the catalogue generator and its CI drift check; a Treasury regression test | fafnir | — (EI-1's contract for the landing shape) | EI-R1, EI-R2, EI-R4, EI-R7, EI-R8 |
+| [EI-3](https://github.com/rtrimble13/fafnir/milestone/20) | The registry-driven loader `fafnir ingest indicators`; landing; restartable backfill; lag rules and bounds set from the data | fafnir | EI-1, EI-2 | EI-R2, EI-R3, EI-R4, EI-R9 |
+| [EI-4](https://github.com/rtrimble13/fafnir/milestone/21) | Mart: as-of and latest reads; native, session and month-end grids with age; transforms within one vintage; derived spreads and ratios; state views; lineage blocks; fafnir's leakage test | fafnir | EI-2 (EI-3 for real data) | EI-R1, EI-R3, EI-R4 |
+| [EI-5](https://github.com/rtrimble13/fafnir/milestone/22) | Indicator DQ checks; dorq shadow profiles; the nightly report section | fafnir | EI-3 | EI-R10, EI-R13 |
+| [EI-6](https://github.com/rtrimble13/fafnir/milestone/23) | `duk macro` (warehouse and vendor modes), the HTTP API reads, the MCP `read` and `ops` tools | fafnir | EI-4 | EI-R5 |
+| [EI-7](https://github.com/rtrimble13/fu/milestone/1) | fu: a generic time-series diagnostics layer and `fu.diagnostics.macro`; the leakage test extended; on demand through `fu macro series\|betas\|predict\|premia`; the owner reviews the first results | fu | EI-6 (fixtures before) | EI-R6, EI-R10 |
+| [EI-8](https://github.com/rtrimble13/fafnir/milestone/24) | Backfill: the pilot of six series, the pilot review, the full core load with the owner's confirmation | fafnir, operator | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 |
+| [EI-9](https://github.com/rtrimble13/fafnir/milestone/25) | Automation: the nightly step, the report section, the `fafnir-indicators` skill, runbooks | fafnir | EI-8 | EI-R9, EI-R12 |
+| [EI-13](https://github.com/rtrimble13/fafnir/milestone/26) | Composites: leading, coincident and lagging, CB-style, per as-of date, stored with vintages | fafnir | EI-8 (the pilot for method checks) | EI-R1, EI-R3, EI-R4 |
+| EI-14 ([fu](https://github.com/rtrimble13/fu/milestone/2), [fafnir](https://github.com/rtrimble13/fafnir/milestone/27)) | The regime model: fu's model kind and nightly run; fafnir's contract, loader, tables, DQ and reads; the owner reviews before the first version is published | fu, fafnir, operator | EI-13, EI-7 | EI-R1, EI-R3, EI-R6, EI-R15 |
+| [EI-10](https://github.com/rtrimble13/alpha-tango/milestone/1) | alpha-tango's macro-research domain: ADR 0003; `economic-dashboard` and `recession-indicators` after EI-6 and EI-13; `business-cycle-regime` after EI-14 | alpha-tango | EI-6, EI-13, EI-14 | EI-R12 |
 | EI-11 | Consumers: portable ADR 0062 and a roadmap entry; the fit and arima-garch notes (applied only if approved) | portable, fit, arima-garch | Gate B | EI-R11 |
-| EI-12 | Documentation complete, traceability evidence, Phase 3 validation, handover | all | all | EI-R8, EI-R11 |
+| [EI-12](https://github.com/rtrimble13/fafnir/milestone/28) | Documentation complete, traceability evidence, Phase 3 validation, handover | all | all | EI-R8, EI-R11 |
 
 **Later, named but not scheduled:**
 
-- **EI-L1**: an optional macro style factor through fu's add-factor workflow. It is taken
+- **EI-L1** ([fu milestone](https://github.com/rtrimble13/fu/milestone/3)): an optional macro style factor through fu's add-factor workflow. It is taken
   only if EI-7 shows added explanatory power. It would be a new model version, and only
   the owner publishes one.
 - **EI-L2**: the Philadelphia Fed's Real-Time Data Set for history before ALFRED's
