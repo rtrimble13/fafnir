@@ -1,7 +1,7 @@
 # ADR 0035: Indicator loading, data quality and operations
 
-- Status: **Proposed** (Operation Fafnir: Economic Indicators, Phase 1; awaiting the
-  owner's Gate B approval). The number is proposed and claimed at merge.
+- Status: Accepted (2026-12-06, at the owner's Gate B approval of the planning set for
+  Operation Fafnir: Economic Indicators; rtrimble13/fafnir#330)
 - Date: 2026-12-06
 - Implemented by: milestones EI-3 (the loader), EI-5 (DQ), EI-8 (backfill) and EI-9
   (automation and the skill) of the [indicators roadmap](../plans/indicators-roadmap.md).
@@ -35,8 +35,7 @@ Indicators need four things it does not have:
 
 - **Driven by the registry**: every series that is `active` on the run date, or a named
   subset (`--series CODE …`).
-- **One dismal command per series**, using the full-vintage mode (dismal ADR 0022,
-  proposed): `dismal fred data ID --vintages all`, or `--realtime-start` from the
+- **One dismal command per series**, using the full-vintage mode (dismal ADR 0022): `dismal fred data ID --vintages all`, or `--realtime-start` from the
   series' watermark nightly. `output_type=1` only. dismal chunks the request by
   vintage date and rejoins periods split at a chunk boundary. The vintage limit per
   request is UNVERIFIED until dismal's keyed probe measures it. dismal's own example

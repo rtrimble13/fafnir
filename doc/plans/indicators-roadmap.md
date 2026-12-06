@@ -1,14 +1,14 @@
 # Economic indicators: fafnir's roadmap
 
-- Status: **Proposed (Phase 1). Awaiting the owner's Gate B approval. Build not
-  started.** No GitHub milestone or issue exists yet; the draft issues are in the
-  [appendix](#appendix-draft-issues).
+- Status: **Approved at Gate B, 2026-12-06. Build not started.** The milestones are
+  on GitHub, and every draft issue in the [appendix](#appendix-draft-issues) is filed;
+  each heading names its issue.
 - Scope: fafnir's milestones of
   [Operation Fafnir: Economic Indicators](operation-fafnir-indicators-master-roadmap.md),
   plus the operator's milestone. The other repositories' milestones are summarised
   where fafnir depends on them, and detailed in their own roadmaps.
 - Decisions: [ADR 0031](../adr/0031-indicator-registry-lifecycle-and-classification.md)
-  to [ADR 0036](../adr/0036-regime-probabilities-from-fu-artifacts.md), all proposed.
+  to [ADR 0036](../adr/0036-regime-probabilities-from-fu-artifacts.md), accepted 2026-12-06.
 - Companions: the [test strategy](indicators-test-strategy.md), the
   [sizing report](indicators-sizing.md), the [inventory](../indicators/inventory.toml)
   and its [catalogue](../indicators/catalogue.md).
@@ -53,17 +53,17 @@
 
 | ID | Milestone | Depends on | R-IDs | Status |
 |---|---|---|---|---|
-| EI-P1 | Operator readiness | dismal's first release (EI-1) | EI-R14 | not started |
-| EI-2 | Registry, lifecycle and vintage tables | — | EI-R1, EI-R2, EI-R4, EI-R7, EI-R8 | not started |
-| EI-3 | Loader and backfill command | EI-1, EI-2 | EI-R2, EI-R3, EI-R4, EI-R9 | not started |
-| EI-4 | Mart panels | EI-2 | EI-R1, EI-R3, EI-R4 | not started |
-| EI-5 | Indicator DQ | EI-3 | EI-R10, EI-R13 | not started |
-| EI-6 | `duk macro`, the API and MCP | EI-4 | EI-R5 | not started |
-| EI-8 | Backfill: pilot, review, full core | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 | not started |
-| EI-9 | Automation and the operations skill | EI-8 | EI-R9, EI-R12 | not started |
-| EI-13 | Composites | EI-4, EI-8 (pilot) | EI-R1, EI-R3, EI-R4 | not started |
-| EI-14 | Regime probabilities (fafnir's part) | EI-13; fu's regime model | EI-R1, EI-R3, EI-R4, EI-R5, EI-R15 | not started |
-| EI-12 | Documentation and handover (fafnir's part) | all | EI-R8, EI-R11 | not started |
+| [EI-P1](https://github.com/rtrimble13/fafnir/milestone/18) | Operator readiness | dismal's first release (EI-1) | EI-R14 | not started |
+| [EI-2](https://github.com/rtrimble13/fafnir/milestone/19) | Registry, lifecycle and vintage tables | — | EI-R1, EI-R2, EI-R4, EI-R7, EI-R8 | not started |
+| [EI-3](https://github.com/rtrimble13/fafnir/milestone/20) | Loader and backfill command | EI-1, EI-2 | EI-R2, EI-R3, EI-R4, EI-R9 | not started |
+| [EI-4](https://github.com/rtrimble13/fafnir/milestone/21) | Mart panels | EI-2 | EI-R1, EI-R3, EI-R4 | not started |
+| [EI-5](https://github.com/rtrimble13/fafnir/milestone/22) | Indicator DQ | EI-3 | EI-R10, EI-R13 | not started |
+| [EI-6](https://github.com/rtrimble13/fafnir/milestone/23) | `duk macro`, the API and MCP | EI-4 | EI-R5 | not started |
+| [EI-8](https://github.com/rtrimble13/fafnir/milestone/24) | Backfill: pilot, review, full core | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 | not started |
+| [EI-9](https://github.com/rtrimble13/fafnir/milestone/25) | Automation and the operations skill | EI-8 | EI-R9, EI-R12 | not started |
+| [EI-13](https://github.com/rtrimble13/fafnir/milestone/26) | Composites | EI-4, EI-8 (pilot) | EI-R1, EI-R3, EI-R4 | not started |
+| [EI-14](https://github.com/rtrimble13/fafnir/milestone/27) | Regime probabilities (fafnir's part) | EI-13; fu's regime model | EI-R1, EI-R3, EI-R4, EI-R5, EI-R15 | not started |
+| [EI-12](https://github.com/rtrimble13/fafnir/milestone/28) | Documentation and handover (fafnir's part) | all | EI-R8, EI-R11 | not started |
 
 The other milestones belong to other repositories:
 
@@ -91,7 +91,7 @@ All of them are in the [master roadmap](operation-fafnir-indicators-master-roadm
 
 - `dismal --version` on the host reports the pinned release.
 - `dismal fred data PAYEMS --vintages all --format json` returns realtime periods
-  under the `dismal.fred.vintages` contract (dismal ADR 0022, proposed).
+  under the `dismal.fred.vintages` contract (dismal ADR 0022).
 - `dismal bls` and `dismal bea` each return one known series.
 - Free space is recorded in the pilot review.
 
@@ -440,11 +440,10 @@ half is its ADR 0012.
 
 ## Appendix: draft issues
 
-These are drafts for Gate B. None is filed. When approved:
-
-- they are filed in the repository named;
-- the milestone is created;
-- `area:indicators` is created if approved.
+These were the drafts for Gate B. Gate B approved them on 2026-12-06, and each is filed
+on its milestone with the label `area:indicators` (created the same day); the heading
+names the issue. The text below is the plan as approved: the issue is where work and
+any change of scope are recorded.
 
 Other repositories' drafts are in their own roadmaps, and are listed at the end of this
 appendix.
@@ -462,7 +461,7 @@ Each fafnir issue records:
 
 ### fafnir
 
-**F1. EI-P1: Operator readiness for indicators.**
+**F1. EI-P1: Operator readiness for indicators.** ([#332](https://github.com/rtrimble13/fafnir/issues/332))
 - **Goal:** The host can run dismal's full-vintage mode and reach BLS and BEA.
 - **Acceptance:** the EI-P1 exit criteria, recorded in the issue.
 - **Deps:** dismal's first release.
@@ -472,7 +471,7 @@ Each fafnir issue records:
 - **Docs:** `doc/operations.md` (prerequisites).
 - **Labels:** `owner:operator`, `area:ops`, `type:gate`.
 
-**F2. EI-2: Indicator registry, lifecycle, classification, audit, vintage, landing and calendar tables.**
+**F2. EI-2: Indicator registry, lifecycle, classification, audit, vintage, landing and calendar tables.** ([#333](https://github.com/rtrimble13/fafnir/issues/333))
 - **Goal:** ADR 0031 and ADR 0032's storage, in one reversible migration.
 - **Acceptance:**
   - the migration runs up, down and up;
@@ -487,7 +486,7 @@ Each fafnir issue records:
 - **Docs:** `doc/data_dictionary.md`, `doc/architecture.md`.
 - **Labels:** `area:indicators`, `type:schema`, `size:L`, `critical-path`.
 
-**F3. EI-2: `fafnir indicators sync|add|retire|reclassify|status|purge`.**
+**F3. EI-2: `fafnir indicators sync|add|retire|reclassify|status|purge`.** ([#334](https://github.com/rtrimble13/fafnir/issues/334))
 - **Goal:** Registry changes come only from the reviewed file, audited.
 - **Acceptance:**
   - sync is idempotent;
@@ -503,7 +502,7 @@ Each fafnir issue records:
 - **Docs:** `doc/operations.md`.
 - **Labels:** `area:indicators`, `size:M`.
 
-**F4. EI-2: The inventory file, the catalogue generator and the CI drift check.**
+**F4. EI-2: The inventory file, the catalogue generator and the CI drift check.** ([#335](https://github.com/rtrimble13/fafnir/issues/335))
 - **Goal:** `doc/indicators/inventory.toml` generates `catalogue.md`, and CI fails on
   drift.
 - **Acceptance:**
@@ -516,7 +515,7 @@ Each fafnir issue records:
 - **Docs:** `doc/indicators/`.
 - **Labels:** `area:indicators`, `size:S`.
 
-**F5. EI-3: Full-vintage FRED client and the BLS and BEA sources.**
+**F5. EI-3: Full-vintage FRED client and the BLS and BEA sources.** ([#336](https://github.com/rtrimble13/fafnir/issues/336))
 - **Goal:** `fafnir.sources` calls dismal's full-vintage, series-release and
   release-dates modes, and its BLS and BEA paths.
 - **Acceptance:**
@@ -530,7 +529,7 @@ Each fafnir issue records:
 - **Docs:** `doc/ingestion.md`.
 - **Labels:** `area:indicators`, `vendor:fred`, `size:M`.
 
-**F6. EI-3: `fafnir ingest indicators` and `fafnir indicators backfill`.**
+**F6. EI-3: `fafnir ingest indicators` and `fafnir indicators backfill`.** ([#337](https://github.com/rtrimble13/fafnir/issues/337))
 - **Goal:** ADR 0035 §1–§2.
 - **Acceptance:**
   - the loader tests in the test strategy;
@@ -545,7 +544,7 @@ Each fafnir issue records:
 - **Docs:** `doc/ingestion.md`, `doc/backfill.md`.
 - **Labels:** `area:indicators`, `size:L`, `critical-path`.
 
-**F7. EI-3: `fafnir indicators measure-lags` and the release calendar.**
+**F7. EI-3: `fafnir indicators measure-lags` and the release calendar.** ([#338](https://github.com/rtrimble13/fafnir/issues/338))
 - **Goal:** Lag rules and bounds proposed from the data. Release dates loaded.
 - **Acceptance:**
   - proposals for the pilot series are merged into the inventory by pull request;
@@ -557,7 +556,7 @@ Each fafnir issue records:
 - **Docs:** `doc/indicators.md`.
 - **Labels:** `area:indicators`, `size:S`.
 
-**F8. EI-4: As-of and latest reads, grids, transforms, derived spreads, state views.**
+**F8. EI-4: As-of and latest reads, grids, transforms, derived spreads, state views.** ([#339](https://github.com/rtrimble13/fafnir/issues/339))
 - **Goal:** ADR 0033 §1–§4 and §7.
 - **Acceptance:**
   - fafnir's leakage test;
@@ -572,7 +571,7 @@ Each fafnir issue records:
 - **Docs:** `doc/data_dictionary.md`, `doc/indicators.md`.
 - **Labels:** `area:indicators`, `area:mart`, `size:L`, `critical-path`.
 
-**F9. EI-5: Indicator DQ checks and dorq shadow profiles.**
+**F9. EI-5: Indicator DQ checks and dorq shadow profiles.** ([#340](https://github.com/rtrimble13/fafnir/issues/340))
 - **Goal:** ADR 0035 §4.
 - **Acceptance:**
   - each check fires on its synthetic case and is silent on its near miss;
@@ -586,7 +585,7 @@ Each fafnir issue records:
 - **Docs:** `doc/dorq.md`, `doc/nightly_report.md`.
 - **Labels:** `area:indicators`, `area:dq`, `size:M`.
 
-**F10. EI-6: `duk macro` and its vendor modes.**
+**F10. EI-6: `duk macro` and its vendor modes.** ([#341](https://github.com/rtrimble13/fafnir/issues/341))
 - **Goal:** ADR 0033 §6 on the CLI and library.
 - **Acceptance:**
   - the duk contract tests;
@@ -600,7 +599,7 @@ Each fafnir issue records:
 - **Docs:** `doc/duk.md`, `doc/indicators.md`.
 - **Labels:** `area:indicators`, `area:duk-mcp`, `size:M`.
 
-**F11. EI-6: HTTP API reads and MCP tools for indicators.**
+**F11. EI-6: HTTP API reads and MCP tools for indicators.** ([#342](https://github.com/rtrimble13/fafnir/issues/342))
 - **Goal:** The same reads served by the API and MCP.
 - **Acceptance:**
   - `SERVED_READS` entries;
@@ -614,7 +613,7 @@ Each fafnir issue records:
 - **Docs:** `doc/agent.md`.
 - **Labels:** `area:indicators`, `area:duk-mcp`, `size:M`.
 
-**F12. EI-8: Pilot backfill and review.**
+**F12. EI-8: Pilot backfill and review.** ([#343](https://github.com/rtrimble13/fafnir/issues/343))
 - **Goal:** Six series loaded on the host and reviewed.
 - **Acceptance:** the pilot review gate's evidence is posted to the issue, and the owner
   approves.
@@ -625,7 +624,7 @@ Each fafnir issue records:
 - **Docs:** `doc/plans/indicators-sizing.md` (measured).
 - **Labels:** `owner:operator`, `type:gate`, `area:indicators`.
 
-**F13. EI-8: Full core backfill in production.**
+**F13. EI-8: Full core backfill in production.** ([#344](https://github.com/rtrimble13/fafnir/issues/344))
 - **Goal:** Every core series loaded.
 - **Acceptance:**
   - a logical dump and the owner's explicit confirmation are recorded;
@@ -638,7 +637,7 @@ Each fafnir issue records:
 - **Docs:** `doc/backfill.md`.
 - **Labels:** `owner:operator`, `area:indicators`.
 
-**F14. EI-9: Nightly indicators step and the report section.**
+**F14. EI-9: Nightly indicators step and the report section.** ([#345](https://github.com/rtrimble13/fafnir/issues/345))
 - **Goal:** ADR 0035 §3.
 - **Acceptance:** three clean nights on the host.
 - **Deps:** F13.
@@ -648,7 +647,7 @@ Each fafnir issue records:
 - **Docs:** `doc/operations.md`, `doc/nightly_report.md`.
 - **Labels:** `area:indicators`, `area:ops`, `size:S`.
 
-**F15. EI-9: The `fafnir-indicators` skill and runbooks.**
+**F15. EI-9: The `fafnir-indicators` skill and runbooks.** ([#346](https://github.com/rtrimble13/fafnir/issues/346))
 - **Goal:** ADR 0035 §5.
 - **Acceptance:** an agent triages a planted flag, and prepares a sync and a backfill
   without running either.
@@ -659,7 +658,7 @@ Each fafnir issue records:
 - **Docs:** `doc/operations.md`, `.claude/skills/fafnir-dba/` (pointer).
 - **Labels:** `area:indicators`, `area:ops`, `size:M`.
 
-**F16. EI-13: Composites `cb_style_v1`.**
+**F16. EI-13: Composites `cb_style_v1`.** ([#347](https://github.com/rtrimble13/fafnir/issues/347))
 - **Goal:** ADR 0033 §5.
 - **Acceptance:**
   - a hand-computed three-member composite;
@@ -675,7 +674,7 @@ Each fafnir issue records:
 - **Docs:** `doc/indicators.md`, the catalogue.
 - **Labels:** `area:indicators`, `size:L`.
 
-**F17. EI-14: The regime manifest contract.**
+**F17. EI-14: The regime manifest contract.** ([#348](https://github.com/rtrimble13/fafnir/issues/348))
 - **Goal:** `doc/schemas/regime-manifest.schema.json`, designed here and copied into fu.
 - **Acceptance:** it validates fu's example; the version is recorded.
 - **Deps:** F16.
@@ -685,7 +684,7 @@ Each fafnir issue records:
 - **Docs:** `doc/schemas/README`.
 - **Labels:** `area:indicators`, `type:adr`, `size:S`.
 
-**F18. EI-14: Regime tables, loader, DQ and reads.**
+**F18. EI-14: Regime tables, loader, DQ and reads.** ([#349](https://github.com/rtrimble13/fafnir/issues/349))
 - **Goal:** ADR 0036.
 - **Acceptance:**
   - the EI-14 tests;
@@ -698,7 +697,7 @@ Each fafnir issue records:
 - **Docs:** `doc/indicators.md`, `doc/data_dictionary.md`.
 - **Labels:** `area:indicators`, `type:schema`, `size:L`.
 
-**F19. EI-14: Publish the first regime model version.**
+**F19. EI-14: Publish the first regime model version.** ([#350](https://github.com/rtrimble13/fafnir/issues/350))
 - **Goal:** The owner reviews and publishes.
 - **Acceptance:** the review evidence (master roadmap gates) is posted, and the owner
   publishes.
@@ -709,7 +708,7 @@ Each fafnir issue records:
 - **Docs:** none.
 - **Labels:** `owner:operator`, `type:gate`.
 
-**F20. EI-12: Documentation, traceability and Phase 3 validation.**
+**F20. EI-12: Documentation, traceability and Phase 3 validation.** ([#351](https://github.com/rtrimble13/fafnir/issues/351))
 - **Goal:** The definition of done.
 - **Acceptance:**
   - every traceability row has evidence;

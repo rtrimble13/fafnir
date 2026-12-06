@@ -1,6 +1,6 @@
 # Economic indicators: sizing report
 
-- Status: **Proposed (Phase 1). Awaiting Gate B.** This report is part of
+- Status: **Approved at Gate B, 2026-12-06.** This report is part of
   [Operation Fafnir: Economic Indicators](operation-fafnir-indicators-master-roadmap.md).
 - Labels:
   - **MEASURED** means counted on 2026-12-05 from ALFRED's public pages (see the
@@ -61,7 +61,7 @@ recomputed on each date a member gains a vintage.
 
 ## Estimate: regime probabilities
 
-ADR 0036 and fu's ADR 0012 (both proposed) store, per run, only the filtered
+ADR 0036 and fu's ADR 0012  store, per run, only the filtered
 probability of the reference month: 2 rows per run.
 
 - Runs happen only on days a composite gained a vintage: about 40 to 60 a year.

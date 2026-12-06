@@ -1,10 +1,10 @@
 # fafnir economic indicator inventory: the desired state of the indicator registry.
 #
-# Status: PROPOSED (Operation Fafnir: Economic Indicators, Phase 1; awaiting Gate B).
+# Status: approved at Gate B, 2026-12-06 (Operation Fafnir: Economic Indicators). Not yet synced.
 # Decided at Gate A (doc/plans/indicators-decision-brief.md#gate-a-decisions):
 # 27 core panel series (4 derived by fafnir), 2 labels, 3 inputs, 3 composites; 12 extended.
 #
-# ADR 0031 (proposed): this file is reviewed in a pull request; `fafnir indicators sync`
+# ADR 0031: this file is reviewed in a pull request; `fafnir indicators sync`
 # applies it to the registry (operator); doc/indicators/catalogue.md is generated from it
 # and CI fails when they drift (EI-2). No migration ever writes a series row.
 #

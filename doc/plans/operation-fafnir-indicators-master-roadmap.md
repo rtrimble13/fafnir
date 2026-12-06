@@ -1,13 +1,13 @@
 # Operation Fafnir: Economic Indicators — master roadmap
 
-- Status: **Gate A decided 2026-12-05 and 2026-12-06. The planning set is proposed and
-  awaits the owner's approval (Gate B). Build not started.** No milestone, issue or
-  label has been created on GitHub. No ADR is Accepted. Every ADR and migration number
-  below is proposed, and is claimed when its pull request merges.
+- Status: **Approved at Gate B on 2026-12-06. Build not started.** Gate A was decided on
+  2026-12-05 and 2026-12-06. Every ADR below is Accepted, and its number was claimed
+  when its planning pull request merged. The milestones and issues are on GitHub. Each
+  migration number is claimed when the pull request that adds the migration merges.
 - This document covers the whole operation. Each repository has its own roadmap with
   the detail:
 
-  | Repository | Its roadmap | Its ADRs (all proposed) |
+  | Repository | Its roadmap | Its ADRs (accepted 2026-12-06) |
   |---|---|---|
   | `rtrimble13/fafnir` (this one) | [indicators-roadmap.md](indicators-roadmap.md) | [0031](../adr/0031-indicator-registry-lifecycle-and-classification.md) to [0036](../adr/0036-regime-probabilities-from-fu-artifacts.md) |
   | `rtrimble13/dismal` | `docs/roadmap.md` (new) | `docs/adr/` 0021 (release-on-merge, supersedes 0006), 0022 (full-vintage and release-calendar output) |
@@ -15,7 +15,7 @@
   | `rtrimble13/alpha-tango` | `docs/roadmap.md` | `docs/adr/0003` (the macro-research domain) |
   | `rtrimble13/portable` | `docs/roadmap.md` | `docs/adr/0062` (indicators are read through `duk`) |
   | `rtrimble13/dorq` | none: no dorq change in this operation | — |
-  | `rtrimble13/fit`, `rtrimble13/arima-garch` | roadmap notes proposed in [Appendix B](#appendix-b-proposed-roadmap-notes-for-fit-and-arima-garch), applied only if approved | — |
+  | `rtrimble13/fit`, `rtrimble13/arima-garch` | the roadmap notes in [Appendix B](#appendix-b-roadmap-notes-for-fit-and-arima-garch), applied after Gate B (rtrimble13/fit#10, rtrimble13/arima-garch#160) | — |
 
 - Companions:
   - The inputs: the [current-state survey](indicators-current-state.md) and the
@@ -24,7 +24,7 @@
     [sizing report](indicators-sizing.md).
   - The [inventory](../indicators/inventory.toml) and its
     [catalogue](../indicators/catalogue.md).
-- Two ADR series share the number 0032: fafnir's proposed ADR 0032 is on vintages, and
+- Two ADR series share the number 0032: fafnir's ADR 0032 is on vintages, and
   portable's ADR 0032 is on fafnir through `duk`. Documents in other repositories write
   "fafnir's ADR 0032".
 
@@ -36,13 +36,13 @@
 - [Dependencies](#dependencies)
 - [Gates](#gates)
 - [Operator actions](#operator-actions)
-- [Open for Gate B](#open-for-gate-b)
+- [Decided at Gate B](#decided-at-gate-b)
 - [Known limitations](#known-limitations)
 - [Requirements traceability](#requirements-traceability)
 - [Definition of done](#definition-of-done)
 - [Decision log](#decision-log)
 - [Appendix A: labels](#appendix-a-labels)
-- [Appendix B: proposed roadmap notes for fit and arima-garch](#appendix-b-proposed-roadmap-notes-for-fit-and-arima-garch)
+- [Appendix B: roadmap notes for fit and arima-garch](#appendix-b-roadmap-notes-for-fit-and-arima-garch)
 
 ## Mission
 
@@ -82,7 +82,7 @@ At the end:
 The owner's Gate A answers, in summary. They are dated in the
 [decision log](#decision-log) and recorded as ADRs in the repository each binds.
 
-| Question | Decision | ADR (proposed) |
+| Question | Decision | ADR |
 |---|---|---|
 | Capabilities (Q1) | The four uses, plus real-time versus revised research, macro betas, a real-time recession reading with a skill, and regime-conditional premia | fu 0011; alpha-tango 0003 |
 | Inventory (Q2) | 27 core series (4 derived by fafnir), 2 labels, 3 inputs; 12 extended later; no paid data | fafnir 0034; the [inventory](../indicators/inventory.toml) |
@@ -99,7 +99,7 @@ The owner's Gate A answers, in summary. They are dated in the
 | Regime (Q12) | **A Markov-switching model on the composites, estimated in fu, stored in fafnir nightly**; filtered probabilities only; never a forecast | fu 0012; fafnir 0036 |
 | portable (Q12) | ADR 0062 and a roadmap entry; no code | portable 0062 |
 | alpha-tango (Q12) | `economic-dashboard`, `recession-indicators`, `business-cycle-regime` | alpha-tango 0003 |
-| fit, arima-garch (Q12) | In scope only as appropriate. A change needs a compelling reason. Their design obligations are met by fafnir's panels; roadmap notes are proposed | [Appendix B](#appendix-b-proposed-roadmap-notes-for-fit-and-arima-garch) |
+| fit, arima-garch (Q12) | In scope only as appropriate. A change needs a compelling reason. Their design obligations are met by fafnir's panels; roadmap notes applied after Gate B | [Appendix B](#appendix-b-roadmap-notes-for-fit-and-arima-garch) |
 | Operations (Q13) | Nightly after rates; alerting through the nightly report and DQ; a `fafnir-indicators` skill; operator actions agreed; **dismal adopts release-on-merge** | fafnir 0035; dismal 0021 |
 
 ## Milestones
@@ -170,7 +170,7 @@ Work stops at each gate until the owner approves.
 
 | Gate | Before | What is reviewed |
 |---|---|---|
-| **Gate B: planning approval** | any milestone, issue, label or build work; ADRs to Accepted; planning PRs merged | this document, every repository's roadmap and ADRs, the inventory and catalogue, the test strategy, the sizing report, the draft issues, the [open items](#open-for-gate-b) |
+| **Gate B: planning approval** | any milestone, issue, label or build work; ADRs to Accepted; planning PRs merged | this document, every repository's roadmap and ADRs, the inventory and catalogue, the test strategy, the sizing report, the draft issues, the [open items](#decided-at-gate-b) (passed 2026-12-06) |
 | Pilot review | the full core load | the six pilot series: vintage counts against ALFRED, the lag rules and bounds set, DQ results, dorq shadow results, measured rows, size and time against the [sizing report](indicators-sizing.md), and a sample of as-of reads checked by hand against ALFRED |
 | Production load | the full core backfill in production | the owner's explicit confirmation, after a logical dump |
 | Destructive SQL | any `DROP`, `TRUNCATE`, unscoped `DELETE` or `UPDATE`, and any purge, at any time | the owner's explicit confirmation |
@@ -192,39 +192,29 @@ Work stops at each gate until the owner approves.
 | Install fu's regime model on the host and enable its nightly step | EI-14 |
 | Publish the first regime model version (after review) | EI-14 |
 
-## Open for Gate B
+## Decided at Gate B
 
-Gate A did not settle these. Each needs the owner's word before or at Gate B.
+The owner approved the planning set on 2026-12-06 with these words: "Drop the probit;
+approve the rest of Gate B." The six open items were settled as follows.
 
-1. **The recession probit and EI-R15.** Gate A Q1 approved "a real-time recession probit
-   and Sahm example with a skill". A term-spread probit (Estrella–Mishkin) gives the
-   probability of a recession within the next twelve months, which is a forecast. The
-   operation's rule is that no forecasting model is built. **The recommendation is to
-   build no probit.** `recession-indicators` would report:
-   - the real-time Sahm rule, which classifies the present;
+1. **The recession probit is dropped.** It gives the probability of a recession within the
+   next twelve months, which is a forecast, and EI-R15 stands. No probit is built in any
+   repository. `recession-indicators` reports only readings of the present:
+   - the real-time Sahm rule, cross-checked against FRED's `SAHMREALTIME`;
    - the term spreads' inversion history as known at T;
-   - the composites and the regime probability (both filtered, present-tense);
+   - the composites and the filtered regime probability;
    - the measured lead table, labelled as measured on revised data.
-
-   FRED's `SAHMREALTIME` is a cross-check for the Sahm rule. If the owner wants a probit,
-   it needs an explicit exception to EI-R15, recorded in the decision log, and it would
-   live in fu's evaluation layer, not in a skill. alpha-tango's planning agent reached
-   the same conclusion independently.
-2. **Agent `sync` on the host.** May an agent on the host run `fafnir indicators sync`
-   once the owner authorises a specific change, or only the operator? ADR 0031 proposes
-   that the agent may, with authorisation per change.
-3. **The new label `area:indicators`** in fafnir, for the issues in the appendix. It is
-   created at Gate B if approved ([Appendix A](#appendix-a-labels)).
-4. **The fit and arima-garch notes** ([Appendix B](#appendix-b-proposed-roadmap-notes-for-fit-and-arima-garch)):
-   apply them, or record them here only.
-5. **statsmodels as a test-only dependency in fu.** fu's planning found that
-   statsmodels covers 6 of the 14 procedures and none of the other 8, so fu plans the
-   layer on numpy and scipy alone. The question is whether statsmodels may be a
-   test-only dependency, used as an independent reference for those six (fu's
-   roadmap).
-6. **The composite base year (2016) and minimum member share (one half).** These are
-   proposed in the inventory. They are parameters of `cb_style_v1`, and a change after
-   EI-13 is a new derivation version.
+2. **Agent `sync` on the host.** An agent may run `fafnir indicators sync` only with
+   the owner's authorisation for that change, as ADR 0031 has it. Otherwise the
+   operator runs it.
+3. **The label `area:indicators`** was created in fafnir on 2026-12-06.
+4. **The fit and arima-garch notes** are applied as documentation only, in
+   rtrimble13/fit#10 and rtrimble13/arima-garch#160
+   ([Appendix B](#appendix-b-roadmap-notes-for-fit-and-arima-garch)).
+5. **statsmodels** is allowed in fu as a test-only dependency, as an independent reference
+   for the procedures it covers. The runtime stays on numpy and scipy (fu's ADR 0011).
+6. **The composites** keep base year 2016 and a minimum member share of one half
+   (`cb_style_v1`).
 
 ## Known limitations
 
@@ -240,6 +230,8 @@ the reads.
   earlier labels are flagged.
 - **Several canonical components have weak or short evidence.** Both new-orders series
   and the inventory-to-sales ratio start in 1992 and have three or fewer turns.
+- **No recession probability is forecast.** The probit was dropped at Gate B. A reader who
+  wants one must build it outside this operation.
 - **The composites are not the Conference Board's indexes.** They have no S&P 500 member,
   public substitutes replace three components, and there is no trend adjustment.
 - **Third-party series** are stored for the owner's use only, and FRED truncates some of
@@ -273,7 +265,7 @@ The evidence column is filled in as milestones close. EI-12 completes it.
 | EI-R12 | Skills: operations in fafnir, analysis in alpha-tango | EI-9, EI-10 | — |
 | EI-R13 | DQ: dorq as far as possible without customising it for fafnir | EI-5 (shadow profiles, no dorq change) | — |
 | EI-R14 | Capacity sized | the [sizing report](indicators-sizing.md); measured at the pilot review | — |
-| EI-R15 | Scope: no change to dorq validation or the factor platform plans; no paid data; no forecasting models | all; the [open item on the probit](#open-for-gate-b) | — |
+| EI-R15 | Scope: no change to dorq validation or the factor platform plans; no paid data; no forecasting models | all; the probit [dropped at Gate B](#decided-at-gate-b) | — |
 
 ## Definition of done
 
@@ -318,26 +310,32 @@ The evidence column is filled in as milestones close. EI-12 completes it.
 | 2026-12-06 | Q12 alpha-tango: three v1 skills | owner | alpha-tango 0003 |
 | 2026-12-06 | Q12 others: fit and arima-garch only as appropriate, with design obligations and roadmap notes; legacy repositories untouched | owner | Appendix B |
 | 2026-12-06 | Q13: nightly after rates; `fafnir-indicators` skill; operator actions; dismal adopts release-on-merge | owner | ADR 0035; dismal 0021 |
-| 2026-12-06 | Phase 1 proposals: ADR and milestone numbering; the registry tables; `cb_style_v1`; the open items above | lead engineer (proposed) | this planning set; Gate B |
+| 2026-12-06 | Phase 1 proposals: ADR and milestone numbering; the registry tables; `cb_style_v1`; the open items | lead engineer | this planning set |
+| 2026-12-06 | **Gate B: the planning set approved; the recession probit dropped (EI-R15 stands)**; agent `sync` only with per-change authorisation; `area:indicators` created; fit and arima-garch notes applied; statsmodels test-only in fu; composite base year 2016 and half-member rule | owner | [Decided at Gate B](#decided-at-gate-b); ADRs accepted in every repository |
 
 ## Appendix A: labels
 
 The existing labels cover nearly everything: `area:*`, `type:*`, `owner:operator`,
 `owner:claude-code`, `size:*`, `vendor:fred`, `critical-path`, `optional`,
-`no-docs-needed`. Gate B is asked to approve one new label, **`area:indicators`**. It
-is not created until then. Other repositories use their own labels: dismal and fu have
+`no-docs-needed`. Gate B approved one new label, **`area:indicators`**, created on
+2026-12-06. Other repositories use their own labels: dismal and fu have
 none to speak of, alpha-tango uses `skill-proposal`, and portable uses `area:*`. Their
 draft issues name them.
 
-## Appendix B: proposed roadmap notes for fit and arima-garch
+## Appendix B: roadmap notes for fit and arima-garch
 
 The owner brought fit and arima-garch into scope "only as appropriate", and any change
 to them needs a compelling reason. Nothing in this operation requires a change to
 either. Their design obligations are met on fafnir's side, in the panel reads
 ([ADR 0033 §6](../adr/0033-indicator-panels-transforms-and-composites.md)). The notes
-below are proposed text only. They are applied as a docs-only commit to each
-repository's roadmap after Gate B, and only if the owner approves; otherwise they stay
-here.
+below were approved at Gate B and applied as documentation-only changes:
+
+- fit: `docs/ROADMAP.md`, under M3, in rtrimble13/fit#10.
+- arima-garch: `docs/cli.md`, beside its planned exogenous-variable support, in
+  rtrimble13/arima-garch#160. arima-garch has no roadmap file, and that list is where its
+  future work is recorded.
+
+The text as proposed:
 
 **fit** (`rtrimble13/fit`, roadmap note):
 

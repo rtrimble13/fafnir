@@ -1,7 +1,7 @@
 # ADR 0034: Indicator sources: FRED first, the agencies only where FRED lacks a series, and a licence on every series
 
-- Status: **Proposed** (Operation Fafnir: Economic Indicators, Phase 1; awaiting the
-  owner's Gate B approval). The number is proposed and is claimed at merge.
+- Status: Accepted (2026-12-06, at the owner's Gate B approval of the planning set for
+  Operation Fafnir: Economic Indicators; rtrimble13/fafnir#330)
 - Date: 2026-12-06
 - Implemented by: milestones EI-1 (dismal) and EI-3 (loader) of the
   [indicators roadmap](../plans/indicators-roadmap.md) (not started)
@@ -11,7 +11,7 @@
   - [ADR 0017](0017-vendor-access-is-one-library-not-a-distribution-per-vendor.md),
     `fafnir.sources`.
   - [ADR 0027](0027-treasury-rates-from-fred.md), FRED through dismal.
-  - dismal's ADR 0022 (proposed), the full-vintage and release-calendar output.
+  - dismal's ADR 0022, the full-vintage and release-calendar output.
 - R-IDs: EI-R2, EI-R4, EI-R15
 - Gate A: Q2, Q10 ([decision brief](../plans/indicators-decision-brief.md#gate-a-decisions))
 

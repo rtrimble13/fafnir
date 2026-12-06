@@ -1,7 +1,7 @@
 # ADR 0033: Indicator panels, transforms and composites, read through `duk macro`
 
-- Status: **Proposed** (Operation Fafnir: Economic Indicators, Phase 1; awaiting the
-  owner's Gate B approval). The number is proposed and is claimed at merge.
+- Status: Accepted (2026-12-06, at the owner's Gate B approval of the planning set for
+  Operation Fafnir: Economic Indicators; rtrimble13/fafnir#330)
 - Date: 2026-12-06
 - Implemented by: milestones EI-4 (mart), EI-6 (`duk macro`, the API and MCP) and
   EI-13 (composites) of the [indicators roadmap](../plans/indicators-roadmap.md). Not

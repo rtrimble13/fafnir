@@ -1,6 +1,6 @@
 # Economic indicators: test strategy
 
-- Status: **Proposed (Phase 1). Awaiting Gate B.** Part of
+- Status: **Approved at Gate B, 2026-12-06.** Part of
   [Operation Fafnir: Economic Indicators](operation-fafnir-indicators-master-roadmap.md).
 - Principle: test what can **silently produce a wrong number**, not what raises an
   error that someone will notice. In this project the wrong number is almost always a
@@ -46,7 +46,7 @@
 
 ## dismal
 
-These are dismal's tests (its ADR 0022, proposed). fafnir relies on them.
+These are dismal's tests (its ADR 0022). fafnir relies on them.
 
 - **Contract tests** on recorded synthetic responses. They check that
   `dismal.fred.vintages`, `series_release` and `release_calendar` match their shipped
@@ -166,7 +166,7 @@ period measures.
 
 ## fu
 
-These are fu's tests (its ADRs 0011 and 0012, proposed).
+These are fu's tests (its ADRs 0011 and 0012).
 
 - The generic time-series module imports nothing from fu, held by the existing AST
   test.
@@ -197,7 +197,7 @@ These are fu's tests (its ADRs 0011 and 0012, proposed).
   as-of date and vintage, carries the lineage block, refuses to let latest stand in for
   as-of silently, and produces no forecast.
 - **portable:** no code in this operation. When its reader is built, it adopts the
-  decimal-text and lineage-`as_of` checks above (its ADR 0062, proposed).
+  decimal-text and lineage-`as_of` checks above (its ADR 0062).
 
 ## On the host
 

@@ -1,7 +1,7 @@
 # ADR 0032: Indicator vintages are ALFRED's realtime periods, and a value is usable from the session after it was available
 
-- Status: **Proposed** (Operation Fafnir: Economic Indicators, Phase 1; awaiting the
-  owner's Gate B approval). The number is proposed and is claimed at merge.
+- Status: Accepted (2026-12-06, at the owner's Gate B approval of the planning set for
+  Operation Fafnir: Economic Indicators; rtrimble13/fafnir#330)
 - Date: 2026-12-06
 - Implemented by: milestones EI-2 (tables), EI-3 (loader) and EI-4 (reads) of the
   [indicators roadmap](../plans/indicators-roadmap.md) (not started)

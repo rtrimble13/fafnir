@@ -3,8 +3,8 @@
      check that fails when this file and the inventory drift (ADR 0031). -->
 # Economic indicator catalogue
 
-- Status: **Proposed** (Operation Fafnir: Economic Indicators, Phase 1; awaiting the owner's
-  Gate B approval). Nothing here is loaded yet.
+- Status: **Approved at Gate B, 2026-12-06** (Operation Fafnir: Economic Indicators).
+  Nothing here is loaded yet.
 - Source of truth: [`inventory.toml`](inventory.toml), the desired state of the indicator
   registry ([ADR 0031](../adr/0031-indicator-registry-lifecycle-and-classification.md)).
 - Vintages, availability and the next-session rule:

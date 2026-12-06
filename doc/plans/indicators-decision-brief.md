@@ -1,6 +1,9 @@
 # Economic indicators: decision brief for Gate A
 
-- Status: **Gate A decided, 2026-12-05 and 2026-12-06.** Every question is answered;
+- Status: **Gate A decided, 2026-12-05 and 2026-12-06; the planning set was approved at
+  Gate B on 2026-12-06, with one change to Q1: the recession probit is dropped**
+  (it is a forecast; [master roadmap](operation-fafnir-indicators-master-roadmap.md#decided-at-gate-b)).
+  This brief is kept as the record of what was asked; the ADRs and the master roadmap rule. Every question is answered;
   the [owner's decisions](#gate-a-decisions) are recorded below and are the rule where
   they differ from a recommendation in the body. Phase 1 (the planning set) moves them
   into the master roadmap's decision log and the ADRs. Written 2026-12-05.

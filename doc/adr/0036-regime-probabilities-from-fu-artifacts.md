@@ -1,11 +1,11 @@
 # ADR 0036: Business-cycle regime probabilities are estimated by fu, loaded from its run artifacts, and served as a versioned derived series
 
-- Status: **Proposed** (Operation Fafnir: Economic Indicators, Phase 1, awaiting the
-  owner's Gate B approval). The number is proposed and is claimed at merge.
+- Status: Accepted (2026-12-06, at the owner's Gate B approval of the planning set for
+  Operation Fafnir: Economic Indicators; rtrimble13/fafnir#330)
 - Date: 2026-12-06
 - Implemented by: milestone EI-14 of the
   [indicators roadmap](../plans/indicators-roadmap.md#ei-14--regime-probabilities)
-  (fafnir's part). fu's part is fu's ADR 0012 (proposed).
+  (fafnir's part). fu's part is fu's ADR 0012.
 - Related:
   - [ADR 0026](0026-factor-outputs-load-from-run-artifacts.md): factor outputs are
     loaded from fu's run artifacts. This ADR follows that pattern with a separate
@@ -55,7 +55,7 @@ than a new kind of factor run.
    - `core.regime_probability`: one row per `(model_version, as_of, state)`. It holds
      the filtered probability of the run's reference month, the latest month the
      composites cover as of T, estimated with parameters fitted at T. This follows fu's
-     ADR 0012 (proposed). A run carries no in-sample path: earlier months' filtered
+     ADR 0012. A run carries no in-sample path: earlier months' filtered
      probabilities, re-filtered with parameters fitted at T, would use parameters
      estimated on data after those months.
 

@@ -1,8 +1,7 @@
 # ADR 0031: An indicator registry beside the Treasury tables, changed by a reviewed file and an audited sync
 
-- Status: **Proposed** (Operation Fafnir: Economic Indicators, Phase 1; awaiting the
-  owner's Gate B approval). Its number is proposed and is claimed when the pull request
-  that accepts it merges.
+- Status: Accepted (2026-12-06, at the owner's Gate B approval of the planning set for
+  Operation Fafnir: Economic Indicators; rtrimble13/fafnir#330)
 - Date: 2026-12-06
 - Implemented by: milestone EI-2 of the
   [indicators roadmap](../plans/indicators-roadmap.md#ei-2--registry-lifecycle-and-vintage-tables)
