@@ -3,8 +3,8 @@
 - Status: planning document, 2026-12-06. Part of the planning set of the
   [master roadmap](operation-fafnir-forecasts-master-roadmap.md), reviewed at G1.
 - Scope: every repository in the project. norn's own strategy
-  ([drafted here](norn/docs/test-strategy.md), moved into `rtrimble13/norn` at
-  VM-A1) has the detail of its tests; this document says which test lives where,
+  ([in `rtrimble13/norn`](https://github.com/rtrimble13/norn/blob/main/docs/test-strategy.md), drafted here
+  and moved there at VM-A1) has the detail of its tests; this document says which test lives where,
   what fafnir writes, and what nobody writes.
 - Requirement: RV10, tests designed thoughtfully, not excessively. Modelled on the
   [factor platform's test strategy](factor-platform-test-strategy.md).
@@ -229,7 +229,7 @@ Done on real data and reviewed by the owner. Not automated tests.
 |---|---|
 | G2 | S2's cross-check repeated on real data once VM-A0's fixes are released: both layers of test 2 on about 50 real securities, every shortfall reported as a finding |
 | G3, VM-A11's pilot | One to three years of every Phase A family: accuracy against the benchmarks, the DQ results (SQL and dorq), the fallback and pending counts, and the measured size and time against the sizing report |
-| G4 | An independent reading of the walk-forward, point-in-time and scoring code against norn's [methodology](norn/docs/methodology.md), by a reviewer who did not write it |
+| G4 | An independent reading of the walk-forward, point-in-time and scoring code against norn's [methodology](https://github.com/rtrimble13/norn/blob/main/docs/methodology.md), by a reviewer who did not write it |
 | G6 | The full-history accuracy report, with live and backfilled reported apart, flagged and unflagged apart, and the pending count stated; a real historical run reproduced from its manifest; measured disk, memory and runtime against the sizing report |
 | G6 | The CMAs set beside the published long-term capital market assumptions of several major asset managers, as a check of direction and size, never a target |
 | Phase B, VM-B2 | The decisive comparison Q12 left open: x′F(h)x + s²(h) against per-security GARCH, HAR and EWMA at 1, 21 and 63 sessions on the same securities (QLIKE, Diebold–Mariano) |

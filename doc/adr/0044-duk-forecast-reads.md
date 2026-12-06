@@ -12,7 +12,7 @@
   amendment of 2026-12-04 (`duk factor`, the precedent),
   [ADR 0038](0038-forecast-storage.md) (what is stored and what is derived),
   [ADR 0040](0040-forecast-point-in-time-rules.md) (the as-of and provenance rules),
-  norn's [methodology](../plans/norn/docs/methodology.md) (the cap and blend rule)
+  norn's [methodology](https://github.com/rtrimble13/norn/blob/main/docs/methodology.md) (the cap and blend rule)
 - RV-IDs: RV5, RV13
 
 ## Context

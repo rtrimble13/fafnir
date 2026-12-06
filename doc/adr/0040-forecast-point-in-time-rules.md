@@ -13,7 +13,7 @@
   platform's "latest run is current", which this departs from),
   [ADR 0038](0038-forecast-storage.md), [ADR 0039](0039-forecast-outputs-load-from-run-artifacts.md),
   [ADR 0042](0042-forecast-data-quality.md), [ADR 0044](0044-duk-forecast-reads.md),
-  norn ADR 0003 (drafted in [doc/plans/norn/docs/adr/](../plans/norn/docs/adr/))
+  norn ADR 0003 (in norn's [docs/adr/](https://github.com/rtrimble13/norn/tree/main/docs/adr))
 - RV-IDs: RV2, RV3, RV4, RV5
 
 ## Context
