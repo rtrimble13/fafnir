@@ -723,7 +723,79 @@ Job 2's choice raises Q4b.
   on the root disk. The store, the artifacts, norn's state and its working files
   all go on `/mnt/fafnir-data`. Q5's sizing counts any dorq shadow growth that
   moves to the data volume against the shared total.
-- Still to come: S4's bytes per security-date. The S1 CPU benchmark on the host
+**S4 result (2026-12-06).**
+- **Sample.** 500 securities drawn at random from the 14,154 with a bar on
+  2024-06-03. Year 2024 measured, with real arch fits: 6,093 GARCH-t and 6,093
+  GJR-skew-t at 13 month-ends, filtered daily between them. Non-convergence was
+  0.2% and 0.4%. Adjusted OHLC was read for 150 securities through
+  `price_history`.
+- **Universe.** 14,154 securities were priced on that day, 5,476 of them with a
+  market cap (the coverage universe).
+  - Over 1999–2026 that is about **78.6 M security-dates for every priced
+    security**, against the sizing report's 38 M for the coverage universe.
+  - Q6's scope, the coverage universe plus ETFs and funds, lies between the two.
+    The upper bound is planned for.
+  - Mutual-fund NAV bars have open = high = low = close, so range-based
+    estimators are refused for them, never computed as zero.
+- **Bytes**, float32, zstd:
+
+  | Set | fu's writer defaults | Dictionary off, BYTE_STREAM_SPLIT |
+  |---|---|---|
+  | LEAN (26 daily values, plus month-end rows and parameters) | 142 B per security-date | **84 B** |
+  | FULL (74 daily values, plus the same) | 398 B | 225 B |
+
+  - zstd level 9 gains nothing over level 3.
+  - Dictionary encoding on float columns costs about 40%. That may also apply to
+    the factor store; it is passed to the factor platform as a finding, not
+    changed here.
+- **Store size**, production plus one prior version:
+  - LEAN tuned: **6.4 GB** (coverage universe) to **13.2 GB** (every priced
+    security).
+  - FULL at defaults: 30–62 GB, which does not fit.
+  - Growth is 0.2–0.6 GB a year, plus about 6.6 GB for each new model version.
+- **Backup.** The factor store's copy uses `rsync --ignore-existing`
+  (`scripts/backup_dump.sh`), which never follows a purge. Every version ever
+  published therefore stays on the backup volume. Copying that pattern unchanged
+  would make the backup grow by each version, so Phase 2 must decide the backup
+  retention for the forecast area.
+- **Postgres.** About 1.7 GB, plus 0.06 GB a year:
+  - aggregate daily state, 1.0 GB;
+  - aggregate month-end forecasts, 0.4 GB;
+  - accuracy aggregates, 0.2 GB;
+  - CMAs, runs and diagnostics, under 0.2 GB.
+
+  Dumps grow about 0.2 GB each, or about 2.9 GB across the 14 kept.
+- **Compute.**
+  - About 1.0 s per security-year on one core, three quarters of it refits.
+  - **Backfill:** about 34 h single core for the coverage universe and about
+    70 h for every priced security. That is **about 9–18 h on the host's 4
+    cores**, so it runs in chunks outside the nightly window, never at the same
+    time as fu's M9 backfill.
+  - **Nightly:** seconds on an ordinary night. On a month-end refit night, about
+    2–4 min on 4 cores.
+
+**The server's total, every effort included** (data volume 79 GB, backup volume 79
+GB):
+
+| | Now | Factor platform (its sizing report) | Forecasts, LEAN tuned | Total |
+|---|---|---|---|---|
+| Data volume | 31 GB | +11–16 GB | +6–13 GB store, +1.7 GB Postgres | **50–62 GB (63–78%)** |
+| Backup volume | 47 GB | +13–18 GB | +6–13 GB copy, +3 GB dumps | **69–81 GB (87–103%)** |
+
+On the data volume, add dorq's shadow files (9+ GB) if they move there. Growth is
+about 7 GB a year, plus about 6.6 GB per new forecast model version on the backup.
+
+**Recommendation.**
+- **Yes, grow both volumes before Phase A's backfill load** (gate G5):
+  - the **backup volume to 160 GB**: it does not fit otherwise, and the factor
+    report already wanted 120 GB within a year;
+  - the **data volume to 160 GB**: 78% before dorq's files and a year's growth
+    is too close.
+- **No more CPU or memory.** The backfill fits in chunks on 4 vCPU, and the
+  nightly step fits in minutes.
+- The root disk is a separate operator item.
+
+**Owner's decision:** _pending_ (batch 6). The S1 CPU benchmark on the host
   is optional; the host has the same vCPU count as the spike machine.
 
 ## Q1 — reconfirmation (asked in batch 6)
