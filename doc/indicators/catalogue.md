@@ -1,6 +1,6 @@
-<!-- Generated from inventory.toml. Do not edit by hand: change the inventory and regenerate.
-     Phase 1 renders it with a planning script; EI-2 adds `fafnir indicators catalogue` and a CI
-     check that fails when this file and the inventory drift (ADR 0031). -->
+<!-- Generated from inventory.toml by `fafnir indicators catalogue`. Do not edit by hand:
+     change the inventory and regenerate. The docs gate runs `--check` and fails when this
+     file and the inventory drift (ADR 0031). -->
 # Economic indicator catalogue
 
 - Status: **Approved at Gate B, 2026-12-06** (Operation Fafnir: Economic Indicators).
