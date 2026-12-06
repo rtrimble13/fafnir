@@ -19,6 +19,9 @@ dates, for a set of fields, with what it read recorded. Each read here returns a
   the range's end, from which fu reads each one's SEC filer status (ADR 0030).
 - ``panel_attribute_snapshots``: the exchange, vendor category, trading currency
   and fund flags fafnir recorded for the securities, as they changed (ADR 0030).
+- ``panel_bars``: per security and bar, adjusted open, high, low and close, the
+  previous bar's adjusted close and the sessions between, and whether the bar has
+  no range (ADR 0041).
 
 Numbers are float64 here: the consumer is a statistical model. The exact reads
 portfolio accounting uses (``--exact``) are unchanged. Every lineage block is built
@@ -104,6 +107,14 @@ def _guard_prices(kwargs: dict) -> None:
     ids = _ids(kwargs.get("security_ids"))
     n = len(ids) if ids is not None else _UNIVERSE_ESTIMATE
     _refuse_over_api("panel_prices", n * _sessions(start, end))
+
+
+def _guard_bars(kwargs: dict) -> None:
+    """One row per security and session, as ``panel_prices``' guard estimates."""
+    start, end = _range(kwargs.get("start_date"), kwargs.get("end_date"), "panel_bars")
+    ids = _ids(kwargs.get("security_ids"))
+    n = len(ids) if ids is not None else _UNIVERSE_ESTIMATE
+    _refuse_over_api("panel_bars", n * _sessions(start, end))
 
 
 def _guard_statements(kwargs: dict) -> None:
@@ -868,6 +879,115 @@ def panel_attribute_snapshots(
     )
 
 
+# ---------------------------------------------------------------------------
+# panel_bars (ADR 0041, migration 0056)
+# ---------------------------------------------------------------------------
+_BARS_SQL = """
+    SELECT security_id, trade_date,
+           open_adj::float8, high_adj::float8, low_adj::float8, close_adj::float8,
+           close_raw::float8, price_factor::float8, volume, prev_trade_date,
+           prev_close_adj::float8, sessions_spanned, ohlc_degenerate,
+           ingestion_run_id, loaded_at
+      FROM mart.fn_bars_panel(%(start)s, %(end)s, %(ids)s::bigint[])
+"""
+
+
+def _bar_columns():
+    import pyarrow as pa
+
+    return [
+        ("security_id", pa.int64()),
+        ("trade_date", pa.date32()),
+        ("open_adj", pa.float64()),
+        ("high_adj", pa.float64()),
+        ("low_adj", pa.float64()),
+        ("close_adj", pa.float64()),
+        ("close_raw", pa.float64()),
+        ("price_factor", pa.float64()),
+        ("volume", pa.int64()),
+        ("prev_trade_date", pa.date32()),
+        ("prev_close_adj", pa.float64()),
+        ("sessions_spanned", pa.int32()),
+        ("ohlc_degenerate", pa.bool_()),
+    ]
+
+
+@_served(guard=_guard_bars)
+def panel_bars(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+    security_ids: Optional[list[int]] = None,
+) -> Panel:
+    """Per security and bar in the range: adjusted open, high, low and close.
+
+    Columns: ``security_id``, ``trade_date``; ``open_adj``, ``high_adj``,
+    ``low_adj`` and ``close_adj`` (the raw price times the bar's cumulative price
+    factor, today's factors, as ``mart.v_daily_price_adjusted`` applies them);
+    ``close_raw`` (as traded) and ``price_factor``; ``volume`` (raw shares);
+    ``prev_trade_date`` and ``prev_close_adj`` (the security's previous bar,
+    however far back, and for a security's first bar in a calendar year's read its
+    last bar within 400 days before that read's first day, NULL if none; its
+    adjusted close under today's factors: Yang-Zhang's overnight term);
+    ``sessions_spanned``
+    (NYSE sessions from the previous bar: 1 for consecutive sessions); and
+    ``ohlc_degenerate`` (the raw open, high, low and close all equal: a fund's NAV
+    bar, or a stock's single trade). The flag decides nothing: the caller refuses a
+    range estimator where a bar has no range, never this read, and nothing is
+    returned as a zero range in place of that decision.
+
+    The previous bar is ``panel_prices``' (ADR 0025 amendment, item 6):
+    ``close_adj``, ``prev_trade_date`` and ``sessions_spanned`` equal its values.
+    Adjusted levels move when a later split or dividend is loaded; ratios within a
+    bar, and to the previous bar's adjusted close, do not. A use that needs a
+    price level (a threshold, a dollar range) must not take it from here (ADR 0041,
+    the adjustment caveat).
+
+    ``security_ids`` None reads every security with a bar in the range. The range
+    is read a calendar year a call. The lineage block reports the highest
+    ingestion run and latest load among the bars returned, and the state of the
+    corporate actions and factors behind the adjusted prices.
+    """
+    import pyarrow as pa
+
+    start, end = _range(start_date, end_date, "panel_bars")
+    ids = _ids(security_ids)
+    columns = _bar_columns() + _lineage_columns()
+    with _connect(dsn) as conn:
+        table = pa.concat_tables(
+            [
+                _read(conn, _BARS_SQL, {"start": lo, "end": hi, "ids": ids}, columns)
+                for lo, hi in _years(start, end)
+            ]
+        )
+        with conn.cursor() as cur:
+            whole = _input_state(
+                cur, ["core.adjustment_factor", "core.corporate_action"]
+            )
+    bars = _state_of(table, "core.daily_price")
+    table = table.drop_columns(["ingestion_run_id", "loaded_at"])
+    return Panel(
+        table,
+        _lineage(
+            "panel_bars",
+            [
+                "mart.fn_bars_panel",
+                "mart.v_daily_price_lineage",
+                "mart.v_daily_price_adjusted",
+                "ref.trading_calendar",
+                "mart.v_panel_input_state",
+            ],
+            [bars, *whole],
+            {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "security_ids": ids,
+            },
+        ),
+    )
+
+
 #: The bulk reads by the name ``duk panel`` takes.
 PANELS = {
     "prices": panel_prices,
@@ -877,4 +997,5 @@ PANELS = {
     "rates": panel_rates,
     "filings": panel_filings,
     "attribute-snapshots": panel_attribute_snapshots,
+    "bars": panel_bars,
 }

@@ -3779,6 +3779,7 @@ PANEL_NAMES = (
     "rates",
     "filings",
     "attribute-snapshots",
+    "bars",
 )
 
 
@@ -3842,10 +3843,11 @@ def panel(
     A bulk point-in-time read: a universe at a time, as Parquet, with its lineage.
 
     NAME is one of prices, statements, universe, classification or rates (fafnir
-    ADR 0025), or filings or attribute-snapshots (ADR 0030). Each writes
-    NAME.parquet into --output and, beside it, NAME.lineage.json: the relations
-    read, the state of the fact tables behind them (highest ingestion run, latest
-    load), when the read ran, the fafnir that served it and its arguments.
+    ADR 0025), filings or attribute-snapshots (ADR 0030), or bars (adjusted open,
+    high, low and close, ADR 0041). Each writes NAME.parquet into --output and,
+    beside it, NAME.lineage.json: the relations read, the state of the fact tables
+    behind them (highest ingestion run, latest load), when the read ran, the fafnir
+    that served it and its arguments.
     statements also writes NAME.splits.parquet, the share splits that restate its
     share counts. --json prints the lineage block.
 
@@ -3862,6 +3864,7 @@ def panel(
       duk panel universe -s 2024-01-01 -e 2024-12-31 -o panels/ --json
       duk panel filings -s 2024-01-01 -e 2024-12-31 -o panels/
       duk panel attribute-snapshots -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel bars -s 2024-01-01 -e 2024-12-31 -o panels/
     """
     logger = ctx.obj.get("logger", logging.getLogger("duk"))
     if verbose:
@@ -3882,6 +3885,7 @@ def panel(
         "rates",
         "filings",
         "attribute-snapshots",
+        "bars",
     ):
         if not start_date or not end_date:
             raise click.UsageError(f"panel {name} needs --start-date and --end-date")

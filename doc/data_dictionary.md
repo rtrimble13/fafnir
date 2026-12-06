@@ -103,8 +103,9 @@ count, the planner's estimate otherwise. They are not maintained.
 The mart functions are `mart.fn_statements_as_of` (two forms),
 `mart.fn_fundamentals_ttm`, `mart.fn_fundamental_panel`,
 `mart.fn_fundamental_snapshot`, `mart.fn_ratio`, `mart.fn_growth`,
-`mart.fn_security_betas`, `mart.fn_daily_market_cap` and
-`mart.fn_total_return_panel`, described with the views they serve.
+`mart.fn_security_betas`, `mart.fn_daily_market_cap`,
+`mart.fn_total_return_panel` and `mart.fn_bars_panel`, described with the views
+they serve.
 
 ## Roles and privileges
 
@@ -1545,6 +1546,40 @@ the stored `NUMERIC`.
   securities, 1.34M bars, 2.66M in the table, 148k factor rows) on 4 cores: about
   26 seconds in the database, of which about 20 are `mart.fn_daily_market_cap`
   ([sizing](plans/factor-platform-sizing.md)).
+
+### Adjusted open, high, low and close (FUNCTION)
+
+Migration 0056, [ADR 0041](adr/0041-panel-bars-bulk-ohlc-read.md). What duk's
+`panel_bars` reads ([duk.md](duk.md#bars--adjusted-open-high-low-and-close)), for
+range-based volatility estimators. A plain `STABLE PARALLEL SAFE` SQL function over
+mart views and `ref`, never `SECURITY DEFINER`, with EXECUTE revoked from `PUBLIC` and
+granted to `fafnir_read`, `fafnir_app` and `fafnir_ops`. It returns the stored
+`NUMERIC`; the read casts to float. Nothing existing changed: `mart.fn_total_return_panel`
+and the views it reads are as 0053 left them.
+
+| Object | One row per | Columns |
+|---|---|---|
+| `mart.fn_bars_panel(start_date DATE, end_date DATE, security_ids BIGINT[] DEFAULT NULL)` (FUNCTION) | security and bar in the range (`security_ids` NULL: every security with a bar in it) | `security_id`, `trade_date`, `open_adj`, `high_adj`, `low_adj`, `close_adj` (each = the raw price × `price_factor`), `close_raw`, `price_factor` (the bar's cumulative price factor, today's, from `mart.v_daily_price_adjusted`), `volume` (raw), `prev_trade_date`, `prev_close_adj` (the previous bar's `close_raw × price_factor`), `sessions_spanned`, `ohlc_degenerate` (`boolean`), `ingestion_run_id`, `loaded_at`. |
+
+**`mart.fn_bars_panel`.**
+- **The previous bar** is `mart.fn_total_return_panel`'s, by the same query: the
+  security's last bar before the row, even across a gap, and for the range's first bar
+  its last bar within 400 days before `start_date`, found by an index probe per
+  security. So `close_adj`, `prev_trade_date` and `sessions_spanned` equal that
+  function's on every bar, and `close_adj / prev_close_adj − 1` is its
+  `total_return`. `sessions_spanned` is the NYSE sessions between the two dates (1 for
+  consecutive sessions; NULL for a first bar).
+- **`ohlc_degenerate`** is true where the raw open, high, low and close are all equal:
+  a mutual fund's NAV bar, or a stock's single trade. It is computed on the adjusted
+  values, which are equal exactly when the raw ones are: each is the unrounded product
+  of the raw price and the same factor, and the factor is positive
+  (`ck_adj_factor_positive`). A flag, not a refusal: the reader decides.
+- **Levels are under today's factors** and restate when a later action is loaded;
+  ratios within a bar, and to the previous bar's adjusted close, do not (ADR 0041,
+  the adjustment caveat).
+- **The factor** is read per row through `mart.v_daily_price_adjusted`, which stays
+  the one view that depends on `core.adjustment_factor`'s numeric columns (0020's
+  rule).
 
 ### SEC filings and the attribute snapshot (VIEWS)
 

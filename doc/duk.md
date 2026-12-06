@@ -168,7 +168,7 @@ with no database connection at all through the host's HTTP API
 | `ca SYMBOL` | splits and cash dividends, one row per event | ✅ `mart.v_corporate_action` | ✖ db only |
 | `tc [EXCHANGE]` | a venue's sessions, or which venues have a calendar | ✅ `ref.trading_calendar` | ✖ db only |
 | `yc` | treasury yield curve | ✅ `mart.v_treasury_rate` / `mart.fn_treasury_rate_as_of` (⤳ FMP until loaded) | ✅ FMP |
-| `panel NAME` | a bulk point-in-time read (`prices`, `statements`, `universe`, `classification`, `rates`) as Parquet with its lineage block; [below](#panel--bulk-point-in-time-reads-with-a-lineage-block) | ✅ `mart.fn_total_return_panel` / `mart.v_statement_item_versions` / `mart.v_security_universe` / … | ✖ db only |
+| `panel NAME` | a bulk point-in-time read (`prices`, `statements`, `universe`, `classification`, `rates`, `filings`, `attribute-snapshots`, `bars`) as Parquet with its lineage block; [below](#panel--bulk-point-in-time-reads-with-a-lineage-block) | ✅ `mart.fn_total_return_panel` / `mart.v_statement_item_versions` / `mart.v_security_universe` / … | ✖ db only |
 | `factor NOUN` | factor data: `models`, `exposures`, `returns`, `specific`, `covariance`, `indices`, `runs`, `diagnostics`, each with a provenance block; [below](#factor--the-factor-api) | ✅ `mart.v_factor_*` and the factor store | ✖ db only |
 | `rc` | return calculations from an input file | source-agnostic | source-agnostic |
 | `ti` | technical indicators (sma/ema/rsi/macd) from a file | source-agnostic | source-agnostic |
@@ -885,6 +885,7 @@ panel NAME` command:
 | `rates` | `panel_rates(start_date, end_date)` | NYSE session | The bill rate published before the session (ADR 0027) |
 | `filings` | `panel_filings(start_date, end_date, security_ids=None)` | landed EDGAR header and security | Every header filed on or before `end_date`, those before `start_date` included (fafnir 3.20.0, [ADR 0030](adr/0030-estimation-universe-attributes-point-in-time.md)) |
 | `attribute-snapshots` | `panel_attribute_snapshots(start_date, end_date, security_ids=None)` | security and recorded change | The state in force on `start_date` (dated `start_date`) and each change recorded after it; nothing before the first snapshot (ADR 0030) |
+| `bars` | `panel_bars(start_date, end_date, security_ids=None)` | security and bar | Adjusted open, high, low and close under today's factors; the previous bar as `prices` finds it ([below](#bars--adjusted-open-high-low-and-close); fafnir 3.23.0, [ADR 0041](adr/0041-panel-bars-bulk-ohlc-read.md)) |
 
 ```bash
 duk panel prices -s 2024-01-01 -e 2024-12-31 -o panels/
@@ -893,6 +894,7 @@ duk panel statements --items revenue,shares_outstanding,share_factor \
 duk panel universe -s 2024-01-01 -e 2024-12-31 -o panels/ --json   # prints the lineage
 duk panel filings -s 2024-01-01 -e 2024-12-31 -o panels/
 duk panel attribute-snapshots -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel bars -s 2024-01-01 -e 2024-12-31 -o panels/
 ```
 
 `filings` is fu's contract (its ADR 0003, M4b amendment): columns `security_id`,
@@ -991,8 +993,71 @@ does not preserve it.
 over the HTTP API too, for a small pull, but a request estimated at more than 250,000
 rows is refused there (*would return about N rows … Read it over a database connection
 on the host*), never answered with part of a table. `scripts/time_panel_reads.py`
-times one year of prices and the key statement items on the host, for the sizing
-report.
+times one year of prices, bars and the key statement items on the host, for the
+sizing report.
+
+### `bars` — adjusted open, high, low and close
+
+What range-based volatility estimators (Parkinson, Garman–Klass, Rogers–Satchell,
+Yang–Zhang) and HAR on range-based realized variance read
+([ADR 0041](adr/0041-panel-bars-bulk-ohlc-read.md), fafnir 3.23.0, migration 0056,
+`mart.fn_bars_panel`). One row per security and bar, float64:
+
+| Column | What |
+|---|---|
+| `security_id`, `trade_date` | the bar |
+| `open_adj`, `high_adj`, `low_adj`, `close_adj` | the raw price × the bar's cumulative price factor: the factor `mart.v_daily_price_adjusted` (`ph --adj`) applies, today's |
+| `close_raw`, `price_factor` | the close as traded, and the factor |
+| `volume` | raw shares, as `prices` returns it |
+| `prev_trade_date`, `prev_close_adj` | the security's previous bar, however far back, and its adjusted close under today's factors: Yang–Zhang's overnight term is `open_adj / prev_close_adj`. None for a first bar |
+| `sessions_spanned` | NYSE sessions from the previous bar to this one: 1 for consecutive sessions |
+| `ohlc_degenerate` | true where the raw open, high, low and close are all equal |
+
+**The same previous bar as `prices`.** The previous bar is found by `prices`' query,
+so `close_adj`, `prev_trade_date` and `sessions_spanned` equal `panel_prices`' on
+every bar, and `close_adj / prev_close_adj - 1` is its `total_return`. For a
+security's first bar in a calendar year's read, the previous bar is looked for no
+further back than 400 days before that read's first day; none there is None.
+
+**`ohlc_degenerate` is a flag, not a refusal.** A mutual fund's NAV bar has open =
+high = low = close, and a range estimator on it returns zero volatility; but a thinly
+traded stock can print one trade a day, so the read does not decide what the flag
+means. The reader refuses a range estimator for a fund whose bars have no range, from
+the flag and the fund attributes `universe` returns. Nothing is returned as a zero
+range in place of that refusal. The flag is computed exactly: each adjusted price is
+the unrounded product of the raw price and the same positive factor.
+
+**Levels move; ratios do not.** The adjusted prices are under today's factors, so a
+split or dividend loaded later restates every earlier level. Within a bar, open, high,
+low and close are multiplied by the same factor, so `high_adj / low_adj` and
+`close_adj / open_adj` are the raw ratios; across two bars, a later action multiplies
+both by the same further factor, so `open_adj / prev_close_adj` does not move, and an
+action between the two is in the ratio of their factors (the overnight return is
+total). A model that needs a price level (a price threshold, a dollar range) must not
+take it from this read.
+
+```bash
+duk panel bars -s 2024-01-01 -e 2024-12-31 --security-ids 2,5 -o panels/
+```
+
+```python
+import numpy as np
+from duk.datasource import panels
+
+table, lineage = panels.panel_bars(dsn=dsn, start_date="2024-01-01",
+                                   end_date="2024-12-31")
+bars = table.to_pandas()
+ranged = bars[~bars.ohlc_degenerate]
+parkinson = np.log(ranged.high_adj / ranged.low_adj) ** 2 / (4 * np.log(2))
+overnight = np.log(bars.open_adj / bars.prev_close_adj)   # NaN for a first bar
+```
+
+The lineage block names `mart.fn_bars_panel`, the two price views,
+`ref.trading_calendar` and `mart.v_panel_input_state`; its sources are the bars'
+highest ingestion run and latest load with their count, and the state of
+`core.adjustment_factor` and `core.corporate_action`. Over the HTTP API it is refused
+past 250,000 rows, estimated as for `prices` (6,000 securities when none are named);
+it is not an MCP tool, like the other panel reads.
 
 ## `factor` — the factor API
 
@@ -1122,7 +1187,8 @@ modules (`duk.indicators`, `duk.return_utils`, `duk.rates_utils`, `duk.stats`)
 operate on those frames unchanged.
 
 The bulk reads (`panel_prices`, `panel_statements`, `panel_universe`,
-`panel_classification`, `panel_rates`) are in
+`panel_classification`, `panel_rates`, `panel_filings`,
+`panel_attribute_snapshots`, `panel_bars`) are in
 [`panel`](#panel--bulk-point-in-time-reads-with-a-lineage-block).
 
 Any of the read modules may be imported first: `from duk.datasource import panels`
