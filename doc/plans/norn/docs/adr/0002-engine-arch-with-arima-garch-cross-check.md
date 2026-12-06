@@ -1,6 +1,6 @@
 # ADR 0002: `arch` is the GARCH engine, and arima-garch cross-checks it in CI
 
-- Status: Proposed (accepted at G1)
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q1, option D′; Q1 reconfirmation, sub-decisions
   Q1-a to Q1-d, after spikes S1 and S2)

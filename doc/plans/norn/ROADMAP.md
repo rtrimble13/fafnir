@@ -7,7 +7,7 @@ are numbered once, in the master roadmap, and this file uses those numbers:
 in rtrimble13/fafnir. The decisions behind it are in the
 [open-questions memo](../forecast-open-questions.md) and in [`docs/adr/`](docs/adr/).
 
-Status on 2026-12-06: **planned; drafted in fafnir, moved at VM-A1. Nothing is built.**
+Status on 2026-12-06: **G1 passed; drafted in fafnir, moved at VM-A1. Nothing is built.**
 The ADRs are *Proposed* and become *Accepted* at gate G1. The issues below are drafts:
 they are created in `rtrimble13/norn` at G1, with the labels shown, and their numbers
 replace the draft IDs (`A4-3`) in a follow-up commit.

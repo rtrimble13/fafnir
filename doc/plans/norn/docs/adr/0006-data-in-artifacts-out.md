@@ -1,6 +1,6 @@
 # ADR 0006: Data comes in through duk; results go out as run artifacts
 
-- Status: Proposed (accepted at G1)
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q3 option 1, Q5 encoding, Q11 (a))
 - Related: [ADR 0005](0005-walk-forward-cadence-and-fallback.md),

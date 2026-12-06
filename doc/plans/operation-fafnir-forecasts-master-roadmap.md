@@ -1,8 +1,7 @@
 # Operation Fafnir — Forecasts: master roadmap
 
-- Status: **planning set drafted 2026-12-06, awaiting Gate G1. Build not started.**
-  Decisions approved at G0 on 2026-12-06; the ADRs below are *Proposed* and become
-  *Accepted* at G1.
+- Status: **G1 passed 2026-12-06; Phase 3 (build) started.** Decisions approved at
+  G0 and the planning set at G1, both on 2026-12-06; the ADRs below are *Accepted*.
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
 
@@ -242,7 +241,7 @@ Work stops at each until the owner approves.
 | Gate | Before | What is reviewed |
 |---|---|---|
 | G0 ✅ 2026-12-06 | any planning document | [the memo](forecast-open-questions.md) |
-| **G1** Planning approval | any build, and creating the issues | this roadmap, the per-repository roadmaps, the ADRs, the sizing report, the test strategy, norn's methodology |
+| G1 ✅ 2026-12-06 | any build, and creating the issues | this roadmap, the per-repository roadmaps, the ADRs, the sizing report, the test strategy, norn's methodology |
 | **G2** arima-garch readiness | any backfill | VM-A0's fixes merged and released; norn's two-layer cross-check passing on the committed fixture |
 | **G3** Pilot review | the full backfill | 1–3 years of every Phase A family: accuracy against the benchmarks, DQ results (SQL and dorq), the fallback and pending counts, measured size and time against the sizing report |
 | **G4** Independent audit | the full backfill | A reviewer who did not write the code (a separate agent session or a person) checks the walk-forward, point-in-time and scoring logic against the methodology |

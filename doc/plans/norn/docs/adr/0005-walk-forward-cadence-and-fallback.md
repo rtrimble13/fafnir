@@ -1,6 +1,6 @@
 # ADR 0005: Walk-forward cadence, the rolling window and the fallback rule
 
-- Status: Proposed (accepted at G1)
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q8 option 1; Q5 for the backfill's compute; Q1-c
   for κ)

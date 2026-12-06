@@ -1,6 +1,6 @@
 # ADR 0034: Forecast point-in-time rules: origins, provenance, the as-of read, and targets that span a delisting
 
-- Status: Proposed
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q11, Q11b, Q4 (job 1) and Q8)

@@ -1,6 +1,6 @@
 # ADR 0007: Evaluation and diagnostics in two layers, with thresholds outside the model
 
-- Status: Proposed (accepted at G1)
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q4, job 1 option 1 and job 3 option 1; Q4b; Q11b)
 - Related: [ADR 0003](0003-catalog-benchmarks-and-promotion.md) (benchmarks,

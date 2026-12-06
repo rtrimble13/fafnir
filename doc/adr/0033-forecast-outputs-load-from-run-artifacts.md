@@ -1,6 +1,6 @@
 # ADR 0033: Forecast outputs are loaded from norn's run artifacts; series are registry definitions
 
-- Status: Proposed
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (c), (d) and (e), and Q10)

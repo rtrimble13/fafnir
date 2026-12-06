@@ -1,6 +1,6 @@
 # ADR 0037: Forecast pipeline operations: on the warehouse host, after the DQ sweep, in its own budget, with the backfill kept apart
 
-- Status: Proposed
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q5 and Q8, with Q4b for the checks' place in the night)

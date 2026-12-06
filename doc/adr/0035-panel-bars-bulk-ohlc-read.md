@@ -1,6 +1,6 @@
 # ADR 0035: `panel_bars`: a bulk point-in-time read of adjusted open, high, low and close
 
-- Status: Proposed
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q2, and the Phase 0 discovery note's third blocker)

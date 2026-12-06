@@ -1,6 +1,6 @@
 # ADR 0001: norn is a standalone Python package, released on every merge
 
-- Status: Proposed (accepted at G1)
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q1, engine option D′; Q10, names; Q12, phasing)
 - Related: [ADR 0002](0002-engine-arch-with-arima-garch-cross-check.md) (the engine),

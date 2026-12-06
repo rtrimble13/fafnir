@@ -1,6 +1,6 @@
 # ADR 0004: The coverage universe, the aggregates and the asset classes
 
-- Status: Proposed (accepted at G1)
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q6 option 1; Q11b for funds that close; Q13 for
   ETFs in Phase B)

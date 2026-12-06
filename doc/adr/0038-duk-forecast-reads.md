@@ -1,6 +1,6 @@
 # ADR 0038: `duk forecast`: reads of estimates, forecasts and accuracy, with horizons derived on read
 
-- Status: Proposed
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (f), Q10 and Q2)

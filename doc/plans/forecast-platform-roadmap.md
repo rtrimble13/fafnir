@@ -8,7 +8,7 @@
   its [Names](operation-fafnir-forecasts-master-roadmap.md#names) are binding here.
   This document is fafnir's part.
 - Decisions: ADRs [0031](../adr/0031-forecast-platform.md) to
-  [0038](../adr/0038-duk-forecast-reads.md), *Proposed* until G1. The evidence is
+  [0038](../adr/0038-duk-forecast-reads.md), *Accepted* at G1 (2026-12-06). The evidence is
   the [open-questions memo](forecast-open-questions.md).
 - Companions: the [test strategy](forecast-platform-test-strategy.md), the
   [sizing report](forecast-platform-sizing.md), norn's

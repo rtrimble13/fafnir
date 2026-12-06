@@ -1,6 +1,6 @@
 # ADR 0009: norn is operated by agents through a non-interactive CLI
 
-- Status: Proposed (accepted at G1)
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q10, names; the master roadmap's RV9 and RV12)
 - Related: [ADR 0001](0001-package-and-release.md),

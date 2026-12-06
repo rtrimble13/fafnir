@@ -1,6 +1,6 @@
 # ADR 0008: Model versions, the series registry and the lifecycle
 
-- Status: Proposed (accepted at G1)
+- Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q3 (e), series as registry definitions; Q10,
   names; Q9, fixed CMA assumptions)
