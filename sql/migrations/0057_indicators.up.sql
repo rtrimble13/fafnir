@@ -1,7 +1,12 @@
--- 0056_indicators.up.sql
+-- 0057_indicators.up.sql
 -- The economic indicator registry and its storage (ADR 0031, ADR 0032; milestone
 -- EI-2 of doc/plans/indicators-roadmap.md, rtrimble13/fafnir#333). R-IDs EI-R1,
 -- EI-R2, EI-R4, EI-R7.
+--
+-- Numbered 0057: it merged as a second 0056 beside 0056_panel_bars, which fafnir
+-- 3.23.0 had already released, and was renumbered before any release carried it
+-- (fafnir 3.24.0). A database that recorded this file as 0056 is re-stamped as 0057
+-- by the migration runner (fafnir.db.migrate.RENUMBERED), with no schema change.
 --
 -- fafnir is to hold the U.S. leading, coincident and lagging indicators with their
 -- revision history. This migration creates where they go, and writes no row into

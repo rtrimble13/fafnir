@@ -85,6 +85,18 @@ constraint) and adds nothing a reader sees can say so with a line
 so, a patch passes. That line replaces `release.sh --allow-patch`. v3.1.1, v3.1.2
 and v3.1.8 each shipped a migration as a patch before the script checked.
 
+**Two pull requests can claim the same numbers.** Each is checked against `main`
+as it was when its CI ran, so two that each take the next migration and the next
+version both pass, and the second to merge leaves `main` with a duplicate. That
+happened on 2026-12-06: #382 (`0056_panel_bars`) merged and was released as
+3.23.0, then #379 (`0056_indicators`, also 3.23.0) merged after it and was never
+released. The runner applied both files and recorded one, so the other read as
+drift ever after. Discovery now refuses a duplicated migration number
+(`fafnir.db.migrate.discover_migrations`), and 3.24.0 moved the unreleased file to
+0057, with an entry in `RENUMBERED` so a database that recorded it as 0056
+converges. Claim the numbers when you merge: rebase on `main` just before merging,
+and renumber the one no release carries.
+
 ## Deploying it
 
 ```bash

@@ -10192,7 +10192,7 @@ def attribute_snapshot_later_than(db: Database, day: date) -> Optional[date]:
 
 
 # ---------------------------------------------------------------------------
-# The economic indicator registry (migration 0056, ADR 0031)
+# The economic indicator registry (migration 0057, ADR 0031)
 # ---------------------------------------------------------------------------
 #: core.indicator_series' columns as the inventory names them; ``release`` is
 #: the source's release id, held through core.indicator_release.

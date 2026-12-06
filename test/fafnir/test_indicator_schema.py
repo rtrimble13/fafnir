@@ -1,4 +1,4 @@
-"""Migration 0056: the indicator registry's tables (ADR 0031, ADR 0032; #333).
+"""Migration 0057: the indicator registry's tables (ADR 0031, ADR 0032; #333).
 
 What could silently go wrong, and so what is tested:
 
@@ -12,7 +12,7 @@ What could silently go wrong, and so what is tested:
   landed document behind it (the table's own checks);
 * a migration writing a series row (EI-R7), or a column nobody explained.
 
-The Treasury side, that 0056 changes nothing a rate read returns, is
+The Treasury side, that 0057 changes nothing a rate read returns, is
 test_indicators_treasury_regression.py. Every value here is SYNTHETIC.
 """
 
@@ -166,14 +166,14 @@ def loaded(indicator_db):
 # ---------------------------------------------------------------------------
 # The migration
 # ---------------------------------------------------------------------------
-def test_0056_runs_up_down_and_up_and_leaves_the_treasury_tables(indicator_db):
-    assert m.rollback(indicator_db.dsn, steps=1) == ["0056"]
+def test_0057_runs_up_down_and_up_and_leaves_the_treasury_tables(indicator_db):
+    assert m.rollback(indicator_db.dsn, steps=1) == ["0057"]
     for table in TABLES:
         assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is None
-    # 0050's objects never belonged to 0056.
+    # 0050's objects never belonged to 0057.
     for relation in ("core.economic_series", "mart.v_treasury_rate"):
         assert indicator_db.fetchval("SELECT to_regclass(%s)", (relation,))
-    assert m.migrate(indicator_db.dsn) == ["0056"]
+    assert m.migrate(indicator_db.dsn) == ["0057"]
     for table in TABLES:
         assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is not None
     # And the migration wrote no indicator row on the way (EI-R7).
@@ -183,10 +183,10 @@ def test_0056_runs_up_down_and_up_and_leaves_the_treasury_tables(indicator_db):
 
 def test_the_down_refuses_while_the_registry_holds_anything(indicator_db):
     _series(indicator_db)
-    with pytest.raises(Exception, match="cannot roll back 0056"):
+    with pytest.raises(Exception, match="cannot roll back 0057"):
         m.rollback(indicator_db.dsn, steps=1)
     states = dict((v, s) for v, _, s in m.status(indicator_db.dsn))
-    assert states["0056"] == "applied"
+    assert states["0057"] == "applied"
     assert indicator_db.fetchval("SELECT count(*) FROM core.indicator_series") == 1
 
 
@@ -200,7 +200,7 @@ def test_no_migration_writes_an_indicator_series_row():
     for path in sorted(MIGRATIONS.glob("*.sql")):
         for target in pattern.findall(path.read_text()):
             found.append((path.name, target))
-    assert found == [("0056_indicators.up.sql", "core.indicator_event")], found
+    assert found == [("0057_indicators.up.sql", "core.indicator_event")], found
 
 
 def test_every_column_and_table_has_a_comment(indicator_db):

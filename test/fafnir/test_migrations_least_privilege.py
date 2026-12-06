@@ -329,7 +329,7 @@ FORBIDDEN_TO_APP = (
     "landing.edgar_filing_header",
     # The attribute snapshot (0054): mart.v_security_attribute_snapshot exposes it.
     "core.security_attribute_snapshot",
-    # The indicator registry (0056): its reads are mart objects (EI-4), never the
+    # The indicator registry (0057): its reads are mart objects (EI-4), never the
     # tables, which hold third-party series too (ADR 0034 §4).
     "core.indicator_series",
     "core.indicator_vintage",
@@ -586,7 +586,7 @@ OPS_READABLE = (
     "factor.current_run",
     "factor.model_def",
     "factor.diagnostic",
-    # The indicator registry (0056): `fafnir indicators status` and the nightly
+    # The indicator registry (0057): `fafnir indicators status` and the nightly
     # report read it; the agent reads the same.
     "core.indicator_series",
     "core.indicator_lifecycle",
@@ -623,7 +623,7 @@ OPS_FORBIDDEN_WRITES = (
     ),
     ("DELETE factor", "DELETE FROM factor.run"),
     ("CREATE factor", "CREATE TABLE factor.privilege_probe (i int)"),
-    # The indicator registry (0056): an agent never changes it, and never purges.
+    # The indicator registry (0057): an agent never changes it, and never purges.
     (
         "INSERT indicator event",
         "INSERT INTO core.indicator_event (actor, command, action, code, change, "
@@ -981,11 +981,11 @@ def test_the_classification_tables_take_the_schemas_default_privileges(
 
 
 # ---------------------------------------------------------------------------
-# The indicator registry (migration 0056, ADR 0031)
+# The indicator registry (migration 0057, ADR 0031)
 # ---------------------------------------------------------------------------
 def test_the_indicator_purge_is_the_operators_alone(least_privilege_dsn):
     """Only fafnir_ingest, the operator's CLI, may call the purge; no trigger
-    function is callable by anyone (0056). fafnir_ops is the tier an agent connects
+    function is callable by anyone (0057). fafnir_ops is the tier an agent connects
     as (ADR 0010): it can read the registry and can neither write nor purge."""
     m.migrate(least_privilege_dsn)
     purge = "core.fn_indicator_purge(text, text, text, text)"

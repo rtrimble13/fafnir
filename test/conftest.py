@@ -79,7 +79,7 @@ def db(migrated_dsn):
                      core.vendor_security,
                      core.vendor_security_event,
                      landing.fmp_raw, landing.sharadar_file,
-                     -- The indicator registry (0056). Append-only by trigger,
+                     -- The indicator registry (0057). Append-only by trigger,
                      -- which TRUNCATE does not fire: a test starts empty.
                      core.indicator_vintage, landing.economic_payload,
                      core.indicator_release_date, core.indicator_classification,
@@ -94,7 +94,7 @@ def db(migrated_dsn):
         yield database
 
 
-#: The indicator tables (migration 0056), children first.
+#: The indicator tables (migration 0057), children first.
 INDICATOR_TABLES = (
     "core.indicator_vintage",
     "landing.economic_payload",
@@ -113,7 +113,7 @@ def indicator_db(db):
     """``db``, with the indicator tables emptied again after the test.
 
     ``db`` empties them before each test; this also empties them after, because
-    0056's down migration refuses while they hold anything, and
+    0057's down migration refuses while they hold anything, and
     test_migrations.py rolls the last migration back.
     """
     yield db
