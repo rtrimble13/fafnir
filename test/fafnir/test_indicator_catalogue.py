@@ -65,11 +65,11 @@ def test_a_malformed_inventory_fails_the_check_even_if_the_catalogue_matches(
 
 
 def test_the_gate_runs_from_the_checkout_on_the_standard_library_alone():
-    """The docs gate installs nothing. The modules must import with only
+    """The docs gate installs nothing. The three modules must import with only
     src/ on the path, and pull in nothing outside the standard library."""
     probe = (
         "import sys; sys.path.insert(0, 'src'); before = set(sys.modules);"
-        "import fafnir.indicators.catalogue;"
+        "import fafnir.indicators.catalogue, fafnir.indicators.registry;"
         "names = {m.split('.')[0] for m in set(sys.modules) - before};"
         "print(sorted(n for n in names - set(sys.stdlib_module_names) "
         "if n != 'fafnir'))"
