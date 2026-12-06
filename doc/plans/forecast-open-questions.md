@@ -706,6 +706,23 @@ Job 2's choice raises Q4b.
 - **The root disk grew 2 GB in four days and is at 84%.** That is not this
   project's, but it is a shared host risk. It goes to the operator as a separate
   item, never into the forecast store, which is on the data volume.
+- **What is growing on the root disk** (operator, 2026-12-06):
+  - `/var/lib/fafnir/dorq-shadow/statements`, 9.2 GB. dorq's nightly
+    whole-history statement shadow writes one JSONL file a night, and nothing
+    retains or removes them. This is the likely growth.
+  - `/var/lib/fafnir/landing/sharadar`, 5.4 GB.
+  - `/home/claude`, 4.9 GB.
+  - There is no stale PostgreSQL directory, and the journal is 29 MB.
+  - The shadow files are the dorq efficacy study's evidence, and `fafnir dq
+    compare` and `fafnir dq sample` do not read `.gz`. Deleting or compressing
+    them is therefore the dorq effort's decision, not this project's.
+  - Remedies offered to the operator: move the shadow directory, and optionally
+    the Sharadar landing files, to the data volume; or pause the statements
+    shadow until a retention rule exists.
+- **Requirement for this project:** nothing of norn's or the forecast store's goes
+  on the root disk. The store, the artifacts, norn's state and its working files
+  all go on `/mnt/fafnir-data`. Q5's sizing counts any dorq shadow growth that
+  moves to the data volume against the shared total.
 - Still to come: S4's bytes per security-date. The S1 CPU benchmark on the host
   is optional; the host has the same vCPU count as the spike machine.
 
