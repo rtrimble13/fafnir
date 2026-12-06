@@ -12,6 +12,7 @@ sources, tables, and consumers.
 | **Fundamentals** | bitemporal statements on Sharadar SF1, point-in-time panel; derived metrics; `duk fs` / `fa` | ✅ shipped — [guide](fundamentals.md); the production load is #92 |
 | **Economic series** | FRED, BLS, BEA time series; treasury curve for `duk yc` (db) | Treasury rates from FRED: built in v3.14.0 (migration 0050, `fafnir ingest rates`, `duk yc -S db`; [ADR 0027](adr/0027-treasury-rates-from-fred.md), milestone M0a of the factor platform). The first load on the host is an operator step ([operations.md](operations.md#treasury-rates)). Other series not planned |
 | **Factor platform** | a Barra-style daily factor model computed by `fu`: treasury rates, point-in-time industry history, bulk panel reads, a `factor` schema and Parquet store, a loader, `duk factor`, nightly automation | approved 2026-12-02, not started — [master roadmap](plans/operation-fafnir-master-roadmap.md), [fafnir's roadmap](plans/factor-platform-roadmap.md), ADRs 0023–0029 |
+| **Forecasts** | return and volatility estimates and forecasts computed by `norn`, scored against their benchmarks: a `panel_bars` read, a `forecast` schema and Parquet store area, a loader, `duk forecast`, output DQ, nightly automation | planning set awaiting G1 — [master roadmap](plans/operation-fafnir-forecasts-master-roadmap.md), ADRs 0031–0038 |
 | **MCP server** | agentic read access over `mart`, plus an on-host ops tier | ✅ shipped |
 | **Intraday** | `core.intraday_bar` (TIMESTAMPTZ) | planned |
 

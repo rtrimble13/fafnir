@@ -92,7 +92,7 @@ each fix was checked in the code:
 
 No issues are open. Phase 0 found **unfiled defects on this project's path**:
 - **The CLI always exits 0.** CLI11 discards the callbacks' return value, and
-  `main` returns 0 (`src/cli/main.cpp:41,179`).
+  `main` returns 0 (`src/cli/main.cpp:41,180`).
 - **Fits are not reproducible.** `Engine::fit` sets the optimizer seed to 0, which
   means `std::random_device` (`src/api/Engine.cpp:44`, `Optimizer.cpp:294`).
 - **ARIMA(0,0,0) has no mean term.**
@@ -946,8 +946,9 @@ would make Phase A's security-level scoring wait on M9 after all.
 - This is a shared change, so it is coordinated by issue with the factor
   platform, never by editing its code.
 
-**Owner's decision (2026-12-06): (a).** The delisting return is read from fu's
-`return_imputed` through `duk factor specific`. There is one implementation of the
+**Owner's decision (2026-12-06): (a).** The delisting return is read through
+`duk factor specific`: the `total_return` on the rows fu flags `return_imputed`
+(a boolean). There is one implementation of the
 rule, fu's. Consequence: any score whose horizon spans a delisting waits on fu's
 M9 being loaded. How Phase A behaves until then is Q11b.
 

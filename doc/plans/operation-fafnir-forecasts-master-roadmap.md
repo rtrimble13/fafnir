@@ -97,6 +97,7 @@ redefine them.
 | Annualization | Volatility × √252 when shown. Returns annualized by compounding (geometric). CMAs report the geometric and arithmetic forms |
 | Delisting | A delisting inside the window is part of the realized target, with fu's imputed return (Q11) |
 | Provenance | Every forecast row is `live` (made on its origin's night) or `backfilled` (reconstructed later) |
+| Model and method | A **model** is the versioned, published bundle (`us_vol_v1` version 2). A **method** is one estimator inside it (EWMA, GJR-skew-t, HAR). A **series** is target × method × horizon set × level, with a role: benchmark or challenger (fafnir ADR 0033) |
 
 ## Requirements
 
@@ -138,7 +139,7 @@ repository it binds.
 | Q3 Loading | A new `forecast` schema with `mart.v_forecast_*` views. A sibling store area, `/mnt/fafnir-data/forecast`. A sibling `fafnir forecast` loader that shares only stable helpers. Its own contract, vendored by norn. A series is a registry definition. Store state and derive horizons on read | fafnir 0032, 0033; norn 0006 |
 | Q8 Cadence | Daily origins for realized estimates and volatility state. Month-end origins for stored horizons ≥ 63, returns, long horizons, CMAs and covariance. Monthly refits on a rolling window of at most 2,520 sessions (minimum 504), with a daily fixed-parameter filter between them | norn 0005 |
 | Q4 / Q4b Quality and evaluation | Input DQ flags are carried on the forecast, never used to drop it. dorq is primary for per-series output anomalies, config-only, in a forecast-only namespace, and never blocks a promotion. Set-based checks, and two interim checks for dorq's gaps, are SQL. Evaluation lives in norn in two layers | fafnir 0036; norn 0007 |
-| Q11 / Q11b Delistings | The delisting return is fu's `return_imputed` through `duk factor specific`. A target spanning a delisting stays **pending** until it is loaded. A fund or ETF that closes gets zero after its last bar. Other uncovered securities are refused and counted | fafnir 0034; norn 0003 |
+| Q11 / Q11b Delistings | The delisting return is the `total_return` on the rows fu flags `return_imputed`, read through `duk factor specific`. A target spanning a delisting stays **pending** until it is loaded. A fund or ETF that closes gets zero after its last bar. Other uncovered securities are refused and counted | fafnir 0034; norn 0003 |
 | Q13 ETFs | In Phase B, look-through for US-equity ETFs from SEC N-PORT (2019 on), with returns-based exposures as cross-check and pre-2019 method | fafnir ADR at VM-B4; norn ADR at VM-B5 |
 | Q7 Covariance | Asset-class covariance for the CMAs (Ledoit–Wolf and EWMA), refused if not positive semi-definite. The factor covariance's term structure F(h) in Phase B. No security-level covariance of norn's own | norn 0003 |
 | Q9 Dependencies | Phase B on fu M9 and N-PORT. Phase C on the macro effort: inflation, VIX, real growth. Until then, the CMAs use fixed inflation and real-growth assumptions in the model configuration, stated as assumptions | fafnir 0031 |
@@ -306,6 +307,18 @@ Stated wherever the results are described.
   recovery and by closed forms, not by the cross-check.
 - **History starts at the survivorship floor.** No forecast origin before
   2001-01-02.
+- **HAR above 21 sessions.** HAR has no closed-form term structure. Horizons above
+  21 sessions are served only where norn's methodology stores them at month-end;
+  a derived read is refused.
+- **Purging a prior model version deletes its live rows for good.** A backfill
+  recreates only `backfilled` rows. `fafnir forecast purge` says so and needs
+  `--yes`; it is an operator command (fafnir ADR 0032).
+- **Superseded runs** stay readable by `--run` only while their files are
+  retained (fafnir ADR 0034).
+- **Store size** is re-derived in the [sizing report](forecast-platform-sizing.md)
+  at 9.3–36.5 GB for the production and prior versions, above the memo's
+  6.4–13.2 GB, because realized targets and per-row scores are stored. Both volumes
+  at 160 GB still hold the upper end; VM-A11 measures the scores first.
 
 ## Names
 
@@ -319,7 +332,7 @@ The one list every document uses. A name changed later is changed here first.
 | duk | `duk forecast models\|series\|runs\|realized\|vol\|var\|returns\|cma\|covariance\|accuracy\|diagnostics`; flags `--as-of`, `--horizon`, `--model`, `--level`, `--provenance live\|backfilled\|any`, `--run` |
 | New bulk read | `panel_bars` (`duk panel bars`) |
 | norn commands | `norn compute\|backfill\|score\|diagnose\|run reproduce\|series add\|series retire\|model new\|model publish\|registry export` |
-| Configuration | `[forecast] store_dir = /mnt/fafnir-data/forecast`, `artifact_dir = /mnt/fafnir-data/forecast-artifacts`, `norn_state_dir = /mnt/fafnir-data/norn-state`, `norn_work_dir = /mnt/fafnir-data/norn-work`, `artifact_retention_days` |
+| Configuration | `[forecast] store_dir = /mnt/fafnir-data/forecast`, `artifact_dir = /mnt/fafnir-data/forecast-artifacts`, `norn_state_dir = /mnt/fafnir-data/norn-state`, `norn_work_dir = /mnt/fafnir-data/norn-work`, `artifact_retention_days`; norn's checkout and virtual environment in `/mnt/fafnir-data/norn` |
 | Contract | `doc/schemas/forecast-manifest.schema.json`, `doc/schemas/forecast-registry.schema.json`; `contract_version` 1, `registry_version` 1 |
 | Units and files | `fafnir-forecasts.service` / `.timer`; `scripts/forecast_update.sh`; `forecast-nightly.json` |
 | Skills | fafnir `.claude/skills/fafnir-forecasts/`; norn `add-series`, `retire-series`, `promote-model`; alpha-tango domain `risk-and-forecasting` |
