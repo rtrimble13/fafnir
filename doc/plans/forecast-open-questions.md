@@ -19,6 +19,7 @@
 - [Q6 — Coverage, levels and history](#q6--coverage-levels-and-history)
 - [Q3, Q4, Q5, Q7–Q10 — later batches](#q3-q4-q5-q7q10--later-batches)
 - [Q11 — Delisting returns (added in Phase 0)](#q11--delisting-returns-added-in-phase-0)
+- [Q7 — Covariance and correlation](#q7--covariance-and-correlation-asked-in-batch-2)
 - [Decisions log](#decisions-log)
 
 ---
@@ -183,7 +184,7 @@ at Phase 2. Security-level outputs from factor data move to Phase B, behind M9,
 which is the prompt's own rule for such outputs. And the per-security univariate
 models become benchmarks and fallbacks, not the security level's primary forecast.
 
-**Owner's decision:** _pending_.
+**Owner's decision (2026-12-06): option 1, phased.** Phase A is independent of the factor platform. Phase B (the factor-based security level, factor-implied returns, and ETF look-through if Q13 agrees) waits on fu's M9 being loaded.
 
 ## Q13 — ETFs through their holdings? (added 2026-12-06)
 
@@ -286,7 +287,7 @@ hypothesis was B, with an oracle "unless the spike shows arima-garch cannot be
 brought to standard at a reasonable cost". Phase 0 already shows the gap is large,
 and that the oracle is the more complete tool.
 
-**Owner's decision:** _pending_.
+**Owner's decision (2026-12-06): D′.** A Python engine on fu's pattern, `arch` for the GARCH family, and arima-garch as the independent cross-check in CI. Conditional on S1 and S2: if either finds what the recommendation names as a reason to revert, Q1 is reopened, not silently changed.
 
 ## Q2 — The catalog of estimates and forecasts
 
@@ -375,7 +376,7 @@ v1.
 and 10 years. Each family names its benchmark, and a model is promoted only if it
 beats that benchmark out of sample.
 
-**Owner's decision:** _pending_.
+**Owner's decision (2026-12-06): catalog 1, trimmed and phased** as restated under Q12.
 
 ## Q6 — Coverage, levels and history
 
@@ -426,7 +427,7 @@ univariate coverage is as above.
 
 **Recommendation: 1.**
 
-**Owner's decision:** _pending_.
+**Owner's decision (2026-12-06): option 1.** Broad coverage. Sector aggregates are gated on ADR 0028's load, and today's classification is refused. Realized estimates from 1999; forecast origins from 2001-01-02.
 
 ## Q3, Q4, Q5, Q7–Q10 — later batches
 
@@ -458,10 +459,53 @@ The options are:
 - (c) the engine applies fu's published rule (fu ADR 0003) itself. That is a
   second implementation, which invariant 3 forbids in spirit.
 
-To be asked in batch 2, with a recommendation of (b).
+**Under Q12 option 1** this matters in Phase A. The per-security benchmark
+forecasts and the security-return benchmarks are scored before M9 runs, and a
+score that silently skips delistings is survivorship-biased (invariant 2). So (a)
+would make Phase A's security-level scoring wait on M9 after all.
+
+**Recommendation: (b), done additively.**
+- fafnir adds a `mart` function that applies fu ADR 0003's published rule. The
+  rule is a delisting return by venue and reason, placed by fu methodology §4.
+- Nothing existing changes, and fu is not edited.
+- A test in fafnir checks the function against fu's `return_imputed` rows once a
+  fu run is loaded.
+- An issue in fu proposes adopting the function at its next model version, which
+  is a new version under fu ADR 0009. Until then, the two implementations of one
+  rule are held equal by that test.
+- This is a shared change, so it is coordinated by issue with the factor
+  platform, never by editing its code.
+
+**Owner's decision:** _pending_ (batch 2).
+
+## Q7 — Covariance and correlation (asked in batch 2)
+
+**Decision.** Which covariance forecasts this project produces.
+
+**Evidence.**
+- Security-level covariance is fu's (portable ADR 0058).
+- Under Q12 option 1, Phase B composes security variance from F(h). Producing the
+  factor covariance's horizon term structure F(h) is therefore this project's, and
+  fu's one-session F is its input.
+- The CMAs need an asset-class correlation matrix over about 10–15 classes. The
+  monthly history is short for the post-2001 proxies (Q6), which argues for
+  shrinkage.
+
+**Options.**
+
+| | Option |
+|---|---|
+| **1** | **Recommended.** Asset-class covariance for the CMAs: Ledoit–Wolf-shrunk monthly sample and EWMA, with DCC deferred unless S1 shows it is cheap. It is checked positive semi-definite and refused, not repaired, if it fails, as `po` does. Phase B adds the term structure F(h) of fu's factor covariance. There is no security-level covariance of this project's own |
+| 2 | Asset-class covariance only. Leave F(h) to fu's own roadmap |
+| 3 | Add DCC-GARCH for asset classes in v1 |
+
+**Owner's decision:** _pending_ (batch 2).
 
 ## Decisions log
 
 | Question | Decision | Date | Decided by |
 |---|---|---|---|
-| — | — | — | — |
+| Q12 | Phased: Phase A independent now; Phase B (factor-based security level, factor-implied returns) after fu M9 | 2026-12-06 | owner |
+| Q1 | D′: Python engine, `arch` for the GARCH family, arima-garch as CI cross-check; conditional on S1/S2 | 2026-12-06 | owner |
+| Q2 | Catalog 1, trimmed and split into Phases A and B | 2026-12-06 | owner |
+| Q6 | Broad coverage; sectors gated on ADR 0028; realized from 1999, forecasts from 2001-01-02 | 2026-12-06 | owner |
