@@ -20,7 +20,9 @@
 - [Q3 — Loading](#q3--how-outputs-are-loaded-into-fafnir-asked-in-batch-3)
 - [Q8 — Cadence](#q8--cadence-asked-in-batch-3)
 - [Q10 — Names](#q10--names-asked-in-batch-3)
-- [Q4, Q5, Q9 — later batches](#q4-q5-q9--later-batches)
+- [Q4 — Diagnostics and DQ](#q4--diagnostics-and-data-quality-asked-in-batch-4)
+- [Q9 — Dependencies](#q9--dependencies-on-the-in-flight-efforts-asked-in-batch-4)
+- [Q5 — Capacity](#q5--capacity-asked-once-s4-and-the-operators-measurements-are-in)
 - [Q11 — Delisting returns (added in Phase 0)](#q11--delisting-returns-added-in-phase-0)
 - [Q11b — Phase A scoring before M9](#q11b--phase-a-scoring-before-m9-follow-up-to-q11-asked-in-batch-3)
 - [Q7 — Covariance and correlation](#q7--covariance-and-correlation-asked-in-batch-2)
@@ -469,6 +471,8 @@ registry, and what is stored rather than derived on read.
 | 2 | The same, but extend the `factor` schema and generalize its loader now. Less code, but it touches code M9 depends on, and the prompt forbids that |
 | 3 | The same as 1, but store every horizon. Simpler reads, several times the storage (Q5), and no derive-on-read |
 
+**Owner's decision (2026-12-06): option 1.** A `forecast` schema with `mart.v_forecast_*` views; a sibling store area and loader; its own contract; a series is a registry definition; store state and derive horizons on read, with the layout confirmed by S4.
+
 ## Q8 — Cadence (asked in batch 3)
 
 **Decision.** How often forecasts are produced and refitted, and over what window.
@@ -493,6 +497,8 @@ registry, and what is stored rather than derived on read.
 | 2 | Everything daily. Largest storage and compute, and daily intermediate-horizon return forecasts that overlap heavily and add little |
 | 3 | Everything month-end, including short-horizon volatility. Smallest, but no daily volatility for `risky` or for backtests that rebalance more often |
 
+**Owner's decision (2026-12-06): option 1.** Daily volatility and realized estimates; month-end for the rest; monthly refits on a rolling window of up to 2,520 sessions (minimum 504) with a daily fixed-parameter filter; nightly scoring.
+
 ## Q10 — Names (asked in batch 3)
 
 **Decision.** The engine repository's name, the schema, the `duk` command group and
@@ -513,15 +519,130 @@ the project's ID prefixes.
 | 2 | Engine repository `fc`; schema `fc`; `duk fc`; RV and VM numbered flat |
 | 3 | The owner's own names (answer "Other") |
 
-## Q4, Q5, Q9 — later batches
+**Owner's decision (2026-12-06): option 1.** Engine repository `norn`; schema `forecast`; `duk forecast`; RV-nn requirements, VM-A/VM-B milestones, VP operator items. Creating the `norn` repository is a Phase 3 act, after G1.
 
-- **Q4** is asked once S3 reports.
-- **Q5** is asked once S4 has run and the operator has re-measured the host.
-- **Q9** is now mostly settled. Q12 puts every factor-platform dependency in
-  Phase B, and Q13 adds N-PORT. What remains is which macro-dependent milestones
-  are wanted: inflation expectations for the equity building blocks, and VIX as a
-  regressor and benchmark. Asked with Q4.
-- **Q1** is reconfirmed when S1 and S2 report.
+## Q4 — Diagnostics and data quality (asked in batch 4)
+
+**Decision.** For each of the prompt's three jobs: what checks are built, and where.
+
+**S3 result (2026-12-06).**
+- **Setup.** dorq 0.18.0-dev at `fc8e382`, built out of tree, unchanged. It ran
+  over EWMA(0.94) volatility-forecast series for 20 large caps, 2015–2024, about
+  49.5k values and 197 series-years. Each fault type was injected into its own
+  copy.
+- **Value-level faults: caught.** Every ×100 value or era, zero or negative value,
+  and ×5 one-day spike was caught at error severity. That held with defaults and
+  with a config-only point-series profile (log transform, positivity, bounds
+  0.01–3.0, daily XNYS).
+- **No false positives at warn or above** on the clean series. At info there were
+  about 2.9 per series-year, mostly DQ209 "probably a real move".
+- **Missed.**
+  - **Stale runs** (10 repeated sessions): 0 of 6. DQ501 applies to OHLCV only.
+    Wrapping the values as fake bars caught them, but raised 33 false positives.
+  - **A single missing session**: info only (p ≈ 0.31). It reached error only by
+    bending the coverage priors.
+  - **One ×100 era of five** ended on a real volatility jump. dorq proposed
+    rescaling the clean side.
+- **dorq's real edge** is telling a reverting spike from a real jump. The clean
+  data held real ×4.2 and ×2.5 one-day moves, so a fixed ratio threshold cannot
+  separate them. For EWMA series, one deterministic SQL rule does the same:
+  day-over-day ratio ≥ √λ. For GARCH or range-based series it does not.
+- **Issues for dorq,** filed after G1, never patched here:
+  1. stale runs for point series;
+  2. a "complete" coverage mode for computed series;
+  3. the plausibility term should decide which side of an unpaired DQ202 era to
+     rescale;
+  4. `--isolated` silently ignores `--config`;
+  5. one DQ108 finding per run of out-of-bounds values.
+
+**Job 1, input DQ.** fafnir keeps flags with `detected_at` and `resolved_at`, so
+"open at the origin" can be read for **live** runs. For the backfill there is no
+flag state before the DQ framework existed: it sees today's repaired data, and
+that is stated as a known limitation (invariant 7).
+
+**Options.**
+
+*Job 1: an open error-level flag on a bar inside the fit window or at the origin.*
+- 1. **Recommended:** **produce and flag.** The forecast row carries an
+  `input_dq` flag and the flag's ids in lineage. It is never silently excluded.
+  Scoring reports flagged and unflagged rows separately.
+- 2. Exclude the security at that origin, counted.
+- 3. Proceed, with no flag.
+
+*Job 2: output DQ.*
+- 1. **Recommended:** **SQL checks are primary**, in fafnir's check framework
+  (ADR 0029's precedent). They are:
+  - values are finite;
+  - variances are greater than zero;
+  - bounds;
+  - coverage counted against the universe and the XNYS calendar;
+  - runs of three or more repeated values;
+  - the EWMA √λ floor;
+  - term-structure consistency;
+  - asset-class covariance is positive semi-definite;
+  - manifests agree with the rows.
+
+  **dorq runs in shadow** with the config-only profile, on daily volatility
+  series, for its spike-versus-jump judgement. It starts only after dorq's own
+  bars cutover decision (dorq-efficacy), so it takes nothing from that
+  validation. The five issues are filed after G1.
+- 2. SQL only. File the issues and revisit dorq after its cutover.
+- 3. dorq primary for per-series anomalies. This needs issues 1 and 2 built in
+  dorq first, which this project may not do.
+
+*Job 3: forecast evaluation and model fit.*
+- 1. **Recommended:** in norn's diagnostics module, in two layers, as fu ADR 0008
+  does:
+  - a generic forecast-evaluation layer that imports nothing else from norn;
+  - a model-specific layer.
+
+  The catalog is §7.5–7.6, with HAC errors with at least h−1 lags in every test.
+  Results are loaded into fafnir as aggregates, computed nightly. Thresholds live
+  in a diagnostics configuration outside the model hash, as fu does, and alert
+  through the morning report.
+- 2. The same, but computed in fafnir (SQL and Python) rather than in the engine.
+
+**Owner's decision:** _pending_ (batch 4).
+
+## Q9 — Dependencies on the in-flight efforts (asked in batch 4)
+
+**Already decided.**
+- Every factor-platform dependency is in Phase B (Q12).
+- N-PORT is a new fafnir source in Phase B (Q13).
+- Delisting returns come from fu (Q11, Q11b).
+
+**Still open:** the macro-dependent milestones.
+- fafnir holds only Treasury rates. `core.economic_series` is CHECK-limited to
+  two Treasury quote conventions, so CPI, breakevens or VIX arrive only by the
+  macro effort's migration.
+- Until then, the equity building-block CMA needs an inflation stand-in, and its
+  real-growth term needs one too. Nothing in fafnir provides either point in
+  time.
+
+**Options.**
+1. **Recommended:** a **Phase C**, waiting on the macro effort and read by
+   vintage, with three milestones:
+   - (i) breakeven inflation and survey expectations in the CMAs;
+   - (ii) VIX as the benchmark and a HAR regressor for market volatility;
+   - (iii) real-growth inputs.
+
+   Until (i), the CMA uses a **fixed inflation assumption and real-growth
+   assumption set in the model configuration**. Every CMA table states them as
+   assumptions, not data, and a change to them is a new model version.
+2. Phase C with (i) only. VIX and growth are dropped.
+3. No macro milestones. The fixed assumptions stay.
+
+**Owner's decision:** _pending_ (batch 4).
+
+## Q5 — Capacity (asked once S4 and the operator's measurements are in)
+
+- S4 started 2026-12-06.
+- The operator re-measures the host: `df -h` on the three volumes, the database
+  size, `nproc`, `free -g`, and the S1 CPU benchmark.
+
+## Q1 — reconfirmation
+
+Pending S1 and S2.
 
 ## Q11 — Delisting returns (added in Phase 0)
 
@@ -584,7 +705,7 @@ security that fu never covers: funds and ETFs, and securities without statements
 | 2 | Score now without the delisting return, flagged "survivorship-incomplete", and re-score once M9 is loaded. Faster numbers, but an interim accuracy record that is biased in a known direction |
 | 3 | Defer all security-level and aggregate scoring to after M9. Phase A scores asset classes only |
 
-**Owner's decision:** _pending_ (batch 3).
+**Owner's decision (2026-12-06): option 1.** Targets that span a delisting stay pending until fu's imputed return is loaded, and are then scored, with the accuracy aggregates recomputed. The pending count is stated in every accuracy report. A fund or ETF that closes gets a zero return after its last bar. Other uncovered securities are refused and counted. An aggregate with a pending member is pending.
 
 
 
@@ -623,3 +744,7 @@ security that fu never covers: funds and ETFs, and securities without statements
 | Q11 | Delisting return from fu's `return_imputed` via `duk factor`; scoring across a delisting waits on M9 (see Q11b) | 2026-12-06 | owner |
 | Q13 | N-PORT look-through, US-equity ETFs, Phase B; returns-based cross-check | 2026-12-06 | owner |
 | Q7 | Asset-class covariance (Ledoit–Wolf, EWMA), PSD or refused; F(h) in Phase B; DCC deferred | 2026-12-06 | owner |
+| Q11b | Delisting-spanning targets pending until fu's return is loaded; funds zero after last bar; others refused and counted | 2026-12-06 | owner |
+| Q3 | `forecast` schema, sibling store and loader, own contract, series = registry definition, store state and derive horizons | 2026-12-06 | owner |
+| Q8 | Daily vol and realized; month-end rest; monthly refit on ≤2,520-session rolling window, daily filter | 2026-12-06 | owner |
+| Q10 | `norn`, `forecast`, `duk forecast`, RV / VM-A / VM-B / VP | 2026-12-06 | owner |
