@@ -1,8 +1,8 @@
 # Operation Fafnir — Forecasts: open questions (Phase 1 memo)
 
-- Status: **Phase 1 — open. Gate G0 not passed.** No plan, ADR, migration, issue or
-  production code is written until every question below is decided or deferred by
-  the owner.
+- Status: **Phase 1 complete: every question decided by the owner on
+  2026-12-06. Awaiting Gate G0 approval of this memo.** No plan, ADR, migration,
+  issue or production code is written before G0 is passed.
 - Started: 2026-12-05. Branch `claude/sweet-keller-p1hpf0`.
 - Each question: the decision, the evidence, the options, a recommendation, and
   **the owner's decision with its date**. Spike results are recorded here; spike
@@ -795,7 +795,16 @@ about 7 GB a year, plus about 6.6 GB per new forecast model version on the backu
   nightly step fits in minutes.
 - The root disk is a separate operator item.
 
-**Owner's decision:** _pending_ (batch 6). The S1 CPU benchmark on the host
+**Owner's decision (2026-12-06):**
+- **Volumes:** grow both the backup and the data volume to **160 GB** before
+  Phase A's backfill load (G5).
+- **CPU and memory:** no more.
+- **Store encoding:** dictionary off and BYTE_STREAM_SPLIT on float columns, zstd
+  level 3. Float32 panel values; float64 parameters and the state horizons are
+  derived from.
+- **dorq shadow files:** a short closeout issue for the dorq effort. Keep the
+  nights the efficacy cycles used and delete the rest when shadow ends. Move the
+  directory to the data volume if the root disk has under 3 GB free. The S1 CPU benchmark on the host
   is optional; the host has the same vCPU count as the spike machine.
 
 ## Q1 — reconfirmation (asked in batch 6)
@@ -896,6 +905,12 @@ about 7 GB a year, plus about 6.6 GB per new forecast model version on the backu
    as an investigation.
 2. Compare fitted forecasts directly, with a looser tolerance. This would hide
    the initialisation difference rather than control it.
+
+**Owner's decision (2026-12-06): confirmed, with all three sub-decisions.**
+- `arch`, pinned, is the engine.
+- No variance targeting in v1.
+- The exact skew-t asymmetry weight κ is computed and stored for each fit.
+- A two-layer CI cross-check against arima-garch. Its issues are filed after G1.
 
 ## Q11 — Delisting returns (added in Phase 0)
 
@@ -1003,4 +1018,6 @@ security that fu never covers: funds and ETFs, and securities without statements
 | Q10 | `norn`, `forecast`, `duk forecast`, RV / VM-A / VM-B / VP | 2026-12-06 | owner |
 | Q4 | Input DQ: produce and flag. Output DQ: dorq primary for per-series anomalies (see Q4b). Evaluation: in norn, two layers | 2026-12-06 | owner |
 | Q4b | Interim SQL for set-based checks and dorq's two gaps; dorq flags in its own namespace, never blocks promotion | 2026-12-06 | owner |
+| Q1 (reconfirmed) | `arch` confirmed by S1/S2; no variance targeting in v1; exact skew-t κ per fit; two-layer cross-check | 2026-12-06 | owner |
+| Q5 | Grow both volumes to 160 GB before G5; no more CPU or memory; tuned Parquet encoding | 2026-12-06 | owner |
 | Q9 | Phase C on the macro effort (inflation, VIX, growth); fixed stated assumptions until then | 2026-12-06 | owner |
