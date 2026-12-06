@@ -329,6 +329,12 @@ FORBIDDEN_TO_APP = (
     "landing.edgar_filing_header",
     # The attribute snapshot (0054): mart.v_security_attribute_snapshot exposes it.
     "core.security_attribute_snapshot",
+    # The indicator registry (0056): its reads are mart objects (EI-4), never the
+    # tables, which hold third-party series too (ADR 0034 §4).
+    "core.indicator_series",
+    "core.indicator_vintage",
+    "core.indicator_event",
+    "landing.economic_payload",
 )
 
 
@@ -580,6 +586,14 @@ OPS_READABLE = (
     "factor.current_run",
     "factor.model_def",
     "factor.diagnostic",
+    # The indicator registry (0056): `fafnir indicators status` and the nightly
+    # report read it; the agent reads the same.
+    "core.indicator_series",
+    "core.indicator_lifecycle",
+    "core.indicator_classification",
+    "core.indicator_event",
+    "core.indicator_vintage",
+    "landing.economic_payload",
     # Everything fafnir_read reaches is included by design: triage starts from a
     # flag and ends in the bars and actions that explain it.
     "core.daily_price",
@@ -609,6 +623,17 @@ OPS_FORBIDDEN_WRITES = (
     ),
     ("DELETE factor", "DELETE FROM factor.run"),
     ("CREATE factor", "CREATE TABLE factor.privilege_probe (i int)"),
+    # The indicator registry (0056): an agent never changes it, and never purges.
+    (
+        "INSERT indicator event",
+        "INSERT INTO core.indicator_event (actor, command, action, code, change, "
+        "reason) VALUES ('probe', 'add', 'add', 'PROBE', '{}', 'probe')",
+    ),
+    ("DELETE indicator series", "DELETE FROM core.indicator_series"),
+    (
+        "purge an indicator",
+        "SELECT core.fn_indicator_purge('PROBE', 'probe', 'probe', NULL)",
+    ),
 )
 
 
@@ -945,6 +970,55 @@ def test_the_classification_tables_take_the_schemas_default_privileges(
             ("fafnir_read", "INSERT", "core.security_classification_history", False),
             ("fafnir_app", "SELECT", "ref.industry_map", True),
             ("fafnir_app", "INSERT", "ref.industry_map", False),
+        ):
+            schema = table.split(".")[0]
+            usable = owner.fetchval(
+                "SELECT has_table_privilege(%s, %s, %s) "
+                "AND has_schema_privilege(%s, %s, 'USAGE')",
+                (role, table, privilege, role, schema),
+            )
+            assert usable is expected, (role, privilege, table)
+
+
+# ---------------------------------------------------------------------------
+# The indicator registry (migration 0056, ADR 0031)
+# ---------------------------------------------------------------------------
+def test_the_indicator_purge_is_the_operators_alone(least_privilege_dsn):
+    """Only fafnir_ingest, the operator's CLI, may call the purge; no trigger
+    function is callable by anyone (0056). fafnir_ops is the tier an agent connects
+    as (ADR 0010): it can read the registry and can neither write nor purge."""
+    m.migrate(least_privilege_dsn)
+    purge = "core.fn_indicator_purge(text, text, text, text)"
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        triggers = owner.fetchall("""
+            SELECT p.proname,
+                   has_function_privilege('public', p.oid, 'EXECUTE') AS public_can
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'core' AND p.proname LIKE 'tg_indicator_%'
+            """)
+        assert len(triggers) == 5, triggers
+        assert not any(r["public_can"] for r in triggers), triggers
+        for role, expected in (
+            ("fafnir_ingest", True),
+            ("fafnir_ops", False),
+            ("fafnir_read", False),
+            ("fafnir_app", False),
+        ):
+            assert (
+                owner.fetchval(
+                    "SELECT has_function_privilege(%s, %s, 'EXECUTE')", (role, purge)
+                )
+                is expected
+            ), role
+        for role, privilege, table, expected in (
+            ("fafnir_ingest", "INSERT", "core.indicator_series", True),
+            ("fafnir_ingest", "INSERT", "core.indicator_vintage", True),
+            ("fafnir_ingest", "INSERT", "landing.economic_payload", True),
+            ("fafnir_ingest", "TRUNCATE", "core.indicator_vintage", False),
+            ("fafnir_read", "SELECT", "core.indicator_series", True),
+            ("fafnir_read", "INSERT", "core.indicator_series", False),
+            ("fafnir_ops", "SELECT", "landing.economic_payload", True),
+            ("fafnir_ops", "INSERT", "core.indicator_event", False),
         ):
             schema = table.split(".")[0]
             usable = owner.fetchval(

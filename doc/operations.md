@@ -1910,6 +1910,163 @@ on its own (a value more than seven days old when first seen is `estimated`). To
 reload a span deliberately: `fafnir ingest rates --since 2026-11-01
 --estimate-vintage`.
 
+## The indicator registry
+
+The U.S. leading, coincident and lagging indicators (Operation Fafnir: Economic
+Indicators, [the roadmap](plans/indicators-roadmap.md)) are registered from a
+reviewed file, never by a migration
+([ADR 0031](adr/0031-indicator-registry-lifecycle-and-classification.md)).
+[`doc/indicators/inventory.toml`](indicators/inventory.toml) is the desired state;
+`fafnir indicators sync` makes the registry match it. What exists so far (milestone
+EI-2) is the storage (migration 0056,
+[data dictionary](data_dictionary.md#economic-indicators-migration-0056-adrs-00310032)),
+the registry commands and the catalogue. The loader that fills the vintages is EI-3,
+the reads EI-4, the checks EI-5. The Treasury rates above are untouched: a separate
+family of tables, unchanged byte for byte.
+
+### Applying migration 0056
+
+`0056_indicators` creates nine tables, their triggers and the purge function, and
+writes no row. It changes no existing object, so it takes seconds:
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0056 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
+```
+
+Its down migration refuses while the event log, the landed documents or the
+vintages hold a row: that history is not dropped by a rollback. Its header says how
+to empty them deliberately, after a dump.
+
+### `fafnir indicators sync`
+
+```bash
+fafnir indicators sync --dry-run                         # what would change
+fafnir indicators sync --dry-run --format json           # the plan as one object
+fafnir indicators sync --yes --pr 412 --reason "EI-3: lag rules and bounds"
+```
+
+- **Off a terminal** (a script, an agent), `--yes` or `--dry-run` is required; on a
+  terminal it shows the plan and asks. A write needs `--reason` and `--pr` (the pull
+  request that reviewed the file); `--by` overrides the login recorded as the actor,
+  and `--authorised-by` records the owner's authorisation for an agent's sync.
+- **A dry run writes nothing**: no event, no run row, nothing. It plans under the
+  same lock as a real sync and rolls back.
+- **One event per change**, in `core.indicator_event`: the actor, the reason, the
+  pull request and the git commit of `inventory.toml` that was applied. A sync
+  refuses an inventory with uncommitted changes, or one outside a git checkout, so
+  the commit on the event is the content that was applied.
+- **Active needs a lag rule and bounds.** A series the file would make active
+  without `lag_rule_days` (a derived series needs none: its availability is its
+  inputs') and `bounds` is refused. Nothing is defaulted.
+- **A series is applied whole or not at all.** An entry with any refused part
+  writes nothing; the other entries are applied. The command then exits 1.
+- **Identity never changes**: `source`, `source_code`, `frequency`, `geography` and
+  a composite's panel. A different series is a new code.
+- **History is appended, in date order.** A series' first lifecycle and
+  classification records hold from the start (`-infinity`), whatever dates the
+  entry states. After that:
+  - **retire**: add `retired_from = YYYY-MM-DD` to the entry. Loading stops from
+    that date; the history stays, and a read as of an earlier date still has the
+    series. A retirement is not moved once made.
+  - **reactivate**: replace `retired_from` with `active_from`, a later date.
+  - **reclassify**: change `panel` (or `canonical`, or the `empirical` evidence)
+    and set `classification_from`, a date after the record in force. The record
+    before it stays.
+  A date that is not after the record it follows is refused.
+- **Nothing leaves by sync.** A registered series the file no longer lists is
+  reported and the command exits 1; retire it instead. A purged code in the file is
+  refused: a purged code is never registered again.
+- **Source-stated fields** (`units`, `seasonal_adjustment`, `release_id`,
+  `release_time_et`) are set where the file states them and left alone where it
+  does not: the loader records them from the source (EI-3).
+
+It exits 0 when the registry matches the file afterwards, 1 when anything was
+refused or is registered but not in the file, and 2 on a usage error. Running it
+twice changes nothing the second time.
+
+**What the first sync will do.** Refuse all 47 entries of the approved inventory:
+no fetched series has a lag rule or bounds yet, and no derived series or composite
+has bounds. Those are measured from the vintages in EI-3 (the inventory's header
+says so), and the sync applies nothing until a reviewed change sets them.
+
+### Single changes: `add`, `retire`, `reclassify`
+
+For an operator in a hurry. Each writes one event with no inventory commit, and
+prints the inventory edit that must follow in a pull request; until it merges,
+`sync --dry-run` shows the file and the registry apart (and a sync refuses to undo
+the change).
+
+```bash
+fafnir indicators add T10Y2Y --inventory ~/inventory.toml --yes --reason "..."
+fafnir indicators retire HOUST --from 2027-01-01 --yes --reason "..."
+fafnir indicators reclassify PERMIT --panel coincident --from 2027-01-01 \
+    --yes --reason "..."          # --canonical "source": default, the current one
+```
+
+`add` reads the entry from the file given (a working copy holding it) under the
+same rules as sync. Each takes `--dry-run`, `--pr`, `--by`, `--authorised-by` and
+`--format json`.
+
+### `fafnir indicators status`
+
+Writes nothing. Lists every registered series (tier, source, state and since when,
+panel of use, vintages held) and what `sync` would do. `--format json` adds
+`in_sync`. It exits 0 either way. An agent on the host may run it and
+`sync --dry-run`; it may run a sync only with the owner's authorisation for that
+change, recorded with `--authorised-by` (ADR 0031 §2). The MCP `ops` profile's
+read-only `indicator_registry_status` tool is not built yet: it arrives with the
+other indicator MCP tools (EI-6,
+[#342](https://github.com/rtrimble13/fafnir/issues/342)), when the registry holds
+series to report.
+
+### `fafnir indicators purge`
+
+Deletes a retired series and everything stored for it: its vintages, landed
+documents, lifecycle and classification records, and its registry row. The events
+stay, with a `purge` event counting what went. It is the operator's alone: no MCP
+tool reaches it, and only `fafnir_ingest` may call `core.fn_indicator_purge`.
+
+```bash
+scripts/backup_dump.sh                                    # a fresh dump first
+fafnir indicators purge HOUST --confirm HOUST --dry-run   # what would go
+fafnir indicators purge HOUST --confirm HOUST --yes --reason "..."
+```
+
+It refuses unless:
+
+- the series is retired, and no other series takes it as an input;
+- `--confirm` repeats the code;
+- **a logical dump taken after the series' last write** is in the backup directory
+  (`--backup-dir`, else `$FAFNIR_BACKUP_DIR`, else `/var/backups/fafnir`, the
+  directory `scripts/backup_dump.sh` writes to). A dump is a `fafnir_*.dump` file
+  that `pg_restore -l` reads; its listing must name this database, hold the data
+  of the five tables the purge deletes from and the event log, and give a creation
+  time (to the second, read in UTC) strictly after the series' last write: its
+  latest event, lifecycle or classification record, vintage or landed document. A
+  dump of only the indicator tables qualifies. The command lists every dump it
+  passed over and why.
+
+The dump is how a purge is undone: restore the series' rows from it
+(`pg_restore -a -t ...` into a scratch database, then copy). A dump started while a
+write to the series was still uncommitted could miss it; the loader stops for a
+retired series, so a purge never races one.
+
+### The catalogue
+
+[`doc/indicators/catalogue.md`](indicators/catalogue.md) is generated from the
+inventory, never edited:
+
+```bash
+fafnir indicators catalogue            # rewrite it
+fafnir indicators catalogue --check    # fail when it is stale
+```
+
+The docs gate runs the check on every pull request, from the checkout without
+installing fafnir (`PYTHONPATH=src python3 -m fafnir.indicators.catalogue --check`),
+so a change to the inventory carries its regenerated catalogue in the same pull
+request. A malformed inventory fails the check too.
+
 ## Industry classification history
 
 Each security's SIC code over time, from SEC EDGAR filing headers (migration 0052,

@@ -11505,5 +11505,689 @@ def classification_map_load(
     )
 
 
+# ---------------------------------------------------------------------------
+# indicators group (ADR 0031, migration 0056)
+# ---------------------------------------------------------------------------
+_INDICATOR_FORMAT = click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["table", "json"]),
+    default="table",
+    show_default=True,
+    help="json: one object on stdout.",
+)
+
+
+def _indicator_writer_options(func):
+    """The options every writing ``indicators`` command shares."""
+    for option in reversed(
+        [
+            click.option(
+                "--dry-run", is_flag=True, help="Say what would change; write nothing."
+            ),
+            click.option(
+                "--yes",
+                is_flag=True,
+                help="Apply without asking (required off a terminal).",
+            ),
+            click.option(
+                "--reason", help="Why: recorded on every event. Required to write."
+            ),
+            click.option(
+                "--by", "actor", help="Who is making the change (default: your login)."
+            ),
+            click.option(
+                "--authorised-by",
+                "authorisation",
+                help="For an agent's change: the owner's authorisation, as stated.",
+            ),
+            _INDICATOR_FORMAT,
+        ]
+    ):
+        func = option(func)
+    return func
+
+
+def _indicator_gate(dry_run: bool, yes: bool, reason: Optional[str]) -> None:
+    """Off a terminal, a writing command needs --yes or --dry-run (ADR 0031 §2):
+    nothing may stop on a prompt nobody can answer. A write needs a reason."""
+    import sys
+
+    if not dry_run and not yes and not sys.stdin.isatty():
+        raise click.UsageError(
+            "Not on a terminal: give --dry-run to see the plan, or --yes to apply it."
+        )
+    if not dry_run and not (reason and reason.strip()):
+        raise click.UsageError("--reason is required to write: it is on every event.")
+
+
+def _indicator_inventory(path: Optional[str]):
+    from pathlib import Path
+
+    from fafnir.indicators import inventory as inv
+
+    try:
+        target = Path(path) if path else inv.find_inventory()
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from exc
+    try:
+        return target, inv.load(target)
+    except FileNotFoundError as exc:
+        raise click.ClickException(f"{target}: not found") from exc
+    except inv.InventoryRefused as exc:
+        raise click.ClickException(
+            f"{target.name} is refused:\n" + "\n".join(f"  {p}" for p in exc.problems)
+        ) from exc
+
+
+def _indicator_report(
+    fmt: str, payload: dict, plan, edit: Optional[str] = None
+) -> None:
+    """Print a plan (and the inventory edit a single change needs)."""
+    import json
+
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {**payload, **plan.summary(), "inventory_edit": edit},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    head = payload.get("headline")
+    if head:
+        click.echo(head)
+    if plan.changes:
+        _echo_table(
+            ["CODE", "ACTION", "WHAT"],
+            [[c.code, c.action, _indicator_what(c)] for c in plan.changes],
+        )
+    for refusal in plan.refusals:
+        click.echo(f"REFUSED {refusal.code}: " + "; ".join(refusal.reasons))
+    if plan.not_in_file:
+        click.echo(
+            "Registered but not in the inventory (a series leaves only by purge; "
+            "retire it with retired_from instead): " + ", ".join(plan.not_in_file)
+        )
+    for note in plan.notes:
+        click.echo(f"Note: {note}")
+    counts = plan.summary()["counts"]
+    click.echo(
+        f"{counts['changes']} change(s), {counts['refused']} refused, "
+        f"{counts['unchanged']} unchanged, {counts['not_in_file']} not in the file."
+    )
+    if edit:
+        click.echo("")
+        click.echo(edit)
+
+
+def _indicator_what(change) -> str:
+    if change.action == "update":
+        return ", ".join(sorted(change.fields))
+    if change.action in ("retire", "reactivate"):
+        return "from " + change.lifecycle[0]["effective_from"]
+    if change.action == "reclassify":
+        return "; ".join(
+            f"{r['basis']} {r['panel'] or r['method']} from {r['effective_from']}"
+            for r in change.classifications
+        )
+    return f"{change.fields.get('tier')} {change.fields.get('source')}"
+
+
+def _indicator_apply(ctx, *, dry_run, yes, fmt, payload, edit=None, **event):
+    """Lock, plan, confirm, write, commit, and only then print (the commit comes
+    before the first line of output: test_cli_commit_before_output)."""
+    from fafnir.db import repository as repo
+
+    plan_of = payload.pop("_plan")
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_indicator_registry(database)
+        plan = plan_of(repo.indicator_registry_state(database))
+        events: list = []
+        apply = not dry_run and bool(plan.changes)
+        if apply and not yes:
+            _indicator_report("table", {"headline": "The plan:"}, plan)
+            click.confirm("Apply these changes?", abort=True, err=True)
+        if apply:
+            events = repo.apply_indicator_changes(database, plan.changes, **event)
+            database.commit()
+        else:
+            database.rollback()
+    payload.update(dry_run=dry_run, applied=apply, event_ids=events)
+    payload["headline"] = (
+        "Dry run: nothing written."
+        if dry_run
+        else (f"Applied {len(events)} change(s)." if apply else "Nothing to apply.")
+    )
+    if callable(edit):
+        edit = edit(plan)
+    _indicator_report(fmt, payload, plan, edit)
+    if plan.drift:
+        ctx.exit(1)
+
+
+@main.group()
+def indicators():
+    """The economic indicator registry (ADR 0031): sync it from the inventory.
+
+    \b
+    doc/indicators/inventory.toml is the desired state; `sync` applies it. The
+    single changes (add, retire, reclassify) are for an operator in a hurry and
+    print the inventory edit that must follow. `purge` is the operator's alone.
+    """
+
+
+@indicators.command("sync")
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request that reviewed the file. Required to write.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_sync(
+    ctx, path, pull_request, dry_run, yes, reason, actor, authorisation, fmt
+):
+    """Make the registry match the inventory, one event per change.
+
+    \b
+      fafnir indicators sync --dry-run
+      fafnir indicators sync --yes --pr 412 --reason "add the extended tier"
+
+    Adds new series, updates fields, retires, reactivates and reclassifies as the
+    file says, and records the file's git commit on every event. A series that
+    would be active without a lag rule and bounds, that changes an identity field,
+    or whose dated change is not after the record it follows, is refused whole;
+    the rest is applied. Nothing is deleted: a registered series missing from the
+    file is reported. Running it twice changes nothing the second time.
+
+    Exits 0 when the registry matches the file afterwards, 1 when anything was
+    refused or is registered but missing from the file.
+    """
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    if not dry_run and pull_request is None:
+        raise click.UsageError(
+            "--pr is required to write: the file is applied from a reviewed pull request."
+        )
+    target, inventory = _indicator_inventory(path)
+    commit = reg.inventory_commit(target)
+    if not dry_run and (commit.commit is None or commit.dirty):
+        raise click.ClickException(
+            f"{target} has uncommitted changes or is not committed "
+            f"({commit.problem or 'git status shows it modified'}): a sync records the "
+            "file's commit on every event, so it applies only a committed file."
+        )
+    _indicator_apply(
+        ctx,
+        dry_run=dry_run,
+        yes=yes,
+        fmt=fmt,
+        payload={
+            "command": "sync",
+            "inventory": str(target),
+            "inventory_commit": commit.commit,
+            "inventory_dirty": commit.dirty,
+            "_plan": lambda state: reg.plan_sync(inventory, state),
+        },
+        actor=actor or _os_user(),
+        command="sync",
+        reason=reason,
+        authorisation=authorisation,
+        pull_request=pull_request,
+        inventory_commit=commit.commit,
+    )
+
+
+@indicators.command("add")
+@click.argument("code")
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="The file holding the new entry. Default: the repository's.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request, if one is open.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_add(
+    ctx, code, path, pull_request, dry_run, yes, reason, actor, authorisation, fmt
+):
+    """Register one series ahead of its pull request.
+
+    \b
+      fafnir indicators add T10Y2Y --inventory ~/inventory.toml --dry-run
+
+    Reads CODE's entry from the inventory given (a working copy holding the new
+    entry), applies the same rules as sync to it alone, and prints the entry the
+    repository's inventory must then hold. The event records no commit.
+    """
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    target, inventory = _indicator_inventory(path)
+    if code not in inventory.series:
+        raise click.ClickException(f"{code} is not in {target}")
+
+    def plan_of(state):
+        if code in state.series:
+            plan = reg.Plan()
+            plan.refusals.append(
+                reg.Refusal(code, ("already registered: change it with sync",))
+            )
+            return plan
+        return reg.plan_sync(inventory, state, only=[code])
+
+    _indicator_apply(
+        ctx,
+        dry_run=dry_run,
+        yes=yes,
+        fmt=fmt,
+        payload={"command": "add", "inventory": str(target), "_plan": plan_of},
+        edit=reg.add_edit(target, code),
+        actor=actor or _os_user(),
+        command="add",
+        reason=reason,
+        authorisation=authorisation,
+        pull_request=pull_request,
+    )
+
+
+@indicators.command("retire")
+@click.argument("code")
+@click.option(
+    "--from",
+    "effective_from",
+    required=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The first date the series is retired.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request, if one is open.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_retire(
+    ctx,
+    code,
+    effective_from,
+    pull_request,
+    dry_run,
+    yes,
+    reason,
+    actor,
+    authorisation,
+    fmt,
+):
+    """Retire one series from a date: loading stops, history stays.
+
+    \b
+      fafnir indicators retire HOUST --from 2027-01-01 --reason "..." --yes
+
+    Prints the inventory edit (retired_from) the file then needs.
+    """
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    when = effective_from.date().isoformat()
+    holder: dict = {}
+
+    def plan_of(state):
+        plan, holder["edit"] = reg.plan_retire(state, code, when)
+        return plan
+
+    _indicator_apply(
+        ctx,
+        dry_run=dry_run,
+        yes=yes,
+        fmt=fmt,
+        payload={"command": "retire", "_plan": plan_of},
+        edit=lambda plan: holder.get("edit") if plan.changes else None,
+        actor=actor or _os_user(),
+        command="retire",
+        reason=reason,
+        authorisation=authorisation,
+        pull_request=pull_request,
+    )
+
+
+@indicators.command("reclassify")
+@click.argument("code")
+@click.option(
+    "--panel",
+    required=True,
+    type=click.Choice(["leading", "coincident", "lagging", "none", "label"]),
+)
+@click.option(
+    "--from",
+    "effective_from",
+    required=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The first date the new classification holds.",
+)
+@click.option(
+    "--canonical",
+    help="The record's source (CB LEI, a paper). Default: the current record's.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request, if one is open.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_reclassify(
+    ctx,
+    code,
+    panel,
+    effective_from,
+    canonical,
+    pull_request,
+    dry_run,
+    yes,
+    reason,
+    actor,
+    authorisation,
+    fmt,
+):
+    """Move one series to a panel from a date: a new canonical record.
+
+    \b
+      fafnir indicators reclassify PERMIT --panel coincident --from 2027-01-01 \\
+          --reason "..." --yes
+
+    The record before the date is kept, so a panel as of an earlier date is
+    unchanged. Prints the inventory edit the file then needs.
+    """
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    when = effective_from.date().isoformat()
+    holder: dict = {}
+
+    def plan_of(state):
+        plan, holder["edit"] = reg.plan_reclassify(state, code, panel, when, canonical)
+        return plan
+
+    _indicator_apply(
+        ctx,
+        dry_run=dry_run,
+        yes=yes,
+        fmt=fmt,
+        payload={"command": "reclassify", "_plan": plan_of},
+        edit=lambda plan: holder.get("edit") if plan.changes else None,
+        actor=actor or _os_user(),
+        command="reclassify",
+        reason=reason,
+        authorisation=authorisation,
+        pull_request=pull_request,
+    )
+
+
+@indicators.command("status")
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_status(ctx, path, fmt):
+    """The registry, and how far it is from the inventory. Writes nothing.
+
+    \b
+      fafnir indicators status
+      fafnir indicators status --format json
+
+    Lists every registered series with its state, panel of use and vintages, and
+    what `sync` would do. Exits 0 whether or not the two differ; `in_sync` (json)
+    and the last line (table) say which.
+    """
+    import json
+
+    from fafnir.db import repository as repo
+    from fafnir.indicators import registry as reg
+
+    target, inventory = _indicator_inventory(path)
+    commit = reg.inventory_commit(target)
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = repo.indicator_registry_rows(database)
+        plan = reg.plan_sync(inventory, repo.indicator_registry_state(database))
+        database.rollback()
+    in_sync = not (plan.changes or plan.drift)
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "command": "status",
+                    "inventory": str(target),
+                    "inventory_commit": commit.commit,
+                    "inventory_dirty": commit.dirty,
+                    "in_sync": in_sync,
+                    "registry": [reg.jsonable(dict(r)) for r in rows],
+                    **plan.summary(),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    if rows:
+        _echo_table(
+            [
+                "CODE",
+                "TIER",
+                "SOURCE",
+                "FREQ",
+                "STATE",
+                "FROM",
+                "PANEL",
+                "VINTAGES",
+                "LAST LOAD",
+            ],
+            [
+                [
+                    r["code"],
+                    r["tier"],
+                    r["source"],
+                    r["frequency"],
+                    r["state"],
+                    r["state_from"],
+                    r["panel"] or "-",
+                    str(r["vintages"]),
+                    (
+                        r["last_loaded_at"].isoformat(timespec="seconds")
+                        if r["last_loaded_at"]
+                        else "-"
+                    ),
+                ]
+                for r in rows
+            ],
+            right=(7,),
+        )
+    else:
+        click.echo("The registry is empty.")
+    click.echo("")
+    _indicator_report(
+        "table", {"headline": "What `fafnir indicators sync` would do:"}, plan
+    )
+    click.echo(
+        "In sync with the inventory."
+        if in_sync
+        else f"Not in sync with {target.name} ({commit.commit or 'uncommitted'})."
+    )
+
+
+@indicators.command("purge")
+@click.argument("code")
+@click.option(
+    "--confirm",
+    "confirm_code",
+    required=True,
+    help="CODE again: a purge cannot be undone.",
+)
+@click.option("--reason", help="Why: recorded on the purge event. Required to write.")
+@click.option(
+    "--backup-dir",
+    type=click.Path(file_okay=False),
+    help="Where the logical dumps are (default: $FAFNIR_BACKUP_DIR or /var/backups/fafnir).",
+)
+@click.option("--by", "actor", help="Who is purging (default: your login).")
+@click.option(
+    "--dry-run", is_flag=True, help="Say what would be deleted; delete nothing."
+)
+@click.option(
+    "--yes", is_flag=True, help="Purge without asking (required off a terminal)."
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_purge(
+    ctx, code, confirm_code, reason, backup_dir, actor, dry_run, yes, fmt
+):
+    """Delete a retired series and everything stored for it. The operator's alone.
+
+    \b
+      fafnir indicators purge HOUST --confirm HOUST --dry-run
+      fafnir indicators purge HOUST --confirm HOUST --reason "..." --yes
+
+    Refuses unless the series is retired, no other series takes it as an input,
+    and a logical dump of this database taken after the series' last write is in
+    the backup directory (a fafnir_*.dump file that pg_restore -l reads, naming
+    this database, created after the last write and holding the indicator
+    tables' data: scripts/backup_dump.sh writes one). Deletes its vintages, landed
+    documents, lifecycle and classification records and registry row; the events
+    stay, with a purge event. Never offered to an agent: no MCP tool reaches it,
+    and only fafnir_ingest may call core.fn_indicator_purge.
+    """
+    import json
+    import os
+    from pathlib import Path
+
+    import psycopg
+
+    from fafnir.db import repository as repo
+    from fafnir.indicators import registry as reg
+
+    if confirm_code != code:
+        raise click.UsageError(f"--confirm must repeat the code: {code}")
+    _indicator_gate(dry_run, yes, reason)
+    directory = Path(
+        backup_dir or os.environ.get("FAFNIR_BACKUP_DIR") or "/var/backups/fafnir"
+    )
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_indicator_registry(database)
+        stored = repo.indicator_registry_state(database).series.get(code)
+        if stored is None:
+            raise click.ClickException(f"{code} is not registered")
+        refusals = []
+        if stored.state != "retired":
+            refusals.append(f"{code} is {stored.state}, not retired: retire it first")
+        last = repo.indicator_last_write(database, code)
+        if last is None:
+            raise click.ClickException(
+                f"{code} has no recorded write to date a dump against"
+            )
+        dbname = database.fetchval("SELECT current_database()")
+        dump, passed = reg.find_dump(directory, dbname, last)
+        if dump is None:
+            refusals.append(
+                f"no logical dump of {dbname} taken after the last write "
+                f"({last.isoformat()}) is in {directory}; take one "
+                "(scripts/backup_dump.sh) and run this again"
+            )
+        counts = repo.indicator_purge_counts(database, code)
+        deleted = None
+        if not refusals and not dry_run:
+            if not yes:
+                click.confirm(
+                    f"Purge {code} and delete {counts}?", abort=True, err=True
+                )
+            try:
+                deleted = repo.purge_indicator(
+                    database, code, actor=actor or _os_user(), reason=reason
+                )
+            except psycopg.errors.RestrictViolation as exc:
+                raise click.ClickException(str(exc).splitlines()[0]) from exc
+            database.commit()
+        else:
+            database.rollback()
+    result = {
+        "command": "purge",
+        "code": code,
+        "dry_run": dry_run,
+        "purged": deleted is not None,
+        "would_delete": counts,
+        "deleted": deleted,
+        "dump": (
+            None
+            if dump is None
+            else {"path": dump.path, "created_at": dump.created_at.isoformat()}
+        ),
+        "dumps_passed_over": [{"file": f, "reason": r} for f, r in passed],
+        "refusals": refusals,
+    }
+    if fmt == "json":
+        click.echo(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        if dump is not None:
+            click.echo(f"Dump: {dump.path} (created {dump.created_at.isoformat()})")
+        for name, why in passed:
+            click.echo(f"Passed over {name}: {why}")
+        for refusal in refusals:
+            click.echo(f"REFUSED: {refusal}")
+        click.echo(
+            (
+                "Purged"
+                if deleted
+                else "Would delete" if not refusals else "Nothing deleted. It holds"
+            )
+            + ": "
+            + ", ".join(f"{t} {n}" for t, n in (deleted or counts).items())
+        )
+    if refusals:
+        ctx.exit(1)
+
+
+@indicators.command("catalogue")
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@click.option(
+    "--check",
+    is_flag=True,
+    help="Fail when the catalogue is not what the inventory renders to.",
+)
+@click.pass_context
+def indicators_catalogue(ctx, path, check):
+    """Render doc/indicators/catalogue.md from the inventory (the docs gate runs
+    `--check`). Touches no database."""
+    from fafnir.indicators import catalogue
+
+    argv = (["--inventory", path] if path else []) + (["--check"] if check else [])
+    ctx.exit(catalogue.main(argv))
+
+
 if __name__ == "__main__":
     main()

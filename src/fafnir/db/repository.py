@@ -10189,3 +10189,342 @@ def attribute_snapshot_later_than(db: Database, day: date) -> Optional[date]:
         "WHERE snapshot_date > %s",
         (day,),
     )
+
+
+# ---------------------------------------------------------------------------
+# The economic indicator registry (migration 0056, ADR 0031)
+# ---------------------------------------------------------------------------
+#: core.indicator_series' columns as the inventory names them; ``release`` is
+#: the source's release id, held through core.indicator_release.
+_INDICATOR_COLUMNS = {
+    "source": "s.source",
+    "source_code": "s.source_code",
+    "title": "s.title",
+    "units": "s.units",
+    "frequency": "s.frequency",
+    "seasonal_adjustment": "s.seasonal_adjustment",
+    "geography": "s.geography",
+    "tier": "s.tier",
+    "licence": "s.licence",
+    "licence_note": "s.licence_note",
+    "release": "r.source_release_id",
+    "release_time_et": "to_char(s.release_time_et, 'HH24:MI')",
+    "lag_rule_days": "s.lag_rule_days",
+    "bound_low": "s.bound_low",
+    "bound_high": "s.bound_high",
+    "derivation": "s.derivation",
+    "derivation_version": "s.derivation_version",
+    "inputs": "s.inputs",
+    "composite_of": "s.composite_of",
+    "base_year": "s.base_year",
+    "min_member_share": "s.min_member_share",
+    "composite": "s.composite",
+    "composite_basis": "s.composite_basis",
+    "composite_change": "s.composite_change",
+    "sign": "s.sign",
+    "note": "s.note",
+}
+
+
+def lock_indicator_registry(db: Database) -> None:
+    """Serialise registry writers for the rest of the transaction: a sync reads
+    the registry, plans, then writes, and two at once would each plan against a
+    state the other is changing. Readers are not blocked."""
+    db.execute(
+        "LOCK TABLE core.indicator_series, core.indicator_lifecycle, "
+        "core.indicator_classification, core.indicator_event "
+        "IN SHARE ROW EXCLUSIVE MODE"
+    )
+
+
+def indicator_registry_state(db: Database) -> Any:
+    """The registry as :func:`fafnir.indicators.registry.plan_sync` reads it:
+    each series' fields, its current lifecycle record and its current
+    classification record of each basis, and the codes purged. Dates are text, so
+    that ``-infinity`` reads back as itself."""
+    from fafnir.indicators import registry as reg
+
+    columns = ", ".join(f"{sql} AS {name}" for name, sql in _INDICATOR_COLUMNS.items())
+    rows = db.fetchall(f"""
+        SELECT s.indicator_id, s.code, {columns}
+          FROM core.indicator_series s
+          LEFT JOIN core.indicator_release r ON r.release_id = s.release_id
+         ORDER BY s.code
+        """)
+    # ORDER BY names the qualified date column: an unqualified effective_from
+    # would match the ::text output alias and sort by collation, under which
+    # en_US puts '-infinity' after '2027-01-01'.
+    states = {row["indicator_id"]: row for row in db.fetchall("""
+            SELECT DISTINCT ON (l.indicator_id) l.indicator_id, l.state,
+                   l.effective_from::text AS effective_from
+              FROM core.indicator_lifecycle l
+             ORDER BY l.indicator_id, l.effective_from DESC
+            """)}
+    records: dict = {}
+    classified = db.fetchall("""
+        SELECT DISTINCT ON (c.indicator_id, c.basis) c.indicator_id, c.basis, c.panel,
+               c.source, c.method, c.evidence, c.is_record_of_use,
+               c.effective_from::text AS effective_from
+          FROM core.indicator_classification c
+         ORDER BY c.indicator_id, c.basis, c.effective_from DESC
+        """)
+    for row in classified:
+        records.setdefault(row["indicator_id"], {})[row["basis"]] = row
+    series = {}
+    for row in rows:
+        sid = row["indicator_id"]
+        life = states.get(sid)
+        if life is None:
+            raise ValueError(
+                f"indicator series {row['code']} has no lifecycle record; the "
+                "registry is not one a sync wrote"
+            )
+        series[row["code"]] = reg.Stored(
+            indicator_id=sid,
+            fields={name: row[name] for name in _INDICATOR_COLUMNS},
+            state=life["state"],
+            state_from=life["effective_from"],
+            canonical=records.get(sid, {}).get("canonical"),
+            empirical=records.get(sid, {}).get("empirical"),
+        )
+    purged = {row["code"]: row["occurred_at"].isoformat() for row in db.fetchall("""
+            SELECT code, max(occurred_at) AS occurred_at
+              FROM core.indicator_event
+             WHERE action = 'purge'
+             GROUP BY code
+            """) if row["code"] not in series}
+    return reg.State(series=series, purged=purged)
+
+
+def _indicator_release_id(db: Database, source: str, release: Optional[str]) -> Any:
+    """core.indicator_release's id for a source's release, adding the row (with
+    nothing but its ids: the loader reads its name and link) where it is new."""
+    if release is None:
+        return None
+    db.execute(
+        "INSERT INTO core.indicator_release (source, source_release_id) "
+        "VALUES (%s, %s) ON CONFLICT (source, source_release_id) DO NOTHING",
+        (source, release),
+    )
+    return db.fetchval(
+        "SELECT release_id FROM core.indicator_release "
+        "WHERE source = %s AND source_release_id = %s",
+        (source, release),
+    )
+
+
+def _indicator_value(db: Database, name: str, value: Any, source: str) -> Any:
+    if name == "release":
+        return _indicator_release_id(db, source, value)
+    if name == "inputs" and value is not None:
+        return list(value)
+    return value
+
+
+def apply_indicator_changes(
+    db: Database,
+    changes: Sequence[Any],
+    *,
+    actor: str,
+    command: str,
+    reason: str,
+    authorisation: Optional[str] = None,
+    pull_request: Optional[int] = None,
+    inventory_commit: Optional[str] = None,
+) -> list[int]:
+    """Write :class:`fafnir.indicators.registry.Change` s in order, one
+    ``core.indicator_event`` each, with the records it makes. The caller holds
+    :func:`lock_indicator_registry`, planned under it, and commits. Returns the
+    event ids."""
+    from fafnir.indicators import registry as reg
+
+    ids = {
+        row["code"]: row["indicator_id"]
+        for row in db.fetchall("SELECT code, indicator_id FROM core.indicator_series")
+    }
+    events = []
+    for change in changes:
+        if change.action == "add":
+            fields = change.fields
+            names = list(_INDICATOR_COLUMNS)
+            values = [
+                _indicator_value(db, n, fields[n], fields["source"]) for n in names
+            ]
+            columns = ["release_id" if n == "release" else n for n in names]
+            ids[change.code] = db.fetchval(
+                f"INSERT INTO core.indicator_series (code, {', '.join(columns)}) "
+                f"VALUES (%s, {', '.join(['%s'] * len(columns))}) "
+                "RETURNING indicator_id",
+                (change.code, *values),
+            )
+        indicator_id = ids.get(change.code)
+        if indicator_id is None:
+            raise ValueError(f"{change.code} is not registered")
+        event_id = db.fetchval(
+            """
+            INSERT INTO core.indicator_event
+                   (actor, authorisation, command, action, code, indicator_id,
+                    change, reason, pull_request, inventory_commit)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+            RETURNING event_id
+            """,
+            (
+                actor,
+                authorisation,
+                command,
+                change.action,
+                change.code,
+                indicator_id,
+                json.dumps(change.event_change(), sort_keys=True),
+                reason,
+                pull_request,
+                inventory_commit,
+            ),
+        )
+        events.append(event_id)
+        if change.action == "update":
+            source = db.fetchval(
+                "SELECT source FROM core.indicator_series WHERE indicator_id = %s",
+                (indicator_id,),
+            )
+            sets, params = [], []
+            for name, value in change.fields.items():
+                sets.append(("release_id" if name == "release" else name) + " = %s")
+                params.append(_indicator_value(db, name, value, source))
+            db.execute(
+                f"UPDATE core.indicator_series SET {', '.join(sets)}, "
+                "updated_at = now() WHERE indicator_id = %s",
+                (*params, indicator_id),
+            )
+        for record in change.lifecycle:
+            db.execute(
+                "INSERT INTO core.indicator_lifecycle "
+                "(indicator_id, state, effective_from, event_id) "
+                "VALUES (%s, %s, %s::date, %s)",
+                (indicator_id, record["state"], record["effective_from"], event_id),
+            )
+        for record in change.classifications:
+            db.execute(
+                """
+                INSERT INTO core.indicator_classification
+                       (indicator_id, basis, panel, source, method, evidence,
+                        is_record_of_use, effective_from, event_id)
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s::date, %s)
+                """,
+                (
+                    indicator_id,
+                    record["basis"],
+                    record["panel"],
+                    record["source"],
+                    record["method"],
+                    (
+                        None
+                        if record["evidence"] is None
+                        else json.dumps(
+                            reg.jsonable(record["evidence"]), sort_keys=True
+                        )
+                    ),
+                    record["is_record_of_use"],
+                    record["effective_from"],
+                    event_id,
+                ),
+            )
+    return events
+
+
+def indicator_last_write(db: Database, code: str) -> Optional[datetime]:
+    """The last time anything about a series was written: its events, its
+    lifecycle and classification records, its vintages and its landed documents.
+    A purge needs a dump taken after it. None for an unknown code."""
+    return db.fetchval(
+        """
+        WITH s AS (SELECT indicator_id FROM core.indicator_series WHERE code = %s)
+        SELECT greatest(
+            (SELECT max(occurred_at) FROM core.indicator_event WHERE code = %s),
+            (SELECT max(recorded_at) FROM core.indicator_lifecycle
+              WHERE indicator_id = (SELECT indicator_id FROM s)),
+            (SELECT max(recorded_at) FROM core.indicator_classification
+              WHERE indicator_id = (SELECT indicator_id FROM s)),
+            (SELECT max(loaded_at) FROM core.indicator_vintage
+              WHERE indicator_id = (SELECT indicator_id FROM s)),
+            (SELECT max(landed_at) FROM landing.economic_payload
+              WHERE indicator_id = (SELECT indicator_id FROM s)))
+         WHERE EXISTS (SELECT 1 FROM s)
+        """,
+        (code, code),
+    )
+
+
+def indicator_purge_counts(db: Database, code: str) -> dict:
+    """The rows a purge of ``code`` would delete, per table, as the purge
+    function reports them: what ``purge --dry-run`` prints."""
+    row = db.fetchone(
+        """
+        SELECT
+          (SELECT count(*) FROM core.indicator_vintage v
+            WHERE v.indicator_id = s.indicator_id) AS vintage,
+          (SELECT count(*) FROM landing.economic_payload p
+            WHERE p.indicator_id = s.indicator_id) AS landing,
+          (SELECT count(*) FROM core.indicator_classification c
+            WHERE c.indicator_id = s.indicator_id) AS classification,
+          (SELECT count(*) FROM core.indicator_lifecycle l
+            WHERE l.indicator_id = s.indicator_id) AS lifecycle
+          FROM core.indicator_series s
+         WHERE s.code = %s
+        """,
+        (code,),
+    )
+    if row is None:
+        return {}
+    return {
+        "core.indicator_vintage": row["vintage"],
+        "landing.economic_payload": row["landing"],
+        "core.indicator_classification": row["classification"],
+        "core.indicator_lifecycle": row["lifecycle"],
+        "core.indicator_series": 1,
+    }
+
+
+def purge_indicator(
+    db: Database,
+    code: str,
+    *,
+    actor: str,
+    reason: str,
+    authorisation: Optional[str] = None,
+) -> dict:
+    """``core.fn_indicator_purge``: delete a retired series and everything below
+    it, and write the purge event. Returns the rows deleted per table. The
+    function's refusals (unknown, not retired, an input of another series) raise
+    as the database raises them."""
+    return db.fetchval(
+        "SELECT core.fn_indicator_purge(%s, %s, %s, %s)",
+        (code, actor, reason, authorisation),
+    )
+
+
+def indicator_registry_rows(db: Database) -> list[dict]:
+    """One row per registered series for ``fafnir indicators status``: its tier,
+    source, current state and panel of use, how many vintages are stored and when
+    the last was loaded, and its last event."""
+    return db.fetchall("""
+        SELECT s.code, s.tier, s.source, s.frequency,
+               l.state, l.effective_from::text AS state_from,
+               coalesce('composite:' || s.composite_of, c.panel) AS panel,
+               (SELECT count(*) FROM core.indicator_vintage v
+                 WHERE v.indicator_id = s.indicator_id) AS vintages,
+               (SELECT max(loaded_at) FROM core.indicator_vintage v
+                 WHERE v.indicator_id = s.indicator_id) AS last_loaded_at,
+               (SELECT max(occurred_at) FROM core.indicator_event e
+                 WHERE e.code = s.code) AS last_event_at
+          FROM core.indicator_series s
+          JOIN LATERAL (
+                SELECT state, effective_from FROM core.indicator_lifecycle
+                 WHERE indicator_id = s.indicator_id
+                 ORDER BY effective_from DESC LIMIT 1) l ON true
+          LEFT JOIN LATERAL (
+                SELECT panel FROM core.indicator_classification
+                 WHERE indicator_id = s.indicator_id AND is_record_of_use
+                 ORDER BY effective_from DESC LIMIT 1) c ON true
+         ORDER BY s.code
+        """)

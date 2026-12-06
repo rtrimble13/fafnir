@@ -32,6 +32,11 @@ def test_rollback_then_remigrate(migrated_dsn):
 
     with Database(migrated_dsn, autocommit=True) as db:
         db.execute("TRUNCATE ops.operator_override")
+        # 0056's down refuses while the indicator registry holds anything, for the
+        # same reason: rolling back would delete the revision history.
+        from test.conftest import INDICATOR_TABLES
+
+        db.execute(f"TRUNCATE {', '.join(INDICATOR_TABLES)} RESTART IDENTITY CASCADE")
 
     # Roll back the last migration and re-apply; should converge.
     rolled = m.rollback(migrated_dsn, steps=1)

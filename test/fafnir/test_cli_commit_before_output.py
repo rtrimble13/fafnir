@@ -116,3 +116,30 @@ def test_reopen_commits_before_it_reports(monkeypatch, log):
 
     assert result.exit_code == 0, result.output
     assert log.index("reopen") < log.index("commit") < _first_output(log)
+
+
+def test_indicators_sync_commits_before_it_reports(monkeypatch, log, tmp_path):
+    from test.fafnir import indicator_samples as samples
+
+    from fafnir.indicators import registry as reg
+
+    path = samples.git_inventory(tmp_path / "repo")
+    monkeypatch.setattr(repo, "lock_indicator_registry", lambda db: None)
+    monkeypatch.setattr(
+        repo, "indicator_registry_state", lambda db: reg.State(series={})
+    )
+
+    def apply(db, changes, **event):
+        log.append("apply")
+        return list(range(len(changes)))
+
+    monkeypatch.setattr(repo, "apply_indicator_changes", apply)
+
+    result = CliRunner().invoke(
+        cli.indicators_sync,
+        ["--inventory", str(path), "--yes", "--reason", "why", "--pr", "1"],
+        obj=_OBJ,
+    )
+
+    assert result.exit_code == 0, result.output
+    assert log.index("apply") < log.index("commit") < _first_output(log)
