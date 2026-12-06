@@ -967,7 +967,7 @@ security-level panels from the factor store, and the small results from the
 | `duk factor models` | `factor_models(model=None)` | one row per model version and factor, in position order: status, configuration hash, role, first fully observed date |
 | `duk factor exposures SYMBOL… -s -e` / `--date D` | `factor_exposures(security_ids, start_date, end_date \| date, raw=False)` | per security and session: each style's final exposure, its transformed exposure, whether it was imputed; `in_estu`, `covered`, industry; `--raw` the descriptors |
 | `duk factor returns [--factor F] -s -e` | `factor_returns(start_date, end_date, factors=None, cumulative=False)` | factor returns with standard errors and t-statistics; `--cumulative` adds the compounded return |
-| `duk factor specific SYMBOL… -s -e` | `factor_specific(security_ids, start_date, end_date)` | specific returns, specific risk (daily) and whether it is structural |
+| `duk factor specific SYMBOL… [--symbols-file F] -s -e` | `factor_specific(security_ids, start_date, end_date)` | specific returns, specific risk (daily) and whether it is structural |
 | `duk factor covariance --date D` | `factor_covariance(date, correlation=False)` | the matrix in force on `D`, labelled; `--correlation` |
 | `duk factor indices [--factor F] -s -e` | `factor_indices(start_date, end_date, factors=None)` | pure-factor index levels and returns |
 | `duk factor runs [--since D]` | `factor_runs(model=None, since=None)` | each run's type, dates, status, fu version, commit and configuration hash |
@@ -980,6 +980,7 @@ duk factor exposures AAPL MSFT -s 2026-11-02 -e 2026-11-30 --json
 duk factor exposures sid:2 --date 2026-11-30 --raw           # raw descriptors
 duk factor returns --factor momentum,value -s 2026-01-02 -e 2026-11-30 --cumulative
 duk factor specific AAPL -s 2026-11-02 -e 2026-11-30
+duk factor specific --symbols-file ids.txt -s 2026-11-02 -e 2026-11-30 --json  # a portfolio
 duk factor covariance --date 2026-11-30 --correlation
 duk factor indices --factor momentum -s 2026-01-02 -e 2026-11-30 --csv
 duk factor runs --since 2026-11-01
