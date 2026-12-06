@@ -1,0 +1,215 @@
+# ADR 0033: Indicator panels, transforms and composites, read through `duk macro`
+
+- Status: Accepted (2026-12-06, at the owner's Gate B approval of the planning set for
+  Operation Fafnir: Economic Indicators; rtrimble13/fafnir#330)
+- Date: 2026-12-06
+- Implemented by: milestones EI-4 (mart), EI-6 (`duk macro`, the API and MCP) and
+  EI-13 (composites) of the [indicators roadmap](../plans/indicators-roadmap.md). Not
+  started.
+- Related:
+  - [ADR 0009](0009-mart-is-the-read-seam.md): mart is the read seam.
+  - [ADR 0019](0019-derived-metrics-not-vendor-metrics.md): fafnir derives its metrics.
+  - [ADR 0021](0021-http-api-and-api-keys.md): the HTTP API.
+  - [ADR 0025](0025-bulk-point-in-time-panel-reads.md): bulk reads and the lineage block.
+  - [ADR 0032](0032-indicator-vintages-and-availability.md): vintages and the session rule.
+- R-IDs: EI-R1, EI-R3, EI-R4, EI-R5
+- Gate A: Q9 and Q11 ([decision brief](../plans/indicators-decision-brief.md#gate-a-decisions))
+
+## Context
+
+The four uses are economic analysis, factor modelling, capital market assumptions and
+optimization. Each reads the indicators differently:
+
+- Analysis reads them at their native frequency.
+- Factor modelling reads them on NYSE sessions.
+- Capital market assumptions read them at month-ends.
+
+Every use needs the values as known at a date. A transform such as year-on-year change
+must not mix two vintages: the change as known at T has to use both months as known at
+T.
+
+The owner added three composites to v1: leading, coincident and lagging. They follow the
+Conference Board's method, and each is computed per as-of date so that it has vintages
+of its own.
+
+## Decision
+
+### 1. Storage is long; reads are long or wide
+
+The vintage table is long: one row per series, observation and vintage. Reads return
+long rows by default. Wide output, one column per series, is a pivot in `duk`, not a
+table.
+
+### 2. Three grids, never interpolated forward
+
+| Grid | Rows | Value |
+|---|---|---|
+| `native` | one per observation | the observation as known at T |
+| `session` | one per NYSE session | the latest observation usable on that session (ADR 0032 §3), with `age_days` (session date less `available_on`) and the `obs_date` it came from |
+| `month_end` | one per calendar month-end | the same, as known at the month-end's session |
+
+A value is carried forward on the session and month-end grids, and its age is reported.
+A value is never interpolated, and never carried backward.
+
+### 3. Transforms on read, within one vintage
+
+One mart function, `mart.fn_indicator_transform`, supplies these transforms:
+
+- `level`
+- `diff`: the difference from the previous observation
+- `pct`: the percent change
+- `log_diff`
+- `yoy`: the change from the same period a year earlier, as a percent, or as a
+  difference for a series in percent units
+
+Each transform is computed **within one vintage set**: the as-of-T row and the row it is
+compared with are both taken as known at T. A year-on-year change as of T never uses a
+revised base month. Ratios and spreads of two series follow the same rule. For example,
+the consumer-credit-to-income ratio (`TOTALSL` over `PI`) is computed from both series
+as known at T.
+
+There are no z-scores and no diffusion indexes in v1. The composites (§5) are the only
+windowed values.
+
+### 4. Derived on read: spreads and ratios
+
+`T10Y3M`, `T10Y2Y` and `T10YFF` are computed by fafnir (ADR 0019). They are not read
+from FRED's published spreads.
+
+- The Treasury tenors come from `mart.v_treasury_rate`. That is a read; nothing in the
+  Treasury objects changes.
+- The fed funds rate comes from the indicator `DFF` (panel `none`).
+
+A spread's `available_on` is the later of its legs' availability dates, and its
+`vintage_source` is `derived`. The derivation is a registry row with a version
+(ADR 0031). Reads compute it, so nothing derived on read is stored.
+
+The `TOTALSL`/`PI` ratio works the same way.
+
+### 5. Composites: Conference Board style, as of every date, stored with vintages
+
+Three composites are built: `EI_LEADING`, `EI_COINCIDENT` and `EI_LAGGING`. Their
+members are named in the inventory (`composite = "leading"` and so on). The v1 members
+are listed in the [catalogue](../indicators/catalogue.md).
+
+For an as-of date T, using only vintages available before T:
+
+1. Each member is put on a monthly basis as known at T. A weekly or daily member uses
+   its monthly mean. A member is inverted where its sign in the inventory is −1, for
+   example initial claims.
+2. Each member's monthly change is taken: the symmetric percent change
+   `200 × (x_t − x_{t−1}) / (x_t + x_{t−1})` for a level, and the simple difference
+   for a series in percent or an index of balance.
+3. Each change is standardised by that member's own volatility over an **expanding
+   window ending at month m**, the month being computed, using the data as known at T.
+   Changes are divided by the standard deviation, and the member weights, equal before
+   scaling, are normalised to sum to one. No value at month m uses data after month m,
+   and no value as of T uses data unknown at T.
+4. The composite's change for month m is the weighted sum of the members' standardised
+   changes. A month is computed only if at least half the members have a value as of
+   T. The count of members present is a column, and fewer than half gives `NULL`, not a
+   partial sum.
+5. The changes are cumulated into an index by the inverse of the symmetric percent
+   change, and rebased to 100 at the average of a fixed base year, 2016.
+
+**Stored with vintages.** A composite is a series in the registry (source `derived`).
+Its values are rows in the vintage table:
+
+- `vintage_source` is `derived`.
+- `realtime_start` is the as-of date it was computed for.
+- `available_on` is the latest member availability it used.
+
+Rows are change-only, like every vintage: a recomputation that changes nothing stores
+nothing. A composite is computed for every date on which a member gained a vintage. The
+derivation has a version, and a change of method is a new derivation version, never a
+rewrite. Lineage records the member vintages read (EI-R4).
+
+**Rebuildable.** The composite is a deterministic function of the vintage table and the
+derivation version. `fafnir indicators composite rebuild --verify` recomputes and
+compares, and a difference is a DQ error.
+
+**Known differences from the Conference Board's indexes,** stated in the catalogue:
+
+- The S&P 500 member is absent until an equity index proxy built from fafnir's prices
+  is approved (later).
+- ISM new orders is replaced by the Philadelphia Fed's series, and the Leading Credit
+  Index by NFCI.
+- The Conference Board's trend adjustment of the leading index is not applied.
+- The quarterly unit labour cost member is left out of the lagging composite.
+
+The result is a composite in the Conference Board's **style**, and it is never labelled
+as the Conference Board's index.
+
+### 6. `duk macro`
+
+| Command | Reads |
+|---|---|
+| `duk macro series [CODE]` | the registry and the catalogue: classification, lifecycle, coverage, licence |
+| `duk macro panel leading\|coincident\|lagging\|composites` | a panel as of a date or latest, on a grid, with transforms, long or wide |
+| `duk macro obs CODE` | one series, as of a date or latest |
+| `duk macro vintages CODE` | every vintage of an observation range: the revision history |
+| `duk macro calendar` | release dates in an explicit range |
+
+- **Modes.** `-S db`, the warehouse, is the default once loaded. `-S fred|bls|bea` runs
+  dismal and stores nothing; its output says it is live vendor data with no fafnir
+  lineage.
+- **As of or latest.** The CLI's `--as-of DATE` or `--latest` is required for bulk
+  output. A bare call reads latest and prints `latest (revised)` on stderr and in the
+  lineage block. The library and bulk reads (`duk.datasource.panels`) require `as_of`
+  or `latest=True` and have no default.
+- **Strictness.** `--real-time strict|dated` (ADR 0032 §4).
+- **CSV for one series' regressors.** `duk macro panel … --for-series DATES.csv --lag 1
+  --format csv` writes the indicators lagged to t−1 on the given dates. This is the
+  design obligation that lets a univariate engine (arima-garch) read conditioning
+  variables later. No change is made to arima-garch.
+- **Exact values.** `--format json` writes every value as decimal text, exactly as
+  stored (`NUMERIC`), never as a binary float, so that a consumer with a no-float rule
+  (portable's invariant 1) can parse it once. The table format rounds for display only.
+- **Lineage block** on every bulk read (ADR 0025): the panel's state view, the ingestion
+  runs, the landing payloads, the dismal versions, the derivation versions, the
+  `as_of` date requested (or `latest`), and the real-time strictness. A consumer checks
+  the block's `as_of` against its request and refuses a mismatch.
+- **Labels as known at the date.** `USREC` and `USRECM` read as of T show only the
+  recessions known at T where their vintages reach (from 2014). Before that, and in a
+  latest read, a label is flagged `hindsight`, because NBER announces a turn months
+  after it happens. NBER's announcement table (ADR 0031 §4) dates the earlier labels
+  once EI-2 has read it.
+- **Evidence.** `duk macro series` serves each series' classification records, the
+  empirical evidence included, so a skill that shows leads and lags reads them from the
+  registry and states that they were measured on revised data.
+- **API and MCP.** The same reads are in `SERVED_READS` (ADR 0021). MCP `read` gets
+  `macro_catalogue`, `macro_panel`, `macro_series` and `macro_calendar`. MCP `ops` gets
+  registry status, ingestion runs and indicator DQ. `test_profiles.py` is updated.
+
+### 7. State views
+
+There is one `mart.v_indicator_state` per panel and one for the composites, modelled on
+`v_treasury_rate_state`. Each gives the last load, the last vintage per series and its
+age, and feeds the lineage block and the nightly report.
+
+## Consequences
+
+- The three grids and five transforms are one mart function and one view family, so
+  `duk`, the API, MCP and fu read the same arithmetic.
+- Composites add a derived table's worth of rows. The estimate is in the
+  [sizing report](../plans/indicators-sizing.md), and the pilot measures it.
+- A composite before ALFRED's coverage inherits `lag_rule` members. Under
+  `real_time=strict` the members present are fewer, and a month falls to `NULL` when
+  fewer than half are present.
+- The CSV option is the whole of what this operation does for a future forecasting
+  engine.
+
+## Alternatives considered
+
+- **Wide tables.** Fast for one consumer, but a schema change for every new series.
+  Rejected (EI-R7).
+- **Transforms precomputed and stored.** Faster reads, but five times the rows, and a
+  stored year-on-year change would have to be recomputed on every revision of either
+  month.
+- **Composites computed on read.** No stored rows, but each read is a full
+  recomputation over 60 years with expanding windows, and the composite would have no
+  vintages of its own to audit.
+- **Standardisation over the full sample** (the Conference Board publishes fixed
+  factors). That is look-ahead. Rejected by the owner's expanding-window rule.
+- **FRED's published spreads.** Their vintages start in 2014. Spreads derived from the
+  Treasury tables fafnir already holds cover the whole history with known availability.

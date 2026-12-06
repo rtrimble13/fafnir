@@ -1,0 +1,835 @@
+# fafnir economic indicator inventory: the desired state of the indicator registry.
+#
+# Status: approved at Gate B, 2026-12-06 (Operation Fafnir: Economic Indicators). Not yet synced.
+# Decided at Gate A (doc/plans/indicators-decision-brief.md#gate-a-decisions):
+# 27 core panel series (4 derived by fafnir), 2 labels, 3 inputs, 3 composites; 12 extended.
+#
+# ADR 0031: this file is reviewed in a pull request; `fafnir indicators sync`
+# applies it to the registry (operator); doc/indicators/catalogue.md is generated from it
+# and CI fails when they drift (EI-2). No migration ever writes a series row.
+#
+# Fields not yet set, and why (each is required before a series can be synced active):
+#   lag_rule_days  ADR 0032 sec. 2: the longest first-release lag over ALFRED's coverage,
+#                  plus 7 days, rounded up to a week. Measured in EI-3 from the vintages.
+#   bounds         hard bounds for indicator_out_of_range, set in EI-3 from the history.
+#   release_id     FRED's release, read through dismal's series-release lookup (EI-1).
+#   units, seasonal_adjustment: recorded from the source's metadata at first sync, and
+#                  checked nightly by indicator_metadata_drift.
+#
+# Empirical evidence: Phase 0 turning-point measurement, method "tp-phase0" (2026-12-05;
+# doc/plans/indicators-current-state.md#measurements): median turn in months at NBER
+# peaks and troughs, negative = lead, n = turns found. Evidence for a classification,
+# not a dating rule. Vintage counts and dates are MEASURED on ALFRED, 2026-12-05.
+
+schema_version = 1
+geography_default = "US"
+
+[[composite]]
+code = "EI_LEADING"
+title = "fafnir leading composite (Conference Board style; not the Conference Board's index)"
+derivation = "cb_style_v1"
+base_year = 2016
+min_member_share = 0.5
+
+[[composite]]
+code = "EI_COINCIDENT"
+title = "fafnir coincident composite (Conference Board style; not the Conference Board's index)"
+derivation = "cb_style_v1"
+base_year = 2016
+min_member_share = 0.5
+
+[[composite]]
+code = "EI_LAGGING"
+title = "fafnir lagging composite (Conference Board style; not the Conference Board's index)"
+derivation = "cb_style_v1"
+base_year = 2016
+min_member_share = 0.5
+
+[[series]]
+code = "AWHMAN"
+source = "fred"
+source_code = "AWHMAN"
+title = "Average Weekly Hours of Production and Nonsupervisory Employees, Manufacturing"
+frequency = "M"
+tier = "core"
+panel = "leading"
+sign = 1
+composite = "leading"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB LEI"
+empirical = { method = "tp-phase0", peaks_median = -13.0, peaks_n = 12, troughs_median = -1.5, troughs_n = 12 }
+first_obs = "1939-01-01"
+alfred_from = "1961-11-03"
+vintages_measured = 781
+
+[[series]]
+code = "ICSA"
+source = "fred"
+source_code = "ICSA"
+title = "Initial Claims"
+frequency = "W"
+tier = "core"
+panel = "leading"
+sign = -1
+composite = "leading"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB LEI (4-wk avg)"
+empirical = { method = "tp-phase0", peaks_median = -18.0, peaks_n = 7, troughs_median = -1.0, troughs_n = 7 }
+first_obs = "1967-01-07"
+alfred_from = "2009-05-28"
+vintages_measured = 909
+note = "weekly; IC4WSA is its 4-week average"
+
+[[series]]
+code = "ACOGNO"
+source = "fred"
+source_code = "ACOGNO"
+title = "Manufacturers' New Orders: Consumer Goods"
+frequency = "M"
+tier = "core"
+panel = "leading"
+sign = 1
+composite = "leading"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB LEI (consumer goods & materials: UNVERIFIED match)"
+empirical = { method = "tp-phase0", peaks_median = 6.0, peaks_n = 1, troughs_median = 0.0, troughs_n = 3 }
+first_obs = "1992-02-01"
+alfred_from = "2011-06-24"
+vintages_measured = 192
+note = "history from 1992 (NAICS)"
+
+[[series]]
+code = "NEWORDER"
+source = "fred"
+source_code = "NEWORDER"
+title = "Manufacturers' New Orders: Nondefense Capital Goods Excluding Aircraft"
+frequency = "M"
+tier = "core"
+panel = "leading"
+sign = 1
+composite = "leading"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB LEI (nondefense capital goods ex aircraft)"
+empirical = { method = "tp-phase0", peaks_median = -1.5, peaks_n = 2, troughs_median = 1.0, troughs_n = 3 }
+first_obs = "1992-02-01"
+alfred_from = "1997-03-06"
+vintages_measured = 722
+note = "history from 1992"
+
+[[series]]
+code = "PERMIT"
+source = "fred"
+source_code = "PERMIT"
+title = "New Privately-Owned Housing Units Authorized in Permit-Issuing Places: Total Units"
+frequency = "M"
+tier = "core"
+panel = "leading"
+sign = 1
+composite = "leading"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB LEI"
+empirical = { method = "tp-phase0", peaks_median = -20.0, peaks_n = 6, troughs_median = -2.0, troughs_n = 8 }
+first_obs = "1960-01-01"
+alfred_from = "1999-08-17"
+vintages_measured = 627
+
+[[series]]
+code = "T10YFF"
+source = "derived"
+derivation = "DGS10 - DFF"
+inputs = ["treasury:DGS10", "indicator:DFF"]
+derivation_version = 1
+title = "10-year Treasury less the effective federal funds rate"
+units = "pct_points"
+frequency = "D"
+tier = "core"
+panel = "leading"
+sign = 1
+composite = "leading"
+composite_basis = "level"
+composite_change = "diff"
+licence = "derived"
+canonical = "CB LEI (10y less fed funds)"
+empirical = { method = "tp-phase0", peaks_median = -5.5, peaks_n = 8, troughs_median = 13.0, troughs_n = 6 }
+first_obs = "1962-01-02"
+note = "derive from DGS10 and the fed funds rate (ADR 0019)"
+
+[[series]]
+code = "T10Y3M"
+source = "derived"
+derivation = "DGS10 - DGS3MO"
+inputs = ["treasury:DGS10", "treasury:DGS3MO"]
+derivation_version = 1
+title = "10-year less 3-month Treasury constant maturity"
+units = "pct_points"
+frequency = "D"
+tier = "core"
+panel = "leading"
+sign = 1
+licence = "derived"
+canonical = "literature (Estrella–Mishkin)"
+empirical = { method = "tp-phase0", peaks_median = -8.0, peaks_n = 4, troughs_median = 9.0, troughs_n = 3 }
+first_obs = "1982-01-04"
+note = "derive from DGS10, DGS3MO, already in fafnir"
+
+[[series]]
+code = "T10Y2Y"
+source = "derived"
+derivation = "DGS10 - DGS2"
+inputs = ["treasury:DGS10", "treasury:DGS2"]
+derivation_version = 1
+title = "10-year less 2-year Treasury constant maturity"
+units = "pct_points"
+frequency = "D"
+tier = "core"
+panel = "leading"
+sign = 1
+licence = "derived"
+canonical = "literature"
+empirical = { method = "tp-phase0", peaks_median = -11.0, peaks_n = 6, troughs_median = 10.0, troughs_n = 6 }
+first_obs = "1976-06-01"
+note = "derive from DGS10, DGS2, already in fafnir"
+
+[[series]]
+code = "UMCSENT"
+source = "fred"
+source_code = "UMCSENT"
+title = "University of Michigan: Consumer Sentiment"
+frequency = "M"
+tier = "core"
+panel = "leading"
+sign = 1
+composite = "leading"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "third_party"
+licence_note = "University of Michigan Surveys of Consumers; copyrighted. Terms as FRED states them to be read and recorded by the owner before EI-8 (UNVERIFIED)."
+canonical = "substitute for CB consumer expectations"
+empirical = { method = "tp-phase0", peaks_median = -13.0, peaks_n = 5, troughs_median = -4.0, troughs_n = 5 }
+first_obs = "1952-11-01"
+alfred_from = "1998-07-31"
+vintages_measured = 339
+note = "University of Michigan copyright: check terms"
+
+[[series]]
+code = "NOCDFSA066MSFRBPHI"
+source = "fred"
+source_code = "NOCDFSA066MSFRBPHI"
+title = "Current New Orders; Diffusion Index for Federal Reserve District 3: Philadelphia"
+frequency = "M"
+tier = "core"
+panel = "leading"
+sign = 1
+composite = "leading"
+composite_basis = "level"
+composite_change = "diff"
+licence = "public"
+licence_note = "Federal Reserve Bank of Philadelphia publication; terms to be read before EI-8 (UNVERIFIED)."
+canonical = "substitute for ISM new orders"
+empirical = { method = "tp-phase0", peaks_median = -16.0, peaks_n = 5, troughs_median = -4.0, troughs_n = 8 }
+first_obs = "1968-05-01"
+alfred_from = "2015-04-16"
+vintages_measured = 148
+note = "Philadelphia Fed survey"
+
+[[series]]
+code = "NOCDINA066MNFRBNY"
+source = "fred"
+source_code = "NOCDINA066MNFRBNY"
+title = "Current New Orders; Diffusion Index for New York"
+frequency = "M"
+tier = "extended"
+panel = "leading"
+sign = 1
+licence = "public"
+licence_note = "Federal Reserve Bank of New York publication; terms to be read before EI-8 (UNVERIFIED)."
+canonical = "substitute for ISM new orders"
+empirical = { method = "tp-phase0", peaks_median = -4.0, peaks_n = 2, troughs_median = -3.0, troughs_n = 2 }
+first_obs = "2001-07-01"
+alfred_from = "2014-03-17"
+vintages_measured = 153
+note = "NY Fed survey, from 2001"
+
+[[series]]
+code = "NFCI"
+source = "fred"
+source_code = "NFCI"
+title = "Chicago Fed National Financial Conditions Index"
+frequency = "W"
+tier = "core"
+panel = "leading"
+sign = -1
+composite = "leading"
+composite_basis = "level"
+composite_change = "diff"
+licence = "public"
+licence_note = "Federal Reserve Bank of Chicago publication; terms to be read before EI-8 (UNVERIFIED)."
+canonical = "substitute for CB Leading Credit Index"
+empirical = { method = "tp-phase0", peaks_median = -11.0, peaks_n = 5, troughs_median = -5.0, troughs_n = 6 }
+first_obs = "1971-01-08"
+alfred_from = "2011-05-25"
+vintages_measured = 807
+note = "weekly"
+
+[[series]]
+code = "BAA10Y"
+source = "fred"
+source_code = "BAA10Y"
+title = "Moody's Seasoned Baa Corporate Bond Yield Relative to Yield on 10-Year Treasury Constant Maturity"
+frequency = "D"
+tier = "core"
+panel = "leading"
+sign = -1
+licence = "third_party"
+licence_note = "Moody's Baa yield, copyrighted; FRED redistributes. Terms to be read and recorded by the owner before EI-8 (UNVERIFIED)."
+canonical = "substitute for CB LCI; credit spread"
+empirical = { method = "tp-phase0", peaks_median = -15.0, peaks_n = 4, troughs_median = -1.5, troughs_n = 4 }
+first_obs = "1986-01-02"
+alfred_from = "2014-01-27"
+vintages_measured = 3013
+note = "Moody's data: check terms"
+
+[[series]]
+code = "BAMLH0A0HYM2"
+source = "fred"
+source_code = "BAMLH0A0HYM2"
+title = "ICE BofA US High Yield Index Option-Adjusted Spread"
+frequency = "D"
+tier = "extended"
+panel = "leading"
+sign = -1
+licence = "third_party"
+licence_note = "ICE BofA index data, copyrighted; FRED holds three years only (MEASURED)."
+canonical = "credit spread"
+first_obs = "2023-12-05"
+alfred_from = "2023-12-05"
+vintages_measured = 786
+note = "FRED holds only 3 years (MEASURED)"
+
+[[series]]
+code = "HOUST"
+source = "fred"
+source_code = "HOUST"
+title = "New Privately-Owned Housing Units Started: Total Units"
+frequency = "M"
+tier = "extended"
+panel = "leading"
+sign = 1
+licence = "public"
+canonical = "literature"
+empirical = { method = "tp-phase0", peaks_median = -20.0, peaks_n = 7, troughs_median = -1.0, troughs_n = 9 }
+first_obs = "1959-01-01"
+alfred_from = "1960-07-21"
+vintages_measured = 792
+
+[[series]]
+code = "M2REAL"
+source = "fred"
+source_code = "M2REAL"
+title = "Real M2 Money Stock"
+frequency = "M"
+tier = "extended"
+panel = "leading"
+sign = 1
+licence = "public"
+canonical = "former CB LEI component (UNVERIFIED)"
+empirical = { method = "tp-phase0", peaks_median = -7.0, peaks_n = 4, troughs_median = -5.5, troughs_n = 6 }
+first_obs = "1959-01-01"
+alfred_from = "2014-01-16"
+vintages_measured = 350
+note = "measured on YoY"
+
+[[series]]
+code = "USALOLITOAASTSAM"
+source = "fred"
+source_code = "USALOLITOAASTSAM"
+title = "Leading Indicators OECD: Leading Indicators: Composite Leading Indicator: Amplitude Adjusted for United States"
+frequency = "M"
+tier = "extended"
+panel = "leading"
+sign = 1
+licence = "public"
+canonical = "OECD CLI"
+empirical = { method = "tp-phase0", peaks_median = -12.0, peaks_n = 8, troughs_median = -2.5, troughs_n = 10 }
+first_obs = "1955-01-01"
+alfred_from = "2018-07-17"
+vintages_measured = 90
+note = "the seed id `USALOLITONOSTSAM` ended 2024-01"
+
+[[series]]
+code = "PAYEMS"
+source = "fred"
+source_code = "PAYEMS"
+title = "All Employees, Total Nonfarm"
+frequency = "M"
+tier = "core"
+panel = "coincident"
+sign = 1
+composite = "coincident"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB CEI"
+empirical = { method = "tp-phase0", peaks_median = -1.0, peaks_n = 11, troughs_median = 1.5, troughs_n = 10 }
+first_obs = "1939-01-01"
+alfred_from = "1955-05-06"
+vintages_measured = 862
+
+[[series]]
+code = "W875RX1"
+source = "fred"
+source_code = "W875RX1"
+title = "Real personal income excluding current transfer receipts"
+frequency = "M"
+tier = "core"
+panel = "coincident"
+sign = 1
+composite = "coincident"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB CEI"
+empirical = { method = "tp-phase0", peaks_median = 0.0, peaks_n = 5, troughs_median = -0.5, troughs_n = 6 }
+first_obs = "1959-01-01"
+alfred_from = "2010-05-28"
+vintages_measured = 198
+
+[[series]]
+code = "CMRMTSPL"
+source = "fred"
+source_code = "CMRMTSPL"
+title = "Real Manufacturing and Trade Industries Sales"
+frequency = "M"
+tier = "core"
+panel = "coincident"
+sign = 1
+composite = "coincident"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB CEI"
+empirical = { method = "tp-phase0", peaks_median = 0.0, peaks_n = 7, troughs_median = -1.0, troughs_n = 7 }
+first_obs = "1967-01-01"
+alfred_from = "2013-06-14"
+vintages_measured = 160
+
+[[series]]
+code = "INDPRO"
+source = "fred"
+source_code = "INDPRO"
+title = "Industrial Production: Total Index"
+frequency = "M"
+tier = "core"
+panel = "coincident"
+sign = 1
+composite = "coincident"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB CEI"
+empirical = { method = "tp-phase0", peaks_median = 0.0, peaks_n = 9, troughs_median = 0.0, troughs_n = 11 }
+first_obs = "1919-01-01"
+alfred_from = "1927-01-26"
+vintages_measured = 1226
+
+[[series]]
+code = "GDPC1"
+source = "fred"
+source_code = "GDPC1"
+title = "Real Gross Domestic Product"
+frequency = "Q"
+tier = "core"
+panel = "coincident"
+sign = 1
+licence = "public"
+canonical = "NBER dating input"
+empirical = { method = "tp-phase0", peaks_median = 1.0, peaks_n = 3, troughs_median = -1.0, troughs_n = 7 }
+first_obs = "1947-01-01"
+alfred_from = "1991-12-04"
+vintages_measured = 421
+note = "quarterly"
+
+[[series]]
+code = "CFNAIMA3"
+source = "fred"
+source_code = "CFNAIMA3"
+title = "Chicago Fed National Activity Index: Three Month Moving Average"
+frequency = "M"
+tier = "core"
+panel = "coincident"
+sign = 1
+licence = "public"
+licence_note = "Federal Reserve Bank of Chicago publication; terms to be read before EI-8 (UNVERIFIED)."
+canonical = "Chicago Fed"
+empirical = { method = "tp-phase0", peaks_median = -17.0, peaks_n = 8, troughs_median = -2.5, troughs_n = 8 }
+first_obs = "1967-05-01"
+alfred_from = "2011-05-23"
+vintages_measured = 184
+note = "a stationary index: see the method note"
+
+[[series]]
+code = "USPHCI"
+source = "fred"
+source_code = "USPHCI"
+title = "Coincident Economic Activity Index for the United States"
+frequency = "M"
+tier = "core"
+panel = "coincident"
+sign = 1
+licence = "public"
+licence_note = "Federal Reserve Bank of Philadelphia publication; terms to be read before EI-8 (UNVERIFIED)."
+canonical = "Philadelphia Fed"
+empirical = { method = "tp-phase0", peaks_median = 1.0, peaks_n = 2, troughs_median = 1.0, troughs_n = 3 }
+first_obs = "1979-01-01"
+alfred_from = "2010-10-26"
+vintages_measured = 193
+
+[[series]]
+code = "RRSFS"
+source = "fred"
+source_code = "RRSFS"
+title = "Advance Real Retail and Food Services Sales"
+frequency = "M"
+tier = "extended"
+panel = "coincident"
+sign = 1
+licence = "public"
+canonical = "literature"
+empirical = { method = "tp-phase0", peaks_median = 8.0, peaks_n = 3, troughs_median = -2.0, troughs_n = 3 }
+first_obs = "1992-01-01"
+alfred_from = "2001-06-15"
+vintages_measured = 497
+
+[[series]]
+code = "TCU"
+source = "fred"
+source_code = "TCU"
+title = "Capacity Utilization: Total Index"
+frequency = "M"
+tier = "extended"
+panel = "coincident"
+sign = 1
+licence = "public"
+canonical = "literature"
+empirical = { method = "tp-phase0", peaks_median = -12.0, peaks_n = 6, troughs_median = 0.0, troughs_n = 7 }
+first_obs = "1967-01-01"
+alfred_from = "1996-11-15"
+vintages_measured = 388
+note = "leads at peaks, coincident at troughs"
+
+[[series]]
+code = "UNRATE"
+source = "fred"
+source_code = "UNRATE"
+title = "Unemployment Rate"
+frequency = "M"
+tier = "core"
+panel = "coincident"
+sign = -1
+licence = "public"
+canonical = "NBER dating input"
+empirical = { method = "tp-phase0", peaks_median = -6.0, peaks_n = 10, troughs_median = 3.0, troughs_n = 11 }
+first_obs = "1948-01-01"
+alfred_from = "1960-03-15"
+vintages_measured = 802
+note = "leads at peaks, lags at troughs"
+
+[[series]]
+code = "A261RX1Q020SBEA"
+source = "fred"
+source_code = "A261RX1Q020SBEA"
+title = "Real gross domestic income"
+frequency = "Q"
+tier = "extended"
+panel = "coincident"
+sign = 1
+licence = "public"
+canonical = "NBER dating input (real GDI)"
+empirical = { method = "tp-phase0", peaks_median = 0.0, peaks_n = 3, troughs_median = -1.0, troughs_n = 9 }
+first_obs = "1947-01-01"
+alfred_from = "2013-02-28"
+vintages_measured = 121
+note = "quarterly"
+
+[[series]]
+code = "WEI"
+source = "fred"
+source_code = "WEI"
+title = "Weekly Economic Index (Lewis-Mertens-Stock)"
+frequency = "W"
+tier = "extended"
+panel = "coincident"
+sign = 1
+licence = "public"
+canonical = "weekly economic index"
+empirical = { method = "tp-phase0", peaks_median = 15.0, peaks_n = 1, troughs_median = 1.0, troughs_n = 1 }
+first_obs = "2008-01-05"
+alfred_from = "2020-04-16"
+vintages_measured = 436
+note = "weekly; too few turns to measure"
+
+[[series]]
+code = "UEMPMEAN"
+source = "fred"
+source_code = "UEMPMEAN"
+title = "Average Weeks Unemployed"
+frequency = "M"
+tier = "core"
+panel = "lagging"
+sign = -1
+composite = "lagging"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB LAG"
+empirical = { method = "tp-phase0", peaks_median = -2.5, peaks_n = 10, troughs_median = 9.0, troughs_n = 9 }
+first_obs = "1948-01-01"
+alfred_from = "1972-02-04"
+vintages_measured = 658
+
+[[series]]
+code = "ISRATIO"
+source = "fred"
+source_code = "ISRATIO"
+title = "Total Business: Inventories to Sales Ratio"
+frequency = "M"
+tier = "core"
+panel = "lagging"
+sign = 1
+composite = "lagging"
+composite_basis = "level"
+composite_change = "diff"
+licence = "public"
+canonical = "CB LAG (manufacturing & trade I/S)"
+empirical = { method = "tp-phase0", peaks_median = 15.0, peaks_n = 3, troughs_median = -5.0, troughs_n = 3 }
+first_obs = "1992-01-01"
+alfred_from = "1997-03-14"
+vintages_measured = 358
+note = "from 1992; few turns; inconclusive"
+
+[[series]]
+code = "ULCMFG"
+source = "fred"
+source_code = "ULCMFG"
+title = "Manufacturing Sector: Unit Labor Costs for All Workers"
+frequency = "Q"
+tier = "core"
+panel = "lagging"
+sign = 1
+licence = "public"
+canonical = "CB LAG (change in mfg unit labor cost)"
+empirical = { method = "tp-phase0", peaks_median = 3.0, peaks_n = 3, troughs_median = 12.0, troughs_n = 4 }
+first_obs = "1987-01-01"
+alfred_from = "1997-03-11"
+vintages_measured = 236
+note = "quarterly; YoY"
+
+[[series]]
+code = "MPRIME"
+source = "fred"
+source_code = "MPRIME"
+title = "Bank Prime Loan Rate"
+frequency = "M"
+tier = "core"
+panel = "lagging"
+sign = 1
+composite = "lagging"
+composite_basis = "level"
+composite_change = "diff"
+licence = "public"
+canonical = "CB LAG"
+empirical = { method = "tp-phase0", peaks_median = -5.0, peaks_n = 10, troughs_median = 3.5, troughs_n = 10 }
+first_obs = "1949-01-01"
+alfred_from = "1996-12-03"
+vintages_measured = 362
+
+[[series]]
+code = "BUSLOANS"
+source = "fred"
+source_code = "BUSLOANS"
+title = "Commercial and Industrial Loans, All Commercial Banks"
+frequency = "M"
+tier = "core"
+panel = "lagging"
+sign = 1
+composite = "lagging"
+composite_basis = "level"
+composite_change = "sym_pct"
+licence = "public"
+canonical = "CB LAG"
+empirical = { method = "tp-phase0", peaks_median = -7.0, peaks_n = 11, troughs_median = 5.5, troughs_n = 12 }
+first_obs = "1947-01-01"
+alfred_from = "1996-12-13"
+vintages_measured = 1505
+note = "YoY"
+
+[[series]]
+code = "TOTALSL"
+source = "fred"
+source_code = "TOTALSL"
+title = "Total Consumer Credit Owned and Securitized"
+frequency = "M"
+tier = "core"
+panel = "none"
+sign = 1
+licence = "public"
+canonical = "CB LAG (as a ratio to `PI`)"
+empirical = { method = "tp-phase0", peaks_median = -9.5, peaks_n = 10, troughs_median = 7.0, troughs_n = 11 }
+first_obs = "1943-01-01"
+alfred_from = "1996-12-06"
+vintages_measured = 360
+note = "fetched as an input; the lagging panel carries its ratio to PI (TOTALSL_PI), as the Conference Board's lagging index does"
+
+[[series]]
+code = "CUSR0000SAS"
+source = "fred"
+source_code = "CUSR0000SAS"
+title = "Consumer Price Index for All Urban Consumers: Services in U.S. City Average"
+frequency = "M"
+tier = "core"
+panel = "lagging"
+sign = 1
+composite = "lagging"
+composite_basis = "yoy"
+composite_change = "diff"
+licence = "public"
+canonical = "CB LAG (change in services CPI)"
+empirical = { method = "tp-phase0", peaks_median = 5.0, peaks_n = 8, troughs_median = 9.0, troughs_n = 6 }
+first_obs = "1956-01-01"
+alfred_from = "2011-04-15"
+vintages_measured = 198
+note = "YoY"
+
+[[series]]
+code = "CPILFESL"
+source = "fred"
+source_code = "CPILFESL"
+title = "Consumer Price Index for All Urban Consumers: All Items Less Food and Energy in U.S. City Average"
+frequency = "M"
+tier = "extended"
+panel = "lagging"
+sign = 1
+licence = "public"
+canonical = "literature"
+empirical = { method = "tp-phase0", peaks_median = 7.0, peaks_n = 8, troughs_median = 12.5, troughs_n = 6 }
+first_obs = "1957-01-01"
+alfred_from = "1996-12-12"
+vintages_measured = 378
+note = "YoY"
+
+[[series]]
+code = "PCEPILFE"
+source = "fred"
+source_code = "PCEPILFE"
+title = "Personal Consumption Expenditures Excluding Food and Energy (Chain-Type Price Index)"
+frequency = "M"
+tier = "extended"
+panel = "lagging"
+sign = 1
+licence = "public"
+canonical = "literature"
+empirical = { method = "tp-phase0", peaks_median = -1.5, peaks_n = 6, troughs_median = 3.0, troughs_n = 5 }
+first_obs = "1959-01-01"
+alfred_from = "2000-08-01"
+vintages_measured = 318
+note = "YoY"
+
+[[series]]
+code = "ECIALLCIV"
+source = "fred"
+source_code = "ECIALLCIV"
+title = "Employment Cost Index: Total compensation: All Civilian"
+frequency = "Q"
+tier = "extended"
+panel = "lagging"
+sign = 1
+licence = "public"
+canonical = "literature"
+empirical = { method = "tp-phase0", peaks_median = -10.0, peaks_n = 1, troughs_median = 4.5, troughs_n = 2 }
+first_obs = "2001-01-01"
+alfred_from = "2013-07-31"
+vintages_measured = 56
+note = "quarterly; from 2001"
+
+[[series]]
+code = "USREC"
+source = "fred"
+source_code = "USREC"
+title = "NBER based Recession Indicators for the United States from the Period following the Peak through the Trough"
+frequency = "M"
+tier = "core"
+panel = "label"
+licence = "public"
+canonical = "evaluation label"
+first_obs = "1854-12-01"
+alfred_from = "2014-09-18"
+vintages_measured = 122
+note = "an evaluation label; never a feature. Panel reads exclude it unless asked for by name"
+
+[[series]]
+code = "USRECM"
+source = "fred"
+source_code = "USRECM"
+title = "NBER based Recession Indicators for the United States from the Peak through the Trough"
+frequency = "M"
+tier = "core"
+panel = "label"
+licence = "public"
+canonical = "evaluation label"
+first_obs = "1854-12-01"
+alfred_from = "2014-07-14"
+vintages_measured = 122
+note = "an evaluation label; never a feature. Panel reads exclude it unless asked for by name"
+
+[[series]]
+code = "TOTALSL_PI"
+source = "derived"
+derivation = "TOTALSL / PI"
+inputs = ["indicator:TOTALSL", "indicator:PI"]
+derivation_version = 1
+title = "Consumer credit outstanding to personal income"
+units = "ratio"
+frequency = "M"
+tier = "core"
+panel = "lagging"
+sign = 1
+composite = "lagging"
+composite_basis = "level"
+composite_change = "diff"
+licence = "derived"
+canonical = "CB LAG (consumer credit to personal income)"
+note = "computed within one vintage set (ADR 0033 sec. 3)"
+
+[[series]]
+code = "PI"
+source = "fred"
+source_code = "PI"
+title = "Personal Income"
+frequency = "M"
+tier = "core"
+panel = "none"
+licence = "public"
+canonical = "input to a derived series"
+note = "input only: TOTALSL_PI; first obs, ALFRED coverage and vintages to be measured in EI-3"
+
+[[series]]
+code = "DFF"
+source = "fred"
+source_code = "DFF"
+title = "Federal Funds Effective Rate"
+frequency = "D"
+tier = "core"
+panel = "none"
+licence = "public"
+canonical = "input to a derived series"
+note = "input only: T10YFF; first obs, ALFRED coverage and vintages to be measured in EI-3"
