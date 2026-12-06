@@ -70,8 +70,8 @@ writer defaults; zstd level 9 gains nothing over level 3.
    |---|---|---|
    | `security_realized` | security, session | the realized estimates; model-independent |
    | `security_state` | security, session, model series | next-session variance; HAR's 5- and 21-session values; `input_dq`, the fallback flag, `fallback_reason` |
-   | `security_param` | security, refit date, model series | parameters, κ, the standardized distribution's quantile and ES constants at 95% and 99%, log-likelihood, observations, `training_start`, `training_end`, `converged`, `fallback_reason` (log-likelihood under `arch`'s definition) |
-   | `security_monthend` | security, month-end origin, series, horizon | the blend's state; stored horizons: blended long-run variances, the long horizons, return forecasts with predictive standard deviation |
+   | `security_param` | security, refit date, model series | parameters, κ, the standardized distribution's quantile and ES constants at 95% and 99%, log-likelihood, observations, `training_start`, `training_end`, `converged`, `fallback_reason`, and the blend's state (its shrunk long-run variance, set at each refit) (log-likelihood under `arch`'s definition) |
+   | `security_monthend` | security, month-end origin, series, horizon | stored horizons: blended long-run variances, the long horizons, return forecasts with predictive standard deviation |
    | `security_target` | security, origin, horizon | the realized log return and variance at maturity, `matured_on`, `pending` with `pending_reason` (`delisting_return_not_loaded`, `member_pending`), the delisting return's source |
 
 5. **Small tables**, one Parquet file each, for loading into Postgres: aggregate and

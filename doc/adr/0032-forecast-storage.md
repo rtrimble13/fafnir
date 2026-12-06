@@ -89,7 +89,7 @@ about 40%.
    | Next-session variance σ²_{t+1} of each method, per security and aggregate: the state horizons are derived from | daily | float64 |
    | HAR's own horizons (5 and 21 sessions) | daily | float32 |
    | Parameters (ω, α, β, γ, ν, skew, mean), with κ for GJR-skew-t, `training_end`, and the standardized distribution's quantile and expected-shortfall constants at 95% and 99% | each refit (month-end) | float64 |
-   | The state the blend above 63 sessions needs (its long-run target, per norn's methodology) | month-end | float64 |
+   | The state the blend above 63 sessions needs (its long-run target, per norn's methodology), carried with the parameters in `security_param` | each refit (month-end) | float64 |
    | Stored horizons ≥ 63 sessions: the blended long-run variances (norn ADR 0006's `security_monthend`), horizons of methods with no closed form where norn's methodology stores them, and the long horizons 756, 1,260, 2,520 | month-end | float32 |
    | Security-return forecasts with their predictive standard deviation; CMAs | month-end | float32, CMAs `double precision` |
    | Realized estimates; realized targets at maturity | daily; at maturity | float32 |

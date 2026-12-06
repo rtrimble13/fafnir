@@ -44,7 +44,9 @@ never by registration.
 
    A version is named `NAME@N` (`us_vol_v1@1`). Phase B's series join new model
    names or new versions under their own ADRs.
-2. **A series is a registry row**: target (variance, return, quantile, covariance),
+2. **A series is a registry row**: target (variance, return, covariance; VaR and ES are
+   not separate series: they are derived from a variance series and its stored
+   distribution constants, and scored as that series' quantile forecasts),
    model name and version, method, horizon set, level (`security`, `aggregate`,
    `asset_class`), role (`benchmark` or `challenger`), and, for Phase B, the fu model
    version it reads. Its code is never reused.
