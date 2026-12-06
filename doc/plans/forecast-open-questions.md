@@ -17,8 +17,12 @@
 - [Q1 — Engine: is arima-garch the right tool?](#q1--engine-is-arima-garch-the-right-tool)
 - [Q2 — The catalog of estimates and forecasts](#q2--the-catalog-of-estimates-and-forecasts)
 - [Q6 — Coverage, levels and history](#q6--coverage-levels-and-history)
-- [Q3, Q4, Q5, Q7–Q10 — later batches](#q3-q4-q5-q7q10--later-batches)
+- [Q3 — Loading](#q3--how-outputs-are-loaded-into-fafnir-asked-in-batch-3)
+- [Q8 — Cadence](#q8--cadence-asked-in-batch-3)
+- [Q10 — Names](#q10--names-asked-in-batch-3)
+- [Q4, Q5, Q9 — later batches](#q4-q5-q9--later-batches)
 - [Q11 — Delisting returns (added in Phase 0)](#q11--delisting-returns-added-in-phase-0)
+- [Q11b — Phase A scoring before M9](#q11b--phase-a-scoring-before-m9-follow-up-to-q11-asked-in-batch-3)
 - [Q7 — Covariance and correlation](#q7--covariance-and-correlation-asked-in-batch-2)
 - [Decisions log](#decisions-log)
 
@@ -104,6 +108,10 @@ No issues are open. Phase 0 found **unfiled defects on this project's path**:
 None of these blocks Phase 1.
 
 ## Spikes
+
+**Owner's decision (2026-12-06):** the spikes run in the cloud container, reading
+through fafnir's API. The operator only re-measures the host. S1/S2 and S3 started
+2026-12-06. S4 waits on Q3(f) and Q8.
 
 Throwaway, read-only, in a scratch directory, never merged. Real data is read
 only through fafnir's served reads (the HTTP API, a `mart`-only role, at most
@@ -235,7 +243,7 @@ through to its holdings and projecting them on the factor model?
 **Recommendation: 1**, sequenced after Phase B's core. Asked in batch 2; it
 depends on Q12.
 
-**Owner's decision:** _pending_.
+**Owner's decision (2026-12-06): option 1.** N-PORT look-through for US-equity ETFs in Phase B, with returns-based exposures as the cross-check and the pre-2019 method. N-PORT ingestion is a new fafnir source with its own milestone and ADR.
 
 ## Q1 — Engine: is arima-garch the right tool?
 
@@ -429,19 +437,91 @@ univariate coverage is as above.
 
 **Owner's decision (2026-12-06): option 1.** Broad coverage. Sector aggregates are gated on ADR 0028's load, and today's classification is refused. Realized estimates from 1999; forecast origins from 2001-01-02.
 
-## Q3, Q4, Q5, Q7–Q10 — later batches
+## Q3 — How outputs are loaded into fafnir (asked in batch 3)
 
-They are asked once Q12, Q1, Q2 and Q6 are decided. Batch 2 adds Q11, Q13 and the
-spike plan. Evidence gathered so far:
+**Decision.** The schema, the store, the loader, the artifact contract, the
+registry, and what is stored rather than derived on read.
 
-- **Q3.** Hypotheses stand: a new schema, a `forecast/` area in the store, and a
-  sibling loader. A loader generalized with the factor platform's would touch code
-  that M9 still depends on.
-- **Q4.** dorq lacks Parquet input and stale-value checks for point series, so
-  "stale runs" in job 2 belong to the SQL checks unless S3 shows otherwise.
-- **Q5.** The host is already 8 GB, and the vCPU count is unknown. The factor
-  platform's backfill (M9) has not run, so the disk projections are still
-  estimates. Both are re-measured by the operator for S4.
+**Evidence.**
+- The factor platform's path is built:
+  - `src/fafnir/factor/`: `artifact.py`, `store.py`, `checks.py`, `registry.py`
+    and `nightly.py`;
+  - migration 0049's `factor` schema, written by `fafnir_ingest` and read by
+    `fafnir_ops`;
+  - `mart.v_factor_*` views;
+  - the store under `/mnt/fafnir-data/factor`, partitioned by year, zstd, and
+    registered in `factor.partition`;
+  - retention by ADR 0026 §7;
+  - an rsync copy to the backup volume.
+- It is still in flight: M9 has not run. The prompt forbids refactoring what M9
+  depends on.
+- fu vendors fafnir's contract byte for byte (fu invariant 10). That is the model
+  for the engine's copy.
+- Under Q12, Phase B adds outputs keyed to an fu model version: F(h), composed
+  security variance and look-through exposures. The registry must record that
+  dependency.
+
+**Options, as one set.**
+
+| | Option |
+|---|---|
+| **1** | **Recommended.** (a) a new schema `forecast` (the name confirmed in Q10), with the same role split as `factor`, and `mart.v_forecast_*` views as the read seam. (b) A sibling area `/mnt/fafnir-data/forecast`, with its own partition registry, under the same retention rule: production plus one prior version. (c) A sibling `fafnir forecast load\|runs\|verify\|promote\|purge` that copies the factor loader's pattern and imports only helpers that M9 does not change, such as checksum and manifest validation, if they are already stable. Generalizing the two loaders is a later item, after M12. (d) Its own manifest and registry JSON schemas in fafnir, with their own `contract_version`, vendored by the engine. (e) **"Series" means a definition, not an instrument.** A series is a target × model × horizon set × level row in the registry. Instruments enter and leave by the coverage rule (Q6), never by registration. Adding or retiring a series is a registry change plus a lifecycle command. Retiring stops production and keeps history. Purging is a separate operator act. A Phase B series names the fu model version it reads. (f) **Store state, derive horizons.** For the GARCH family and EWMA, store the next-session variance and the parameters, and derive every horizon's variance and quantiles on read in `duk` from closed forms. Store horizons only where there is no closed form: HAR at 5 and 21 sessions, shrunk long-run blends, return forecasts and CMAs. S4 measures the bytes and confirms the layout |
+| 2 | The same, but extend the `factor` schema and generalize its loader now. Less code, but it touches code M9 depends on, and the prompt forbids that |
+| 3 | The same as 1, but store every horizon. Simpler reads, several times the storage (Q5), and no derive-on-read |
+
+## Q8 — Cadence (asked in batch 3)
+
+**Decision.** How often forecasts are produced and refitted, and over what window.
+
+**Evidence.**
+- Under Q3(f), a derived horizon costs nothing to store. Daily origins for
+  GARCH-family horizons up to 252 sessions are as cheap as daily next-session
+  variance.
+- Month-end origins cut stored-horizon storage about 21-fold.
+- GARCH parameters are stable month to month. A daily filter with fixed
+  parameters is cheap, and S1 times it.
+- The nightly window is shared: `fafnir-factors` runs from 22:50 against a
+  10-minute budget, and `fafnir-dq` from 23:00.
+- Expanding windows let old regimes dominate. Very short windows make GARCH
+  persistence estimates unstable.
+
+**Options.**
+
+| | Option |
+|---|---|
+| **1** | **Recommended.** **Daily origins:** realized estimates, and volatility forecasts of every derived horizon up to 252 sessions (the stored state is daily). **Month-end origins:** stored-horizon methods at 63 sessions and over, security-return forecasts, long-horizon (3–10-year) figures, CMAs and asset-class covariance. **Refits:** month-end, on a rolling window of up to 2,520 sessions (10 years) with a minimum of 504; a daily filter with fixed parameters between refits; HAR re-estimated at month-end on the same window. **Scoring:** nightly as horizons mature; accuracy aggregates by month. **Backfill:** the same schedule, replayed, labelled as backfilled |
+| 2 | Everything daily. Largest storage and compute, and daily intermediate-horizon return forecasts that overlap heavily and add little |
+| 3 | Everything month-end, including short-horizon volatility. Smallest, but no daily volatility for `risky` or for backtests that rebalance more often |
+
+## Q10 — Names (asked in batch 3)
+
+**Decision.** The engine repository's name, the schema, the `duk` command group and
+the project's ID prefixes.
+
+**Evidence.**
+- The ecosystem's names are short: `fu`, `po`, `pt`, `duk`, `fit`.
+- fafnir is from Norse myth. The Norns are the figures who know what is to come.
+- `duk`'s newer groups are full words (`factor`, `panel`); its older ones are two
+  letters (`ph`, `yc`, `mc`).
+- The factor platform uses R1–R16 for requirements and M0–M12 for milestones.
+
+**Options.**
+
+| | Option |
+|---|---|
+| **1** | **Recommended.** Engine repository `norn`; schema `forecast`; `duk forecast`, beside `duk factor`; requirements **RV1–RV17** (and RV18+ as added); milestones **VM-A1…** for Phase A and **VM-B1…** for Phase B; operator items **VP1…** |
+| 2 | Engine repository `fc`; schema `fc`; `duk fc`; RV and VM numbered flat |
+| 3 | The owner's own names (answer "Other") |
+
+## Q4, Q5, Q9 — later batches
+
+- **Q4** is asked once S3 reports.
+- **Q5** is asked once S4 has run and the operator has re-measured the host.
+- **Q9** is now mostly settled. Q12 puts every factor-platform dependency in
+  Phase B, and Q13 adds N-PORT. What remains is which macro-dependent milestones
+  are wanted: inflation expectations for the equity building blocks, and VIX as a
+  regressor and benchmark. Asked with Q4.
+- **Q1** is reconfirmed when S1 and S2 report.
 
 ## Q11 — Delisting returns (added in Phase 0)
 
@@ -476,7 +556,37 @@ would make Phase A's security-level scoring wait on M9 after all.
 - This is a shared change, so it is coordinated by issue with the factor
   platform, never by editing its code.
 
-**Owner's decision:** _pending_ (batch 2).
+**Owner's decision (2026-12-06): (a).** The delisting return is read from fu's
+`return_imputed` through `duk factor specific`. There is one implementation of the
+rule, fu's. Consequence: any score whose horizon spans a delisting waits on fu's
+M9 being loaded. How Phase A behaves until then is Q11b.
+
+## Q11b — Phase A scoring before M9 (follow-up to Q11, asked in batch 3)
+
+**Decision.** What Phase A does with a realized target whose window contains a
+delisting while fu's imputed return is unavailable. The same question covers a
+security that fu never covers: funds and ETFs, and securities without statements.
+
+**Evidence.**
+- Invariant 2 forbids dropping a forecast because the security later died.
+- Invariant 8 forbids reading a target before it is complete.
+- Aggregate realized returns, such as the cap-weighted market, include members
+  that delist, so their targets are affected too, though the effect is diluted.
+- A fund or ETF that closes is usually liquidated at net asset value, which
+  argues for a delisting return of zero after the last bar. That is a rule fu
+  does not state, because fu excludes funds.
+
+**Options.**
+
+| | Option |
+|---|---|
+| **1** | **Recommended.** A target whose window contains a delisting stays **pending**, not scored and not dropped, until fu's imputed return for that security is loaded. It is then scored, and the accuracy aggregates are recomputed. Every accuracy report states the pending count. For securities fu does not cover, the rule is stated and recorded. For funds and ETFs it is a zero return after the last bar, as for a liquidation at net asset value. Any other uncovered security is refused, and the refusal is counted, not imputed. Aggregates: an aggregate target containing a pending member is pending too |
+| 2 | Score now without the delisting return, flagged "survivorship-incomplete", and re-score once M9 is loaded. Faster numbers, but an interim accuracy record that is biased in a known direction |
+| 3 | Defer all security-level and aggregate scoring to after M9. Phase A scores asset classes only |
+
+**Owner's decision:** _pending_ (batch 3).
+
+
 
 ## Q7 — Covariance and correlation (asked in batch 2)
 
@@ -499,7 +609,7 @@ would make Phase A's security-level scoring wait on M9 after all.
 | 2 | Asset-class covariance only. Leave F(h) to fu's own roadmap |
 | 3 | Add DCC-GARCH for asset classes in v1 |
 
-**Owner's decision:** _pending_ (batch 2).
+**Owner's decision (2026-12-06): option 1.** Asset-class covariance for the CMAs, Ledoit–Wolf-shrunk and EWMA, refused if not positive semi-definite. Phase B adds F(h). DCC is deferred.
 
 ## Decisions log
 
@@ -509,3 +619,7 @@ would make Phase A's security-level scoring wait on M9 after all.
 | Q1 | D′: Python engine, `arch` for the GARCH family, arima-garch as CI cross-check; conditional on S1/S2 | 2026-12-06 | owner |
 | Q2 | Catalog 1, trimmed and split into Phases A and B | 2026-12-06 | owner |
 | Q6 | Broad coverage; sectors gated on ADR 0028; realized from 1999, forecasts from 2001-01-02 | 2026-12-06 | owner |
+| Spikes | Run in the container via fafnir's API; operator re-measures the host | 2026-12-06 | owner |
+| Q11 | Delisting return from fu's `return_imputed` via `duk factor`; scoring across a delisting waits on M9 (see Q11b) | 2026-12-06 | owner |
+| Q13 | N-PORT look-through, US-equity ETFs, Phase B; returns-based cross-check | 2026-12-06 | owner |
+| Q7 | Asset-class covariance (Ledoit–Wolf, EWMA), PSD or refused; F(h) in Phase B; DCC deferred | 2026-12-06 | owner |
