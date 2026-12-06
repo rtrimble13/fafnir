@@ -4,11 +4,14 @@ Every schema, table, view, materialized view and function fafnir stores or serve
 with its **grain**, **source**, **units**, **adjustment status** and **update
 cadence**. This is the contract between the warehouse and everything that reads it.
 
-It describes the schema at migration **0048** (`split_kind`). It was
+It describes the schema at migration **0048** (`split_kind`), and the objects of
+migrations 0049, 0050, 0052, 0054 and 0056 where its sections name them. It was
 checked against the live catalog at 0040 (`pg_class`, `pg_attribute`,
 `pg_constraint`, `pg_index`, `pg_proc`, the view definitions and the column comments)
 on 2026-10-31; 0041 adds calendar rows and changes no object. 0042's to 0048's objects
-are described from the migrations and their tests. A migration that adds, drops or re-types a column updates this file in
+are described from the migrations and their tests, and 0056's
+([economic indicators](#economic-indicators-migration-0056-adrs-00310032)) from the
+migration and a test database's column comments. A migration that adds, drops or re-types a column updates this file in
 the same pull request: the PR template's first box.
 
 Conventions:
@@ -53,7 +56,8 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.security_vendor_rejection`](#coresecurity_vendor_rejection--this-security-is-not-that-key-0032-63-grain-security_id-vendor-vendor_key) | table | `(security_id, vendor, vendor_key)` | `vendor link reject` | 0 |
 | [`core.vendor_security_event`](#corevendor_security_event--a-vendors-lifecycle-events-grain-vendor-vendor_key-event_date-action-contra_ticker) | table | `(vendor, vendor_key, event_date, action, contra_ticker)` | `ingest sharadar-master` | 154k |
 | [`core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement`](#coreincome_statement-corebalance_sheet-corecash_flow_statement) | tables | `(security_id, period_type, fiscal_date, version_no, loaded_at)` | `ingest fundamentals` | 1.29M, 1.04M, 1.22M |
-| [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12; not loaded yet |
+| [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12 series; observations not counted here |
+| [`core.indicator_series` and its records, `core.indicator_vintage`, `landing.economic_payload`](#economic-indicators-migration-0056-adrs-00310032) | tables | `indicator_id`; a vintage per `(indicator_id, obs_date, realtime_start, derivation_version)` | `indicators sync`; the loader (EI-3, not built) | none: created by 0056 |
 | [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
 | [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
@@ -746,6 +750,248 @@ to be on date D".
 
 **Privileges:** `fafnir_ingest` writes both tables; `fafnir_read` and `fafnir_ops`
 read them; `fafnir_app` reaches them only through mart.
+
+### Economic indicators (migration 0056, ADRs 0031–0032)
+
+The U.S. leading, coincident and lagging indicators with their revision history
+([ADR 0031](adr/0031-indicator-registry-lifecycle-and-classification.md),
+[ADR 0032](adr/0032-indicator-vintages-and-availability.md)). Migration 0056 creates
+the registry and its storage and writes no row: a series is added by editing
+[`doc/indicators/inventory.toml`](indicators/inventory.toml) and running
+`fafnir indicators sync` ([operations.md](operations.md#the-indicator-registry)),
+never by a migration. The vintages, the landed documents and the release dates are
+filled by the loader (EI-3, not built); the reads are mart objects (EI-4, not built).
+Until then nothing outside `core` and `landing` reads these tables.
+
+These tables sit **beside** the [Treasury tables](#economic-series-migration-0050-adr-0027),
+not in them: 0050's tables, views and functions are unchanged, and nothing on the
+Treasury path reads an indicator table. A test holds `mart.fn_risk_free`, the
+`v_treasury_rate*` views, `duk yc -S db` and the rate checks to byte-identical
+output before and after 0056, with and without indicator rows
+(`test/fafnir/test_indicators_treasury_regression.py`).
+
+**Append-only.** `UPDATE` and `DELETE` are refused by trigger on
+`core.indicator_event` (always), `core.indicator_lifecycle`,
+`core.indicator_classification`, `landing.economic_payload` and
+`core.indicator_vintage`. The one exception is
+[`core.fn_indicator_purge`](#corefn_indicator_purge--the-operators-purge): it sets the
+transaction-local setting `fafnir.indicator_purge` to the series it deletes, and the
+triggers let that series' rows go and no other's. The event log is never deleted.
+`core.indicator_series` refuses a `DELETE` outside the purge and an `UPDATE` of its
+identity (`code`, `source`, `source_code`, `frequency`, `geography`); its other
+fields change by a sync, with an event. `core.indicator_release` and
+`core.indicator_release_date` are reference data the loader keeps current.
+
+**Effective dates.** A lifecycle or classification record holds from its
+`effective_from` until the next record of its series (and basis). A series' first
+records are effective from `-infinity`; a later one must be effective after every
+record before it (trigger), so a change at D never alters what a read before D
+showed.
+
+#### `core.indicator_release`
+
+**Grain:** `release_id`; unique `(source, source_release_id)`. A source's release
+(FRED's release id). Written by the loader from series-release documents (EI-3).
+
+| Column | Type | Notes |
+|---|---|---|
+| `release_id` | BIGINT identity, PK | fafnir's id, not the source's. |
+| `source` | TEXT NOT NULL, CHECK | `fred`, `bls` or `bea`. |
+| `source_release_id` | TEXT NOT NULL | The id at the source, as text (FRED's release 50 is the Employment Situation). |
+| `name`, `link` | TEXT | As the source gives them; NULL until read. |
+| `press_release` | BOOLEAN | FRED's flag; NULL until read. |
+| `created_at`, `updated_at` | TIMESTAMPTZ | Process time. |
+
+#### `core.indicator_series` — the registry
+
+**Grain:** `indicator_id`; unique `code` and `(source, source_code)`. One row per
+series ever registered, active or retired. Written by `fafnir indicators sync` from
+the inventory, and removed only by a purge.
+
+| Column | Type | Notes |
+|---|---|---|
+| `indicator_id` | BIGINT identity, PK | Stable for the series' life; never reused. |
+| `code` | TEXT NOT NULL, unique, CHECK | fafnir's code (`PAYEMS`, `T10Y3M`, `EI_LEADING`): upper case, digits, underscores. Never changes. |
+| `source` | TEXT NOT NULL, CHECK | `fred`, `bls`, `bea` (through `dismal`) or `derived` (computed by fafnir). Never changes. |
+| `source_code` | TEXT | The id at the source; NULL exactly when derived. Never changes. |
+| `title` | TEXT NOT NULL | From the inventory. |
+| `units`, `seasonal_adjustment` | TEXT | As the source states them, recorded by the loader (EI-3); a sync sets them only where the inventory states them. NULL until known. |
+| `frequency` | TEXT NOT NULL, CHECK | `D`, `W`, `M`, `Q`; `M` for a composite. Sets each value's `period_end`. Never changes. |
+| `geography` | TEXT NOT NULL, CHECK | ISO 3166 alpha-2; `US` for every series in v1. Never changes. |
+| `tier` | TEXT NOT NULL, CHECK | `core` (the v1 panels) or `extended`. |
+| `licence` | TEXT NOT NULL, CHECK | `public`, `third_party` (served to the owner's keys only, never exported) or `derived` (exactly the derived series). |
+| `licence_note` | TEXT | The terms as the owner read them. |
+| `release_id` | BIGINT FK → `core.indicator_release` | NULL until known, and for a derived series. |
+| `release_time_et` | TIME | The release's usual time, US Eastern; needs `release_id`. Sets a vintage's `available_at`. |
+| `lag_rule_days` | INTEGER, CHECK | Days after `period_end` from which a back-history value is treated as available (ADR 0032 §2): positive, a multiple of 7. NULL until set in EI-1/EI-3. |
+| `bound_low`, `bound_high` | NUMERIC | Hard bounds in the series' units, set together, low below high (`indicator_out_of_range`, EI-5). |
+| `derivation` | TEXT | A derived series' expression (`DGS10 - DFF`) or a composite's method (`cb_style_v1`). Present exactly when derived. |
+| `derivation_version` | INTEGER | A derived spread's or ratio's version; a new method is a new version, never a rewrite (ADR 0033). NULL for a composite, whose method name carries its version. |
+| `inputs` | TEXT[] | A derived series' inputs as `kind:code`: `treasury:DGS10` (read through `mart.v_treasury_rate`) or `indicator:DFF`. NULL for a fetched series and a composite. |
+| `composite_of` | TEXT, CHECK | For `EI_LEADING`, `EI_COINCIDENT`, `EI_LAGGING`: the panel. |
+| `base_year`, `min_member_share` | INTEGER, NUMERIC | A composite's base year (index 100 on its average) and the minimum share of members a month needs (ADR 0033 §5). |
+| `composite`, `composite_basis`, `composite_change` | TEXT, CHECK | A member's composite (`leading`, `coincident`, `lagging`), how it enters (`level`, `yoy`) and its monthly change (`sym_pct`, `diff`). Set together. |
+| `sign` | SMALLINT, CHECK | `+1` procyclical, `-1` countercyclical (inverted in its composite). |
+| `note` | TEXT | Free text from the inventory. |
+| `created_at`, `updated_at` | TIMESTAMPTZ | The add event's time; the last update's. |
+
+The `ck_indicator_series_*` constraints hold the shapes together: a fetched series
+has a source code and no derivation; a derived one the reverse; only a composite has
+`composite_of`, `base_year` and `min_member_share`; a member has all three member
+fields or none. A series is **activated** by a sync only with `lag_rule_days` (unless
+derived, whose availability follows its inputs) and both bounds: the CLI refuses it
+otherwise.
+
+#### `core.indicator_event` — the registry's audit log
+
+**Grain:** `event_id`. One row per change to the registry, by sync or by a single
+command; indexed on `(code, event_id)`. Never updated or deleted, not even by a purge.
+
+| Column | Type | Notes |
+|---|---|---|
+| `event_id` | BIGINT identity, PK | In the order written. |
+| `occurred_at` | TIMESTAMPTZ NOT NULL | |
+| `actor` | TEXT NOT NULL | The operator's login, or the agent's (ADR 0010). |
+| `authorisation` | TEXT | For an agent's change, the owner's authorisation (`--authorised-by`). |
+| `command` | TEXT NOT NULL, CHECK | `sync`, `add`, `retire`, `reclassify`, `purge`. |
+| `action` | TEXT NOT NULL, CHECK | `add`, `update`, `retire`, `reactivate`, `reclassify`, `purge`. |
+| `code` | TEXT NOT NULL | The series' code, kept as text so the event outlives a purge. |
+| `indicator_id` | BIGINT | No foreign key, for the same reason. |
+| `change` | JSONB NOT NULL | The fields written; each updated field's before and after; the record written; or, for a purge, the rows deleted per table. |
+| `reason` | TEXT NOT NULL | `--reason`; never empty. |
+| `pull_request` | INTEGER | `--pr`: the pull request that reviewed the inventory change. |
+| `inventory_commit` | TEXT, CHECK | The git commit of `inventory.toml` a sync applied (40 or 64 hex digits). Required for a sync. |
+
+#### `core.indicator_lifecycle`
+
+**Grain:** `lifecycle_id`; unique `(indicator_id, effective_from)`. Append-only, in
+date order.
+
+| Column | Type | Notes |
+|---|---|---|
+| `lifecycle_id` | BIGINT identity, PK | |
+| `indicator_id` | BIGINT FK | |
+| `state` | TEXT NOT NULL, CHECK | `active` or `retired`. A retired series keeps its values and is still read as of a date it was active. |
+| `effective_from` | DATE NOT NULL | `-infinity` for the first record; never `infinity`. |
+| `event_id` | BIGINT FK → `core.indicator_event` | The event that wrote it. |
+| `recorded_at` | TIMESTAMPTZ | |
+
+#### `core.indicator_classification`
+
+**Grain:** `classification_id`; unique `(indicator_id, basis, effective_from)`.
+Append-only, in date order per basis.
+
+| Column | Type | Notes |
+|---|---|---|
+| `classification_id` | BIGINT identity, PK | |
+| `indicator_id` | BIGINT FK | |
+| `basis` | TEXT NOT NULL, CHECK | `canonical` (a published list or paper) or `empirical` (fafnir's measurement). |
+| `panel` | TEXT, CHECK | `leading`, `coincident`, `lagging`, `none` (a supporting input) or `label` (evaluation only, `USREC`). Required on a canonical record; NULL on an empirical one, which records evidence and no panel in v1. |
+| `source` | TEXT NOT NULL | The inventory's `canonical` text (`CB LEI`); `fafnir` for an empirical record. |
+| `method` | TEXT | An empirical record's method and version as one name (`tp-phase0`). |
+| `evidence` | JSONB | An empirical record's measurement: median turn in months at NBER peaks and troughs and the counts. |
+| `is_record_of_use` | BOOLEAN NOT NULL | Whether panel reads use it: the canonical record in v1 (ADR 0031 §4). Needs a panel. |
+| `effective_from` | DATE NOT NULL | `-infinity` for the first record of each basis. |
+| `event_id` | BIGINT FK → `core.indicator_event` | |
+| `recorded_at` | TIMESTAMPTZ | |
+
+A composite has no classification record: `composite_of` is its panel.
+
+#### `landing.economic_payload` — dismal's documents, as landed
+
+**Grain:** `landing_id`. One row per document `dismal` wrote (dismal ADR 0022:
+`dismal.fred.vintages`, `dismal.fred.series_release`, `dismal.fred.release_calendar`).
+Ground truth for every vintage. Append-only. Indexed on
+`(indicator_id, landed_at DESC)`, `(release_id, landed_at DESC)` and
+`payload_sha256`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `landing_id` | BIGINT identity, PK | |
+| `source` | TEXT NOT NULL, CHECK | `fred`, `bls`, `bea`. |
+| `contract`, `contract_version` | TEXT, INTEGER NOT NULL | As the document names them; the loader refuses a version it does not know (ADR 0035 §1). |
+| `dismal_version` | TEXT NOT NULL | The `dismal` release that wrote it. |
+| `indicator_id` / `release_id` | BIGINT FK | The series, or (for a calendar) the release; at least one is set. |
+| `subject` | TEXT NOT NULL | The id at the source: `PAYEMS`, or release `50`. |
+| `payload` | JSONB NOT NULL | The document. Values are the source's text: FRED's `.` stays `.`. |
+| `payload_sha256` | TEXT NOT NULL, CHECK | SHA-256 of the bytes as `dismal` wrote them (JSONB keeps the values, not the bytes). |
+| `bytes` | BIGINT NOT NULL | |
+| `ingestion_run_id` | BIGINT NOT NULL FK → `ops.ingestion_run` | |
+| `landed_at` | TIMESTAMPTZ | |
+
+#### `core.indicator_release_date`
+
+**Grain:** `release_date_id`; unique `(release_id, release_date)`. A release's
+calendar, from `dismal.fred.release_calendar` documents (EI-3).
+
+| Column | Type | Notes |
+|---|---|---|
+| `release_date_id` | BIGINT identity, PK | |
+| `release_id` | BIGINT FK | |
+| `release_date` | DATE NOT NULL | As the source lists it. |
+| `kind` | TEXT, CHECK | `regular`, `annual`, `benchmark`, from a reviewed file; NULL where nobody has said (FRED does not). |
+| `kind_source` | TEXT | Who said so: the reviewed file and its commit. Set with `kind`. |
+| `landing_id`, `ingestion_run_id` | BIGINT FK | The document and the load. |
+| `loaded_at`, `updated_at` | TIMESTAMPTZ | |
+
+#### `core.indicator_vintage` — values as they were known
+
+**Grain:** `vintage_id`; unique `(indicator_id, obs_date, realtime_start,
+derivation_version)` with NULLs not distinct, so a new derivation version's rows sit
+beside the old one's. One row per value per realtime period (ADR 0032 §1).
+Append-only. Indexed on `(indicator_id, available_on)` and `landing_id`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `vintage_id` | BIGINT identity, PK | How a composite's lineage names its members' rows (EI-13). |
+| `indicator_id` | BIGINT FK | |
+| `obs_date` | DATE NOT NULL | The period as the source dates it (FRED: its first day). |
+| `period_end` | DATE NOT NULL | The period's last day; `>= obs_date`. |
+| `realtime_start` | DATE NOT NULL | When the source says the value became current. |
+| `value_text` | TEXT NOT NULL | The value exactly as sent; `.` (no value) kept. |
+| `value` | NUMERIC | `value_text` parsed; NULL for the missing marker, never a zero. |
+| `vintage_source` | TEXT NOT NULL, CHECK | `alfred`, `observed`, `calendar`, `lag_rule` or `derived`: how the dates are known (ADR 0032 §2). `derived` exactly when `landing_id` is NULL. |
+| `available_on` | DATE NOT NULL | When fafnir treats the value as known; used on sessions **after** it (ADR 0032 §3). `<= realtime_start`. |
+| `available_at` | TIMESTAMPTZ | `available_on` at the release time, US Eastern, where known; its Eastern date is `available_on`. |
+| `release_date_id` | BIGINT FK | The matching release date, if any. |
+| `derivation_version` | INTEGER | Only on a derived row. |
+| `landing_id` | BIGINT FK → `landing.economic_payload` | The source document; NULL only for a derived row. |
+| `ingestion_run_id` | BIGINT FK | |
+| `loaded_at` | TIMESTAMPTZ | |
+
+#### `core.nber_turn_announcement`
+
+**Grain:** `(turn_month, turn_type)`. When NBER announced each peak and trough, so
+an as-of read of `USREC` (EI-4) can refuse months not yet announced. Loaded from a
+reviewed file; **empty** until that file exists (UNVERIFIED: NBER's page has not been
+read into the repository). Not append-only: a mistyped date is corrected with the
+file.
+
+| Column | Type | Notes |
+|---|---|---|
+| `turn_month` | DATE, PK | The month, as its first day. |
+| `turn_type` | TEXT, PK, CHECK | `peak` or `trough`. |
+| `announced_on` | DATE NOT NULL | After `turn_month`. |
+| `source_ref` | TEXT NOT NULL | The announcement as cited in the file. |
+| `source_commit` | TEXT | The file's git commit. |
+| `loaded_at` | TIMESTAMPTZ | |
+
+#### `core.fn_indicator_purge` — the operator's purge
+
+`core.fn_indicator_purge(p_code, p_actor, p_reason, p_authorisation DEFAULT NULL)
+RETURNS jsonb`. Deletes a series and everything below it in one transaction:
+its vintages, landed documents, classification and lifecycle records, and its
+registry row, then writes a `purge` event with the counts and returns them. It
+refuses an unknown code, a series that is not retired, and a series another series
+names as an input. The release and its dates are not deleted (other series may
+share them). Called by `fafnir indicators purge`, which first requires a logical
+dump taken after the series' last write ([operations.md](operations.md#the-indicator-registry)).
+EXECUTE is granted to `fafnir_ingest` only; no MCP tool calls it.
+
+**Privileges:** `fafnir_ingest` writes every table above (the triggers narrow
+`UPDATE` and `DELETE`; no fafnir role has `TRUNCATE`); `fafnir_read` reads the
+`core` tables; `fafnir_ops` reads all of them; `fafnir_app` reads none (its reads
+will be mart objects, EI-4). The trigger functions are callable by no role.
 
 ### Classification history (migration 0052, ADR 0028)
 
@@ -2112,6 +2358,12 @@ universe. The screener cannot be audited after the fact; `core.security.updated_
 is its trace. 914,989 rows, 6.2 GB, on 2026-10-31 (the largest relation outside
 `core.daily_price`). Nothing new lands for the securities Sharadar feeds.
 
+### `landing.economic_payload` — dismal's documents
+
+Described with the [economic indicators](#landingeconomic_payload--dismals-documents-as-landed)
+(migration 0056). The Treasury loader lands nothing; the indicator loader (EI-3)
+lands every document it reads.
+
 ### `landing.sharadar_file` — the Sharadar file ledger. **Grain:** `file_id`.
 One row per file downloaded from Sharadar (migration 0030, plan v2). The file is
 on disk under `[sharadar] bulk_dir`, named by its content. There are no typed
@@ -2374,6 +2626,11 @@ not: the `source = 'fmp'` securities with no feeding Sharadar link (`repo.fmp_fe
 | FRED series | Command | Target | Grain |
 |---|---|---|---|
 | `DTB3`, `DGS1MO` … `DGS30` (the rows of `core.economic_series`) | `ingest rates` | `core.economic_observation` (`source = 'fred'`) | (series_id, obs_date, vintage_date) |
+| the indicators in [`inventory.toml`](indicators/inventory.toml), with ALFRED's vintages | the indicator loader (EI-3, not built) | `landing.economic_payload` (every document landed), `core.indicator_vintage`, `core.indicator_release`, `core.indicator_release_date` | the vintage grain |
+
+The indicator registry itself (`core.indicator_series`, its lifecycle and
+classification records and `core.indicator_event`) is written from the inventory
+file by `fafnir indicators sync|add|retire|reclassify|purge`, not from FRED.
 
 **SEC EDGAR** (public files; each header read is landed in `landing.edgar_filing_header`):
 
@@ -2410,5 +2667,10 @@ symbol-change and delisted rows are FMP mode's.
 | `track add\|rm` | `ref.tracked_symbol` |
 | `vendor link accept\|reject`, `vendor feed` | `core.security_vendor_xref`, `core.security_vendor_rejection` |
 
-Domains not built are on [extending.md](extending.md)'s roadmap. Economic series
-are not planned (2026-10-30, #227): `duk yc` stays on FMP's treasury rates.
+Domains not built are on [extending.md](extending.md)'s roadmap. Treasury rates come
+from FRED since migration 0050 ([ADR 0027](adr/0027-treasury-rates-from-fred.md)):
+`duk yc -S db` reads them, and falls back to FMP's curve while the warehouse holds
+none. Economic indicators are stored from migration 0056
+([ADR 0031](adr/0031-indicator-registry-lifecycle-and-classification.md)); their
+loader and reads are later milestones of
+[the indicators roadmap](plans/indicators-roadmap.md).

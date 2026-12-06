@@ -16,11 +16,13 @@ Provenance flows one direction; every downstream layer is rebuildable from the
 one upstream.
 
 ```
- sources (Sharadar primary, FMP secondary)
+ sources (Sharadar primary, FMP secondary; FRED through dismal for rates
+     │   and economic indicators)
      │   throttled, retrying, bandwidth-metered loaders
      ▼
- landing   raw immutable payloads (landing.fmp_raw) and the ledger of Sharadar's
-     │      files on disk (landing.sharadar_file)  ── ground truth
+ landing   raw immutable payloads (landing.fmp_raw, landing.economic_payload) and
+     │      the ledger of Sharadar's files on disk (landing.sharadar_file)
+     │      ── ground truth
      │   validate + type at the boundary; quarantine failures
      ▼
  core      modeled, constrained source of truth
@@ -28,6 +30,9 @@ one upstream.
      │      vendor_security, security_vendor_xref,
      │      daily_price (raw OHLCV), corporate_action, adjustment_factor,
      │      income_statement, balance_sheet, cash_flow_statement (versioned, ADR 0018)
+     │      economic_series, economic_observation (Treasury rates, ADR 0027)
+     │      indicator_series and its records, indicator_vintage (economic
+     │      indicators, ADRs 0031–0032; registry only until EI-3 loads vintages)
      ▼
  mart      derived read views/matviews and functions
             v_daily_price_adjusted (adjusted-on-read), security_latest,
@@ -141,6 +146,7 @@ change. See [adr/0003-postgres-now-timescale-later.md](adr/0003-postgres-now-tim
 | `fafnir_ingest` | write landing/core/ref/ops | the loaders |
 | `fafnir_read` | read core/mart/ref | research, notebooks |
 | `fafnir_app` | read **mart** (+ ref) only | external apps, MCP, `duk -S db` |
+| `fafnir_ops` | read everything, write nothing | the MCP `ops` profile, operators' reads |
 
 A reader that cannot open a database connection reads through the host's HTTP API
 with an API key ([ADR 0021](adr/0021-http-api-and-api-keys.md)). The API holds no
@@ -149,6 +155,34 @@ privilege of its own: it connects as a member of `fafnir_app` and serves the rea
 
 Reporting/research connects read-only. No application role owns `DROP`/`ALTER` in
 production. Every query is parameterized.
+
+## Economic indicators
+
+The indicator registry (migration 0056) sits beside the Treasury rates
+([ADR 0027](adr/0027-treasury-rates-from-fred.md)) and touches none of
+their objects: `mart.fn_risk_free`, the `v_treasury_rate*` views, `duk yc -S db` and
+the rate checks read exactly what they read before, which a regression test holds
+byte for byte.
+
+- **The file is the desired state.** `doc/indicators/inventory.toml` lists every
+  series; `fafnir indicators sync` makes `core.indicator_series` match it and writes
+  one `core.indicator_event` per change, naming the actor, the reason, the pull
+  request and the file's git commit
+  ([ADR 0031](adr/0031-indicator-registry-lifecycle-and-classification.md)).
+  `doc/indicators/catalogue.md` is rendered from the same file, and the docs gate
+  fails when the two drift.
+- **Nothing is overwritten.** A series' lifecycle and its classifications are
+  effective-dated records, appended in date order; the events, the vintages and
+  the landed payloads refuse `UPDATE` and `DELETE` in the database. A retired series
+  keeps its history and is still read as of a date it was active.
+- **Vintages are the knowledge timeline.** Every value is stored with the date it
+  became available (`available_on`) and where that date came from
+  ([ADR 0032](adr/0032-indicator-vintages-and-availability.md)), so a read as of a
+  date sees only what was known then.
+- **Purge is the operator's alone.** `fafnir indicators purge` deletes a retired
+  series and everything below it, through `core.fn_indicator_purge`, only after a
+  logical dump taken since its last write; `fafnir_ingest` alone may call it, and no
+  MCP tool reaches it.
 
 ## Entity overview
 
@@ -180,6 +214,14 @@ production. Every query is parameterized.
  ops.ingestion_run ◄── every loader      landing.fmp_raw ◄── raw payloads
  ops.data_quality_flag ◄── quarantine/DQ ops.load_watermark ◄── incremental marks
  ops.vendor_correction ◄── replaced rows landing.sharadar_file ◄── Sharadar files on disk
+
+ core.economic_series ──► core.economic_observation   (Treasury rates, ADR 0027)
+
+ core.indicator_release ◄── core.indicator_series ──► core.indicator_lifecycle
+        │                        │       │      └───► core.indicator_classification
+        └► core.indicator_release_date   │
+                                         └► core.indicator_vintage ──► landing.economic_payload
+ core.indicator_event ◄── every registry change     core.nber_turn_announcement
 ```
 
 A vendor's view of a security never overwrites `core.security` (ADR 0015): it lives

@@ -79,12 +79,45 @@ def db(migrated_dsn):
                      core.vendor_security,
                      core.vendor_security_event,
                      landing.fmp_raw, landing.sharadar_file,
+                     -- The indicator registry (0056). Append-only by trigger,
+                     -- which TRUNCATE does not fire: a test starts empty.
+                     core.indicator_vintage, landing.economic_payload,
+                     core.indicator_release_date, core.indicator_classification,
+                     core.indicator_lifecycle, core.indicator_event,
+                     core.indicator_series, core.indicator_release,
+                     core.nber_turn_announcement,
                      -- ref is otherwise kept (it is seeded reference data), but the
                      -- declared universe is per-test state, not reference data.
                      ref.tracked_symbol
             RESTART IDENTITY CASCADE
             """)
         yield database
+
+
+#: The indicator tables (migration 0056), children first.
+INDICATOR_TABLES = (
+    "core.indicator_vintage",
+    "landing.economic_payload",
+    "core.indicator_release_date",
+    "core.indicator_classification",
+    "core.indicator_lifecycle",
+    "core.indicator_event",
+    "core.indicator_series",
+    "core.indicator_release",
+    "core.nber_turn_announcement",
+)
+
+
+@pytest.fixture()
+def indicator_db(db):
+    """``db``, with the indicator tables emptied again after the test.
+
+    ``db`` empties them before each test; this also empties them after, because
+    0056's down migration refuses while they hold anything, and
+    test_migrations.py rolls the last migration back.
+    """
+    yield db
+    db.execute(f"TRUNCATE {', '.join(INDICATOR_TABLES)} RESTART IDENTITY CASCADE")
 
 
 @pytest.fixture()
