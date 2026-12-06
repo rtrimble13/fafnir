@@ -99,7 +99,7 @@ platform's R1–R16:
 |---|---|---|---|---|---|
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
 | VM-A2 | Forecast schema foundations: migration 0056, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | not started |
-| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | not started |
+| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); the host's timing and migration (A3.2) open |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | not started |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
@@ -116,9 +116,11 @@ VM-A0, A1, A4, A5, A6 and A13 are other repositories' (master roadmap). fafnir
 has no Phase C milestone ([below](#phase-c)).
 
 Every milestone that adds a migration is at least a minor release
-([releasing.md](../releasing.md), ADR 0022). Migration 0056 is reserved for
-VM-A2; VM-A3's and Phase B's take the next free number when their pull requests
-open. Nothing merged is renumbered.
+([releasing.md](../releasing.md), ADR 0022). VM-A3 took migration 0056, the next
+free number when its pull request opened (fafnir 3.23.0); VM-A2's forecast schema
+takes the next free one after it (0057), and its pull request renumbers this plan's
+references to the schema's migration. Phase B's take the next free number when
+their pull requests open. Nothing merged is renumbered.
 
 ---
 
@@ -639,7 +641,11 @@ fixed document equals a committed value (the cross-repository test's anchor).
 
 ## VM-A3 — panel_bars
 
-**Status:** not started. **Scope.** A bulk point-in-time read of adjusted OHLC
+**Status:** built in fafnir 3.23.0 (migration 0056, A3.1); the host's migration
+and timing are A3.2. Measured locally on the factor platform's synthetic year (4
+cores; 5,300 securities, 1.34M bars a year in a 2.66M-bar table, 148k factor rows):
+one year of `panel_bars` for every security in 15–16 s, beside `panel_prices`'
+39–42 s on the same data. **Scope.** A bulk point-in-time read of adjusted OHLC
 with a lineage block, beside the existing panel reads, for the range-based
 estimators and HAR. **Decision:** [ADR 0041](../adr/0041-panel-bars-bulk-ohlc-read.md).
 **RV-IDs:** RV2, RV5. **Depends on:** G1. Nothing existing changes:
@@ -649,7 +655,7 @@ estimators and HAR. **Decision:** [ADR 0041](../adr/0041-panel-bars-bulk-ohlc-re
 
 | Piece | What |
 |---|---|
-| Migration (next free number; 0056 is the schema's) | `mart.fn_bars_panel(start_date date, end_date date, security_ids bigint[] DEFAULT NULL)`, on `mart.fn_total_return_panel`'s shape: the range's bars from `mart.v_daily_price_lineage`, the factor read per row through `mart.v_daily_price_adjusted` (no new dependent of `core.adjustment_factor`), a window `lag` for the previous bar, `ref.trading_calendar` for `sessions_spanned`. `LANGUAGE sql STABLE PARALLEL SAFE`, never `SECURITY DEFINER`; `EXECUTE` revoked from `PUBLIC` and granted to `fafnir_read`, `fafnir_app`, `fafnir_ops`, as 0053 does |
+| Migration 0056 (the next free number when the pull request opened) | `mart.fn_bars_panel(start_date date, end_date date, security_ids bigint[] DEFAULT NULL)`, on `mart.fn_total_return_panel`'s shape: the range's bars from `mart.v_daily_price_lineage`, the factor read per row through `mart.v_daily_price_adjusted` (no new dependent of `core.adjustment_factor`), a window `lag` for the previous bar, `ref.trading_calendar` for `sessions_spanned`. `LANGUAGE sql STABLE PARALLEL SAFE`, never `SECURITY DEFINER`; `EXECUTE` revoked from `PUBLIC` and granted to `fafnir_read`, `fafnir_app`, `fafnir_ops`, as 0053 does |
 | `duk.datasource.panels.panel_bars(*, dsn, start_date, end_date, security_ids=None)` | A `Panel` (Arrow table and lineage), read a calendar year a call through a server-side cursor; float64 |
 | `duk panel bars -s … -e … -o DIR [--json]` | Parquet and `lineage.json`, as the other panels (`bars` joins `PANELS`) |
 | Served read | `@_served(guard=…)`: over the HTTP API refused above `API_PANEL_ROWS` (250,000), estimated as `panel_prices`' guard does, with a message to use a DSN. Not an MCP tool, like the other panel reads |
