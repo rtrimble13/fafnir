@@ -268,6 +268,16 @@ def _cases(w) -> list[tuple[str, dict]]:
             "panel_attribute_snapshots",
             {"start_date": year_ago, "end_date": today.isoformat()},
         ),
+        # Adjusted open, high, low and close (0056, ADR 0041), across the seed's
+        # split and dividend.
+        (
+            "panel_bars",
+            {
+                "start_date": year_ago,
+                "end_date": today.isoformat(),
+                "security_ids": [sid],
+            },
+        ),
         # The factor API (M7), over fu's fixture runs (test/duk/factor_support.py).
         ("factor_models", {}),
         ("factor_exposures", {"date": date(2020, 6, 10)}),

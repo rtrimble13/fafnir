@@ -120,6 +120,7 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_security_filing` | every landed EDGAR header, per security its CIK belongs to: what `panel_filings` reads (0054) | live |
 | `mart.v_security_attribute_snapshot` | exchange, vendor category, trading currency, fund flags, recorded as they change (0054) | live; history only from the first snapshot |
 | `mart.fn_total_return_panel(start, end, ids)` | per security and bar: raw and adjusted close, total return from the previous bar, `sessions_spanned`, market cap (0053, ADR 0025) | live — **the bulk price read**; a year of everything is tens of seconds |
+| `mart.fn_bars_panel(start, end, ids)` | per security and bar: adjusted open, high, low and close, the previous bar's adjusted close and `sessions_spanned` (`fn_total_return_panel`'s previous bar), `ohlc_degenerate` for a bar with no range (0056, ADR 0041) | once migration 0056 is applied (fafnir 3.23.0); what `duk panel bars` reads |
 | `mart.v_daily_price_lineage` | each bar's raw close and volume with the run that wrote it (0053) | live |
 | `mart.v_statement_item_versions` | every statement version, one row per line item, NULLs kept (0053) | live — filter on `statement` and `item` |
 | `mart.v_security_universe` | lifecycle events, share-class role and today's attributes as `*_current` (0053) | live |

@@ -289,6 +289,8 @@ RATE_FUNCTIONS = (
     "mart.fn_classification_as_of(current_date, NULL)",
     # The total-return panel (0053): every security, a month.
     "mart.fn_total_return_panel(current_date - 30, current_date)",
+    # Adjusted open, high, low and close (0056, ADR 0041): every security, a month.
+    "mart.fn_bars_panel(current_date - 30, current_date)",
 )
 
 # What the seam must NOT reach. core.daily_price is the one that matters most: it
@@ -433,7 +435,7 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
              WHERE n.nspname = 'mart'
                AND p.proname IN ('fn_treasury_rate_as_of', 'fn_risk_free',
                                  'fn_classification_as_of',
-                                 'fn_total_return_panel')
+                                 'fn_total_return_panel', 'fn_bars_panel')
             """)
         assert len(rows) == len(RATE_FUNCTIONS)
         assert all(r["app_can"] and not r["public_can"] for r in rows), rows
