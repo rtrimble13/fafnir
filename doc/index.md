@@ -108,6 +108,17 @@ read through the `duk` CLI.
     — the server as measured on 2026-12-02, the Parquet pilot, disk and memory
     estimates, growth, and what the backfill must measure
   - [Schemas of the files exchanged with fu: the run manifest and the factor registry](schemas/README.md)
+  - [Operation Fafnir: Economic Indicators — master roadmap](plans/operation-fafnir-indicators-master-roadmap.md)
+    — leading, coincident and lagging indicators with every vintage, across fafnir,
+    dismal, fu, alpha-tango and portable: decisions, milestones EI-P1 to EI-14,
+    gates, open items, traceability and the decision log (**Gate A decided
+    2026-12-06; planning set proposed**, build not started). With
+    [fafnir's roadmap](plans/indicators-roadmap.md) (milestones and draft issues),
+    the [test strategy](plans/indicators-test-strategy.md), the
+    [sizing report](plans/indicators-sizing.md), the
+    [catalogue](indicators/catalogue.md) and its [inventory](indicators/inventory.toml);
+    the inputs are the [current-state survey](plans/indicators-current-state.md) and
+    the [decision brief](plans/indicators-decision-brief.md)
 - Architecture Decision Records:
   - [ADR 0001 — Raw prices + adjustment factors](adr/0001-raw-prices-plus-adjustment-factors.md)
   - [ADR 0002 — Surrogate security_id & bitemporal readiness](adr/0002-surrogate-security-id-and-bitemporal-readiness.md)
@@ -137,6 +148,12 @@ read through the `duk` CLI.
   - [ADR 0028 — Point-in-time industry classification from SEC EDGAR filing headers](adr/0028-point-in-time-classification-from-edgar.md)
   - [ADR 0029 — Factor pipeline operations: on the warehouse host, after the nightly load, checked by the SQL DQ framework](adr/0029-factor-pipeline-operations.md)
   - [ADR 0030 — The estimation universe's attributes: SEC filer status on the date, and a nightly snapshot of the rest](adr/0030-estimation-universe-attributes-point-in-time.md)
+  - [ADR 0031 — An indicator registry beside the Treasury tables, changed by a reviewed file and an audited sync (proposed)](adr/0031-indicator-registry-lifecycle-and-classification.md)
+  - [ADR 0032 — Indicator vintages are ALFRED's realtime periods; usable from the next session (proposed)](adr/0032-indicator-vintages-and-availability.md)
+  - [ADR 0033 — Indicator panels, transforms and composites, read through `duk macro` (proposed)](adr/0033-indicator-panels-transforms-and-composites.md)
+  - [ADR 0034 — Indicator sources: FRED first, agencies only where FRED lacks a series, a licence on every series (proposed)](adr/0034-indicator-sources-precedence-and-licensing.md)
+  - [ADR 0035 — Indicator loading, data quality and operations (proposed)](adr/0035-indicator-loading-dq-and-operations.md)
+  - [ADR 0036 — Regime probabilities estimated by fu, loaded from its run artifacts (proposed)](adr/0036-regime-probabilities-from-fu-artifacts.md)
 
 ## Reference
 
