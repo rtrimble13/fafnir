@@ -175,7 +175,7 @@ repository it binds.
 | VP1 | Host readiness: grow the backup and data volumes to 160 GB; the root-disk tripwire ([fafnir#331](https://github.com/rtrimble13/fafnir/issues/331)); install norn and its pinned `arch` on the host; restart `fafnir-api` after each release | operator | — (before VM-A11's full load) | RV16 |
 | VM-A0 | arima-garch as a reference: exit codes, deterministic fits, the Normal log-likelihood constant, no wall-clock in the model file, full-precision forecasts, a filter-only path, the Ljung–Box investigation; its ADR log and roadmap | arima-garch | — | RV10, RV11 |
 | VM-A1 | norn scaffold: repository, package, CI, version gate and release automation, `CLAUDE.md`, the drafted docs moved in, the build and install scripts | norn | G1 | RV9, RV11 |
-| VM-A2 | Forecast schema foundations: the `forecast` schema (migration 0056), roles and grants, `mart.v_forecast_*` views, the store area and configuration, the manifest and registry JSON schemas (contract version 1), `fafnir forecast registry sync` | fafnir | G1 | RV4, RV7, RV17 |
+| VM-A2 | Forecast schema foundations: the `forecast` schema (migration 0057), roles and grants, `mart.v_forecast_*` views, the store area and configuration, the manifest and registry JSON schemas (contract version 1), `fafnir forecast registry sync` | fafnir | G1 | RV4, RV7, RV17 |
 | VM-A3 | `panel_bars`: a bulk point-in-time read of adjusted OHLC with a lineage block, added beside the existing panel reads | fafnir | G1 | RV2, RV5 |
 | VM-A4 | norn estimation core: the data layer on `duk`, the coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, the walk-forward driver (monthly refit, daily filter, rolling window), the fallback rule, the two-layer cross-check against arima-garch | norn | VM-A1, VM-A3; the cross-check needs VM-A0 | RV1, RV2, RV9 |
 | VM-A5 | Returns and CMAs: the security-return benchmarks, asset-class proxies, the CMAs with their stated assumptions and bands, the asset-class covariance, the reverse-optimization cross-check | norn | VM-A4 | RV1, RV13 |
@@ -285,7 +285,7 @@ tracked as an `owner:operator` issue that starts with a logical dump.
 | dorq validation | No dorq code change. Five issues are filed at VM-A10. The forecast profile is config-only, writes to its own namespace that dorq-efficacy does not sample, and starts at the first production load |
 | Factor platform | No refactor of `fafnir factor load`, the store, `duk factor` or fu. The forecast loader copies the pattern and imports only helpers already stable (checksum and manifest validation). Everything factor-derived is Phase B, behind fu M9 |
 | Macro expansion | v1 uses only Treasury rates. Inflation, VIX and growth are Phase C, read by vintage through fafnir |
-| Shared numbers | ADR and migration numbers are taken when each PR opens. 0037–0044 and 0056 are reserved by this plan, and renumbered by rebase if another effort takes them first. Nothing merged is renumbered |
+| Shared numbers | ADR and migration numbers are taken when each PR opens. 0037–0044 and 0057 are reserved by this plan (0056 was taken by VM-A3's `panel_bars`), and renumbered by rebase if another effort takes them first. Nothing merged is renumbered |
 | The host | `fafnir-forecasts` runs after `fafnir-dq`, outside the factor unit's 10-minute budget. The backfill runs in chunks outside the nightly window, never at the same time as fu's M9 backfill (ADR 0043) |
 | The backup volume | Sized across all four efforts in the [sizing report](forecast-platform-sizing.md) |
 

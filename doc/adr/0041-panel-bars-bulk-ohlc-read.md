@@ -58,7 +58,7 @@ A range estimator on them returns zero volatility, a silently wrong number.
 4. **How it is built.**
    - An SQL function, `mart.fn_bars_panel(start_date date, end_date date,
      security_ids bigint[] DEFAULT NULL)`, in a new migration whose number is
-     taken when the pull request opens (0056 is reserved for the `forecast` schema).
+     taken when the pull request opens (it took 0056, in fafnir 3.23.0).
    - It follows `mart.fn_total_return_panel`'s shape: the range's bars from
      `mart.v_daily_price_lineage` joined to `mart.v_daily_price_adjusted` for the
      factor, each security's last bar before the range by an index probe, a window
