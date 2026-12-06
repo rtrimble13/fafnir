@@ -12,6 +12,8 @@
 
 - [Phase 0: discovery note](#phase-0-discovery-note)
 - [Spikes](#spikes)
+- [Q12 — Security level on the factor model? (added 2026-12-06)](#q12--security-level-on-the-factor-model-added-2026-12-06)
+- [Q13 — ETFs through their holdings? (added 2026-12-06)](#q13--etfs-through-their-holdings-added-2026-12-06)
 - [Q1 — Engine: is arima-garch the right tool?](#q1--engine-is-arima-garch-the-right-tool)
 - [Q2 — The catalog of estimates and forecasts](#q2--the-catalog-of-estimates-and-forecasts)
 - [Q6 — Coverage, levels and history](#q6--coverage-levels-and-history)
@@ -114,6 +116,126 @@ production host without the operator.
 | S3 dorq | Q4 | The current dorq binary, built here unchanged, over volatility-forecast series exported as log point series, with injected faults (×100, stale run, gaps, zero or negative, spike) | Nothing |
 | S4 size pilot | Q3(f), Q5 | Lean and full designs written to Parquet for about 500 securities over one real year, read through the API; bytes per security-date extrapolated | Re-measure the host: `df -h` on the three volumes, database size, `nproc`, `free -g`. Optionally, the same pilot over a DSN for the full universe |
 
+## Q12 — Security level on the factor model? (added 2026-12-06)
+
+The owner raised this question after batch 1 was drafted. Batch 1 is re-asked in
+its light. It is asked first, because Q1, Q2, Q6 and Q9, and the independence rule
+of the prompt's §3, depend on it.
+
+**Decision.** Should security-level volatility and expected-return forecasts be
+built on fu's factor model (projected through exposures), on per-security models,
+or on both?
+
+**For the factor model.**
+- **One risk model.** `po` and `risky` take their security covariance from fu
+  (portable ADR 0058). A volatility from separate univariate models would disagree
+  with the variances in that matrix, so a portfolio would have two risks.
+- **Pooling.** About 45 factor series plus exposures replace 5,300 noisy
+  estimates, and short histories borrow from the cross-section. fu already falls
+  back to a structural specific risk.
+- **Expected returns.** A per-security historical mean is close to useless: a
+  stock with 30% volatility and ten years of data has a standard error on its mean
+  of about 9.5% a year. Exposures × factor premia estimate a few dozen premia from
+  the whole cross-section.
+- **Cost.** GARCH-family models on about 45 factor series, not about 1.6 M
+  per-security fits per model. Security figures derive on read from exposures,
+  F(h) and s²(h).
+- **No duplicate.** The prompt already gives security-level covariance to fu.
+
+**Against, or what it does not solve.**
+- **Specific risk is most of a single name's variance.** A factor projection of
+  one stock is therefore mostly fu's specific-risk model. That model is an EWMA
+  with an 84-session half-life, at a one-day horizon, and it is slow to react to
+  events. The per-security volatility model does not go away: it moves onto the
+  specific returns.
+- **fu's risk model is a first version.** It forecasts one session ahead only. It
+  has no Newey–West, eigenfactor or volatility-regime adjustment, and no
+  horizon-dependent bias statistic (fu methodology §9).
+- **Coverage.** fu covers primary share classes with statements. Funds and ETFs
+  are excluded (methodology §3); see Q13.
+- **Timing.** fu's backfill (M9) has not started, so fafnir holds no factor
+  history to project. A factor-based security level waits on M9, which reverses
+  RV14 for that part of the project.
+- **Factor premia are the hard part.** Naive premia (historical means) reduce
+  largely to β × ERP plus an industry mean, close to the CAPM benchmark. Style
+  premia are noisy and have decayed after publication. Factor-implied returns
+  still have to beat their benchmark out of sample.
+
+**Evidence still missing.** The decisive comparison scores, at 1, 21 and 63
+sessions on the same securities:
+- x′F(h)x + s²(h);
+- per-security GARCH and HAR;
+- EWMA.
+
+It needs fu's pilot year from M9. Until then, this rests on the models'
+documented behaviour, not on a measurement here.
+
+**Options.**
+
+| | Option |
+|---|---|
+| **1** | **Phased (recommended).** **Phase A**, independent of the factor platform: realized estimates; volatility for aggregates, asset classes and ETFs; per-security univariate volatility, as the benchmark and as the only route for securities fu does not cover; the security-return benchmarks (shrunk mean, CAPM-implied), so their track records exist before anything is compared with them; the CMAs; and the whole store, loader, scoring and `duk` infrastructure. **Phase B**, after fu's M9 is loaded: the factor covariance's term structure F(h); specific-volatility models (GARCH, HAR or EWMA on fu's specific returns); the security variance composed as x′F(h)x + s²(h); factor-premia forecasts and factor-implied expected returns; and ETF look-through (Q13). Phase A's scoring also gives fu's own risk forecasts the out-of-sample, multi-horizon accuracy record they lack |
+| 2 | **Per-security, fully independent** (the prompt's original framing). Univariate models at the security level, with a factor-based security level only as an optional later milestone. Two security-level risk views would coexist |
+| 3 | **Factor-only security level.** Phase A without any per-security models: aggregates, asset classes, CMAs and infrastructure only. The security level comes only from fu after M9, and ETFs only by look-through. Cheapest, but nothing to compare the factor projection with, and no forecasts for funds or for ETFs that are not US equity |
+
+**Recommendation: 1.** It changes the prompt in two ways, each recorded as an ADR
+at Phase 2. Security-level outputs from factor data move to Phase B, behind M9,
+which is the prompt's own rule for such outputs. And the per-security univariate
+models become benchmarks and fallbacks, not the security level's primary forecast.
+
+**Owner's decision:** _pending_.
+
+## Q13 — ETFs through their holdings? (added 2026-12-06)
+
+**Decision.** Should an ETF's risk and return forecasts be built by looking
+through to its holdings and projecting them on the factor model?
+
+**Evidence.**
+- **fafnir holds no fund holdings today.** The vendor assessment
+  (`fafnir-vendor-assessment.md` §3.6 and item 12) recommends SEC **N-PORT**,
+  which is free, over any vendor tier. fafnir already lands EDGAR headers
+  (ADR 0030) and resolves CUSIP and ISIN to a `security_id`.
+- **N-PORT's reach.**
+  - It covers registered (1940 Act) funds only. It does not cover grantor trusts
+    such as physical gold or commodity pools, nor ETNs.
+  - Structured data starts in **2019**. Before that, N-Q filings are not machine
+    readable.
+  - Public holdings are about 60 days old when released. The exact cadence under
+    the SEC's later N-PORT amendments is to be confirmed.
+  - The knowledge date is the filing's acceptance date, so the holdings are point
+    in time.
+- **Weights.** Holdings can be carried forward as units that drift with prices
+  between filings. This is the method portable's `.bmk` already uses (portable
+  ADR 0050).
+- **What look-through can cover.** Only **US-equity** ETFs: broad, sector, style
+  and dividend funds, whose holdings sit in fu's coverage universe. It cannot cover
+  international, fixed-income or commodity funds, nor leveraged, inverse or
+  swap-based funds, whose holdings are derivatives.
+- **The alternative is returns-based.** Exposures are estimated by regressing the
+  ETF's returns on fu's factor returns over a trailing window. This works for any
+  US-equity ETF with history, including before 2019, but with 45 factors it is
+  noisy and needs constraints or shrinkage.
+
+**The rule, either way.**
+- Look-through is used only when the covered weight is at or above a stated
+  threshold (for example 95%). Otherwise it is refused, and the ETF keeps its
+  univariate forecast, flagged.
+- The ETF's specific variance is w′Dw plus a stated residual for cash, fees and
+  uncovered holdings.
+
+**Options.**
+
+| | Option |
+|---|---|
+| **1** | **Phase B, US-equity ETFs only (recommended).** Holdings-based from N-PORT (2019 on), with returns-based exposures as the cross-check and as the method before 2019. Every other ETF keeps univariate forecasts. N-PORT ingestion is a new fafnir source, landing → core by the vendor-loader pattern, in its own milestone and ADR |
+| 2 | Returns-based only, no new source. Cheaper, and it has history from inception, but the exposures are less precise and lag style drift |
+| 3 | No look-through. ETFs stay univariate. Simplest, with the inconsistency with fu's covariance stated |
+
+**Recommendation: 1**, sequenced after Phase B's core. Asked in batch 2; it
+depends on Q12.
+
+**Owner's decision:** _pending_.
+
 ## Q1 — Engine: is arima-garch the right tool?
 
 **Decision.** Which software estimates and forecasts the GARCH family, and where
@@ -151,6 +273,11 @@ scoring, artifacts) is Python on fu's pattern under every option except A.
 | B | Python engine; arima-garch as the GARCH engine, fixed and extended; `arch` as the test oracle | About 10 arima-garch changes on the critical path before G2. A subprocess per series, or new bindings, for about 1.6 M fits per model. Two implementations of every model to keep in step |
 | C | Extend fu | Breaks fu's scope and invariants (a factor model). Rejected |
 | **D′** | **Python engine; `arch` as the GARCH engine; arima-garch as the independent cross-check in CI** (a reversed oracle) | One third-party dependency, pinned. arima-garch needs only the fixes that make it a trustworthy reference (determinism, exit codes, mean term, df estimation), and they are off the critical path. It keeps a clear role and gets an ADR log and roadmap |
+
+**Under Q12 option 1**, per-security GARCH on total returns becomes a benchmark
+and fallback. GARCH-family models also run on about 45 factor series and on
+specific returns in Phase B. The compute pressure drops, so the choice turns more
+on correctness and maintenance than on speed. That favours D′ further.
 
 **Recommendation: D′, confirmed by S1 and S2.** Revert to B only if S2 shows
 `arch` is materially wrong somewhere arima-garch is right, or if S1 shows `arch`
@@ -228,6 +355,22 @@ v1.
    returns and CMAs in a v2. This is the smallest and fastest to the first useful
    output, but `po` and the CMAs wait.
 
+**Under Q12 option 1**, catalog 1 is split by phase.
+- **Phase A:**
+  - realized estimates;
+  - volatility forecasts at aggregate, asset-class and ETF level, and
+    per-security univariate volatility as the benchmark and fallback;
+  - the security-return benchmarks (shrunk mean, CAPM-implied);
+  - the CMAs and asset-class covariance;
+  - scoring of fu's own one-day risk forecasts once its runs are loaded.
+- **Phase B:**
+  - F(h) and specific-volatility models;
+  - the composed security variance, which becomes the primary security-level
+    volatility;
+  - factor-premia forecasts and factor-implied expected returns, the primary
+    security-level return forecast, scored against Phase A's benchmarks;
+  - ETF look-through (Q13).
+
 **Recommendation: 1.** Horizons are 1, 5, 21, 63, 126 and 252 sessions, and 3, 5
 and 10 years. Each family names its benchmark, and a model is promoted only if it
 beats that benchmark out of sample.
@@ -276,13 +419,19 @@ from which forecasts start.
 3. **Narrower:** the ESTU only, without ETFs, and US asset classes only for CMAs.
    This is cheaper, but `po` loses ETF coverage and the CMAs lose most classes.
 
+**Under Q12 option 1**, Phase B's factor-based security level covers fu's
+coverage universe from fu's first risk forecast. That is 252 complete sessions
+after 1999-01-04, so about 2000, later for a style absent early. Phase A's
+univariate coverage is as above.
+
 **Recommendation: 1.**
 
 **Owner's decision:** _pending_.
 
 ## Q3, Q4, Q5, Q7–Q10 — later batches
 
-They are asked once Q1, Q2 and Q6 are decided. Evidence gathered so far:
+They are asked once Q12, Q1, Q2 and Q6 are decided. Batch 2 adds Q11, Q13 and the
+spike plan. Evidence gathered so far:
 
 - **Q3.** Hypotheses stand: a new schema, a `forecast/` area in the store, and a
   sibling loader. A loader generalized with the factor platform's would touch code
