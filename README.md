@@ -45,6 +45,13 @@ Schemas: `landing` (raw immutable payloads, the Sharadar file ledger) → `core`
 runs, DQ flags, watermarks), and `meta` (migrations). See **[doc/architecture.md](doc/architecture.md)** and the
 **[data dictionary](doc/data_dictionary.md)**.
 
+## Only reading? Install duk alone
+
+On a Linux machine that reads the warehouse but does not host it,
+`python3 scripts/install_duk.py` (or `--ref vX.Y.Z` without a checkout) installs
+`duk` by itself: no PostgreSQL, no service user, no timers. See
+[doc/duk.md](doc/duk.md#installing-duk-alone).
+
 ## Quick start (bare-metal Postgres)
 
 > Installing on a fresh cloud server? **[doc/install_hetzner.md](doc/install_hetzner.md)**
