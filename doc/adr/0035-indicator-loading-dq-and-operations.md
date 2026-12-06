@@ -1,0 +1,152 @@
+# ADR 0035: Indicator loading, data quality and operations
+
+- Status: Accepted (2026-12-06, at the owner's Gate B approval of the planning set for
+  Operation Fafnir: Economic Indicators; rtrimble13/fafnir#330)
+- Date: 2026-12-06
+- Implemented by: milestones EI-3 (the loader), EI-5 (DQ), EI-8 (backfill) and EI-9
+  (automation and the skill) of the [indicators roadmap](../plans/indicators-roadmap.md).
+  Not started.
+- Related:
+  - [ADR 0010](0010-on-host-operations-agent.md): the operator executes production
+    mutations.
+  - [ADR 0013](0013-dorq-dq-engine.md): dorq in shadow.
+  - [ADR 0027](0027-treasury-rates-from-fred.md) §5: the upkeep step.
+  - [ADR 0029](0029-factor-pipeline-operations.md): the factor pipeline's operations,
+    the precedent for a separate skill.
+  - [ADR 0032](0032-indicator-vintages-and-availability.md): vintages.
+- R-IDs: EI-R2, EI-R4, EI-R9, EI-R10, EI-R12, EI-R13
+- Gate A: Q3, Q4(a), Q13 ([decision brief](../plans/indicators-decision-brief.md#gate-a-decisions))
+
+## Context
+
+ADR 0027's rates loader works on the host. It isolates each series in its own
+transaction, supports a dry run, and has loaded 165,983 rows (run 1904, MEASURED).
+Indicators need four things it does not have:
+
+- a landing payload;
+- vintages;
+- a registry-driven series list;
+- checks scoped to their own series. The rate checks are not scoped (current-state
+  survey, item 5).
+
+## Decision
+
+### 1. The loader: `fafnir ingest indicators`
+
+- **Driven by the registry**: every series that is `active` on the run date, or a named
+  subset (`--series CODE …`).
+- **One dismal command per series**, using the full-vintage mode (dismal ADR 0022): `dismal fred data ID --vintages all`, or `--realtime-start` from the
+  series' watermark nightly. `output_type=1` only. dismal chunks the request by
+  vintage date and rejoins periods split at a chunk boundary. The vintage limit per
+  request is UNVERIFIED until dismal's keyed probe measures it. dismal's own example
+  suggests FRED clips realtime periods to the requested window (UNVERIFIED), which is
+  why the nightly read starts at the watermark and the loader treats a clipped
+  period as the same vintage, not a new one.
+- **Landing first.** Each response is written to `landing.economic_payload` with its
+  hash, its dismal version and its contract version. Core rows are then parsed from the
+  landed payload, never from the live response. A re-parse needs no vendor call.
+- **One transaction per series.** One series' failure leaves the others alone. The
+  watermark is the latest `realtime_start` stored for that series.
+- **Idempotent** (ADR 0032 §1). A conflicting value is quarantined as
+  `indicator_rejected`. It is never applied.
+- **`--dry-run`** fetches and parses and writes nothing, not even a run row, as
+  `ingest rates` does. **`--format json`** gives a per-series summary.
+- **Refusals.** The loader refuses a series whose source metadata (units, frequency,
+  seasonal adjustment) differs from the registry's, and raises
+  `indicator_metadata_drift`. A dismal contract version it does not know is a hard
+  stop.
+
+### 2. Backfill: restartable, by the operator
+
+`fafnir indicators backfill --series … | --tier core` runs the same loader from the
+beginning of each series' history, one series at a time. It is restartable by series,
+and it is throttled below FRED's documented limit of 120 requests a minute (DOCUMENTED
+in dismal; the live figure is UNVERIFIED).
+
+Sequence:
+
+1. A **pilot** of six series: PAYEMS, GDPC1, ICSA, INDPRO, UMCSENT and BAA10Y.
+2. The pilot review gate, with sizes and times measured against the sizing report.
+3. The full core load, after a logical dump and the owner's explicit confirmation.
+
+The operator runs every production backfill.
+
+### 3. Nightly: an upkeep step after rates
+
+`upkeep fafnir ingest indicators` runs in `scripts/daily_update.sh` after
+`ingest rates`. The day's releases at 08:30, 10:00 and 14:00 ET are out by the 22:30 ET
+run. After it come the composite step (`fafnir indicators composite update`) and, once
+EI-14 exists, the regime step ([ADR 0036](0036-regime-probabilities-from-fu-artifacts.md)).
+
+As upkeep, a failure is reported and does not stop the night. The nightly report gains
+an indicators section listing:
+
+- the series loaded;
+- new vintages;
+- expected releases with no new vintage;
+- quarantined values;
+- registry drift.
+
+Alerting goes through that report and the DQ queue. There is no new channel.
+
+### 4. DQ: fafnir's SQL checks own the gate
+
+Each check is scoped to indicator series only and is registered in the existing check
+framework.
+
+| Check | Fires when | Severity |
+|---|---|---|
+| `indicator_release_missed` | a release the calendar expected has brought no new vintage by the next night | warn |
+| `indicator_stale` | no new observation within the series' cadence plus its lag rule | warn |
+| `indicator_out_of_range` | a value outside the registry's hard bounds | error |
+| `indicator_rebased` | the ratio of a vintage to the previous one is nearly constant across the history (a new base year or unit) | warn; the reviewer confirms |
+| `indicator_vintage_chain` | an `available_on` before the period's end, or vintages out of order | error |
+| `indicator_revision_outlier` | a revision far outside the series' own revision history (robust scale), **excluding** vintages on release dates the calendar marks `annual` or `benchmark` | warn |
+| `indicator_metadata_drift` | the source's title, units, frequency or seasonal adjustment changed | error |
+| `indicator_mirror_disagreement` | FRED and the agency differ for a series marked for the cross-check | warn |
+| `indicator_rejected` | the loader quarantined a value | error |
+| `indicator_composite_mismatch` | a composite recomputed from the vintages differs from the stored one | error |
+
+**dorq runs in shadow** on the latest vintage of each series:
+
+- DQ108 for bounds;
+- DQ201 and DQ202 on the log or difference scale;
+- DQ305 for monthly and quarterly gaps.
+
+Its profiles live in fafnir (`etc/dorq/indicators/`). Its findings are compared with the
+SQL checks in the nightly report and do not gate anything (ADR 0013). **No dorq change
+is made in this operation.** dorq has no notion of a point-series vintage. Adding one is
+a dorq roadmap item for the owner to raise there, separate from the dorq validation
+plan.
+
+### 5. The skill and runbooks
+
+A new on-host skill, **`fafnir-indicators`**, is modelled on `fafnir-factors`. It
+covers:
+
+- reading the nightly indicators section and the DQ flags;
+- re-running a night;
+- the add, retire and reclassify workflow;
+- preparing, but never performing, a backfill, a sync or a purge.
+
+Runbooks live in `doc/operations.md`. `fafnir-dba` gains a pointer to it.
+
+## Consequences
+
+- Each night adds a dismal call per active series, about 30 in core. That is well within
+  FRED's limit, and each call returns only new vintages.
+- Landing grows by under 0.1 GB a year, because nightly pulls are incremental
+  ([sizing report](../plans/indicators-sizing.md)).
+- The rate checks and the rates loader are unchanged.
+- dorq shadow results for monthly and quarterly series measure its calibration on them
+  for the first time.
+
+## Alternatives considered
+
+- **Extend `ingest rates`.** One loader, but it would need the registry, landing and
+  vintages, and its refusal rules would have to be relaxed for the Treasury series.
+- **Re-pull whole histories nightly.** Simpler, but about 3.6 GB of landing a year for a
+  hundred series. Rejected.
+- **dorq as the gate.** It has no vintage concept, so it cannot check a revision chain.
+- **Extend `fafnir-dba`.** It is already long, and the add, retire and reclassify
+  workflow is a runbook of its own, as the factor platform's was.
