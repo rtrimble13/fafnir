@@ -13,7 +13,7 @@
   [ADR 0039](0039-forecast-outputs-load-from-run-artifacts.md),
   [ADR 0040](0040-forecast-point-in-time-rules.md), [ADR 0043](0043-forecast-pipeline-operations.md),
   [doc/dorq.md](../dorq.md), the [dorq efficacy plan](../plans/dorq-efficacy.md),
-  norn ADR 0007 ([drafted here](../plans/norn/docs/adr/0007-evaluation-and-diagnostics.md))
+  norn ADR 0007 ([in norn](https://github.com/rtrimble13/norn/blob/main/docs/adr/0007-evaluation-and-diagnostics.md))
 - RV-IDs: RV6, RV14, RV15
 
 ## Context

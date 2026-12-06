@@ -11,7 +11,7 @@
   this one is built beside), [ADR 0028](0028-point-in-time-classification-from-edgar.md)
   (the history sector aggregates wait on), ADRs
   [0038](0038-forecast-storage.md) to [0044](0044-duk-forecast-reads.md) (the parts),
-  norn ADR 0003 (drafted in [doc/plans/norn/docs/adr/](../plans/norn/docs/adr/)), the
+  norn ADR 0003 (in norn's [docs/adr/](https://github.com/rtrimble13/norn/tree/main/docs/adr)), the
   [master roadmap](../plans/operation-fafnir-forecasts-master-roadmap.md)
 - RV-IDs: RV1, RV2, RV3, RV13, RV14, RV17
 
@@ -170,7 +170,7 @@ forecast once the factor history exists (memo, Q12).
 - The storage, contract, point-in-time rules, bulk read, data quality, operations
   and reads: ADRs 0038 to 0044.
 - The estimators' formulas, the cap and blend rule, and the evaluation statistics:
-  norn's methodology ([doc/plans/norn/docs/methodology.md](../plans/norn/docs/methodology.md))
+  norn's methodology ([docs/methodology.md](https://github.com/rtrimble13/norn/blob/main/docs/methodology.md))
   and its ADRs.
 - Phase B's and Phase C's designs. Each milestone gets its ADR when it starts,
   because its design depends on the data as loaded. N-PORT ingestion is its own

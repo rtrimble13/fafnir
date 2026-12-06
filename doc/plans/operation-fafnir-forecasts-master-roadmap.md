@@ -8,7 +8,7 @@
   | Repository | Its roadmap | Its ADRs |
   |---|---|---|
   | `rtrimble13/fafnir` (this one) | [forecast-platform-roadmap.md](forecast-platform-roadmap.md) | [0037](../adr/0037-forecast-platform.md) to [0044](../adr/0044-duk-forecast-reads.md) |
-  | `rtrimble13/norn` (created at VM-A1) | drafted here in [norn/ROADMAP.md](norn/ROADMAP.md), moved into the repository when it is created | drafted in [norn/docs/adr/](norn/docs/adr/), 0001 to 0009 |
+  | `rtrimble13/norn` (created at VM-A1) | [ROADMAP.md](https://github.com/rtrimble13/norn/blob/main/ROADMAP.md) (drafted here, moved there at VM-A1) | [docs/adr/](https://github.com/rtrimble13/norn/tree/main/docs/adr), 0001 to 0009 |
   | `rtrimble13/arima-garch` | `docs/roadmap.md` | `docs/adr/0001` (its first ADR log) |
   | `rtrimble13/alpha-tango` | `docs/roadmap.md` | `docs/adr/0004` |
   | `rtrimble13/portable` | `docs/roadmap.md` | `docs/adr/0063` |
@@ -17,7 +17,7 @@
 - Companions here: the [open-questions memo](forecast-open-questions.md) (the
   evidence and the owner's decisions), the [test strategy](forecast-platform-test-strategy.md),
   the [sizing report](forecast-platform-sizing.md), and norn's
-  [methodology](norn/docs/methodology.md).
+  [methodology](https://github.com/rtrimble13/norn/blob/main/docs/methodology.md).
 - Modelled on the factor expansion's [master roadmap](operation-fafnir-master-roadmap.md).
 
 ## Contents

@@ -11,8 +11,8 @@
 - Related: [ADR 0026](0026-factor-outputs-load-from-run-artifacts.md) (the factor
   loader, whose pattern this copies), [ADR 0038](0038-forecast-storage.md) (where
   the outputs land), [ADR 0040](0040-forecast-point-in-time-rules.md) (what a run
-  may contain), norn ADR 0006 (drafted in
-  [doc/plans/norn/docs/adr/](../plans/norn/docs/adr/)), fu's CLAUDE.md invariant 10
+  may contain), norn ADR 0006 (in norn's
+  [docs/adr/](https://github.com/rtrimble13/norn/tree/main/docs/adr)), fu's CLAUDE.md invariant 10
   (how fu vendors the factor contract)
 - RV-IDs: RV3, RV4, RV7, RV17
 

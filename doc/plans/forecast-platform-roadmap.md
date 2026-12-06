@@ -12,7 +12,7 @@
   the [open-questions memo](forecast-open-questions.md).
 - Companions: the [test strategy](forecast-platform-test-strategy.md), the
   [sizing report](forecast-platform-sizing.md), norn's
-  [roadmap](norn/ROADMAP.md) and [methodology](norn/docs/methodology.md).
+  [roadmap](https://github.com/rtrimble13/norn/blob/main/ROADMAP.md) and [methodology](https://github.com/rtrimble13/norn/blob/main/docs/methodology.md).
 - Modelled on the factor platform's [roadmap](factor-platform-roadmap.md). The
   forecast platform copies its pattern and changes none of its code (RV14).
 - **The table and column names below are the contract** that norn's writer, the
