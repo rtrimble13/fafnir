@@ -1,4 +1,4 @@
-# ADR 0032: Forecast storage: a `forecast` schema in Postgres, a `forecast/` area of the Parquet store, state stored and horizons derived on read
+# ADR 0038: Forecast storage: a `forecast` schema in Postgres, a `forecast/` area of the Parquet store, state stored and horizons derived on read
 
 - Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
@@ -10,9 +10,9 @@
 - Related: [ADR 0024](0024-factor-storage-postgres-and-parquet.md) (the factor
   store, whose design this copies), [ADR 0026](0026-factor-outputs-load-from-run-artifacts.md)
   §7 (retention), [ADR 0029](0029-factor-pipeline-operations.md) amendment item 6
-  (the factor store's backup), [ADR 0031](0031-forecast-platform.md),
-  [ADR 0033](0033-forecast-outputs-load-from-run-artifacts.md),
-  [ADR 0038](0038-duk-forecast-reads.md) (the derivation on read), the
+  (the factor store's backup), [ADR 0037](0037-forecast-platform.md),
+  [ADR 0039](0039-forecast-outputs-load-from-run-artifacts.md),
+  [ADR 0044](0044-duk-forecast-reads.md) (the derivation on read), the
   [sizing report](../plans/forecast-platform-sizing.md)
 - RV-IDs: RV3, RV4, RV16, RV17
 
@@ -50,8 +50,8 @@ about 40%.
    other reader gets definer-rights `mart.v_forecast_*` views (ADR 0009), each a
    deliberate grant. Its tables, named in migration 0056:
    - the registry: model definitions, model versions and series definitions
-     (ADR 0033);
-   - the run record, the designation of runs per model and origin (ADR 0034), and
+     (ADR 0039);
+   - the run record, the designation of runs per model and origin (ADR 0040), and
      `forecast.partition`, the register of Parquet files;
    - aggregate and asset-class daily state and month-end horizons;
    - CMAs with their bands and stated assumptions; the asset-class covariance, one
@@ -94,7 +94,7 @@ about 40%.
    | Security-return forecasts with their predictive standard deviation; CMAs | month-end | float32, CMAs `double precision` |
    | Realized estimates; realized targets at maturity | daily; at maturity | float32 |
 
-   What is derived, on read, in one module ([ADR 0038](0038-duk-forecast-reads.md)):
+   What is derived, on read, in one module ([ADR 0044](0044-duk-forecast-reads.md)):
    - **The GARCH, GJR and EWMA term structure.** With φ = α + β + γκ (γ = 0 for
      GARCH; κ = 0.5 for a symmetric distribution) and V_L = ω / (1 − φ):
      E[σ²_{t+k}] = V_L + φ^{k−1} (σ²_{t+1} − V_L), and the variance of h sessions
@@ -156,11 +156,11 @@ about 40%.
 ## Consequences
 
 - One schema, one store area and one register more to operate. The verify command
-  and the register check ([ADR 0036](0036-forecast-data-quality.md)) keep them in
+  and the register check ([ADR 0042](0042-forecast-data-quality.md)) keep them in
   step, as for the factor store.
 - A security's 252-session GARCH forecast costs nothing to store, and every read of
   one runs the closed form. A wrong closed form would be wrong everywhere at once,
-  which is why it is one module with its own tests (ADR 0038).
+  which is why it is one module with its own tests (ADR 0044).
 - The backup volume holds the forecast area about once, not once per version ever
   published. Purging a version is final after 14 days, including its live
   security-level rows: a backfill cannot recreate a `live` row. Its accuracy

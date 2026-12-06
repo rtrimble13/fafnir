@@ -1,4 +1,4 @@
-# ADR 0037: Forecast pipeline operations: on the warehouse host, after the DQ sweep, in its own budget, with the backfill kept apart
+# ADR 0043: Forecast pipeline operations: on the warehouse host, after the DQ sweep, in its own budget, with the backfill kept apart
 
 - Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
@@ -9,9 +9,9 @@
   [forecast platform roadmap](../plans/forecast-platform-roadmap.md)
 - Related: [ADR 0010](0010-on-host-operations-agent.md) (the on-host operations
   agent), [ADR 0029](0029-factor-pipeline-operations.md) and its amendments (the
-  factor step, the precedent for each part), [ADR 0032](0032-forecast-storage.md),
-  [ADR 0033](0033-forecast-outputs-load-from-run-artifacts.md),
-  [ADR 0034](0034-forecast-point-in-time-rules.md), [ADR 0036](0036-forecast-data-quality.md),
+  factor step, the precedent for each part), [ADR 0038](0038-forecast-storage.md),
+  [ADR 0039](0039-forecast-outputs-load-from-run-artifacts.md),
+  [ADR 0040](0040-forecast-point-in-time-rules.md), [ADR 0042](0042-forecast-data-quality.md),
   the [sizing report](../plans/forecast-platform-sizing.md)
 - RV-IDs: RV9, RV12, RV14, RV16
 
@@ -51,11 +51,11 @@ security).
    jitter**: after `fafnir-dq`'s latest start (23:05), so the sweep's job is
    already queued or running and `After=` holds it back until the sweep ends.
    - **After `fafnir-dq`** so the night's input flags are known when norn reads
-     them ([ADR 0036](0036-forecast-data-quality.md) §1).
+     them ([ADR 0042](0042-forecast-data-quality.md) §1).
    - **Outside the factor unit's budget.** It runs after both, and never shares
      their ten minutes.
    - **Its own scoped output checks at its end**, because `fafnir-dq` has already
-     run: the SQL checks of ADR 0036 §3–§4 on the night's runs, and the dorq
+     run: the SQL checks of ADR 0042 §3–§4 on the night's runs, and the dorq
      forecast profile (§5).
    - `install_timers.sh` gains the short name `forecasts`; `etc/crontab.example`
      gains the line.
@@ -82,7 +82,7 @@ security).
    2. **Compute.** `norn compute`, writing an artifact under
       `[forecast] artifact_dir`.
    3. **Load.** `fafnir forecast load`: validate, stage, structural checks.
-   4. **Promote**, in the load's transaction (ADR 0033 §3).
+   4. **Promote**, in the load's transaction (ADR 0039 §3).
    5. **Score.** `norn score` for the targets that matured tonight, and for pending
       targets whose delisting return is now loaded; `norn diagnose` on the result;
       both loaded as runs.
@@ -98,7 +98,7 @@ security).
    diagnostic breach is reported and does not undo a load. A run is promoted whole
    or not at all; one model's failure leaves another's promoted run standing. A
    scoring failure leaves the forecasts loaded. A missed night is caught up by the
-   next, and the caught-up origins are `backfilled` (ADR 0034 §3).
+   next, and the caught-up origins are `backfilled` (ADR 0040 §3).
    `scripts/monitor.sh` gains a `forecasts` section from `fafnir forecast status`:
    the last step's non-zero exit; a production series' latest origin behind the last
    complete session; an open error-severity forecast flag; a breach; the store's

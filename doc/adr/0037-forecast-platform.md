@@ -1,4 +1,4 @@
-# ADR 0031: Forecast platform: a phased project of estimates, forecasts and their accuracy, built beside the factor platform
+# ADR 0037: Forecast platform: a phased project of estimates, forecasts and their accuracy, built beside the factor platform
 
 - Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
@@ -10,7 +10,7 @@
 - Related: [ADR 0023](0023-factor-data-platform.md) (the factor platform, the model
   this one is built beside), [ADR 0028](0028-point-in-time-classification-from-edgar.md)
   (the history sector aggregates wait on), ADRs
-  [0032](0032-forecast-storage.md) to [0038](0038-duk-forecast-reads.md) (the parts),
+  [0038](0038-forecast-storage.md) to [0044](0044-duk-forecast-reads.md) (the parts),
   norn ADR 0003 (drafted in [doc/plans/norn/docs/adr/](../plans/norn/docs/adr/)), the
   [master roadmap](../plans/operation-fafnir-forecasts-master-roadmap.md)
 - RV-IDs: RV1, RV2, RV3, RV13, RV14, RV17
@@ -45,7 +45,7 @@ forecast once the factor history exists (memo, Q12).
 
    Phase A's one dependency on the factor platform is a deferral, not a block: a
    score whose window spans a delisting stays pending until fu's imputed return is
-   loaded ([ADR 0034](0034-forecast-point-in-time-rules.md)).
+   loaded ([ADR 0040](0040-forecast-point-in-time-rules.md)).
 
 2. **The catalog, by phase** (Q2). Each family names its benchmark.
 
@@ -74,7 +74,7 @@ forecast once the factor history exists (memo, Q12).
    - **Securities:** common stock, ETFs and funds in fafnir's coverage universe,
      while they trade. A security needs 252 sessions for the realized estimates, 504
      for a GARCH-family fit, and 63 for EWMA and HAR. Range-based estimators are
-     refused for a fund whose bars have no range (ADR 0035).
+     refused for a fund whose bars have no range (ADR 0041).
    - **Aggregates:** the cap-weighted market and five point-in-time size buckets.
      **Sector aggregates are refused until ADR 0028's history is loaded and
      reviewed.** Today's classification is never used in their place.
@@ -108,27 +108,27 @@ forecast once the factor history exists (memo, Q12).
    | Delisting | A delisting inside the window is part of the realized target, with fu's imputed return (Q11) |
    | Provenance | Every forecast row is `live` (made on its origin's night) or `backfilled` (reconstructed later) |
 
-   Three terms are used precisely in ADRs 0032 to 0038. A **model** is a named,
+   Three terms are used precisely in ADRs 0038 to 0044. A **model** is a named,
    versioned configuration (`us_vol_v1`, `us_ret_v1`, `us_cma_v1`); a **model
    version** is immutable once published. A **method** is one estimator inside a
    model version (EWMA, GARCH-t, GJR-skew-t, HAR). A **series** is a registry
    definition: target × method of a model version × horizon set × level, with a
    role, `benchmark` or `challenger`
-   ([ADR 0033](0033-forecast-outputs-load-from-run-artifacts.md); norn ADR 0008).
+   ([ADR 0039](0039-forecast-outputs-load-from-run-artifacts.md); norn ADR 0008).
 
 8. **Independence rules** (RV14, RV17).
    - **No dorq code change.** Its gaps are filed as issues at VM-A10
-     ([ADR 0036](0036-forecast-data-quality.md)).
+     ([ADR 0042](0042-forecast-data-quality.md)).
    - **No refactor of the factor platform.** The forecast loader copies the factor
      loader's pattern and imports only helpers M9 does not change. Everything
      factor-derived is Phase B.
    - **Additive only.** Every migration creates; none alters an existing object.
      `panel_bars` is a new read beside `panel_prices`, which is unchanged.
-   - **Shared numbers** (ADRs 0031–0038, migration 0056) are taken when each pull
+   - **Shared numbers** (ADRs 0037–0044, migration 0056) are taken when each pull
      request opens, and renumbered by rebase if another effort takes them first.
    - **The host** runs the forecast step after `fafnir-dq`, outside the factor
      step's budget, and the backfill never at the same time as fu's
-     ([ADR 0037](0037-forecast-pipeline-operations.md)).
+     ([ADR 0043](0043-forecast-pipeline-operations.md)).
 
 ## Consequences
 
@@ -168,7 +168,7 @@ forecast once the factor history exists (memo, Q12).
 ## What this does not decide
 
 - The storage, contract, point-in-time rules, bulk read, data quality, operations
-  and reads: ADRs 0032 to 0038.
+  and reads: ADRs 0038 to 0044.
 - The estimators' formulas, the cap and blend rule, and the evaluation statistics:
   norn's methodology ([doc/plans/norn/docs/methodology.md](../plans/norn/docs/methodology.md))
   and its ADRs.

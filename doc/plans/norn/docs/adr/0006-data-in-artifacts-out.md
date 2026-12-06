@@ -6,9 +6,9 @@
 - Related: [ADR 0005](0005-walk-forward-cadence-and-fallback.md),
   [ADR 0007](0007-evaluation-and-diagnostics.md),
   [ADR 0008](0008-versions-registry-and-lifecycle.md); fu ADR 0006 (the pattern);
-  fafnir ADR 0009 (`mart` is the read seam), ADR 0025 (bulk panel reads), ADR 0032
-  (forecast storage and encoding), ADR 0033 (forecast outputs load from run
-  artifacts), ADR 0034 (point-in-time rules), ADR 0035 (`panel_bars`), ADR 0038 (`duk
+  fafnir ADR 0009 (`mart` is the read seam), ADR 0025 (bulk panel reads), ADR 0038
+  (forecast storage and encoding), ADR 0039 (forecast outputs load from run
+  artifacts), ADR 0040 (point-in-time rules), ADR 0041 (`panel_bars`), ADR 0044 (`duk
   forecast` reads)
 - RV-IDs: RV2, RV4, RV5, RV15, RV17
 
@@ -39,14 +39,14 @@ writer defaults; zstd level 9 gains nothing over level 3.
    | Read | Used for | Phase |
    |---|---|---|
    | `panel_prices` | total return (the one definition), raw and adjusted close, volume, market cap | A |
-   | `panel_bars` (fafnir ADR 0035) | adjusted OHLC for Yang–Zhang, Parkinson and HAR's realized measure | A |
+   | `panel_bars` (fafnir ADR 0041) | adjusted OHLC for Yang–Zhang, Parkinson and HAR's realized measure | A |
    | `panel_universe` | listing and delisting dates and reasons, instrument type | A |
    | `panel_attribute_snapshots` | instrument attributes point in time, from their first snapshot | A |
    | `panel_rates` | `rf_return` per session (`mart.fn_risk_free`) | A |
    | the XNYS calendar | sessions, month-ends, horizon windows | A |
    | `treasury_rates` (`duk yc`), as of each origin | the curve for the Treasury CMAs and duration buckets | A |
    | `panel_statements` | aggregate building blocks for the equity CMA | A |
-   | the open error-level DQ flags on bars in a fit window or at the origin (fafnir ADR 0036 §1; the `duk` read fixed at VM-A4, added to `duk` if none serves them in bulk) | `input_dq` and the flag ids in lineage | A |
+   | the open error-level DQ flags on bars in a fit window or at the origin (fafnir ADR 0042 §1; the `duk` read fixed at VM-A4, added to `duk` if none serves them in bulk) | `input_dq` and the flag ids in lineage | A |
    | `factor_specific` (`duk factor specific`) | fu's imputed delisting return (the `total_return` on rows flagged `return_imputed`) for targets spanning a delisting, with the fu run it came from; fu's specific risk for scoring | A |
    | `panel_classification` | sector aggregates, once fafnir ADR 0028's history is loaded | A, gated |
    | `factor_models`, `factor_exposures`, `factor_covariance`, `factor_returns` | F(h), specific models, composed variance, factor premia | B |
@@ -64,7 +64,7 @@ writer defaults; zstd level 9 gains nothing over level 3.
    date. Model-independent datasets are `<dataset>/year=YYYY/`; model-dependent ones
    are `<dataset>/model=<name>.<version>/year=YYYY/`, norn's own token as fu's is
    (fafnir's loader resolves the model from the manifest and stores the files under
-   its own id, fafnir ADR 0032 §2):
+   its own id, fafnir ADR 0038 §2):
 
    | Dataset | One row per | Holds |
    |---|---|---|
@@ -79,13 +79,13 @@ writer defaults; zstd level 9 gains nothing over level 3.
    the CMAs and their bands; the asset-class covariance (packed upper triangle);
    accuracy aggregates; diagnostics; and run counts (fallbacks, pending, refusals by
    reason). Every row carries `run_id`.
-6. **Encoding, per fafnir ADR 0032.** zstd level 3; dictionary encoding off and
+6. **Encoding, per fafnir ADR 0038.** zstd level 3; dictionary encoding off and
    BYTE_STREAM_SPLIT on float columns; float32 for panel values; **float64 for
    parameters and for the state from which horizons are derived**. Missing is null,
    never NaN and never zero.
 7. **The exact columns are the contract's.** The table above is norn's proposal;
    fafnir's `doc/schemas/forecast-manifest.schema.json` and the file schemas of fafnir
-   ADR 0033 govern where they differ.
+   ADR 0039 govern where they differ.
 
 ### The manifest
 
@@ -102,7 +102,7 @@ writer defaults; zstd level 9 gains nothing over level 3.
    state, the diagnostics configuration's hash and every read's lineage apart from
    the time it was read. Same inputs, same id, same bytes.
 10. **Provenance.** `--run-type daily` writes `live`; `backfill` and `research` write
-    `backfilled`. Whether a late daily run still counts as live is fafnir ADR 0034's
+    `backfilled`. Whether a late daily run still counts as live is fafnir ADR 0040's
     rule, applied by the loader from the manifest's times, never by norn's clock.
 11. **The contract is fafnir's.** norn vendors `forecast-manifest.schema.json` and
     `forecast-registry.schema.json` byte for byte under `src/norn/artifacts/schema/`,

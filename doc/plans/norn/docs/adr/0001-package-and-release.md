@@ -7,7 +7,7 @@
   [ADR 0006](0006-data-in-artifacts-out.md) (how norn reads and writes),
   [ADR 0009](0009-agent-operability.md) (the CLI); fu ADR 0001 (the pattern copied
   here); fafnir ADR 0022 and portable ADR 0049 (every version on main is a release);
-  fafnir ADR 0031 (the forecast platform)
+  fafnir ADR 0037 (the forecast platform)
 - RV-IDs: RV9, RV11, RV14, RV17
 
 ## Context
@@ -76,7 +76,7 @@ code.
    gate).
 8. **The repository is purely additive to the platform (RV17).** norn changes no
    other repository's code. What it needs from fafnir is added to fafnir, by issue,
-   under fafnir's own ADRs (0031–0038).
+   under fafnir's own ADRs (0037–0044).
 
 ## Consequences
 

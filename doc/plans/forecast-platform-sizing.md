@@ -7,8 +7,8 @@
   [master roadmap](operation-fafnir-forecasts-master-roadmap.md). The evidence and
   the owner's decision (Q5) are in the [open-questions memo](forecast-open-questions.md).
   The storage decision these figures led to is
-  [ADR 0032](../adr/0032-forecast-storage.md); the host decision is
-  [ADR 0037](../adr/0037-forecast-pipeline-operations.md). Modelled on the
+  [ADR 0038](../adr/0038-forecast-storage.md); the host decision is
+  [ADR 0043](../adr/0043-forecast-pipeline-operations.md). Modelled on the
   [factor platform's sizing report](factor-platform-sizing.md), whose projections
   are carried into the totals below.
 - Every figure says whether it is **measured** (and where) or **estimated** (and
@@ -41,7 +41,7 @@ decided.
 |---|---|---|
 | Database | 29 GB | about 32 GB: the factor platform about +1 GB, the `forecast` schema about +1.7 GB |
 | Factor Parquet store | — | 10 to 15 GB (the factor report) |
-| Forecast Parquet store, production plus one prior version | — | **9 to 37 GB**: 5.5 to 11.3 GB for the datasets S4 measured, the rest for the realized targets and per-row scores of ADR 0032, which no spike wrote (the memo's 6.4 to 13.2 GB counted the first part only; see [Disk: estimates](#disk-estimates)) |
+| Forecast Parquet store, production plus one prior version | — | **9 to 37 GB**: 5.5 to 11.3 GB for the datasets S4 measured, the rest for the realized targets and per-row scores of ADR 0038, which no spike wrote (the memo's 6.4 to 13.2 GB counted the first part only; see [Disk: estimates](#disk-estimates)) |
 | Data volume `/mnt/fafnir-data` | 31 GB of 79 GB (41%) | 53 to 85 GB; 62 to 94 GB if dorq's shadow files move here. **33 to 59% of 160 GB** |
 | Backup volume `/var/backups/fafnir` | 47 GB of 79 GB (63%) | 72 to 104 GB: **91 to 132% of 79 GB, so it does not fit**; 45 to 65% of 160 GB |
 | Root disk | 30 GB of 38 GB (84%), 5.9 GB free | unchanged by this project: nothing of it goes on the root disk |
@@ -95,9 +95,9 @@ What changed, and what it means here:
   norn's state (`/mnt/fafnir-data/norn-state`), its working files and `TMPDIR`
   (`/mnt/fafnir-data/norn-work`) and the dorq forecast output
   (`/mnt/fafnir-data/forecast-dq`) are on the data volume, and the nightly refuses to
-  start if any resolves to the root filesystem (ADR 0037 §7). norn's virtual
+  start if any resolves to the root filesystem (ADR 0043 §7). norn's virtual
   environment (estimated 0.5 to 1 GB with `numpy`, `scipy`, `pandas` and `arch`; not
-  measured) is code, not data, and ADR 0037 does not place it: this report
+  measured) is code, not data, and ADR 0043 does not place it: this report
   recommends the data volume for it too, so that the root disk carries nothing of
   this project's. The root disk's tripwire (keep 3 GB free) is VP1's and the
   operator's.
@@ -124,7 +124,7 @@ them about 7% high for the forecast columns.
 
 ### Values per security-date (LEAN, the decided layout)
 
-ADR 0032 stores state and derives horizons on read (Q3(f)). What is stored per
+ADR 0038 stores state and derives horizons on read (Q3(f)). What is stored per
 security-date in the daily panel, as S4 wrote it:
 
 | Group | Values | Precision |
@@ -137,15 +137,15 @@ security-date in the daily panel, as S4 wrote it:
 Two things the catalog decided and S4 did not write, and that this report adds:
 
 - the 60-month (1,260-session) total and excess returns: two more float32 values;
-- the owner's precision rule (Q5; ADR 0032 §4): float64 for the state horizons are
+- the owner's precision rule (Q5; ADR 0038 §4): float64 for the state horizons are
   derived from (the next-session EWMA, GARCH-t and GJR-skew-t variances), float32
-  for the rest. ADR 0032 §3's table lists the next-session variance as float32; this
+  for the rest. ADR 0038 §3's table lists the next-session variance as float32; this
   report sizes the float64 case, the larger, until the two are reconciled.
 
-ADR 0032 §2 also lays the store out in datasets, two of which S4 did not write at
+ADR 0038 §2 also lays the store out in datasets, two of which S4 did not write at
 all, and keeps two of them once rather than per model version:
 
-| Dataset (ADR 0032 §2) | Kept | Written by S4 |
+| Dataset (ADR 0038 §2) | Kept | Written by S4 |
 |---|---|---|
 | `estimate/`: realized estimates | once per definition version, outside any model version | yes |
 | `state/`, `param/`, `horizon/`: next-session variances, HAR's horizons, parameters, month-end stored horizons and return forecasts | per model version | yes |
@@ -154,7 +154,7 @@ all, and keeps two of them once rather than per model version:
 
 Every horizon of the GARCH family and EWMA (1 to 252 sessions), and VaR and ES at
 95% and 99% for 1 and 10 days, are derived on read in `duk` from the state and the
-parameters (ADR 0038). S4's FULL set stored them instead: 74 values per
+parameters (ADR 0044). S4's FULL set stored them instead: 74 values per
 security-date. It is shown below only to explain why it was rejected.
 
 ### Month-end rows and parameters
@@ -252,10 +252,10 @@ datasets kept per version count twice:
 | What is counted | Bytes per security-date | Store |
 |---|---|---|
 | Memo: S4's LEAN, the whole row twice | 84 × 2 = 168 | 6.4 to 13.2 GB |
-| The datasets S4 wrote, in ADR 0032's layout | 58 + 2 × 43 = 144 | 5.5 to 11.3 GB |
+| The datasets S4 wrote, in ADR 0038's layout | 58 + 2 × 43 = 144 | 5.5 to 11.3 GB |
 | **Every dataset, with targets and scores** | **58 + 30 + 2 × (43 + 36 to 145) = 246 to 464** | **9.3 to 36.5 GB** |
 
-Keeping the realized estimates once (ADR 0032 §2) saves about 14% of what the
+Keeping the realized estimates once (ADR 0038 §2) saves about 14% of what the
 memo counted; the two datasets no spike wrote add more than that back, and the
 per-row scores are most of the range. If VM-A11 finds them at the upper end, the
 volumes below still hold them; the choice of which losses to keep per row, against
@@ -268,13 +268,13 @@ which can be recomputed from the state and the targets, is norn's methodology's.
 | FULL layout (every horizon stored), rejected | 30 to 62 GB at defaults (the memo); 17 to 35 GB tuned, before targets and scores | 398 B and 225 B per security-date, twice |
 | `forecast` schema in Postgres | about 1.7 GB | below |
 | Backfill working space | about 1 GB, transient | one year's artifact (up to 3.6 M security-dates at up to 276 B, about 1 GB) staged beside the store, and norn's working files |
-| Artifacts kept after the backfill's loads | up to one version, 6.3 to 21.7 GB, transient | ADR 0032 §5 keeps a loaded run's artifact directory 30 days, and the backfill's chunks are loaded within days of each other, so all of them can be present at once. Either the backfill's procedure removes a chunk's artifact once its load is verified, or the headroom below carries them for 30 days |
+| Artifacts kept after the backfill's loads | up to one version, 6.3 to 21.7 GB, transient | ADR 0038 §5 keeps a loaded run's artifact directory 30 days, and the backfill's chunks are loaded within days of each other, so all of them can be present at once. Either the backfill's procedure removes a chunk's artifact once its load is verified, or the headroom below carries them for 30 days |
 | A draft version during a promotion | 3.0 to 14.8 GB, transient | one more set of the per-version datasets, 79 to 188 B per security-date, until the old prior is purged |
 
 **Postgres, about 1.7 GB, plus about 0.06 GB a year** (estimated in the memo; S4
 wrote no Postgres rows). The row counts below are what those figures imply at
 about 171 bytes a row, the cost of a narrow `core.daily_price` row including its
-index (measured for the factor report); ADR 0032's layout decides the real ones:
+index (measured for the factor report); ADR 0038's layout decides the real ones:
 
 | Table group | Estimate | Rows implied | Assumption |
 |---|---|---|---|
@@ -295,7 +295,7 @@ store's copy (`scripts/backup_dump.sh`) uses `rsync --ignore-existing`: a file i
 copied once and never removed, so every version ever published stays on the backup
 volume. Copied unchanged, that pattern would grow the backup by a whole set of
 per-version datasets (3.0 to 14.8 GB) at each promotion of a volatility model,
-without limit. ADR 0032 §6 therefore makes the forecast area's copy a mirror
+without limit. ADR 0038 §6 therefore makes the forecast area's copy a mirror
 driven by the partition register: a file purged from the store leaves the copy
 once it has been unregistered longer than the dumps' 14-day retention, so every
 dump still kept can be restored with its files, and each removal is recorded. Its
@@ -333,7 +333,7 @@ change, but a new version of a model is a new set of rows):
 | A new series in a model's registry | about 3 B per float32 value per security-date: 0.1 to 0.25 GB a value, per version | |
 
 The memo gave "about 6.6 GB for each new model version" on the backup. That held
-under the `--ignore-existing` pattern; with the copy following purges (ADR 0032 §6)
+under the `--ignore-existing` pattern; with the copy following purges (ADR 0038 §6)
 it is transient, not cumulative.
 
 ## The server's total, every effort included
@@ -402,7 +402,7 @@ Nothing in the spikes measured memory. These are estimates; VM-A11 measures them
 | Loader (`fafnir forecast load`) | under 0.5 GB | files streamed to the store; small tables `COPY`ed |
 | PostgreSQL | 2 GB of shared buffers plus work memory | as configured |
 
-**The cap, as ADR 0037 §3 proposes it** (confirmed at VM-A11):
+**The cap, as ADR 0043 §3 proposes it** (confirmed at VM-A11):
 
 - `fafnir-forecasts.service` runs under `MemoryMax=2G`, the factor step's cap, which
   covers all of norn's worker processes in the unit; this report proposes the same
@@ -478,7 +478,7 @@ The production design derives horizons on read, so norn does not pay the 19%:
 That is compute only, assuming S1's near-linear scaling holds on the host. It runs
 in **chunks of one calendar year of origins** (26 chunks, 2001 to 2026), each
 resumable, outside the nightly window and never at the same time as `fu`'s M9
-backfill (ADR 0037). One chunk is about 18 to 47 min of compute on 4 cores (up to
+backfill (ADR 0043). One chunk is about 18 to 47 min of compute on 4 cores (up to
 about 62 min at production windows), plus its reads and its load.
 
 ### A night
@@ -514,16 +514,16 @@ depends on them.
 
 ## Performance budgets
 
-For agreement at G1. The unit's limits are ADR 0037 §3's; the rest are proposed
+For agreement at G1. The unit's limits are ADR 0043 §3's; the rest are proposed
 here.
 
 | Run | Budget | Basis |
 |---|---|---|
-| `fafnir-forecasts`, any night, end to end: plan, compute, load, promote, score, checks, summary | 15 minutes or less (ADR 0037) | seconds of compute on an ordinary night; 2 to 4 min on a month-end refit night, up to about 5 at production windows |
-| `TimeoutStartSec` on the unit | 30 minutes (ADR 0037): a guard against a hung read, not the budget | |
-| One backfill chunk (one calendar year of origins, every family): read, compute, write, load | 2 hours or less on 4 cores, resumable | 18 to 47 min of compute (ADR 0037 says about 20 to 40), up to about 62 at production windows, plus the reads and a one-year load |
-| Full backfill, 2001 to date | 24 hours of chunk time or less in total, over several days; no chunk starts between 22:00 and 01:00 ET or between 03:45 and 05:30 ET (ADR 0037 §6) | 9 to 18 h of compute, up to about 23 h |
-| norn's memory | `MemoryMax=2G` on the unit (ADR 0037) and on each backfill chunk | [Memory](#memory) |
+| `fafnir-forecasts`, any night, end to end: plan, compute, load, promote, score, checks, summary | 15 minutes or less (ADR 0043) | seconds of compute on an ordinary night; 2 to 4 min on a month-end refit night, up to about 5 at production windows |
+| `TimeoutStartSec` on the unit | 30 minutes (ADR 0043): a guard against a hung read, not the budget | |
+| One backfill chunk (one calendar year of origins, every family): read, compute, write, load | 2 hours or less on 4 cores, resumable | 18 to 47 min of compute (ADR 0043 says about 20 to 40), up to about 62 at production windows, plus the reads and a one-year load |
+| Full backfill, 2001 to date | 24 hours of chunk time or less in total, over several days; no chunk starts between 22:00 and 01:00 ET or between 03:45 and 05:30 ET (ADR 0043 §6) | 9 to 18 h of compute, up to about 23 h |
+| norn's memory | `MemoryMax=2G` on the unit (ADR 0043) and on each backfill chunk | [Memory](#memory) |
 | Loader memory | under 0.5 GB | |
 
 fafnir's share, set here and measured at the milestone named:
@@ -553,7 +553,7 @@ these against the estimate it replaces:
 | Measure | Replaces |
 |---|---|
 | The security-dates in Q6's real scope, per year and in total | 38 to 78.6 M; 1.35 to 3.6 M a year |
-| Bytes per security-date for each dataset of ADR 0032 §2, on real data, written by the production writer with the tuned encoding and production row groups | realized estimates about 58 B and the per-version state about 43 B (from S4's 84 B on 500 securities × one year) |
+| Bytes per security-date for each dataset of ADR 0038 §2, on real data, written by the production writer with the tuned encoding and production row groups | realized estimates about 58 B and the per-version state about 43 B (from S4's 84 B on 500 securities × one year) |
 | **The realized targets and the per-row scores**, which no spike wrote: measured first, in the pilot's first chunk | about 30 B; 36 to 145 B |
 | The dictionary-encoding saving at production row-group sizes | 33% (dictionary off), 43% (with BYTE_STREAM_SPLIT), measured on one row group |
 | The store's size, production plus one prior version | 9.3 to 36.5 GB |

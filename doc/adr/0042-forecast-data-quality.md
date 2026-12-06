@@ -1,4 +1,4 @@
-# ADR 0036: Forecast data quality: input flags carried, dorq primary for per-series anomalies in its own namespace, SQL for the set-based checks
+# ADR 0042: Forecast data quality: input flags carried, dorq primary for per-series anomalies in its own namespace, SQL for the set-based checks
 
 - Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
@@ -10,8 +10,8 @@
   [forecast platform roadmap](../plans/forecast-platform-roadmap.md)
 - Related: [ADR 0013](0013-dorq-dq-engine.md) (dorq beside the SQL checks),
   [ADR 0029](0029-factor-pipeline-operations.md) §5 (checks written to be ported),
-  [ADR 0033](0033-forecast-outputs-load-from-run-artifacts.md),
-  [ADR 0034](0034-forecast-point-in-time-rules.md), [ADR 0037](0037-forecast-pipeline-operations.md),
+  [ADR 0039](0039-forecast-outputs-load-from-run-artifacts.md),
+  [ADR 0040](0040-forecast-point-in-time-rules.md), [ADR 0043](0043-forecast-pipeline-operations.md),
   [doc/dorq.md](../dorq.md), the [dorq efficacy plan](../plans/dorq-efficacy.md),
   norn ADR 0007 ([drafted here](../plans/norn/docs/adr/0007-evaluation-and-diagnostics.md))
 - RV-IDs: RV6, RV14, RV15
@@ -55,14 +55,14 @@ nights and the queue; forecast findings must not enter that sample.
    added to `duk` here.
 
 2. **The loader's structural checks gate promotion.** They run on staged data
-   ([ADR 0033](0033-forecast-outputs-load-from-run-artifacts.md) §3) and an error
+   ([ADR 0039](0039-forecast-outputs-load-from-run-artifacts.md) §3) and an error
    refuses the load (exit 4). Nothing else blocks a promotion.
 
    | Check | Property |
    |---|---|
    | `forecast_finite` | every value a row claims is finite |
    | `forecast_variance_positive` | every variance > 0 |
-   | `forecast_params` | parameters inside their constraints: φ < 1 where horizons are derived, 0 ≤ κ ≤ 1, ν > 2; `training_end ≤` origin (ADR 0034 §1) |
+   | `forecast_params` | parameters inside their constraints: φ < 1 where horizons are derived, 0 ≤ κ ≤ 1, ν > 2; `training_end ≤` origin (ADR 0040 §1) |
    | `forecast_term_structure` | stored horizon variances non-decreasing in h; a stored horizon consistent with the derived ones it borders |
    | `forecast_covariance_psd` | every asset-class covariance positive semi-definite; refused, never repaired |
    | `forecast_manifest_rows` | the manifest's counts equal the rows |
@@ -91,7 +91,7 @@ nights and the queue; forecast findings must not enter that sample.
 
 5. **Job 2, output DQ: dorq primary for per-series anomalies**, config-only, from
    the first production load. A step of the forecast nightly
-   ([ADR 0037](0037-forecast-pipeline-operations.md)), after promotion, exports the
+   ([ADR 0043](0043-forecast-pipeline-operations.md)), after promotion, exports the
    night's daily volatility series (a lookback window, per security, method and
    aggregate) as point series and runs `dorq check --format fafnir --exit-zero`
    with its own configuration, `/etc/fafnir/dorq-forecast.toml`: S3's profile of a

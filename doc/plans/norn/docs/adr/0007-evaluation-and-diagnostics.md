@@ -8,7 +8,7 @@
   [ADR 0006](0006-data-in-artifacts-out.md),
   [ADR 0008](0008-versions-registry-and-lifecycle.md); fu ADR 0008 (the pattern and its
   amendment on thresholds); methodology, the scoring and diagnostics sections; fafnir
-  ADR 0036 (forecast data quality: SQL checks, dorq, interim checks)
+  ADR 0042 (forecast data quality: SQL checks, dorq, interim checks)
 - RV-IDs: RV3, RV6, RV10, RV15
 
 ## Context
@@ -21,7 +21,7 @@ were separated in the memo (Q4):
   origin. The owner chose *produce and flag*: the forecast carries an `input_dq` flag
   and the flag ids in lineage, and is never silently excluded.
 - **Output quality.** Per-series anomalies are dorq's, set-based invariants are
-  fafnir's SQL and loader checks (fafnir ADR 0036). Neither is norn's code, but norn
+  fafnir's SQL and loader checks (fafnir ADR 0042). Neither is norn's code, but norn
   writes what they read.
 - **Evaluation and model fit.** In norn, in two layers, as fu ADR 0008 does: a generic
   layer that knows nothing of norn, and a model layer.
@@ -69,7 +69,7 @@ A score that skips delistings is survivorship-biased.
    `pending_reason` `delisting_return_not_loaded` or `member_pending`) or refused
    (counted by reason, never written as a value); pending targets are re-examined by
    every later score run, and the accuracy aggregates they touch are recomputed, as a
-   new run, when they resolve (fafnir ADR 0034 §8).
+   new run, when they resolve (fafnir ADR 0040 §8).
 5. **What is scored.** Every forecast series against its realized target and against
    its benchmark on the same origins and securities; fu's one-day specific-risk and
    factor-implied variance forecasts against the same targets once fu's runs are
@@ -102,7 +102,7 @@ A score that skips delistings is survivorship-biased.
 ### Output rows
 
 10. Rows are summaries in the shape fafnir's `forecast` schema loads (fafnir ADR
-    0032): `date` (null for a whole-run statistic), `scope`, `name`, `series`,
+    0038): `date` (null for a whole-run statistic), `scope`, `name`, `series`,
     `level`, `horizon`, `value` (null where it does not exist, never NaN),
     `threshold`, `breached` (never null). Nothing is per security.
 

@@ -8,7 +8,7 @@
   [ADR 0006](0006-data-in-artifacts-out.md),
   [ADR 0007](0007-evaluation-and-diagnostics.md),
   [ADR 0009](0009-agent-operability.md); fu ADR 0009 and its amendment (the pattern);
-  fafnir ADR 0032 (the registry tables and retention), ADR 0033 (registry sync, load,
+  fafnir ADR 0038 (the registry tables and retention), ADR 0039 (registry sync, load,
   promote, purge)
 - RV-IDs: RV4, RV7, RV9, RV11
 
@@ -55,7 +55,7 @@ never by registration.
    models. Changing a definition is a new definition version and a new series, never
    an edit.
 4. **A model version is identified by its hash**, computed in one place,
-   `norn.artifacts.registry.config_hash`, by fafnir's rule (fafnir ADR 0033): the model
+   `norn.artifacts.registry.config_hash`, by fafnir's rule (fafnir ADR 0039): the model
    document (model name, family, start date, the full configuration and the series
    list in order) as canonical JSON, sha256. The configuration includes every number
    that changes an output: windows, minimums, the fallback rule, the cap and blend,
@@ -87,7 +87,7 @@ never by registration.
    published after that evidence, with the evaluation report and an ADR. Benchmarks
    are `active` from their first published version. `duk forecast` serves an active
    challenger as its family's default for that horizon and level, and the benchmark
-   otherwise (fafnir ADR 0038).
+   otherwise (fafnir ADR 0044).
 
 ### Lifecycle
 
@@ -103,7 +103,7 @@ never by registration.
     a model version's security-level files once it is no longer retained, with a dry
     run, `--yes` and the owner's confirmation. `norn series retire --purge` refuses
     (exit 2) and names the command.
-11. **Retention is fafnir's policy** (fafnir ADR 0032): security-level data for the
+11. **Retention is fafnir's policy** (fafnir ADR 0038): security-level data for the
     production version and one prior; small tables, manifests and accuracy for every
     version; model-independent realized data once. norn requires only that the
     current run of each retained version, and its state, exist.

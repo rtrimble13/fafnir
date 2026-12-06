@@ -220,7 +220,7 @@ model's: a threshold never changes the model hash, but it is part of the run id 
   classes; walk-forward cadence and fallback; data in and artifacts out; evaluation and
   diagnostics; versions, registry and lifecycle; agent operability.
 - `docs/methodology.md`, `docs/test-strategy.md`.
-- fafnir ADRs 0031–0038: the platform, storage, loading, point-in-time rules,
+- fafnir ADRs 0037–0044: the platform, storage, loading, point-in-time rules,
   `panel_bars`, data quality, pipeline operations, `duk forecast`.
 - fu (`rtrimble13/fu`): the pattern this repository copies, and the source of the
   delisting return and Phase B's inputs.

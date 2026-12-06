@@ -7,11 +7,11 @@
 
   | Repository | Its roadmap | Its ADRs |
   |---|---|---|
-  | `rtrimble13/fafnir` (this one) | [forecast-platform-roadmap.md](forecast-platform-roadmap.md) | [0031](../adr/0031-forecast-platform.md) to [0038](../adr/0038-duk-forecast-reads.md) |
+  | `rtrimble13/fafnir` (this one) | [forecast-platform-roadmap.md](forecast-platform-roadmap.md) | [0037](../adr/0037-forecast-platform.md) to [0044](../adr/0044-duk-forecast-reads.md) |
   | `rtrimble13/norn` (created at VM-A1) | drafted here in [norn/ROADMAP.md](norn/ROADMAP.md), moved into the repository when it is created | drafted in [norn/docs/adr/](norn/docs/adr/), 0001 to 0009 |
   | `rtrimble13/arima-garch` | `docs/roadmap.md` | `docs/adr/0001` (its first ADR log) |
-  | `rtrimble13/alpha-tango` | `docs/roadmap.md` | `docs/adr/0003` |
-  | `rtrimble13/portable` | `docs/roadmap.md` | `docs/adr/0062` |
+  | `rtrimble13/alpha-tango` | `docs/roadmap.md` | `docs/adr/0004` |
+  | `rtrimble13/portable` | `docs/roadmap.md` | `docs/adr/0063` |
   | `rtrimble13/fu` | `ROADMAP.md` (a line: what norn reads from fu) | none |
 
 - Companions here: the [open-questions memo](forecast-open-questions.md) (the
@@ -96,7 +96,7 @@ redefine them.
 | Annualization | Volatility × √252 when shown. Returns annualized by compounding (geometric). CMAs report the geometric and arithmetic forms |
 | Delisting | A delisting inside the window is part of the realized target, with fu's imputed return (Q11) |
 | Provenance | Every forecast row is `live` (made on its origin's night) or `backfilled` (reconstructed later) |
-| Model and method | A **model** is the versioned, published bundle (`us_vol_v1` version 2). A **method** is one estimator inside it (EWMA, GJR-skew-t, HAR). A **series** is target × method × horizon set × level, with a role: benchmark or challenger (fafnir ADR 0033) |
+| Model and method | A **model** is the versioned, published bundle (`us_vol_v1` version 2). A **method** is one estimator inside it (EWMA, GJR-skew-t, HAR). A **series** is target × method × horizon set × level, with a role: benchmark or challenger (fafnir ADR 0039) |
 
 ## Requirements
 
@@ -131,18 +131,18 @@ repository it binds.
 
 | Question | Decision | ADR |
 |---|---|---|
-| Q12 Shape | **Phased.** Phase A is independent of the factor platform. Phase B, the factor-based security level, waits on fu's M9. Phase C, the macro inputs, waits on the macro effort | fafnir 0031; norn 0003 |
+| Q12 Shape | **Phased.** Phase A is independent of the factor platform. Phase B, the factor-based security level, waits on fu's M9. Phase C, the macro inputs, waits on the macro effort | fafnir 0037; norn 0003 |
 | Q1 Engine | A new Python engine, **norn**, on fu's pattern; `arch` (pinned) for the GARCH family; arima-garch as the CI cross-check. Confirmed by spikes S1/S2. No variance targeting in v1. The exact skew-t asymmetry weight κ computed and stored per fit. A two-layer cross-check | norn 0002; arima-garch 0001 |
-| Q2 Catalog | Trimmed and phased (below). Each family names its benchmark, and a model reaches production only by beating it out of sample | fafnir 0031; norn 0003 |
-| Q6 Coverage | Common stock, ETFs and funds while they trade. Aggregates are the market and point-in-time size buckets, plus SIC sectors once fafnir ADR 0028's history is loaded (today's classification is refused). CMA classes as listed below. Realized estimates from 1999; forecast origins from 2001-01-02 | fafnir 0031; norn 0004 |
-| Q3 Loading | A new `forecast` schema with `mart.v_forecast_*` views. A sibling store area, `/mnt/fafnir-data/forecast`. A sibling `fafnir forecast` loader that shares only stable helpers. Its own contract, vendored by norn. A series is a registry definition. Store state and derive horizons on read | fafnir 0032, 0033; norn 0006 |
+| Q2 Catalog | Trimmed and phased (below). Each family names its benchmark, and a model reaches production only by beating it out of sample | fafnir 0037; norn 0003 |
+| Q6 Coverage | Common stock, ETFs and funds while they trade. Aggregates are the market and point-in-time size buckets, plus SIC sectors once fafnir ADR 0028's history is loaded (today's classification is refused). CMA classes as listed below. Realized estimates from 1999; forecast origins from 2001-01-02 | fafnir 0037; norn 0004 |
+| Q3 Loading | A new `forecast` schema with `mart.v_forecast_*` views. A sibling store area, `/mnt/fafnir-data/forecast`. A sibling `fafnir forecast` loader that shares only stable helpers. Its own contract, vendored by norn. A series is a registry definition. Store state and derive horizons on read | fafnir 0038, 0039; norn 0006 |
 | Q8 Cadence | Daily origins for realized estimates and volatility state. Month-end origins for stored horizons ≥ 63, returns, long horizons, CMAs and covariance. Monthly refits on a rolling window of at most 2,520 sessions (minimum 504), with a daily fixed-parameter filter between them | norn 0005 |
-| Q4 / Q4b Quality and evaluation | Input DQ flags are carried on the forecast, never used to drop it. dorq is primary for per-series output anomalies, config-only, in a forecast-only namespace, and never blocks a promotion. Set-based checks, and two interim checks for dorq's gaps, are SQL. Evaluation lives in norn in two layers | fafnir 0036; norn 0007 |
-| Q11 / Q11b Delistings | The delisting return is the `total_return` on the rows fu flags `return_imputed`, read through `duk factor specific`. A target spanning a delisting stays **pending** until it is loaded. A fund or ETF that closes gets zero after its last bar. Other uncovered securities are refused and counted | fafnir 0034; norn 0003 |
+| Q4 / Q4b Quality and evaluation | Input DQ flags are carried on the forecast, never used to drop it. dorq is primary for per-series output anomalies, config-only, in a forecast-only namespace, and never blocks a promotion. Set-based checks, and two interim checks for dorq's gaps, are SQL. Evaluation lives in norn in two layers | fafnir 0042; norn 0007 |
+| Q11 / Q11b Delistings | The delisting return is the `total_return` on the rows fu flags `return_imputed`, read through `duk factor specific`. A target spanning a delisting stays **pending** until it is loaded. A fund or ETF that closes gets zero after its last bar. Other uncovered securities are refused and counted | fafnir 0040; norn 0003 |
 | Q13 ETFs | In Phase B, look-through for US-equity ETFs from SEC N-PORT (2019 on), with returns-based exposures as cross-check and pre-2019 method | fafnir ADR at VM-B4; norn ADR at VM-B5 |
 | Q7 Covariance | Asset-class covariance for the CMAs (Ledoit–Wolf and EWMA), refused if not positive semi-definite. The factor covariance's term structure F(h) in Phase B. No security-level covariance of norn's own | norn 0003 |
-| Q9 Dependencies | Phase B on fu M9 and N-PORT. Phase C on the macro effort: inflation, VIX, real growth. Until then, the CMAs use fixed inflation and real-growth assumptions in the model configuration, stated as assumptions | fafnir 0031 |
-| Q5 Capacity | Grow **both volumes to 160 GB** before Phase A's production load. No more CPU or memory. Tuned Parquet encoding (dictionary off, BYTE_STREAM_SPLIT, zstd 3) | fafnir 0032, 0037; [sizing](forecast-platform-sizing.md) |
+| Q9 Dependencies | Phase B on fu M9 and N-PORT. Phase C on the macro effort: inflation, VIX, real growth. Until then, the CMAs use fixed inflation and real-growth assumptions in the model configuration, stated as assumptions | fafnir 0037 |
+| Q5 Capacity | Grow **both volumes to 160 GB** before Phase A's production load. No more CPU or memory. Tuned Parquet encoding (dictionary off, BYTE_STREAM_SPLIT, zstd 3) | fafnir 0038, 0043; [sizing](forecast-platform-sizing.md) |
 | Q10 Names | `norn`; `forecast`; `duk forecast`; RV, VM-A/B/C, VP | — |
 
 ### The catalog by phase
@@ -285,8 +285,8 @@ tracked as an `owner:operator` issue that starts with a logical dump.
 | dorq validation | No dorq code change. Five issues are filed at VM-A10. The forecast profile is config-only, writes to its own namespace that dorq-efficacy does not sample, and starts at the first production load |
 | Factor platform | No refactor of `fafnir factor load`, the store, `duk factor` or fu. The forecast loader copies the pattern and imports only helpers already stable (checksum and manifest validation). Everything factor-derived is Phase B, behind fu M9 |
 | Macro expansion | v1 uses only Treasury rates. Inflation, VIX and growth are Phase C, read by vintage through fafnir |
-| Shared numbers | ADR and migration numbers are taken when each PR opens. 0031–0038 and 0056 are reserved by this plan, and renumbered by rebase if another effort takes them first. Nothing merged is renumbered |
-| The host | `fafnir-forecasts` runs after `fafnir-dq`, outside the factor unit's 10-minute budget. The backfill runs in chunks outside the nightly window, never at the same time as fu's M9 backfill (ADR 0037) |
+| Shared numbers | ADR and migration numbers are taken when each PR opens. 0037–0044 and 0056 are reserved by this plan, and renumbered by rebase if another effort takes them first. Nothing merged is renumbered |
+| The host | `fafnir-forecasts` runs after `fafnir-dq`, outside the factor unit's 10-minute budget. The backfill runs in chunks outside the nightly window, never at the same time as fu's M9 backfill (ADR 0043) |
 | The backup volume | Sized across all four efforts in the [sizing report](forecast-platform-sizing.md) |
 
 ## Known limitations
@@ -324,9 +324,9 @@ Stated wherever the results are described.
   a derived read is refused.
 - **Purging a prior model version deletes its live rows for good.** A backfill
   recreates only `backfilled` rows. `fafnir forecast purge` says so and needs
-  `--yes`; it is an operator command (fafnir ADR 0032).
+  `--yes`; it is an operator command (fafnir ADR 0038).
 - **Superseded runs** stay readable by `--run` only while their files are
-  retained (fafnir ADR 0034).
+  retained (fafnir ADR 0040).
 - **Store size** is re-derived in the [sizing report](forecast-platform-sizing.md)
   at 9.3–36.5 GB for the production and prior versions, above the memo's
   6.4–13.2 GB, because realized targets and per-row scores are stored. Both volumes
@@ -359,7 +359,7 @@ rows.
 | ID | Delivered by | Evidence |
 |---|---|---|
 | RV1 | VM-A4, VM-A5; VM-B1–B3, VM-B5; VM-C1–C3 | — |
-| RV2 | VM-A3, VM-A4 (walk-forward, the leakage test), fafnir ADR 0034 | — |
+| RV2 | VM-A3, VM-A4 (walk-forward, the leakage test), fafnir ADR 0040 | — |
 | RV3 | VM-A8, VM-A7 (stored); VM-A11 (the accuracy report) | — |
 | RV4 | VM-A2, VM-A6, VM-A7; the reproduction at G6 | — |
 | RV5 | VM-A3 (inputs), VM-A9 (outputs) | — |
@@ -370,9 +370,9 @@ rows.
 | RV10 | the [test strategy](forecast-platform-test-strategy.md); VM-A0, A3–A9 | — |
 | RV11 | this planning set; the issues created at G1 | this document and those it links |
 | RV12 | VM-A12, VM-A13 | — |
-| RV13 | VM-A5, VM-A9, VM-A13; portable ADR 0062 | — |
+| RV13 | VM-A5, VM-A9, VM-A13; portable ADR 0063 | — |
 | RV14 | this section; [Independence](#independence-from-the-efforts-in-flight) | — |
-| RV15 | VM-A10; fafnir ADR 0036 | — |
+| RV15 | VM-A10; fafnir ADR 0042 | — |
 | RV16 | the [sizing report](forecast-platform-sizing.md); VP1; G6's measurements | — |
 | RV17 | every migration additive (checked at each PR: no existing object altered); VM-A2, VM-A3, VM-B4 | — |
 

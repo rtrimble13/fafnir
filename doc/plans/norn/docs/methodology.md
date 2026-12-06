@@ -126,7 +126,7 @@ lineage block, copied into the manifest.
 | Read | What norn takes | Notes |
 |---|---|---|
 | `panel_prices` | `total_return`, `prev_trade_date`, `sessions_spanned`, `close_raw`, `close_adj`, `volume`, `market_cap`, `mcap_known_from` | the one definition of return; market cap point in time |
-| `panel_bars` (new, VM-A3, fafnir ADR 0035) | adjusted O, H, L, C on today's factors, `ohlc_degenerate` | for the range estimators and HAR's realized measure |
+| `panel_bars` (new, VM-A3, fafnir ADR 0041) | adjusted O, H, L, C on today's factors, `ohlc_degenerate` | for the range estimators and HAR's realized measure |
 | `panel_rates` | `rf_return`, `rate_pct`, `vintage_date`, `days` | DTB3 per session, published before the session |
 | `treasury_rates` (`duk yc --as-of`) | DGS1MO–DGS30, each at its latest vintage on or before the origin | **has no lineage block today**; one is added in fafnir at VM-A5, or the curve read is refused as an input |
 | `panel_universe` | first and last trade dates, delisting date, reason and event date, share-class role, the `*_current` attributes | lifecycle events carry their dates |
@@ -396,7 +396,7 @@ Near unit persistence V_L = ω/(1 − φ) is ill-conditioned: fits differing onl
 initialization disagreed by up to 47% at 252 sessions in S2 (persistence 0.9917 against
 0.9966). And one security's ten years say little about its long-run level. Above 63
 sessions every challenger's term structure is therefore capped and blended, in a closed
-form (derivable on read, fafnir ADR 0032) whose cumulative variance always increases with
+form (derivable on read, fafnir ADR 0038) whose cumulative variance always increases with
 h.
 
 **Cap.** φ_d = min(φ, `phi_cap`), `phi_cap` = 0.995 (half-life 138 sessions). When it
@@ -474,7 +474,7 @@ mean of RV over s−4 … s, RV^(m)_s = mean over s−21 … s, each over the va
 its lags; a row missing more than one monthly lag is unusable.
 
 **Direct regressions**, for h ∈ {1, 5, 21} (daily state) and {63, 126, 252} (month-end,
-stored per fafnir ADR 0032), by OLS on the rows whose target window lies inside the fit
+stored per fafnir ADR 0038), by OLS on the rows whose target window lies inside the fit
 window:
 
 ```text
@@ -528,7 +528,7 @@ the history there is. V̄ and s_i are set at each month-end refit and stored wit
 
 For a ∈ {0.05, 0.01}, losses positive in log-return units (simple form 1 − exp(−VaR) on
 read). **Mean: zero excess** (§7.4), not the fitted μ, a ten-year average about as large
-as its standard error. **Standardized constants**, stored per fit (fafnir ADR 0032): q_a
+as its standard error. **Standardized constants**, stored per fit (fafnir ADR 0038): q_a
 the a-quantile of z and e_a = −E[z | z ≤ q_a]:
 
 - Normal (EWMA): q_a = Φ⁻¹(a); e_a = φ_N(Φ⁻¹(a))/a.
@@ -1060,7 +1060,7 @@ recommendation and is never published as one.
 | `lr_window_aggregate` | expanding from first return | vol, cma | §6.10, §8.5 | long horizons want all history |
 | `peer_group` | size bucket (sector after ADR 0028) | vol, ret | §6.10, §7.2 | Q6 |
 | `har_lags` | 1, 5, 22 | vol | §6.8 | Corsi (2009) |
-| `har_horizons` | 1, 5, 21 daily; 63, 126, 252 month-end | vol | §6.8 | fafnir ADR 0032 |
+| `har_horizons` | 1, 5, 21 daily; 63, 126, 252 month-end | vol | §6.8 | fafnir ADR 0038 |
 | `har_min_obs` | 40 rows | vol | §6.8 | ten rows per coefficient |
 | `har_cond_max` | 10¹² | vol | §6.8 | a singular design is refused, not solved |
 | `har_degenerate_switch` | 0.10 | vol | §6.8 | one consistent proxy per window |

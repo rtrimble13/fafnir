@@ -8,7 +8,7 @@
   [ADR 0004](0004-coverage-universe-aggregates-and-asset-classes.md),
   [ADR 0006](0006-data-in-artifacts-out.md),
   [ADR 0009](0009-agent-operability.md); methodology §2 (origin, horizon, target
-  window) and the walk-forward section; fafnir ADR 0034 (point-in-time rules), ADR 0037
+  window) and the walk-forward section; fafnir ADR 0040 (point-in-time rules), ADR 0043
   (pipeline operations: the unit, its ordering, its memory cap, the backfill window)
 - RV-IDs: RV1, RV2, RV9, RV16
 
@@ -24,7 +24,7 @@ Costs and constraints (memo Q8, Q5, S1, S4):
   from stored state. About 5,300 securities filtered daily take 10–15 s; a month-end
   refit night takes 2–4 minutes on four cores.
 - Daily origins for derived horizons cost no extra storage: horizons are derived on
-  read from daily state (fafnir ADR 0032). Stored horizons (returns, CMAs, the blend)
+  read from daily state (fafnir ADR 0038). Stored horizons (returns, CMAs, the blend)
   cost about 21 times more daily than at month-end.
 - GARCH parameters are stable month to month. Expanding windows let old regimes
   dominate; windows shorter than two years make persistence unstable.
@@ -97,7 +97,7 @@ Costs and constraints (memo Q8, Q5, S1, S4):
    id and bytes. A chunk boundary falls on a month-end, so chunked and single runs
    refit on the same sessions; their outputs agree within the reproduction tolerance.
 10. **Bounded resources.** The chunk size is chosen so the peak stays under the memory
-    cap fafnir ADR 0037 sets for the unit (`MemoryMax=2G`, with a 15-minute nightly
+    cap fafnir ADR 0043 sets for the unit (`MemoryMax=2G`, with a 15-minute nightly
     budget, both to be confirmed at VM-A11). Security panels
     are float32 except state and parameters, which are float64. Work is parallel over
     securities, never over dates.

@@ -8,7 +8,7 @@
   [ADR 0006](0006-data-in-artifacts-out.md),
   [ADR 0007](0007-evaluation-and-diagnostics.md),
   [ADR 0008](0008-versions-registry-and-lifecycle.md); fu ADR 0010 and its amendments
-  (the pattern); fafnir ADR 0037 (the `fafnir-forecasts` unit, `scripts/forecast_update.sh`,
+  (the pattern); fafnir ADR 0043 (the `fafnir-forecasts` unit, `scripts/forecast_update.sh`,
   `forecast-nightly.json`)
 - RV-IDs: RV7, RV9, RV12
 
@@ -18,7 +18,7 @@ The platform is built and run by agents (RV9). An agent can run a command and re
 its output; it cannot reliably answer a prompt, parse prose progress or guess whether
 a run half-finished. Production runs nightly on the warehouse host under
 `fafnir-forecasts`, after `fafnir-dq`, chained by `scripts/forecast_update.sh`, which
-branches on exit codes (fafnir ADR 0037).
+branches on exit codes (fafnir ADR 0043).
 
 The project's skills are split by where they run (master roadmap, RV12): the nightly
 operations skill, `fafnir-forecasts`, lives in fafnir beside the loader and unit it
@@ -70,7 +70,7 @@ skills live in norn.
    chunk; `norn score` over the same as-of date is idempotent.
 5. **Bounded resources.** Chunks with a lookback buffer
    ([ADR 0005](0005-walk-forward-cadence-and-fallback.md)); the nightly run fits the
-   unit's memory cap and time budget set in fafnir ADR 0037. Nothing of norn's goes on
+   unit's memory cap and time budget set in fafnir ADR 0043. Nothing of norn's goes on
    the root disk: on the host, artifacts, state and working files are under
    `/mnt/fafnir-data` (`artifact_dir`, `norn_state_dir`, `norn_work_dir`).
 6. **`CLAUDE.md` at the root** is the standing instruction file: the invariants, the

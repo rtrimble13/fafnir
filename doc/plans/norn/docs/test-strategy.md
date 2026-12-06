@@ -79,7 +79,7 @@ Identities that hold exactly, checked to machine tolerance:
   returns on a hand-built example; log and simple returns convert exactly.
 - **The served and the scored agree.** The contract's examples carry expected derived
   values (horizons, the blend, VaR and ES); norn's closed forms are held to them, as
-  `duk`'s are in fafnir (fafnir ADR 0038), so the number served and the number scored
+  `duk`'s are in fafnir (fafnir ADR 0044), so the number served and the number scored
   cannot drift apart unnoticed.
 - **Annualization and quantiles.** √252 scaling when shown; VaR and ES of the fitted
   distribution against numerical integration; the 10-day figures equal the one-day
@@ -135,7 +135,7 @@ And the rules that decide what is scored:
 
 A run artifact written by norn is validated against the vendored contract: files
 present, schemas as declared, checksums and row counts match, every read's lineage
-block recorded, encoding as fafnir ADR 0032 states. The vendored schemas' sha256 are
+block recorded, encoding as fafnir ADR 0038 states. The vendored schemas' sha256 are
 pinned, and fafnir's example manifest and registry validate. `config_hash` reproduces
 fafnir's published example hash. fafnir's loader tests the same artifact from its side
 (VM-A7), so a change by either repository alone fails a test.

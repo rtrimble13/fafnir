@@ -8,7 +8,7 @@
   [ADR 0005](0005-walk-forward-cadence-and-fallback.md) (refits and the filter),
   [ADR 0007](0007-evaluation-and-diagnostics.md), [test strategy](../test-strategy.md);
   methodology, the volatility-model and term-structure sections; arima-garch ADR 0001
-  (its role as a reference); fafnir ADR 0031
+  (its role as a reference); fafnir ADR 0037
 - RV-IDs: RV1, RV2, RV10, RV11
 
 ## Context
@@ -67,7 +67,7 @@ Two findings shape the decision beyond the choice of tool:
 4. **κ is computed for each fit and stored with its parameters.** For GJR-skew-t, norn
    computes κ = E[z²·1{z<0}] numerically from the fit's skew-t parameters and stores
    it in `security_param` beside them. Every horizon is derived from the exact
-   persistence α + β + γκ, on read in `duk` (fafnir ADR 0038) and in norn's own
+   persistence α + β + γκ, on read in `duk` (fafnir ADR 0044) and in norn's own
    scoring. For a symmetric distribution κ = 0.5 exactly, which is a test.
 5. **Fit-level checks are norn's.** A fit is accepted only if it converged, its
    persistence is below one, and its parameters are inside the bounds stated in the

@@ -124,7 +124,7 @@ publishes `v0.1.0`; the drafts in fafnir are replaced by pointers.
   - [ ] the drafts are committed unchanged in substance; links into fafnir rewritten as GitHub URLs
   - [ ] the ADRs keep Status *Proposed* or *Accepted* as G1 left them
   - [ ] a fafnir pull request replaces each draft under `doc/plans/norn/` with a pointer
-  - [ ] `docs/performance-budgets.md` states the nightly and backfill budgets from fafnir's sizing report and ADR 0037
+  - [ ] `docs/performance-budgets.md` states the nightly and backfill budgets from fafnir's sizing report and ADR 0043
 
 **A1-4 — Bootstrap and install scripts** ([norn#4](https://github.com/rtrimble13/norn/issues/4))
 - Labels: `op-forecasts`, `milestone:VM-A1`
@@ -174,7 +174,7 @@ from a released fafnir.
   - [ ] `FixtureSource` serves the same columns from Parquet
   - [ ] a test: no module but `norn.data` imports `duk`
   - [ ] `panel_classification` is read only when the configuration enables sectors, and the gate refuses otherwise
-  - [ ] the open error-level DQ flags read in bulk (fafnir ADR 0036 §1); if `duk` has no such read, an issue in fafnir adds it and this box waits on it
+  - [ ] the open error-level DQ flags read in bulk (fafnir ADR 0042 §1); if `duk` has no such read, an issue in fafnir adds it and this box waits on it
 
 **A4-2 — The golden fixture and its generator** ([norn#6](https://github.com/rtrimble13/norn/issues/6))
 - Labels: `op-forecasts`, `milestone:VM-A4`
@@ -237,7 +237,7 @@ from a released fafnir.
   - [ ] horizons 1–252 from the exact persistence α + β + γκ match the closed form and a long simulation
   - [ ] the cap and blend above 63 sessions follows the methodology's rule and numbers from the configuration
   - [ ] VaR and ES at 95% and 99%, 1 and 10 days, from the fitted distribution; the 10-day scaling is labelled an approximation
-  - [ ] the standardized quantile and ES constants at 95% and 99% stored with each fit's parameters, for `duk`'s derive-on-read (fafnir ADR 0032 §3)
+  - [ ] the standardized quantile and ES constants at 95% and 99% stored with each fit's parameters, for `duk`'s derive-on-read (fafnir ADR 0038 §3)
 
 **A4-8 — HAR-RV** ([norn#12](https://github.com/rtrimble13/norn/issues/12))
 - Labels: `op-forecasts`, `milestone:VM-A4`
@@ -410,7 +410,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] `forecast-manifest.schema.json` and `forecast-registry.schema.json` under `src/norn/artifacts/schema/`, sha256 recorded in `tests/test_registry.py`
   - [ ] fafnir's example manifest and registry validate
   - [ ] `norn.artifacts.registry.config_hash` reproduces the example model's published hash
-  - [ ] norn's term structure, cap and blend, and VaR/ES reproduce the expected derived values in the contract's examples, the same values `duk.datasource.forecast_horizons` is held to (fafnir ADR 0038)
+  - [ ] norn's term structure, cap and blend, and VaR/ES reproduce the expected derived values in the contract's examples, the same values `duk.datasource.forecast_horizons` is held to (fafnir ADR 0044)
   - [ ] no other module computes a hash of a model
 
 **A6-2 — The artifact writer and manifest** ([norn#25](https://github.com/rtrimble13/norn/issues/25))

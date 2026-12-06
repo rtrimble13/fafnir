@@ -8,7 +8,7 @@
   [ADR 0005](0005-walk-forward-cadence-and-fallback.md),
   [ADR 0006](0006-data-in-artifacts-out.md); methodology, the coverage, aggregate and
   asset-class sections; fafnir ADR 0016 (the 1998 survivorship floor), ADR 0028
-  (point-in-time SIC), ADR 0030 (estimation-universe attributes), ADR 0034 (point-in-time
+  (point-in-time SIC), ADR 0030 (estimation-universe attributes), ADR 0040 (point-in-time
   rules for forecasts); fu ADR 0003 (fu's coverage universe)
 - RV-IDs: RV1, RV2, RV13, RV15
 
@@ -53,7 +53,7 @@ What fafnir holds (memo Q6, Phase 0 note):
    A security short of a requirement gets no value for that output, and the
    shortfall is counted by reason. It never gets a value from a shorter window.
 3. **Range-based estimators need a range.** Yang–Zhang and Parkinson read adjusted
-   OHLC from `panel_bars` (fafnir ADR 0035), which flags a bar with no range
+   OHLC from `panel_bars` (fafnir ADR 0041), which flags a bar with no range
    (`ohlc_degenerate`) and leaves the decision to norn. norn refuses range-based
    estimators, with reason `no_range`, counted and never computed as zero, for a
    security whose attributes make it a fund priced at NAV, and for any window in
@@ -111,7 +111,7 @@ What fafnir holds (memo Q6, Phase 0 note):
 - Sector aggregates arrive as a new series, through the lifecycle, when fafnir ADR
   0028's history is loaded. That is an addition, not a change to a published version.
 - Counting every refusal and shortfall by reason makes coverage auditable: the
-  manifest's summary and fafnir's coverage checks (fafnir ADR 0036) compare the counts
+  manifest's summary and fafnir's coverage checks (fafnir ADR 0042) compare the counts
   with the universe.
 - The CMAs cover fewer classes before 2007 than after, and say so.
 

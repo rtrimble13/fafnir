@@ -1,4 +1,4 @@
-# ADR 0038: `duk forecast`: reads of estimates, forecasts and accuracy, with horizons derived on read
+# ADR 0044: `duk forecast`: reads of estimates, forecasts and accuracy, with horizons derived on read
 
 - Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
@@ -10,8 +10,8 @@
   [ADR 0009](0009-mart-is-the-read-seam.md), [ADR 0021](0021-http-api-and-api-keys.md)
   (the HTTP API), [ADR 0026](0026-factor-outputs-load-from-run-artifacts.md)'s
   amendment of 2026-12-04 (`duk factor`, the precedent),
-  [ADR 0032](0032-forecast-storage.md) (what is stored and what is derived),
-  [ADR 0034](0034-forecast-point-in-time-rules.md) (the as-of and provenance rules),
+  [ADR 0038](0038-forecast-storage.md) (what is stored and what is derived),
+  [ADR 0040](0040-forecast-point-in-time-rules.md) (the as-of and provenance rules),
   norn's [methodology](../plans/norn/docs/methodology.md) (the cap and blend rule)
 - RV-IDs: RV5, RV13
 
@@ -24,8 +24,8 @@ Parquet store, serves each read over both transports, mirrors the reads as MCP
 tools, and refuses a request over the API's size guard. That is the pattern here.
 
 Two things are new. Most horizons are not stored: they are derived on read from the
-stored state (ADR 0032 §3). And a forecast read has point-in-time rules that a
-backtest relies on (ADR 0034).
+stored state (ADR 0038 §3). And a forecast read has point-in-time rules that a
+backtest relies on (ADR 0040).
 
 ## Decision
 
@@ -55,7 +55,7 @@ backtest relies on (ADR 0034).
 2. **Flags**, the same on every read where they apply:
    - `--model NAME[@VERSION][:METHOD]`. Without a version, the production version.
      Without a method: the version's one active challenger for the target, level
-     and horizon (it beat the benchmark to be there, ADR 0033 §7); where there is
+     and horizon (it beat the benchmark to be there, ADR 0039 §7); where there is
      none, the benchmark, named in a note; where there are several, the read is
      refused and lists them. A candidate of a draft version is read only by naming
      it.
@@ -65,9 +65,9 @@ backtest relies on (ADR 0034).
      A horizon outside the series' horizon set, or neither stored nor derivable for
      the origins read, is refused, never interpolated.
    - `--as-of D`: origins ≤ D and nothing depending on a later session, by
-     ADR 0034 §5.
+     ADR 0040 §5.
    - `--provenance live|backfilled|any`, **default `any`**: the designated row of
-     ADR 0034 §4 whatever its provenance. Provenance is always a column, so an
+     ADR 0040 §4 whatever its provenance. Provenance is always a column, so an
      `any` read shows which rows are live.
    - `--run RUN_ID`: that run's rows, not the designated ones; a superseded run is
      readable while its files are retained, and a read past retention is refused
@@ -78,14 +78,14 @@ backtest relies on (ADR 0034).
    columns: `run_id`, the model name and version, `config_hash`, the method,
    `provenance`, and `input_dq` where the family has it. Every read heads its output with a provenance block on
    `duk factor`'s pattern: the model version, dates, run ids, the as-of and
-   provenance rules applied, and notes on what the rows cannot say (ADR 0034 §6;
+   provenance rules applied, and notes on what the rows cannot say (ADR 0040 §6;
    a horizon above 63 sessions blended; the benchmark served where no challenger is
    active).
    Missing is null, never NaN.
 
 4. **Horizons are derived in one module**, `duk.datasource.forecast_horizons`,
    pure functions over float64 with no I/O:
-   - the closed forms of ADR 0032 §3: E[σ²_{t+k}] = V_L + φ^{k−1}(σ²_{t+1} − V_L),
+   - the closed forms of ADR 0038 §3: E[σ²_{t+k}] = V_L + φ^{k−1}(σ²_{t+1} − V_L),
      φ = α + β + γκ, the h-session sum, and EWMA as φ = 1;
    - the **cap and blend above 63 sessions** as norn's methodology defines it, from
      the blend state stored at the latest month-end with `training_end ≤` origin;

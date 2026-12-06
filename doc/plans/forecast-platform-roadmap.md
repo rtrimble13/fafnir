@@ -7,8 +7,8 @@
   repositories, is in the [master roadmap](operation-fafnir-forecasts-master-roadmap.md);
   its [Names](operation-fafnir-forecasts-master-roadmap.md#names) are binding here.
   This document is fafnir's part.
-- Decisions: ADRs [0031](../adr/0031-forecast-platform.md) to
-  [0038](../adr/0038-duk-forecast-reads.md), *Accepted* at G1 (2026-12-06). The evidence is
+- Decisions: ADRs [0037](../adr/0037-forecast-platform.md) to
+  [0044](../adr/0044-duk-forecast-reads.md), *Accepted* at G1 (2026-12-06). The evidence is
   the [open-questions memo](forecast-open-questions.md).
 - Companions: the [test strategy](forecast-platform-test-strategy.md), the
   [sizing report](forecast-platform-sizing.md), norn's
@@ -57,16 +57,16 @@ Terms used below, fixed by the master's
 | **Forecast** | A statement at the close of t about the window t+1 … t+h: a variance, a quantile, an expected return. Made by one model version. |
 | **Origin** | The close of session t. A forecast with origin t uses only data known at that close. Column `origin_date` everywhere. |
 | **Horizon** | XNYS sessions, `horizon_sessions`: 1, 5, 21, 63, 126, 252; 756, 1,260, 2,520 for 3, 5 and 10 years. |
-| **State** | What a horizon is derived from: the next-session variance (`var_h1`) at an origin, with the parameters of the refit in force. Stored daily. Every horizon a closed form can reach is derived on read in `duk`, never stored (ADR 0032, 0038). |
+| **State** | What a horizon is derived from: the next-session variance (`var_h1`) at an origin, with the parameters of the refit in force. Stored daily. Every horizon a closed form can reach is derived on read in `duk`, never stored (ADR 0038, 0044). |
 | **Stored horizon** | A horizon with no closed form (HAR at 5 and 21, the long horizons, return forecasts, CMAs). Stored at the series' cadence. |
 | **Series** | A registry definition, not an instrument: target × method × horizon set × level (memo Q3(e)). Instruments enter and leave by the coverage rule (norn ADR 0004), never by registration. Adding or retiring a series is a registry change, never DDL (RV7). |
 | **Model version** | A frozen configuration and series list under a name (`us_vol_v1`, `us_ret_v1`, `us_cma_v1`), identified by its `config_hash`. A change that alters outputs is a new version. One version per name is `production`. |
 | **Realized set** | The model-independent outputs: realized estimates and realized targets. Its rows carry `model_id` NULL, as the factor platform's descriptors do. |
 | **Run** | One execution of `norn` for one model version (or the realized set) over a range of origins. Its **artifact** is the directory of Parquet files and a `manifest.json` it writes. |
-| **Provenance** | `live`: from a `daily` run promoted before the open of the session after its origin. `backfilled`: everything else. Assigned by the loader per run and origin, from its own promotion time, never norn's clock, and carried on every row a reader gets (ADR 0034 §3). |
-| **Designated run** | For each model version and origin, the one run whose rows a reader gets: the latest-promoted live run if there is one, else the latest-promoted backfill run. `research` runs are never designated, and a live designation is final once the next open has passed (ADR 0034 §4). |
+| **Provenance** | `live`: from a `daily` run promoted before the open of the session after its origin. `backfilled`: everything else. Assigned by the loader per run and origin, from its own promotion time, never norn's clock, and carried on every row a reader gets (ADR 0040 §3). |
+| **Designated run** | For each model version and origin, the one run whose rows a reader gets: the latest-promoted live run if there is one, else the latest-promoted backfill run. `research` runs are never designated, and a live designation is final once the next open has passed (ADR 0040 §4). |
 | **Target** | The realized outcome a forecast is scored against, stored once the window has matured. |
-| **Pending target** | A target whose window contains a delisting for which fu's imputed return (`return_imputed`, through `duk factor specific`) is not loaded. Not scored and not dropped; scored when the return arrives (memo Q11b; ADR 0034). |
+| **Pending target** | A target whose window contains a delisting for which fu's imputed return (`return_imputed`, through `duk factor specific`) is not loaded. Not scored and not dropped; scored when the return arrives (memo Q11b; ADR 0040). |
 
 ## Requirement IDs
 
@@ -97,15 +97,15 @@ platform's R1–R16:
 
 | ID | Milestone (fafnir's part) | Depends on | RV-IDs | ADRs | Status |
 |---|---|---|---|---|---|
-| VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0032, 0037 | not started |
-| VM-A2 | Forecast schema foundations: migration 0056, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0031, 0032, 0033 | not started |
-| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0035 | not started |
-| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0032, 0033, 0034 | not started |
-| VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0033, 0034 | not started |
-| VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0034, 0038 | not started |
-| VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0036 | not started |
-| VM-A11 | Backfill, fafnir side: pilot (G3), audit (G4), full history (G5) | VM-A8, VM-A9, VM-A10, VP1, G2 | RV1, RV2, RV3, RV16 | 0034, 0037 | not started |
-| VM-A12 | Daily automation, fafnir side: unit, script, summary, monitor, report, runbooks, skill | VM-A11's pilot | RV9, RV12 | 0037 | not started |
+| VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
+| VM-A2 | Forecast schema foundations: migration 0056, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | not started |
+| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | not started |
+| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | not started |
+| VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
+| VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
+| VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | not started |
+| VM-A11 | Backfill, fafnir side: pilot (G3), audit (G4), full history (G5) | VM-A8, VM-A9, VM-A10, VP1, G2 | RV1, RV2, RV3, RV16 | 0040, 0043 | not started |
+| VM-A12 | Daily automation, fafnir side: unit, script, summary, monitor, report, runbooks, skill | VM-A11's pilot | RV9, RV12 | 0043 | not started |
 | VM-A14 | Phase A handover, fafnir side: docs gate, data dictionary, traceability (G6) | all of the above | RV8, RV11 | — | not started |
 | VM-B0 | Phase B readiness: fu M9 loaded, `duk factor` released at it, Phase B ADRs | fu M9 | RV14 | new at VM-B0 | not started |
 | VM-B1/B2/B3 | Storage for F(h), composed security variance and factor-implied returns (fafnir side) | VM-B0 | RV1, RV3, RV13 | new at VM-B0 | not started |
@@ -125,8 +125,8 @@ open. Nothing merged is renumbered.
 ## VP1 — Host readiness
 
 **Status:** not started. **Scope.** Operator actions on the warehouse host that
-VM-A11 assumes. None is code here. **Decisions:** [ADR 0032](../adr/0032-forecast-storage.md) (store on the data
-volume), [ADR 0037](../adr/0037-forecast-pipeline-operations.md) (capacity, units). **RV-IDs:** RV16. **Depends on:** nothing;
+VM-A11 assumes. None is code here. **Decisions:** [ADR 0038](../adr/0038-forecast-storage.md) (store on the data
+volume), [ADR 0043](../adr/0043-forecast-pipeline-operations.md) (capacity, units). **RV-IDs:** RV16. **Depends on:** nothing;
 the volumes must be grown before G5.
 
 | # | Action | Commands, where known | Needed by |
@@ -135,8 +135,8 @@ the volumes must be grown before G5.
 | 2 | Grow the backup volume to 160 GB | Hetzner console or `hcloud volume resize <backup-volume> --size 160`; then `sudo resize2fs /dev/disk/by-id/scsi-0HC_Volume_<id>`; `df -h /var/backups/fafnir` | G5; sooner if fu's M9 loads first |
 | 3 | Grow the data volume to 160 GB | the same for the data volume; `df -h /mnt/fafnir-data` | G5 |
 | 4 | Root-disk tripwire ([fafnir#331](https://github.com/rtrimble13/fafnir/issues/331)): above 3 GB free; move dorq's shadow directory to the data volume if not | `df -h /`; the move is the dorq effort's issue | ongoing |
-| 5 | Directories on the data volume, owned by the service user, mode 0750. Nothing of the forecast platform's on the root disk (ADR 0037 §7) | `sudo install -d -o fafnir -g fafnir -m 0750 /mnt/fafnir-data/{norn,forecast,forecast-artifacts,norn-state,norn-work,forecast-dq}` | VM-A11 |
-| 6 | Install norn with its pinned `arch`: a checkout of its release tag and its virtual environment, owned by `fafnir`, on the data volume (ADR 0037 §1) | `sudo -u fafnir git clone --branch v<version> <norn repository> /mnt/fafnir-data/norn`; `sudo -u fafnir python3 -m venv /mnt/fafnir-data/norn/.venv`; install norn and its lock file into it as norn's install script says; `/mnt/fafnir-data/norn/.venv/bin/norn --version` | VM-A11 |
+| 5 | Directories on the data volume, owned by the service user, mode 0750. Nothing of the forecast platform's on the root disk (ADR 0043 §7) | `sudo install -d -o fafnir -g fafnir -m 0750 /mnt/fafnir-data/{norn,forecast,forecast-artifacts,norn-state,norn-work,forecast-dq}` | VM-A11 |
+| 6 | Install norn with its pinned `arch`: a checkout of its release tag and its virtual environment, owned by `fafnir`, on the data volume (ADR 0043 §1) | `sudo -u fafnir git clone --branch v<version> <norn repository> /mnt/fafnir-data/norn`; `sudo -u fafnir python3 -m venv /mnt/fafnir-data/norn/.venv`; install norn and its lock file into it as norn's install script says; `/mnt/fafnir-data/norn/.venv/bin/norn --version` | VM-A11 |
 | 7 | A read role for norn: `norn_app`, a login member of `fafnir_app`, peer-mapped for the service user, as `[factor] fu_dsn` assumes for `fu_app` (`etc/fafnirrc`). The repository does not record how `fu_app` was made on the host; the operator repeats that | `CREATE ROLE norn_app LOGIN IN ROLE fafnir_app;` and the matching `pg_ident.conf` line | VM-A11 |
 | 8 | `[forecast]` settings in the service user's rc file | the keys of [VM-A2](#other-deliverables) and [VM-A12](#settings) | VM-A11 |
 | 9 | Restart `fafnir-api` after each fafnir release this project ships | `sudo systemctl restart fafnir-api`; `GET /v1/reads` (with a key) reports the installed version | VM-A3, VM-A9 |
@@ -155,9 +155,9 @@ version.
 **Status:** not started. **Scope.** The `forecast` schema's tables, roles and
 grants; the `mart.v_forecast_*` views; the store's layout and configuration; the
 manifest and registry JSON schemas (contract version 1); `fafnir forecast
-registry sync`. On a development database first. No data. **Decisions:** [ADR 0031](../adr/0031-forecast-platform.md)
-(the platform), [ADR 0032](../adr/0032-forecast-storage.md) (storage),
-[ADR 0033](../adr/0033-forecast-outputs-load-from-run-artifacts.md) (the artifact contract). **RV-IDs:**
+registry sync`. On a development database first. No data. **Decisions:** [ADR 0037](../adr/0037-forecast-platform.md)
+(the platform), [ADR 0038](../adr/0038-forecast-storage.md) (storage),
+[ADR 0039](../adr/0039-forecast-outputs-load-from-run-artifacts.md) (the artifact contract). **RV-IDs:**
 RV4, RV7, RV17. **Depends on:** G1; it runs beside VM-A1 and VM-A3.
 
 ### Tables (migration 0056, with a `.down.sql`)
@@ -193,7 +193,7 @@ House rules, as migration 0049:
 | `version` | TEXT NOT NULL, CHECK version | `1`, `2`; UNIQUE with `name` |
 | `model_family` | TEXT NOT NULL, CHECK | `volatility`, `return`, `cma`; `factor_risk` and `factor_return` reserved for Phase B and not built (as 0049 reserves `statistical_pca`) |
 | `config` | JSONB NOT NULL | The full configuration: windows, refit cadence, minimum history, cap-and-blend rule, fallback rule, coverage rule, aggregates, asset-class proxies, the CMA's fixed inflation and real-growth assumptions, horizons |
-| `config_hash` | TEXT NOT NULL UNIQUE, CHECK `^[0-9a-f]{64}$` | sha256 of the canonical model document (name, family, start date, full configuration, series list in order), by the rule the contract states (ADR 0033 §7). norn computes it in one place, `norn.artifacts.registry.config_hash`; `registry sync` recomputes it (`fafnir.forecast.registry.config_hash`) and refuses a mismatch; both repositories test against the contract's example |
+| `config_hash` | TEXT NOT NULL UNIQUE, CHECK `^[0-9a-f]{64}$` | sha256 of the canonical model document (name, family, start date, full configuration, series list in order), by the rule the contract states (ADR 0039 §7). norn computes it in one place, `norn.artifacts.registry.config_hash`; `registry sync` recomputes it (`fafnir.forecast.registry.config_hash`) and refuses a mismatch; both repositories test against the contract's example |
 | `start_date` | DATE NOT NULL | The first origin the model produces (2001-01-02 for the v1 models) |
 | `status` | TEXT NOT NULL DEFAULT `draft`, CHECK | `draft`, `published`, `production`, `superseded`. Partial unique index `ux_forecast_model_def_one_production (name) WHERE status = 'production'` |
 | `created_at` | TIMESTAMPTZ NOT NULL DEFAULT now() | |
@@ -227,7 +227,7 @@ name). Adding a series is a row here, never DDL (RV7).
 | `benchmark_series_id` | BIGINT FK → `series_def` | The series it must beat out of sample. NULL: it is a benchmark or an estimate. CHECK ≠ `series_id` |
 | `fu_model_ref` | TEXT, CHECK `^[a-z][a-z0-9_]{0,62}@[A-Za-z0-9._-]{1,32}$` | Phase B only: the fu model version read (`us_equity_v1@1`), checked by `registry sync` against `mart.v_factor_model`. NULL in Phase A |
 | `first_origin` | DATE | First origin with a value; NULL until measured |
-| `status` | TEXT NOT NULL DEFAULT `research`, CHECK | `research` (research runs only), `candidate` (in a draft version, under evaluation), `active` (in a published version), `deprecated`, `retired`. Retirement is soft (ADR 0033 §7) |
+| `status` | TEXT NOT NULL DEFAULT `research`, CHECK | `research` (research runs only), `candidate` (in a draft version, under evaluation), `active` (in a published version), `deprecated`, `retired`. Retirement is soft (ADR 0039 §7) |
 | `created_at`, `updated_at` | TIMESTAMPTZ NOT NULL | |
 | `retired_at` | TIMESTAMPTZ | Set when `status` becomes `retired` |
 
@@ -292,7 +292,7 @@ a recomputed run is superseded, and its record and manifest stay.
 | `model_id` | BIGINT FK → `model_def` | NULL: a realized-set run |
 | `run_type` | TEXT NOT NULL, CHECK | `daily`, `backfill`, `research` |
 | `claimed_provenance` | TEXT NOT NULL, CHECK | `live` or `backfilled`, as the manifest claims it (norn ADR 0006) |
-| `provenance` | TEXT NOT NULL, CHECK | As the loader assigned it: `live`, `backfilled`, or `mixed` for a nightly run that caught up an origin whose next open had passed. Per origin it is `live` exactly when `run_type = 'daily'` and `loaded_at` precedes 09:30 ET of the session after the origin (ADR 0034 §3); a failed `live` claim is stored as `backfilled` and never upgraded |
+| `provenance` | TEXT NOT NULL, CHECK | As the loader assigned it: `live`, `backfilled`, or `mixed` for a nightly run that caught up an origin whose next open had passed. Per origin it is `live` exactly when `run_type = 'daily'` and `loaded_at` precedes 09:30 ET of the session after the origin (ADR 0040 §3); a failed `live` claim is stored as `backfilled` and never upgraded |
 | `date_from`, `date_to` | DATE NOT NULL | First and last origin, inclusive; CHECK `date_from <= date_to` |
 | `norn_version`, `norn_git_sha` | TEXT NOT NULL | |
 | `arch_version` | TEXT NOT NULL | The pinned `arch` the fits used |
@@ -312,7 +312,7 @@ Indexes: `(model_id, date_from, date_to)`; `(provenance, model_id)`.
 
 `forecast.designated_run` — which run a reader gets. **Grain:** `(model_id,
 origin_date)`, UNIQUE NULLS NOT DISTINCT (`model_id` NULL: the realized set). A
-run computes every series of its version, so this is ADR 0034 §4's rule per
+run computes every series of its version, so this is ADR 0040 §4's rule per
 series.
 
 | Column | Type | Notes |
@@ -325,7 +325,7 @@ series.
 | `replaced_run_id` | UUID FK → `run` | The run this one displaced, if any |
 | `reason` | TEXT NOT NULL, CHECK | `first`, `later_live` (a re-run on the same night, both in time), `later_backfill` (a later backfill over a backfilled origin), `live_over_backfill` |
 
-The rule (ADR 0034 §4): a live row, once the next open has passed, is never
+The rule (ADR 0040 §4): a live row, once the next open has passed, is never
 displaced, not even by a corrected backfill (a reader who wants the correction
 reads `--provenance backfilled` or `--run`); between runs of the same provenance
 the later promotion wins; `research` runs are never designated; a run left
@@ -368,7 +368,7 @@ are in the `security_param` dataset). **Grain:** `param_id`; natural key
 | `refit_date` | DATE NOT NULL | The origin of the refit (a month-end) |
 | `training_start`, `training_end` | DATE NOT NULL | The fit window; at most 2,520 sessions, at least 504 (norn ADR 0005) |
 | `n_obs` | INTEGER NOT NULL, CHECK > 0 | |
-| `params` | JSONB NOT NULL | Named parameters, float64: `mu`, `omega`, `alpha`, `gamma`, `beta`, `nu`, `skew_lambda`, `kappa` (the exact E[z²·1{z<0}] of the fitted skew-t; 0.5 for a symmetric law), `har_b0`, `har_bd`, `har_bw`, `har_bm`, `ewma_lambda`, `unconditional_var`, `long_run_var_shrunk` (the blend's state), and the standardized distribution's constants `z_q95`, `z_q99`, `z_es95`, `z_es99` that VaR and ES are derived from (ADR 0032 §3) |
+| `params` | JSONB NOT NULL | Named parameters, float64: `mu`, `omega`, `alpha`, `gamma`, `beta`, `nu`, `skew_lambda`, `kappa` (the exact E[z²·1{z<0}] of the fitted skew-t; 0.5 for a symmetric law), `har_b0`, `har_bd`, `har_bw`, `har_bm`, `ewma_lambda`, `unconditional_var`, `long_run_var_shrunk` (the blend's state), and the standardized distribution's constants `z_q95`, `z_q99`, `z_es95`, `z_es99` that VaR and ES are derived from (ADR 0038 §3) |
 | `loglik` | DOUBLE PRECISION | Under arch's definition (norn ADR 0002) |
 | `converged` | BOOLEAN NOT NULL | |
 | `fallback_reason` | TEXT | NULL: the fit is used. Else why the fallback rule applied (`not_converged`, `nonstationary`, `short_history`, …) |
@@ -385,7 +385,7 @@ are in the `security_param` dataset). **Grain:** `param_id`; natural key
 | `origin_date` | DATE NOT NULL | |
 | `var_h1` | DOUBLE PRECISION NOT NULL, CHECK > 0 | Next-session variance of the log return |
 | `param_id` | BIGINT FK → `param` | The refit in force; NULL for a parameter-free method (EWMA's λ is in the config) |
-| `input_dq` | BOOLEAN NOT NULL DEFAULT false | An error-level input flag was open at the origin on a bar in the fit window (ADR 0036); the row is kept, never dropped |
+| `input_dq` | BOOLEAN NOT NULL DEFAULT false | An error-level input flag was open at the origin on a bar in the fit window (ADR 0042); the row is kept, never dropped |
 | `flags` | INTEGER NOT NULL DEFAULT 0 | Bitmask, bits defined in the manifest schema: 0 fallback in force, 1 short history, 2 a member pending (aggregates), … |
 | `run_id` | UUID NOT NULL FK | |
 | `provenance` | TEXT NOT NULL, CHECK | The run's, held equal by the loader |
@@ -511,7 +511,7 @@ entity_id)` UNIQUE NULLS NOT DISTINCT. Kept per run.
 | `value`, `threshold` | DOUBLE PRECISION | `threshold` from norn's diagnostics configuration, outside the model hash |
 | `breached` | BOOLEAN NOT NULL DEFAULT false | What the morning report reads |
 
-dorq's findings on forecast series are **not** a table here. By ADR 0036 §5 they
+dorq's findings on forecast series are **not** a table here. By ADR 0042 §5 they
 are queue rows in `ops.data_quality_flag` named `forecast_dorq_<check>` (never
 `dorq_<check>`, so no selector of the efficacy study or the labels draws them),
 with dorq's output files under `/mnt/fafnir-data/forecast-dq/`. That namespace
@@ -552,7 +552,7 @@ none:
 
 `[forecast] store_dir` (`/mnt/fafnir-data/forecast`) holds the security-level
 datasets as Parquet, one file per run, dataset and calendar year, registered in
-`forecast.partition` and read only through that register (ADR 0032):
+`forecast.partition` and read only through that register (ADR 0038):
 
 ```
 <store_dir>/security_realized/year=YYYY/<run_id>.parquet
@@ -576,7 +576,7 @@ parameters float64 (memo Q5). The loader refuses a file that departs from this.
 |---|---|---|
 | `security_realized` (realized set; daily) | `security_id` int64, `origin_date` date32; one float32 column per realized series named by its `code`; `flags` int32; `run_id` string | Trailing returns as log total returns; volatility estimates as per-session variance. A refused value (`no_range` for a NAV bar, short history) is null and counted in the manifest |
 | `security_target` (realized set; long) | `security_id`, `origin_date`, `horizon_sessions` int32, `matured_on` date32, `realized_log_return` float32, `realized_variance` float32, `pending` bool, `pending_reason` string (`delisting_return_not_loaded`, `member_pending`), `delisting_return_source` string (`fu_imputed`, `fund_liquidation_zero`, null), `run_id` | Daily origins for 1, 5, 21; month-end for 63, 126, 252. Refused rows are not written; they are counted. A rescoring run's row replaces the pending one (the reader keeps the latest-loaded run per key) |
-| `security_state` (per model; daily) | `security_id`, `origin_date`; per series in `position` order: `<code>__var_h1` float64 (the next-session variance), `<code>__var_h5` and `<code>__var_h21` float32 (HAR's own horizons, HAR series only), `<code>__refit` date32, `<code>__fallback` bool, `<code>__fallback_reason` string, `<code>__flags` int32; `input_dq` bool; `run_id` | The state every derived horizon, VaR and ES comes from. Precision per ADR 0032 §3 |
+| `security_state` (per model; daily) | `security_id`, `origin_date`; per series in `position` order: `<code>__var_h1` float64 (the next-session variance), `<code>__var_h5` and `<code>__var_h21` float32 (HAR's own horizons, HAR series only), `<code>__refit` date32, `<code>__fallback` bool, `<code>__fallback_reason` string, `<code>__flags` int32; `input_dq` bool; `run_id` | The state every derived horizon, VaR and ES comes from. Precision per ADR 0038 §3 |
 | `security_monthend` (per model; long) | `security_id`, `origin_date`, `series_id` int64, `horizon_sessions` int32, `variance` float32, `exp_log_return` float32, `pred_sd` float32, `beta` float32, `rf_component` float32, `erp` float32, `flags` int32, `input_dq` bool, `run_id` | Stored month-end horizons: HAR above 21, the security-return benchmarks with their predictive standard deviation and CAPM components |
 | `security_param` (per model; long) | `security_id`, `series_id`, `refit_date` date32, `training_start`, `training_end`, `n_obs` int32, the float64 parameters named as in `forecast.param.params`, `loglik` float64, `converged` bool, `fallback_reason` string, `run_id` | One row per security, series and refit |
 
@@ -592,7 +592,7 @@ parameters float64 (memo Q5). The loader refuses a file that departs from this.
 - **The contract**, `doc/schemas/forecast-manifest.schema.json` (`contract_version`
   1) and `doc/schemas/forecast-registry.schema.json` (`registry_version` 1), with
   examples under `doc/schemas/examples/`; the examples carry the expected derived
-  horizons, VaR and ES both repositories test against (ADR 0038 §4). norn vendors them byte for byte, as fu
+  horizons, VaR and ES both repositories test against (ADR 0044 §4). norn vendors them byte for byte, as fu
   vendors the factor schemas. The manifest names: `run_id`, `contract_version`,
   `model` (name, version, `config_hash`; null for the realized set), `run_type`,
   `provenance`, `origins` (`date_from`, `date_to`, the list of origins), `norn`
@@ -641,7 +641,7 @@ fixed document equals a committed value (the cross-repository test's anchor).
 
 **Status:** not started. **Scope.** A bulk point-in-time read of adjusted OHLC
 with a lineage block, beside the existing panel reads, for the range-based
-estimators and HAR. **Decision:** [ADR 0035](../adr/0035-panel-bars-bulk-ohlc-read.md).
+estimators and HAR. **Decision:** [ADR 0041](../adr/0041-panel-bars-bulk-ohlc-read.md).
 **RV-IDs:** RV2, RV5. **Depends on:** G1. Nothing existing changes:
 `panel_prices` and `mart.fn_total_return_panel` are untouched.
 
@@ -654,7 +654,7 @@ estimators and HAR. **Decision:** [ADR 0035](../adr/0035-panel-bars-bulk-ohlc-re
 | `duk panel bars -s … -e … -o DIR [--json]` | Parquet and `lineage.json`, as the other panels (`bars` joins `PANELS`) |
 | Served read | `@_served(guard=…)`: over the HTTP API refused above `API_PANEL_ROWS` (250,000), estimated as `panel_prices`' guard does, with a message to use a DSN. Not an MCP tool, like the other panel reads |
 
-Columns (ADR 0035 §2): `security_id`, `trade_date`; `open_adj`, `high_adj`,
+Columns (ADR 0041 §2): `security_id`, `trade_date`; `open_adj`, `high_adj`,
 `low_adj`, `close_adj` (raw × the bar's cumulative price factor, the factor
 `mart.v_daily_price_adjusted` applies, so `close_adj` equals `panel_prices`' on
 every bar); `close_raw`, `price_factor`; `volume` (raw shares); `prev_trade_date`
@@ -694,9 +694,9 @@ the row limit is refused over the API. A timing run (not in CI):
 **Status:** not started. **Scope.** `fafnir forecast load|runs|verify|promote|
 purge`; the store's management; the partition register; designation; the
 structural checks; retention; the backup mirror. **Decisions:**
-[ADR 0032](../adr/0032-forecast-storage.md) (storage, retention, backup),
-[ADR 0033](../adr/0033-forecast-outputs-load-from-run-artifacts.md) (the load),
-[ADR 0034](../adr/0034-forecast-point-in-time-rules.md) (designation and
+[ADR 0038](../adr/0038-forecast-storage.md) (storage, retention, backup),
+[ADR 0039](../adr/0039-forecast-outputs-load-from-run-artifacts.md) (the load),
+[ADR 0040](../adr/0040-forecast-point-in-time-rules.md) (designation and
 provenance). **RV-IDs:** RV3, RV4, RV15, RV17. **Depends on:** VM-A2; a fixture
 artifact from norn's VM-A6.
 
@@ -704,7 +704,7 @@ artifact from norn's VM-A6.
 
 - `src/fafnir/ingest/forecasts.py` and `src/fafnir/forecast/{artifact,store,
   checks}.py`, on `fafnir.factor`'s pattern and copying it (no refactor of the
-  factor loader), in ADR 0033 §3's steps: **validate** (manifest schema,
+  factor loader), in ADR 0039 §3's steps: **validate** (manifest schema,
   `contract_version` 1, every file present with its sha256, rows, columns,
   encoding and origins, and no unlisted file; the model version and every series
   registered with the same hash; `published` or `production`, or `draft` only for
@@ -724,14 +724,14 @@ artifact from norn's VM-A6.
   | `fafnir forecast runs [--model M[@V]] [--since D] [--provenance P] [--json]` | anyone | Run records |
   | `fafnir forecast verify [--repair] [--prune-superseded] [--backup-dir DIR [--prune-backup]] [--json]` | agent | The store against the register; staging leftovers; an unfinished rename; entities; the backup copy |
   | `fafnir forecast promote --model M --version V [--dry-run] [--yes]` | operator | A published version becomes production; the previous production version becomes superseded. Refused without an evaluation report run id for every challenger series (norn ADR 0003 §6), or for `us_cma_v1` the owner's recorded review |
-  | `fafnir forecast purge --model M --version V [--dry-run] [--yes]` | operator | Removes a version's security-level files under the retention rule (ADR 0032 §5); sets `removed_at`; never touches `run` rows or Postgres results. Its dry run lists the live origins it would remove: a backfill cannot recreate a live row |
+  | `fafnir forecast purge --model M --version V [--dry-run] [--yes]` | operator | Removes a version's security-level files under the retention rule (ADR 0038 §5); sets `removed_at`; never touches `run` rows or Postgres results. Its dry run lists the live origins it would remove: a backfill cannot recreate a live row |
 
 - **Exit codes**, the one table of fu, the factor loader and norn: `0` loaded or
   already loaded; `1` unexpected, store or filesystem error; `2` usage; `3` the
   artifact failed validation; `4` a structural check failed on staged data. norn's
   own go on to `5` (diagnostic threshold breached) and `6` (reproduction
   mismatch).
-- **Retention** (ADR 0032): a model name keeps its production version and one
+- **Retention** (ADR 0038): a model name keeps its production version and one
   prior version in the store; the security-level files of a run superseded more
   than `artifact_retention_days` ago are removed by `verify --prune-superseded`
   (nightly); an artifact directory is removed `artifact_retention_days` after its
@@ -740,7 +740,7 @@ artifact from norn's VM-A6.
 ### The structural checks
 
 Run by the loader on staged data; an error refuses the load (exit 4), and
-nothing else blocks a promotion (ADR 0036 §2). Each states one property and a
+nothing else blocks a promotion (ADR 0042 §2). Each states one property and a
 tolerance, so it can be ported.
 
 | Check | Property |
@@ -748,7 +748,7 @@ tolerance, so it can be ported.
 | `forecast_manifest_rows` | The manifest's counts equal the rows, per output, origin and level |
 | `forecast_finite` | Every value a row claims is finite; null only where the contract allows |
 | `forecast_variance_positive` | Every variance > 0 |
-| `forecast_params` | Parameters inside their constraints: φ = α + β + γκ < 1 where horizons are derived, 0 ≤ κ ≤ 1, ν > 2, `converged` false only with a `fallback_reason`; **`training_end ≤` origin** for every row a parameter set serves (ADR 0034 §1) |
+| `forecast_params` | Parameters inside their constraints: φ = α + β + γκ < 1 where horizons are derived, 0 ≤ κ ≤ 1, ν > 2, `converged` false only with a `fallback_reason`; **`training_end ≤` origin** for every row a parameter set serves (ADR 0040 §1) |
 | `forecast_term_structure` | Stored horizon variances non-decreasing in h; a stored horizon consistent with the derived ones it borders; for CMAs, `band_low ≤ exp_return_geo ≤ band_high` and `exp_return_arith ≥ exp_return_geo` |
 | `forecast_covariance_psd` | Every asset-class covariance positive semi-definite, recomputed by the loader (smallest eigenvalue ≥ −1e-12 × trace), not trusted from `psd_min_eig`; refused, never repaired |
 | `forecast_ewma_floor` | Within the run, each EWMA variance ≥ λ × the previous session's (σ_{t+1}/σ_t ≥ √λ): S3's deterministic equivalent of dorq's spike judgement for EWMA |
@@ -759,7 +759,7 @@ The SQL checks that flag after promotion, and the interim checks, are VM-A10's.
 
 The factor store's copy uses `rsync --ignore-existing` and never follows a purge
 (memo S4), which would grow the backup by every forecast model version ever
-loaded. The forecast area's copy is a **mirror driven by the register** (ADR 0032
+loaded. The forecast area's copy is a **mirror driven by the register** (ADR 0038
 §6), a second copy step in `scripts/backup_dump.sh` to
 `<backup_dir>/forecast-store/` (`FAFNIR_FORECAST_STORE_DIR`; `--no-store` skips
 it as it skips the factor store's), run as `fafnir forecast verify --backup-dir
@@ -808,7 +808,7 @@ check passes on them; `verify` reports a clean store and backup copy.
 **Status:** not started. **Scope.** Storing what `norn score` and `norn
 diagnose` produce: security targets in the store, aggregate targets, the pending
 register and its rescoring, accuracy, diagnostics. The scoring itself is
-norn's. **Decisions:** ADR 0033, ADR 0034. **RV-IDs:** RV3, RV6. **Depends on:**
+norn's. **Decisions:** ADR 0039, ADR 0040. **RV-IDs:** RV3, RV6. **Depends on:**
 VM-A7; norn VM-A8.
 
 ### Deliverables
@@ -818,7 +818,7 @@ VM-A7; norn VM-A8.
   milestone exercises them end to end).
 - **Targets.** `security_target` rows go to the store; pending ones are also
   registered in `forecast.pending_target`. `aggregate_target` rows replace by key.
-- **The pending rescoring** (ADR 0034). When a fu run whose specific panel holds
+- **The pending rescoring** (ADR 0040). When a fu run whose specific panel holds
   `return_imputed` for a pending target's security and delisting date is loaded
   (fu's M9, or any later fu run), the target becomes resolvable:
   1. `fafnir forecast status` counts `pending_resolvable`: pending rows whose
@@ -857,37 +857,37 @@ pending fixture round trip passes in CI.
 **Status:** not started. **Scope.** Reads of forecast data through `duk`: library
 functions, the command group, served reads over the HTTP API and MCP tools; the
 as-of and provenance rules; horizons derived on read; `doc/duk.md` with worked
-examples. **Decisions:** [ADR 0038](../adr/0038-duk-forecast-reads.md),
-[ADR 0034](../adr/0034-forecast-point-in-time-rules.md).
+examples. **Decisions:** [ADR 0044](../adr/0044-duk-forecast-reads.md),
+[ADR 0040](../adr/0040-forecast-point-in-time-rules.md).
 **RV-IDs:** RV5, RV13. **Depends on:** VM-A7.
 
 ### The rules every read follows
 
-- **Designated rows by default** (ADR 0034 §4). For each model version, series and
+- **Designated rows by default** (ADR 0040 §4). For each model version, series and
   origin, `mart.v_forecast_designated_run` names the run whose rows stand: the
   latest-promoted live run where one exists, else the current backfill run;
   `research` runs never. `--run RUN_ID` reads that run's rows instead; a
   superseded run is readable while its files are retained, and a read past
   retention is refused with the date the files were removed.
-- **Which method** (ADR 0038 §2). `--model NAME[@VERSION][:METHOD]`. Without a
+- **Which method** (ADR 0044 §2). `--model NAME[@VERSION][:METHOD]`. Without a
   version, the production version. Without a method, the version's one `active`
   challenger for the target, level and horizon; where there is none, the
   benchmark, named in a note; where there are several, the read is refused and
   lists them. A `candidate` series of a draft version is read only by naming it.
-- **As of** (ADR 0034 §5). `--as-of D` returns only designated rows with
+- **As of** (ADR 0040 §5). `--as-of D` returns only designated rows with
   `origin_date ≤ D`, and nothing whose content depends on a later session: no
   derived horizon from parameters with `training_end` after the origin; no
   realized target, score or accuracy aggregate whose window ends after D (targets
   with `matured_on ≤ D`, pending ones as pending; accuracy rows with
   `complete_through ≤ D`). With `-s/-e`, the origins in range that are ≤ D; with
   neither, each key's latest origin ≤ D; with `--date D2`, `D2 ≤ D` is required.
-  The help states ADR 0034 §6: as of is on the origin axis, not what fafnir held
+  The help states ADR 0040 §6: as of is on the origin axis, not what fafnir held
   on D, and not stable for backfilled origins (pin `--run`).
 - **Provenance.** `--provenance live|backfilled|any`, default `any`: the
   designated row whatever its provenance. Provenance is always a column, so an
   `any` read shows which rows are live.
 - **Derived horizons** in one module, `duk.datasource.forecast_horizons`, pure
-  functions over float64 with no I/O (ADR 0038 §4). With φ = α + β + γκ (γ = 0
+  functions over float64 with no I/O (ADR 0044 §4). With φ = α + β + γκ (γ = 0
   for GARCH; κ stored per fit) and V_L = ω / (1 − φ): E[σ²_{t+k}] = V_L +
   φ^{k−1}(σ²_{t+1} − V_L), and the h-session variance h·V_L + (σ²_{t+1} −
   V_L)(1 − φ^h)/(1 − φ); EWMA is φ = 1, h·σ²_{t+1}. Above 63 sessions, the cap and
@@ -911,10 +911,10 @@ examples. **Decisions:** [ADR 0038](../adr/0038-duk-forecast-reads.md),
   family has it (the realized reads carry `run_id`, `provenance` and `input_dq`
   only: they belong to no model version). The provenance block names the model
   version, dates, run ids, the as-of and provenance rules applied, and notes on
-  what the rows cannot say (ADR 0034 §6; a horizon above 63 sessions blended; the
+  what the rows cannot say (ADR 0040 §6; a horizon above 63 sessions blended; the
   benchmark served where no challenger is active; absent classes; pending counts;
   approximations).
-- **Refusals rather than empty frames** (ADR 0038 §6). A read with nothing to
+- **Refusals rather than empty frames** (ADR 0044 §6). A read with nothing to
   return says why and exits non-zero: an unknown model, version, method or series
   (with the nearest names); a horizon not available; a level the series does not
   cover (a sector aggregate before ADR 0028's history is loaded); an as-of date
@@ -955,7 +955,7 @@ below come before the lineage columns.
 - A read reaches only `mart.v_forecast_*` views and the store. The store is the
   serving host's, found by `FAFNIR_FORECAST_STORE`, else `[forecast] store_dir`;
   never a path a client sends.
-- Size guard (ADR 0038 §5): each read estimates rows from its arguments before
+- Size guard (ADR 0044 §5): each read estimates rows from its arguments before
   reading anything, as `duk.datasource.panels` does: securities (6,000 when none
   are named) × origins × horizons. Over `API_PANEL_ROWS` (250,000) the API refuses
   with a message to read over a database connection; MCP tools return at most
@@ -968,7 +968,7 @@ below come before the lineage columns.
 
 ### Worked examples in `doc/duk.md`
 
-The five of ADR 0038 §7, then two for this project's readers:
+The five of ADR 0044 §7, then two for this project's readers:
 
 1. **A backtest reading as of each date.** For each month-end D in a range, the
    21-session volatility known at D for a list of symbols, with nothing from after
@@ -999,7 +999,7 @@ The five of ADR 0038 §7, then two for this project's readers:
 6. **Feeding `po` supplied μ and σ.** At a month-end: `duk forecast returns
    --date D --horizon 252 --model us_ret_v1:capm --json` and `duk forecast vol
    --date D --horizon 252 --annualize --json`, joined on `security_id` into the
-   "supplied" format portable ADR 0062 defines. The example states the units (μ is
+   "supplied" format portable ADR 0063 defines. The example states the units (μ is
    `exp_return_ann`, simple and annual; σ is `volatility_ann`), and that no
    security covariance comes from here: that is fu's (`duk factor covariance`
    with exposures).
@@ -1015,7 +1015,7 @@ with a later origin, parameters refitted after the origin, a target maturing aft
 D and an accuracy row completed after D are absent); `--provenance live` excludes
 backfilled origins; the method rule (one active challenger, none, several);
 `forecast_horizons` equal to the contract's expected values; a horizon that
-cannot be derived is refused; each refusal of ADR 0038 §6 with a non-zero exit;
+cannot be derived is refused; each refusal of ADR 0044 §6 with a non-zero exit;
 a pending target returned as pending; the size guard over the API and the MCP
 cap.
 
@@ -1032,7 +1032,7 @@ access but `duk`; released, and the API restarted (issue
 
 **Status:** not started. **Scope.** The stored SQL checks, the two interim checks,
 the dorq forecast profile in its own namespace, and the five dorq issues filed.
-**Decision:** [ADR 0036](../adr/0036-forecast-data-quality.md). **RV-IDs:** RV15.
+**Decision:** [ADR 0042](../adr/0042-forecast-data-quality.md). **RV-IDs:** RV15.
 **Depends on:** VM-A7.
 
 ### The division of work (memo Q4, Q4b)
@@ -1069,7 +1069,7 @@ whole in `fafnir dq run`.
 The two interim checks carry `retire_on` in their catalogue rows (the dorq issue
 URL). Each is removed in the pull request that reads the dorq release closing its
 issue, and its open flags are migrated by recheck, as at dorq's bars cutover
-(ADR 0036 §4).
+(ADR 0042 §4).
 
 ### The dorq forecast profile
 
@@ -1082,7 +1082,7 @@ issue, and its open flags are migrated by recheck, as at dorq's bars cutover
 - **What dorq reads:** the night's daily volatility series of production models,
   over a lookback window, one point series per security (or aggregate), method and
   model version, exported after promotion.
-- **The forecast-only namespace** (ADR 0036 §5), needing no dorq change and no
+- **The forecast-only namespace** (ADR 0042 §5), needing no dorq change and no
   change to the efficacy study's code:
   - output files to `/mnt/fafnir-data/forecast-dq/<as-of>.jsonl`, outside
     `[dq] dorq_shadow_dir`, which `dq compare`, `dq sample` and `dq audit` read;
@@ -1097,7 +1097,7 @@ issue, and its open flags are migrated by recheck, as at dorq's bars cutover
 - **Settings** (`[forecast]`): `dorq_enabled = false` until the first production
   load; `dorq_config = "/etc/fafnir/dorq-forecast.toml"`; `dq_output_dir =
   "/mnt/fafnir-data/forecast-dq"`; the binary is `[dq] dorq_path`.
-- **Open at VM-A10** (ADR 0036): whether `duk ls` lists `forecast_dorq_*` flags
+- **Open at VM-A10** (ADR 0042): whether `duk ls` lists `forecast_dorq_*` flags
   beside the bars' flags. `mart.v_security_dq_open` shows them under their name.
 - **Gating** is revisited at dorq's cutover ([Later](#later)).
 
@@ -1119,7 +1119,7 @@ select none of those flags; a dorq failure leaves the night's status unchanged.
 ### Exit criteria
 
 Checks, catalogue rows and playbooks merged; the five dorq issues filed and
-linked from ADR 0036; the profile file installed on the host (issue
+linked from ADR 0042; the profile file installed on the host (issue
 [A10.3](#vm-a10-issues)), and a dry dorq pass on the pilot's series reviewed at
 G3.
 
@@ -1130,8 +1130,8 @@ G3.
 **Status:** not started. **Scope.** The store and loads on the host, the
 measurements, and the operator steps of the pilot (G3), the independent audit
 (G4) and the full history (G5). **Decisions:**
-[ADR 0034](../adr/0034-forecast-point-in-time-rules.md),
-[ADR 0037](../adr/0037-forecast-pipeline-operations.md). **RV-IDs:**
+[ADR 0040](../adr/0040-forecast-point-in-time-rules.md),
+[ADR 0043](../adr/0043-forecast-pipeline-operations.md). **RV-IDs:**
 RV1, RV2, RV3, RV16. **Depends on:** VM-A8, VM-A9, VM-A10, G2; VP1 before the
 full load.
 
@@ -1146,7 +1146,7 @@ full load.
 | 5 | Pilot report: accuracy against the benchmarks (live and backfilled kept apart: all backfilled here), structural, stored and dorq results, fallback, refusal and pending counts, measured bytes, Postgres growth, time and peak memory against the [sizing report](forecast-platform-sizing.md) | agent | **G3** |
 | 6 | Independent audit of the walk-forward, point-in-time and scoring logic against norn's methodology, by a reviewer who did not write it | reviewer | **G4** |
 | 7 | VP1 complete: both volumes at 160 GB | operator | — |
-| 8 | Full history into production: logical dump; the registry synced and the v1 models published; the realized set from 1999-01-04, then `us_vol_v1`, `us_ret_v1`, `us_cma_v1` from 2001-01-02, in yearly chunks; no chunk starts between 22:00 and 01:00 ET or between 03:45 and 05:30 ET; each under `flock -n <log_dir>/backfill.lock`, refused while a `fu backfill` process runs (ADR 0037 §6) | operator | **G5** |
+| 8 | Full history into production: logical dump; the registry synced and the v1 models published; the realized set from 1999-01-04, then `us_vol_v1`, `us_ret_v1`, `us_cma_v1` from 2001-01-02, in yearly chunks; no chunk starts between 22:00 and 01:00 ET or between 03:45 and 05:30 ET; each under `flock -n <log_dir>/backfill.lock`, refused while a `fu backfill` process runs (ADR 0043 §6) | operator | **G5** |
 | 9 | Promotion: `fafnir forecast promote --model us_vol_v1 --version 1 --dry-run`, then `--yes`, with the evaluation report's run id; the same for `us_ret_v1`; `us_cma_v1` on the owner's review | operator | — |
 | 10 | Measurement report: bytes per security-date by dataset, store size, Postgres growth, backup growth, load time per year, peak memory of norn and the loader | agent | input to G6 |
 
@@ -1157,7 +1157,7 @@ are reviewed as stored values only.
 
 The lock is shared with the factor platform: the factor backfill runbook in
 `doc/operations.md` gains the same `flock -n <log_dir>/backfill.lock` around
-`fu backfill` (ADR 0037 §6), a runbook change and no change to the factor
+`fu backfill` (ADR 0043 §6), a runbook change and no change to the factor
 platform's code (issue [A11.3](#vm-a11-issues)).
 
 ### Exit criteria
@@ -1174,7 +1174,7 @@ filed against the sizing report.
 **Status:** not started. **Scope.** The nightly forecast step, its alerting,
 runbooks, and the `fafnir-forecasts` skill. norn's `add-series`,
 `retire-series` and `promote-model` skills are norn's. **Decision:**
-[ADR 0037](../adr/0037-forecast-pipeline-operations.md). **RV-IDs:** RV9, RV12.
+[ADR 0043](../adr/0043-forecast-pipeline-operations.md). **RV-IDs:** RV9, RV12.
 **Depends on:** VM-A11's pilot (the timer is enabled after G5's promotions).
 
 ### Units and script
@@ -1208,7 +1208,7 @@ not norn's defaults); and VM-A10's `dorq_enabled`, `dorq_config`.
 `fafnir forecast nightly [--dry-run] [--step STEP]`, in
 `src/fafnir/forecast/nightly.py`:
 
-0. **Preflight.** Every directory of ADR 0037 §7 (`store_dir`, `artifact_dir`,
+0. **Preflight.** Every directory of ADR 0043 §7 (`store_dir`, `artifact_dir`,
    `norn_state_dir`, `norn_work_dir`, `dq_output_dir`) resolves to the data
    volume; one on the root filesystem stops the night before anything runs
    (`misconfigured`, exit 2).
@@ -1216,7 +1216,7 @@ not norn's defaults); and VM-A10's `dorq_enabled`, `dorq_config`.
    factor step's rule: `nightly_min_bar_share` of the median of the five before
    it). Per model and for the realized set, the origins since its last promoted
    run. All of them go in one `daily` run; the loader decides provenance per
-   origin (ADR 0034 §3), so tonight's origin is `live` and a missed one caught up
+   origin (ADR 0040 §3), so tonight's origin is `live` and a missed one caught up
    tonight is `backfilled`. More origins than `nightly_max_sessions` is a backfill
    by hand (`gap_too_large`, exit 1). Whether tonight is a month-end (month-end
    series and refits) and whether pending targets are resolvable. `norn registry
@@ -1225,7 +1225,7 @@ not norn's defaults); and VM-A10's `dorq_enabled`, `dorq_config`.
 2. **Compute.** `norn compute` for the realized set, then each production model,
    into `artifact_dir`.
 3. **Load and promote.** Each artifact, in this process: validate, stage, the
-   structural checks, and promotion in the load's transaction (ADR 0033 §3). One
+   structural checks, and promotion in the load's transaction (ADR 0039 §3). One
    model's failure leaves another's promoted run standing.
 4. **Score and diagnose.** `norn score` for the targets that matured tonight, and
    for pending targets whose delisting return is now loaded; `norn diagnose` on
@@ -1238,7 +1238,7 @@ not norn's defaults); and VM-A10's `dorq_enabled`, `dorq_config`.
 7. **Summary.** `forecast-nightly.json`, below.
 
 If `fafnir-dq` failed tonight the step still runs, and the summary says the input
-flags were read as they stood (ADR 0037, Consequences).
+flags were read as they stood (ADR 0043, Consequences).
 
 ### `forecast-nightly.json`
 
@@ -1264,7 +1264,7 @@ The latest summary in `<log_dir>/forecast-nightly.json`, a line of
   latest designated origin against the latest complete price session, the last
   night's non-zero exit, breaches, open error-severity `forecast_*` flags
   (`forecast_dorq_*` included), pending and resolvable counts, the store's
-  filesystem (a warning at 85%, ADR 0037 §5). Its `!!` lines are problems.
+  filesystem (a warning at 85%, ADR 0043 §5). Its `!!` lines are problems.
 - `scripts/monitor.sh`: a `forecasts` section in `ALL_SECTIONS`, one line:
   `fafnir forecast status --disk-warn-pct "${DISK_WARN_PCT}"`, its `!!` lines as
   warnings.
@@ -1278,7 +1278,7 @@ A failed nightly forecast run (status by status, as the factor table); a
 backfill of a range of origins; a new model version (publish, backfill,
 compare, promote); pending targets after fu's backfill (the range rescoring);
 restated source data (the affected origins recomputed and loaded as backfilled;
-live rows stay designated, ADR 0034 §4); a `forecast_dorq_*` flag; disk
+live rows stay designated, ADR 0040 §4); a `forecast_dorq_*` flag; disk
 pressure in the store; restoring the store from the backup mirror; deploying a
 norn release (`releasing.md`, "Deploying norn"). Adding and retiring a series
 are norn's runbooks, linked.
@@ -1293,7 +1293,7 @@ wrong one is replaced, never edited; dry run first; operator commands
 (`promote`, `purge`, `registry sync` that publishes, `db migrate`, a
 full-history load, any DROP, TRUNCATE or unscoped DELETE or UPDATE, deploying
 norn) are each an `owner:operator` issue that starts with a logical dump, and are
-proposed, never run (ADR 0037 §8);
+proposed, never run (ADR 0043 §8);
 never change the identity to make a hash agree; a breach and a flag are
 evidence, not something to clear; the price load comes first; live rows are
 never displaced to tidy a history; verify every effect. References:
@@ -1328,7 +1328,7 @@ milestones.
   and provenance rules, the known limitations, how to read through `duk`;
   norn's methodology linked, not repeated.
 - `architecture.md` and `index.md` updated; this roadmap's status column final;
-  ADRs 0031–0038 *Accepted* with their amendments.
+  ADRs 0037–0044 *Accepted* with their amendments.
 - fafnir's rows of the master's traceability matrix, each with evidence (a test,
   a pull request, a measured figure).
 
@@ -1414,7 +1414,7 @@ names the ADRs the issue puts into code.
 
 **VP1.1 — Grow the backup and data volumes to 160 GB** ([#354](https://github.com/rtrimble13/fafnir/issues/354))
 Labels: `op-forecasts`, `milestone:VP1`, `owner:operator`. RV16. Implements: ADR
-0037. Blocked by: —. Goal: room for both stores, their backup copies and the
+0043. Blocked by: —. Goal: room for both stores, their backup copies and the
 dumps (memo Q5).
 - [ ] Logical dump taken (`sudo -u fafnir scripts/backup_dump.sh`); its file named in a comment.
 - [ ] Backup volume resized and the filesystem grown; `df -h /var/backups/fafnir` shows about 160 GB.
@@ -1424,7 +1424,7 @@ dumps (memo Q5).
 
 **VP1.2 — Install norn and prepare its account, role and directories** ([#355](https://github.com/rtrimble13/fafnir/issues/355))
 Labels: `op-forecasts`, `milestone:VP1`, `owner:operator`. RV16. Implements: ADR
-0032, 0037. Blocked by: norn's first release (VM-A6), A2.3. Goal: everything
+0038, 0043. Blocked by: norn's first release (VM-A6), A2.3. Goal: everything
 VM-A11 assumes on the host.
 - [ ] Logical dump taken.
 - [ ] norn's release checkout and `.venv` under `/mnt/fafnir-data/norn`, owned by `fafnir`; `norn --version` and `arch.__version__` match the release's pins.
@@ -1435,8 +1435,8 @@ VM-A11 assumes on the host.
 ### VM-A2 issues
 
 **A2.1 — Migration 0056: the forecast schema, its grants and the mart views** ([#356](https://github.com/rtrimble13/fafnir/issues/356))
-Labels: `op-forecasts`, `milestone:VM-A2`. RV4, RV7, RV17. Implements: ADR 0031,
-0032. Blocked by: G1. Goal: the seventeen tables of [VM-A2](#tables-migration-0056-with-a-downsql),
+Labels: `op-forecasts`, `milestone:VM-A2`. RV4, RV7, RV17. Implements: ADR 0037,
+0038. Blocked by: G1. Goal: the seventeen tables of [VM-A2](#tables-migration-0056-with-a-downsql),
 their constraints, triggers, grants and the sixteen views.
 - [ ] `0056_forecast_schema.up.sql` and `.down.sql`; every table and column has a COMMENT with its grain.
 - [ ] Up, down and up again on a fresh database and on one at 0055; no existing object altered (a test diffs the catalog outside `forecast` and the new views).
@@ -1446,7 +1446,7 @@ their constraints, triggers, grants and the sixteen views.
 - [ ] Minor release (ADR 0022).
 
 **A2.2 — Contract version 1 and `fafnir forecast registry sync`** ([#357](https://github.com/rtrimble13/fafnir/issues/357))
-Labels: `op-forecasts`, `milestone:VM-A2`. RV4, RV7. Implements: ADR 0033.
+Labels: `op-forecasts`, `milestone:VM-A2`. RV4, RV7. Implements: ADR 0039.
 Blocked by: A2.1. Goal: the contract norn vendors, and the registry's one writer.
 - [ ] `doc/schemas/forecast-manifest.schema.json` (`contract_version` 1) and `forecast-registry.schema.json` (`registry_version` 1), with examples that validate.
 - [ ] `fafnir.forecast.registry.config_hash` on the example model document equals a committed value.
@@ -1456,7 +1456,7 @@ Blocked by: A2.1. Goal: the contract norn vendors, and the registry's one writer
 
 **A2.3 — Apply migration 0056 in production** ([#358](https://github.com/rtrimble13/fafnir/issues/358))
 Labels: `op-forecasts`, `milestone:VM-A2`, `owner:operator`. RV17. Implements:
-ADR 0032. Blocked by: A2.1, A2.2 released.
+ADR 0038. Blocked by: A2.1, A2.2 released.
 - [ ] Logical dump taken.
 - [ ] `fafnir db status` shows 0056 as the only pending migration; then `fafnir db migrate`.
 - [ ] `\dn forecast` exists; `SELECT count(*) FROM mart.v_forecast_series` returns 0 as `fafnir_app`.
@@ -1465,7 +1465,7 @@ ADR 0032. Blocked by: A2.1, A2.2 released.
 ### VM-A3 issues
 
 **A3.1 — `panel_bars`: a bulk point-in-time read of adjusted OHLC** ([#359](https://github.com/rtrimble13/fafnir/issues/359))
-Labels: `op-forecasts`, `milestone:VM-A3`. RV2, RV5. Implements: ADR 0035.
+Labels: `op-forecasts`, `milestone:VM-A3`. RV2, RV5. Implements: ADR 0041.
 Blocked by: G1. Goal: the read of [VM-A3](#vm-a3--panel_bars).
 - [ ] An additive migration with `mart.fn_bars_panel` and its grants; `panel_prices` and `mart.fn_total_return_panel` unchanged.
 - [ ] `duk.datasource.panels.panel_bars` and `duk panel bars` with the columns listed; registered in `PANELS`; served with the row guard.
@@ -1474,7 +1474,7 @@ Blocked by: G1. Goal: the read of [VM-A3](#vm-a3--panel_bars).
 
 **A3.2 — Apply the `panel_bars` migration and time it on the host** ([#360](https://github.com/rtrimble13/fafnir/issues/360))
 Labels: `op-forecasts`, `milestone:VM-A3`, `owner:operator`. RV5, RV16.
-Implements: ADR 0035. Blocked by: A3.1 released.
+Implements: ADR 0041. Blocked by: A3.1 released.
 - [ ] Logical dump taken.
 - [ ] Migration applied; host upgraded; `fafnir-api` restarted.
 - [ ] `scripts/time_panel_reads.py --year 2024` (extended for `panel_bars`) for one full year: under 60 seconds, or the figure and its cause reported here before VM-A4 relies on it.
@@ -1483,16 +1483,16 @@ Implements: ADR 0035. Blocked by: A3.1 released.
 
 **A7.1 — `fafnir forecast load`, `runs` and `verify`, with designation and the structural checks** ([#361](https://github.com/rtrimble13/fafnir/issues/361))
 Labels: `op-forecasts`, `milestone:VM-A7`. RV3, RV4, RV15, RV17. Implements: ADR
-0032, 0033, 0034. Blocked by: A2.2; norn's fixture artifacts (VM-A6).
+0038, 0039, 0040. Blocked by: A2.2; norn's fixture artifacts (VM-A6).
 - [ ] Validate → stage → check → promote → rename, promotions under an advisory lock; the factor loader untouched (only generic helpers such as `sha256_file` imported, the list confirmed against `fafnir.factor` as it then stands).
 - [ ] Idempotent: a second load is a no-op. Atomic: a failure injected at each step leaves nothing visible; `verify --repair` completes an interrupted rename.
-- [ ] Designation by ADR 0034 §4: a backfill after a live origin is not designated; a same-night live re-run is; a later backfill replaces a backfill; a `research` run never is; a fully displaced run is `superseded`.
+- [ ] Designation by ADR 0040 §4: a backfill after a live origin is not designated; a same-night live re-run is; a later backfill replaces a backfill; a `research` run never is; a fully displaced run is `superseded`.
 - [ ] A `live` claim promoted after the next open is stored `backfilled` and reported; a tampered file, a reused `run_id` with other content, an unlisted file and a file with dictionary-encoded floats are refused (exit 3); `training_end` after an origin is refused (exit 4).
 - [ ] Each of the seven structural checks trips on its fixture; all pass on norn's fixtures.
 - [ ] Exit codes as the table; `operations.md` documents the commands.
 
 **A7.2 — `promote`, `purge`, retention and the backup mirror** ([#362](https://github.com/rtrimble13/fafnir/issues/362))
-Labels: `op-forecasts`, `milestone:VM-A7`. RV16, RV17. Implements: ADR 0032.
+Labels: `op-forecasts`, `milestone:VM-A7`. RV16, RV17. Implements: ADR 0038.
 Blocked by: A7.1.
 - [ ] `fafnir forecast promote` refuses without an evaluation report run id per challenger series (or, for `us_cma_v1`, the owner's recorded review); the previous production version becomes `superseded`.
 - [ ] `fafnir forecast purge` removes only a non-production, non-prior version's files, sets `removed_at`, and keeps every Postgres row.
@@ -1502,7 +1502,7 @@ Blocked by: A7.1.
 ### VM-A8 issues
 
 **A8.1 — Targets, the pending register and its rescoring; accuracy and diagnostics** ([#363](https://github.com/rtrimble13/fafnir/issues/363))
-Labels: `op-forecasts`, `milestone:VM-A8`. RV3, RV6. Implements: ADR 0033, 0034.
+Labels: `op-forecasts`, `milestone:VM-A8`. RV3, RV6. Implements: ADR 0039, 0040.
 Blocked by: A7.1; norn's scoring fixture (VM-A8).
 - [ ] `security_target` files stored; pending rows registered in `forecast.pending_target`; `aggregate_target` replaced by key.
 - [ ] `fafnir forecast status` counts `pending_resolvable` from a fu specific fixture carrying `return_imputed`.
@@ -1513,10 +1513,10 @@ Blocked by: A7.1; norn's scoring fixture (VM-A8).
 ### VM-A9 issues
 
 **A9.1 — `duk forecast`: reads, derived horizons, HTTP API, MCP and `duk.md`** ([#364](https://github.com/rtrimble13/fafnir/issues/364))
-Labels: `op-forecasts`, `milestone:VM-A9`. RV5, RV13. Implements: ADR 0034, 0038.
+Labels: `op-forecasts`, `milestone:VM-A9`. RV5, RV13. Implements: ADR 0040, 0044.
 Blocked by: A7.1 (A8.1 for `accuracy`).
 - [ ] The eleven commands with the flags and columns of [VM-A9](#commands), the lineage columns and the provenance block; `--model NAME[@VERSION][:METHOD]` and its method rule; `--targets` on `realized`; `duk.datasource.forecasts.READS`.
-- [ ] Each refusal of ADR 0038 §6, with a non-zero exit and never an empty frame.
+- [ ] Each refusal of ADR 0044 §6, with a non-zero exit and never an empty frame.
 - [ ] The as-of rule: a later origin, parameters refitted after the origin, a target maturing after D and an accuracy row completed after D are absent; `--provenance live` drops backfilled origins.
 - [ ] `duk.datasource.forecast_horizons`: EWMA, GARCH and GJR (with κ) closed forms, the cap and blend, VaR and ES, each equal to the contract examples' expected values to 1e-12 relative; κ checked by simulation; an underivable horizon refused with the derivable ones named.
 - [ ] Served over the API with the row guard; the eleven MCP tools in the read profile, each with its cap.
@@ -1524,7 +1524,7 @@ Blocked by: A7.1 (A8.1 for `accuracy`).
 
 **A9.2 — Release `duk forecast` to the host** ([#365](https://github.com/rtrimble13/fafnir/issues/365))
 Labels: `op-forecasts`, `milestone:VM-A9`, `owner:operator`. RV5. Implements: ADR
-0038. Blocked by: A9.1 released.
+0044. Blocked by: A9.1 released.
 - [ ] Logical dump taken.
 - [ ] Host upgraded; `FAFNIR_FORECAST_STORE` or `[forecast] store_dir` visible to `fafnir-api`; `fafnir-api` restarted.
 - [ ] Over the API (`FAFNIR_API_URL` set), `duk forecast models` and `duk forecast series` answer, and `GET /v1/reads` lists the forecast reads and the installed version.
@@ -1532,24 +1532,24 @@ Labels: `op-forecasts`, `milestone:VM-A9`, `owner:operator`. RV5. Implements: AD
 ### VM-A10 issues
 
 **A10.1 — The stored forecast checks and the two interim checks** ([#366](https://github.com/rtrimble13/fafnir/issues/366))
-Labels: `op-forecasts`, `milestone:VM-A10`. RV15. Implements: ADR 0036. Blocked
+Labels: `op-forecasts`, `milestone:VM-A10`. RV15. Implements: ADR 0042. Blocked
 by: A7.1.
 - [ ] `forecast_bounds`, `forecast_coverage`, `forecast_ewma_floor_boundary`, `forecast_store_register`, `forecast_run_gap`, `forecast_pending_resolvable`, `forecast_pending_age` as `detect_*`/`check_*` pairs, with catalogue rows and playbooks; runnable scoped to a night's runs and whole.
 - [ ] `forecast_stale_run` and `forecast_missing_session` with `retire_on` naming dorq issues D1 and D2.
 - [ ] Each trips on its fixture and passes on the clean fixture.
 
 **A10.2 — The dorq forecast profile step and its namespace; file the five dorq issues** ([#367](https://github.com/rtrimble13/fafnir/issues/367))
-Labels: `op-forecasts`, `milestone:VM-A10`. RV15, RV14. Implements: ADR 0036.
+Labels: `op-forecasts`, `milestone:VM-A10`. RV15, RV14. Implements: ADR 0042.
 Blocked by: A7.1, A2.1.
 - [ ] `etc/dorq-forecast.toml.example` with the settings S3 measured, key names checked against the installed dorq's `dorq config show`.
 - [ ] The nightly's dorq pass exports daily volatility series as point series, runs `dorq check --format fafnir --exit-zero --config …`, writes `/mnt/fafnir-data/forecast-dq/<as-of>.jsonl` and `forecast_dorq_<check>` flags, and records `ops.ingestion_run` endpoint `forecast-dq`.
 - [ ] A test holds every efficacy and label selector (`fafnir.dq.labels`, `recheck_dorq`, `fafnir.dq.audit`, `compare`, `sample`) to drawing none of those flags or files.
 - [ ] A dorq failure is a warning in the summary and leaves the night's status unchanged.
-- [ ] Issues D1–D5 filed in `rtrimble13/dorq`; their URLs in ADR 0036 and in the interim checks' `retire_on`.
+- [ ] Issues D1–D5 filed in `rtrimble13/dorq`; their URLs in ADR 0042 and in the interim checks' `retire_on`.
 
 **A10.3 — Install the dorq forecast profile on the host** ([#368](https://github.com/rtrimble13/fafnir/issues/368))
 Labels: `op-forecasts`, `milestone:VM-A10`, `owner:operator`. RV15. Implements:
-ADR 0036. Blocked by: A10.2 released.
+ADR 0042. Blocked by: A10.2 released.
 - [ ] Logical dump taken.
 - [ ] `/etc/fafnir/dorq-forecast.toml` installed from the example; `dorq config show --config /etc/fafnir/dorq-forecast.toml` prints the profile.
 - [ ] `/mnt/fafnir-data/forecast-dq` exists, owned by the service user.
@@ -1559,7 +1559,7 @@ ADR 0036. Blocked by: A10.2 released.
 
 **A11.1 — The pilot (G3)** ([#369](https://github.com/rtrimble13/fafnir/issues/369))
 Labels: `op-forecasts`, `milestone:VM-A11`, `owner:operator`. RV1, RV2, RV3,
-RV16. Implements: ADR 0034, 0037. Blocked by: A8.1, A9.2, A10.1, G2.
+RV16. Implements: ADR 0040, 0043. Blocked by: A8.1, A9.2, A10.1, G2.
 - [ ] Logical dump taken.
 - [ ] Development database and store created; v1 registry synced and published there.
 - [ ] Origins 2019-01-02 to 2021-12-31 for every Phase A family loaded in yearly artifacts (realized set from 1999-01-04), each load dry-run first.
@@ -1567,7 +1567,7 @@ RV16. Implements: ADR 0034, 0037. Blocked by: A8.1, A9.2, A10.1, G2.
 - [ ] The owner's G3 decision recorded here.
 
 **A11.2 — Independent audit of walk-forward, point-in-time and scoring (G4)** ([#370](https://github.com/rtrimble13/fafnir/issues/370))
-Labels: `op-forecasts`, `milestone:VM-A11`. RV2, RV3. Implements: ADR 0034.
+Labels: `op-forecasts`, `milestone:VM-A11`. RV2, RV3. Implements: ADR 0040.
 Blocked by: A11.1.
 - [ ] Reviewer named (a separate agent session or a person) who wrote none of the code.
 - [ ] Checked against norn's methodology: origins use only data known at the close; refits on the rolling window; targets exclude nothing that died; pending and refusal rules; designation and the as-of read.
@@ -1575,7 +1575,7 @@ Blocked by: A11.1.
 
 **A11.3 — Full history into production, and the promotions (G5)** ([#371](https://github.com/rtrimble13/fafnir/issues/371))
 Labels: `op-forecasts`, `milestone:VM-A11`, `owner:operator`. RV1, RV16.
-Implements: ADR 0034, 0037. Blocked by: A11.2, VP1.1, VP1.2.
+Implements: ADR 0040, 0043. Blocked by: A11.2, VP1.1, VP1.2.
 - [ ] Logical dump taken; the owner's explicit G5 confirmation linked.
 - [ ] `doc/operations.md`'s factor backfill runbook wraps `fu backfill` in `flock -n <log_dir>/backfill.lock` (a runbook change only), before the first chunk.
 - [ ] Realized set from 1999-01-04, then `us_vol_v1`, `us_ret_v1`, `us_cma_v1` from 2001-01-02, in yearly chunks, none starting 22:00–01:00 or 03:45–05:30 ET, each under the same lock and refused while a `fu backfill` process runs; each load dry-run first and resumable.
@@ -1583,7 +1583,7 @@ Implements: ADR 0034, 0037. Blocked by: A11.2, VP1.1, VP1.2.
 - [ ] `fafnir forecast verify` clean; `forecast_run_gap` silent from 2001-01-02.
 
 **A11.4 — The measurement report** ([#372](https://github.com/rtrimble13/fafnir/issues/372))
-Labels: `op-forecasts`, `milestone:VM-A11`. RV16. Implements: ADR 0037. Blocked
+Labels: `op-forecasts`, `milestone:VM-A11`. RV16. Implements: ADR 0043. Blocked
 by: A11.3.
 - [ ] Bytes per security-date by dataset; store and backup-copy size; Postgres growth; load time per year; peak memory of norn and the loader.
 - [ ] Each figure beside the sizing report's estimate, with any miss explained.
@@ -1591,27 +1591,27 @@ by: A11.3.
 ### VM-A12 issues
 
 **A12.1 — `fafnir forecast nightly|status`, the script and the units** ([#373](https://github.com/rtrimble13/fafnir/issues/373))
-Labels: `op-forecasts`, `milestone:VM-A12`. RV9. Implements: ADR 0037. Blocked
+Labels: `op-forecasts`, `milestone:VM-A12`. RV9. Implements: ADR 0043. Blocked
 by: A7.2, A8.1, A10.2.
 - [ ] The preflight and the seven steps; a night's origins in one `daily` run, provenance decided per origin by the loader; exit codes and statuses as listed; `forecast-nightly.json` with every field, and `forecast-nightly.jsonl`.
 - [ ] `scripts/forecast_update.sh`, `fafnir-forecasts.{service,timer}.in` (23:10 ET, no jitter, `After=postgresql.service fafnir-dq.service`, `MemoryMax=2G`, `TimeoutStartSec=30min`), `install_timers.sh` and `crontab.example`.
 - [ ] Tests on a fake norn: each status; a month-end refit night; a missed night caught up, its earlier origin `backfilled` and tonight's `live` in one run; `norn_config_mismatch`; a directory on the root filesystem refused (exit 2).
 
 **A12.2 — Monitoring, the morning report and the runbooks** ([#374](https://github.com/rtrimble13/fafnir/issues/374))
-Labels: `op-forecasts`, `milestone:VM-A12`. RV9. Implements: ADR 0037. Blocked
+Labels: `op-forecasts`, `milestone:VM-A12`. RV9. Implements: ADR 0043. Blocked
 by: A12.1.
 - [ ] `monitor.sh` `forecasts` section; `collect_facts.sh` `FORECASTS`; `nightly_report.sh` item.
 - [ ] `operations.md`, "The nightly forecast step", with every runbook of [VM-A12](#runbooks-docoperationsmd-the-nightly-forecast-step); `releasing.md`, "Deploying norn".
 
 **A12.3 — The `fafnir-forecasts` skill** ([#375](https://github.com/rtrimble13/fafnir/issues/375))
-Labels: `op-forecasts`, `milestone:VM-A12`. RV12. Implements: ADR 0037. Blocked
+Labels: `op-forecasts`, `milestone:VM-A12`. RV12. Implements: ADR 0043. Blocked
 by: A12.2.
 - [ ] `.claude/skills/fafnir-forecasts/SKILL.md` with the standing rules, and `references/commands.md`, `daily-check.md`, `triage.md`.
 - [ ] An agent, given only the skill, triages each status of A12.1's tests to the right runbook.
 
 **A12.4 — Enable the nightly forecast timer** ([#376](https://github.com/rtrimble13/fafnir/issues/376))
 Labels: `op-forecasts`, `milestone:VM-A12`, `owner:operator`. RV9. Implements:
-ADR 0037. Blocked by: A11.3, A12.1–A12.3 released.
+ADR 0043. Blocked by: A11.3, A12.1–A12.3 released.
 - [ ] Logical dump taken.
 - [ ] `sudo scripts/install_timers.sh forecasts`; `systemctl list-timers fafnir-forecasts.timer` shows 23:10 ET.
 - [ ] Ten consecutive clean sessions, one a month-end; an injected failure on a development host recovered by an agent with the skill.
@@ -1622,7 +1622,7 @@ ADR 0037. Blocked by: A11.3, A12.1–A12.3 released.
 Labels: `op-forecasts`, `milestone:VM-A14`. RV8, RV11. Implements: —. Blocked
 by: A11.4, A12.4.
 - [ ] Data dictionary check passes against the deployed schema, including the five datasets and `mart.fn_bars_panel`.
-- [ ] "Forecast data" guide; `architecture.md`, `index.md`; this roadmap's status column final; ADRs 0031–0038 *Accepted*.
+- [ ] "Forecast data" guide; `architecture.md`, `index.md`; this roadmap's status column final; ADRs 0037–0044 *Accepted*.
 - [ ] fafnir's traceability rows filled with evidence; a run reproduced from its manifest; the owner's G6 sign-off recorded.
 
 ### Phase B issues (created at GB)

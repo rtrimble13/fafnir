@@ -8,7 +8,7 @@
   [ADR 0005](0005-walk-forward-cadence-and-fallback.md),
   [ADR 0007](0007-evaluation-and-diagnostics.md),
   [ADR 0008](0008-versions-registry-and-lifecycle.md); methodology, the sections on
-  each family and on scoring; fafnir ADR 0031 (the platform), ADR 0034 (point-in-time
+  each family and on scoring; fafnir ADR 0037 (the platform), ADR 0040 (point-in-time
   rules and the delisting return); fu ADR 0003 (fu's imputed delisting return)
 - RV-IDs: RV1, RV3, RV13, RV14
 
@@ -64,7 +64,7 @@ them.
    in every version of its model, at every level the family covers. A benchmark is
    never removed while a challenger depends on it for its score.
 6. **A challenger is served as the default only after beating its benchmark out of
-   sample** (fafnir ADR 0031 §3). Beating is judged per family, horizon and level, on
+   sample** (fafnir ADR 0037 §3). Beating is judged per family, horizon and level, on
    an evaluation report ([ADR 0007](0007-evaluation-and-diagnostics.md)) over
    out-of-sample origins: for volatility, QLIKE compared by a Diebold–Mariano test on
    HAC errors with at least h − 1 lags; for returns, out-of-sample R² against the
@@ -95,7 +95,7 @@ them.
    window is part of the realized return, with fu's imputed return, read through
    `duk factor specific` as the `total_return` on the row fu flags `return_imputed`,
    from fu's production model's current run, recorded in the target's lineage
-   (fafnir ADR 0034 §8). norn has no second
+   (fafnir ADR 0040 §8). norn has no second
    implementation of fu's rule.
 10. **The pending rule.** A target whose window contains a delisting for which fu's
     imputed return is not loaded is **pending**: not scored, not dropped. When fu's
@@ -106,7 +106,7 @@ them.
     whose window contains its delisting is **refused**: not scored, and counted by
     reason. An aggregate target with a pending member is pending. **An aggregate
     target with a refused member is refused too**, counted, with the member named in
-    its lineage (fafnir ADR 0034 §8 leaves this choice to norn). Nothing is imputed
+    its lineage (fafnir ADR 0040 §8 leaves this choice to norn). Nothing is imputed
     for the member and the aggregate is not reweighted without it. How often this
     refuses aggregate targets is measured on the pilot (G3); if it is material, the
     rule is revisited by an amendment, not by a quiet change.

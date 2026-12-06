@@ -1,4 +1,4 @@
-# ADR 0034: Forecast point-in-time rules: origins, provenance, the as-of read, and targets that span a delisting
+# ADR 0040: Forecast point-in-time rules: origins, provenance, the as-of read, and targets that span a delisting
 
 - Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
@@ -11,8 +11,8 @@
   [ADR 0025](0025-bulk-point-in-time-panel-reads.md) (the lineage blocks),
   [ADR 0026](0026-factor-outputs-load-from-run-artifacts.md) §6 (the factor
   platform's "latest run is current", which this departs from),
-  [ADR 0032](0032-forecast-storage.md), [ADR 0033](0033-forecast-outputs-load-from-run-artifacts.md),
-  [ADR 0036](0036-forecast-data-quality.md), [ADR 0038](0038-duk-forecast-reads.md),
+  [ADR 0038](0038-forecast-storage.md), [ADR 0039](0039-forecast-outputs-load-from-run-artifacts.md),
+  [ADR 0042](0042-forecast-data-quality.md), [ADR 0044](0044-duk-forecast-reads.md),
   norn ADR 0003 (drafted in [doc/plans/norn/docs/adr/](../plans/norn/docs/adr/))
 - RV-IDs: RV2, RV3, RV4, RV5
 
@@ -41,7 +41,7 @@ old one, so a forecast reconstructed later sees the repair.
    configuration differ is a new run, with its own `run_id` and rows; norn derives
    the id from all of them, so an identical re-run is the same run and loading it
    again changes nothing (norn ADR 0006). Earlier runs' rows stay, and stay readable by `run_id` while
-   their files are retained (ADR 0032 §5). The run record and manifest stay always.
+   their files are retained (ADR 0038 §5). The run record and manifest stay always.
 
 3. **Provenance, on every row, assigned by the loader.**
    - A row is **`live`** when its run is a `daily` run and was promoted before the
@@ -53,7 +53,7 @@ old one, so a forecast reconstructed later sees the repair.
    Provenance is decided per run and origin, so a nightly run that catches up two
    origins can hold one of each. The manifest states what norn claims; the loader
    applies this rule with its own promotion time, never norn's clock, stores a
-   failed `live` claim as `backfilled`, and never upgrades a claim (ADR 0033 §2).
+   failed `live` claim as `backfilled`, and never upgrades a claim (ADR 0039 §2).
    It is recorded in the designation table, not in the immutable files.
 
 4. **The designated row.** For each model version, series and origin:
@@ -96,7 +96,7 @@ old one, so a forecast reconstructed later sees the repair.
 
 7. **Realized targets read only after t+h has closed.** A target over sessions
    t+1 … t+h is computed only once session t+h's price load is complete (the
-   nightly's measured rule, [ADR 0037](0037-forecast-pipeline-operations.md)), and
+   nightly's measured rule, [ADR 0043](0043-forecast-pipeline-operations.md)), and
    is stamped with its maturity date. It is never read early and never extrapolated
    from part of its window.
 
@@ -125,7 +125,7 @@ old one, so a forecast reconstructed later sees the repair.
 9. **Input data-quality flags are carried, not used to exclude.** A forecast whose
    fit window or origin holds a bar with an open error-level flag is still produced.
    Its row carries `input_dq = true`, and the flag ids are in the run's lineage.
-   Scoring reports flagged and unflagged rows separately. ADR 0036 §1 states the rule
+   Scoring reports flagged and unflagged rows separately. ADR 0042 §1 states the rule
    and its backfill limitation.
 
 ## Consequences

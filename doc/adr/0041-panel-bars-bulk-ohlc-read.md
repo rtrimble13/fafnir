@@ -1,4 +1,4 @@
-# ADR 0035: `panel_bars`: a bulk point-in-time read of adjusted open, high, low and close
+# ADR 0041: `panel_bars`: a bulk point-in-time read of adjusted open, high, low and close
 
 - Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
@@ -10,7 +10,7 @@
   adjusted on read), [ADR 0009](0009-mart-is-the-read-seam.md) (`mart` functions
   and their grants), [ADR 0021](0021-http-api-and-api-keys.md) (the HTTP API's
   limits), [ADR 0025](0025-bulk-point-in-time-panel-reads.md) and its amendment (the
-  bulk reads this joins), [ADR 0031](0031-forecast-platform.md)
+  bulk reads this joins), [ADR 0037](0037-forecast-platform.md)
 - RV-IDs: RV2, RV5, RV17
 
 ## Context
@@ -52,7 +52,7 @@ A range estimator on them returns zero volatility, a silently wrong number.
 3. **The flag, not a refusal.** `ohlc_degenerate` marks a bar with no range. A
    thinly traded stock can print one trade on a day, so the read does not decide
    what the flag means. norn refuses range-based estimators for a fund whose bars
-   have no range (ADR 0031 §4), from the flag and the fund attributes the other
+   have no range (ADR 0037 §4), from the flag and the fund attributes the other
    reads return. Nothing is returned as zero range in place of a refusal.
 
 4. **How it is built.**
