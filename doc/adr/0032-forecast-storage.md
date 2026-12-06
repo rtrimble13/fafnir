@@ -101,7 +101,8 @@ about 40%.
      is h·V_L + (σ²_{t+1} − V_L)(1 − φ^h)/(1 − φ). EWMA is the case φ = 1: every
      session's variance is σ²_{t+1}, and h sessions' is h·σ²_{t+1}. Above 63
      sessions the cap and blend rule of norn's methodology applies to the result.
-   - **VaR and ES** from the fitted distribution: the horizon's mean and variance,
+   - **VaR and ES** from the fitted distribution: the horizon's mean (zero excess: the
+     risk-free return, norn methodology §6.11) and variance,
      scaled by the stored standardized constants. Ten-day figures scale the one-day
      distribution by the cumulative variance, an approximation stated as such.
 

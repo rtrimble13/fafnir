@@ -89,7 +89,8 @@ backtest relies on (ADR 0034).
      φ = α + β + γκ, the h-session sum, and EWMA as φ = 1;
    - the **cap and blend above 63 sessions** as norn's methodology defines it, from
      the blend state stored at the latest month-end with `training_end ≤` origin;
-   - VaR and ES from the horizon's mean and variance and the stored standardized
+   - VaR and ES from the horizon's mean (zero excess, the risk-free return) and
+     variance and the stored standardized
      constants;
    - the parameters used for an origin are the latest refit with
      `training_end ≤` origin, never a later one.
