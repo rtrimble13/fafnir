@@ -5,13 +5,14 @@ with its **grain**, **source**, **units**, **adjustment status** and **update
 cadence**. This is the contract between the warehouse and everything that reads it.
 
 It describes the schema at migration **0048** (`split_kind`), and the objects of
-migrations 0049, 0050, 0052, 0054, 0056 and 0057 where its sections name them. It was
+migrations 0049, 0050, 0052, 0054, 0056, 0057 and 0058 where its sections name them. It was
 checked against the live catalog at 0040 (`pg_class`, `pg_attribute`,
 `pg_constraint`, `pg_index`, `pg_proc`, the view definitions and the column comments)
 on 2026-10-31; 0041 adds calendar rows and changes no object. 0042's to 0048's objects
 are described from the migrations and their tests, and 0057's
 ([economic indicators](#economic-indicators-migration-0057-adrs-00310032)) from the
-migration and a test database's column comments. A migration that adds, drops or re-types a column updates this file in
+migration and a test database's column comments, as are 0058's
+([the indicator reads](#economic-indicators-views-and-functions)). A migration that adds, drops or re-types a column updates this file in
 the same pull request: the PR template's first box.
 
 Conventions:
@@ -58,6 +59,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement`](#coreincome_statement-corebalance_sheet-corecash_flow_statement) | tables | `(security_id, period_type, fiscal_date, version_no, loaded_at)` | `ingest fundamentals` | 1.29M, 1.04M, 1.22M |
 | [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12 series; observations not counted here |
 | [`core.indicator_series` and its records, `core.indicator_vintage`, `landing.economic_payload`](#economic-indicators-migration-0057-adrs-00310032) | tables | `indicator_id`; a vintage per `(indicator_id, obs_date, realtime_start, derivation_version)` | `indicators sync`; `ingest indicators`, `indicators backfill` and `indicators calendar` (EI-3) | none: created by 0057 |
+| [`core.nber_turn_announcement`, `core.nber_turn_event`](#corenber_turn_announcement) | tables | `(turn_month, turn_type)`; `event_id` | `indicators nber-sync` | none loaded; the reviewed file lists 12 turns |
 | [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
 | [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
@@ -80,6 +82,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`mart.v_security_dq_open`](#martv_security_dq_open--open-dq-flags-per-security-view) | view | open `dq_flag_id` with a security | — | — |
 | [`mart.security_latest`](#martsecurity_latest--screening-snapshot-materialized-view) | materialized view | `security_id` | `db refresh-marts` | 33.9k |
 | [`mart.v_treasury_rate`, `mart.v_treasury_rate_vintage`, `mart.v_treasury_rate_state`](#treasury-rates-views-and-functions) | views | `(series_code, obs_date)`; `(series_code, obs_date, vintage_date)`; `series_code` | — | — |
+| [`mart.v_indicator_*`, `mart.v_nber_turn_announcement`, `mart.fn_indicator_*`](#economic-indicators-views-and-functions) | views and functions | see the section | — | — |
 | [`mart.v_security_attributes`](#martv_security_attributes--the-screeners-attributes-by-precedence-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_lineage`, `mart.v_statement_item_versions`, `mart.v_security_universe`, `mart.v_panel_input_state`](#the-bulk-panel-reads-views-and-function) | views | see the section | — | — |
 | [`ref.exchange`](#refexchange--grain-exchange_code) | table | `exchange_code` | seed `0001_exchanges.sql` | 8 |
@@ -972,10 +975,16 @@ Append-only. Indexed on `(indicator_id, available_on)` and `landing_id`.
 #### `core.nber_turn_announcement`
 
 **Grain:** `(turn_month, turn_type)`. When NBER announced each peak and trough, so
-an as-of read of `USREC` (EI-4) can refuse months not yet announced. Loaded from a
-reviewed file; **empty** until that file exists (UNVERIFIED: NBER's page has not been
-read into the repository). Not append-only: a mistyped date is corrected with the
-file.
+an as-of read of `USREC` and `USRECM` shows only the turns announced by then
+([the label rule](#economic-indicators-views-and-functions)). Loaded by `fafnir
+indicators nber-sync` from the reviewed file
+[`doc/indicators/nber_turns.toml`](indicators/nber_turns.toml) (#383), whose every
+date was read from NBER's own announcement pages; empty on a warehouse until the sync
+runs. **Append-only** from migration 0058 (a trigger refuses `UPDATE` and
+`DELETE`): the sync refuses a file that changes a loaded turn, and no correction
+path is built yet. Turns dated before the committee announced any (before 1980) are
+not in the file: how to treat them is the owner's open decision (the file's
+header and [ADR 0031 §4](adr/0031-indicator-registry-lifecycle-and-classification.md)).
 
 | Column | Type | Notes |
 |---|---|---|
@@ -985,6 +994,25 @@ file.
 | `source_ref` | TEXT NOT NULL | The announcement as cited in the file. |
 | `source_commit` | TEXT | The file's git commit. |
 | `loaded_at` | TIMESTAMPTZ | |
+
+#### `core.nber_turn_event`
+
+**Grain:** `event_id`. Migration 0058. One row per turn `nber-sync` added, in the
+same transaction as the turn; append-only by trigger. The down migration refuses
+while it holds a row.
+
+| Column | Type | Notes |
+|---|---|---|
+| `event_id` | BIGINT identity, PK | In the order written. |
+| `occurred_at` | TIMESTAMPTZ NOT NULL | When the change was written. |
+| `actor` | TEXT NOT NULL | Who ran the sync (`--by`, or the login). |
+| `authorisation` | TEXT | An agent's statement of the owner's authorisation; NULL for the operator's own. |
+| `action` | TEXT NOT NULL, CHECK | `add`; the only action. |
+| `turn_month`, `turn_type` | DATE, TEXT NOT NULL | The turn. |
+| `change` | JSONB NOT NULL | The row written, with the file's `evidence` and `note`. |
+| `reason` | TEXT NOT NULL | `--reason`. |
+| `pull_request` | INTEGER | The pull request that reviewed the file (`--pr`). |
+| `source_commit` | TEXT NOT NULL, CHECK | The file's git commit (40 or 64 hex characters). |
 
 #### `core.fn_indicator_purge` — the operator's purge
 
@@ -1000,8 +1028,9 @@ EXECUTE is granted to `fafnir_ingest` only; no MCP tool calls it.
 
 **Privileges:** `fafnir_ingest` writes every table above (the triggers narrow
 `UPDATE` and `DELETE`; no fafnir role has `TRUNCATE`); `fafnir_read` reads the
-`core` tables; `fafnir_ops` reads all of them; `fafnir_app` reads none (its reads
-will be mart objects, EI-4). The trigger functions are callable by no role.
+`core` tables; `fafnir_ops` reads all of them; `fafnir_app` reads none: its reads
+are [the mart objects](#economic-indicators-views-and-functions) (migration 0058). The
+trigger functions are callable by no role.
 
 ### Classification history (migration 0052, ADR 0028)
 
@@ -1745,6 +1774,79 @@ computed.
 - **Sessions** are `ref.trading_calendar`'s NYSE open days, so the function answers
   only inside the calendar's span.
 
+
+### Economic indicators (VIEWS and FUNCTIONS)
+
+Migration 0058, [ADR 0032](adr/0032-indicator-vintages-and-availability.md) §3–§5 and
+[ADR 0033](adr/0033-indicator-panels-transforms-and-composites.md) §1–§4, §6–§7
+(#339, #383). The read seam over [the indicator tables](#economic-indicators-migration-0057-adrs-00310032):
+the views have definer rights and are never `security_invoker`; the functions are
+`STABLE`, not `SECURITY DEFINER`, run as the caller, and read only these views,
+`mart.v_treasury_rate_vintage` and `ref.trading_calendar`. `fafnir_read`,
+`fafnir_app` and `fafnir_ops` read the views and call the functions; `PUBLIC`
+calls nothing. `duk.datasource.macro` reads them ([indicators.md](indicators.md)).
+**Values** are `NUMERIC`, in the series' `units`; a withdrawn value is NULL, never
+zero.
+
+**The time rule.** A read is as of a date T or *latest*, and says which. As of T,
+a vintage is known when `available_on < T` (the next-session rule, ADR 0032 §3), a
+Treasury leg when `vintage_date < T`, an NBER turn when `announced_on < T`.
+Nothing dated on or after T is read: the leakage test changes or deletes all of it
+and requires every read to be byte-identical. *Latest* reads the newest vintage
+and is labelled `latest (revised)`.
+
+| Object | One row per | Columns |
+|---|---|---|
+| `mart.v_indicator_series` (VIEW) | series | The registry's fields: `code`, `source`, `source_code`, `title`, `units`, `frequency`, `seasonal_adjustment`, `geography`, `tier`, `licence` (ADR 0034), `release_time_et`, `lag_rule_days`, `derivation`, `derivation_version`, `inputs`, `composite_of`. |
+| `mart.v_indicator_vintage` (VIEW) | vintage | `core.indicator_vintage` with `code`. |
+| `mart.v_indicator_classification`, `mart.v_indicator_lifecycle` (VIEWS) | record | The records with `code` and `effective_to` (the next record's `effective_from`). |
+| `mart.v_indicator_landing` (VIEW) | landed document | Its lineage only (contract, dismal version, sha256, run): never the payload. |
+| `mart.v_nber_turn_announcement` (VIEW) | turn | `core.nber_turn_announcement`. |
+| `mart.v_indicator_state` (VIEW) | series, including one that holds nothing | `panel` now (`composite:<panel>` for a composite), `state`, `relation` (`core.indicator_vintage`, or `derived on read`), counts, ranges, `last_available_on`, `max_ingestion_run_id`, `latest_loaded_at`, and `last_available_age_days`, the one column read from the clock (US Eastern). What a lineage block reports. |
+| `mart.v_indicator_latest` (VIEW) | `(code, obs_date)` | Every observation at its latest vintage, `read_basis = 'latest (revised)'`. Composites excepted (EI-13). |
+| `mart.fn_indicator_as_of(as_of, codes, real_time)` | `(code, obs_date)` known as of `as_of` | The value, `value_text`, `vintage_source`, `realtime_start`, `realtime_end` (as known then), `available_on`, `available_at`, `dated_by_rule`, `strict_gap`, `hindsight`, `label_basis`, `derivation_version`, and the lineage arrays `vintage_ids`, `landing_ids`, `ingestion_run_ids`, `treasury_inputs`, `nber_turns`. |
+| `mart.fn_indicator_vintages(codes, as_of, latest, start, end)` | vintage known as of `as_of` (or every one) | The revision history, with `realtime_end` as known then and `dated_by_rule`. A derived series stores none and is refused. |
+| `mart.fn_indicator_transform(codes, as_of, latest, real_time, grid, transform, start, end)` | `(code, grid_date)` | `session_date`, `obs_date`, `period_end`, `value`, `level`, `base_obs_date`, `base_value`, `age_days` and `as_of`'s columns. |
+| `mart.fn_indicator_panel_members(panel, as_of, latest)` | series | The active members of `leading`, `coincident`, `lagging` or `none` as of the date, by the record of use. `label` is refused (a label is never a feature), and `composites` (EI-13). |
+
+**Real-time modes** (an as-of read takes one; a latest read none). `strict`: a
+`lag_rule` row whose `realtime_start` is on or after T is not read, and an
+observation with nothing else known is a row with `strict_gap = true` and a NULL
+value: never an older observation in its place. `dated`: the row is read, with
+`dated_by_rule = true`. As of a date after `realtime_start` the row is ordinary.
+
+**Grids.** `native`: every observation, all as known on T (one vintage set).
+`session`: each NYSE session in `[start, end]`, the last observation known before
+that session, read as known on it (the real-time diagonal); `age_days` is the
+session less `available_on`. `month_end`: each calendar month-end, read as known
+on the month's last session. An as-of read's range ends on or before T; the
+session and month-end grids require both ends.
+
+**Transforms**, each computed within the one vintage set of the row: `level`;
+`diff` and `pct` (×100) against the previous observation; `log_diff` (NULL unless
+both values are positive); `yoy` against the observation a year earlier (monthly
+and quarterly: the same month; weekly: 364 days earlier; daily: the last
+observation on or before the date a year earlier, within 7 days). For a series in
+percent (`units` beginning `Percent`, or `pct_points`) `yoy` is the difference in
+points, otherwise a percent change; a series with no units is refused. A row's
+`available_on` is the later of its value's and its base's.
+
+**Derived series** (`source = 'derived'`): `A - B` or `A / B` of the inputs the
+registry names (`treasury:<code>` or `indicator:<code>`), computed on read from
+each leg as known at the same date, on the dates both legs observe.
+`available_on` and `realtime_start` are the later leg's, `realtime_end` the
+earlier; a zero divisor is refused. A composite is refused (EI-13, #347).
+
+**Labels** (`panel = 'label'`; `USREC`, `USRECM`). A latest read is
+`hindsight`. As of T, a vintage current at T (not dated by rule) is the value
+(`label_basis = 'vintage'`). Otherwise the value is computed from the latest NBER
+turn announced before T at or before the month (`label_basis = 'announcement'`,
+`nber_turns` set, `available_on` the later of the row's and the announcement):
+`USRECM` is 1 from a peak's month through the next trough's, and `USREC` from the
+month after the peak, both through the trough's month, as FRED defines the two
+series. A peak announced
+before its trough reads as a recession that continues. Where no announced turn
+answers, the stored value is returned with `hindsight = true` (strict: a gap).
 
 ### Classification history (VIEWS and FUNCTION)
 
@@ -2678,7 +2780,10 @@ not: the `source = 'fmp'` securities with no feeding Sharadar link (`repo.fmp_fe
 
 The indicator registry itself (`core.indicator_series`, its lifecycle and
 classification records and `core.indicator_event`) is written from the inventory
-file by `fafnir indicators sync|add|retire|reclassify|purge`, not from FRED.
+file by `fafnir indicators sync|add|retire|reclassify|purge`, not from FRED. NBER's
+turn announcement dates (`core.nber_turn_announcement`, `core.nber_turn_event`)
+are written from [`nber_turns.toml`](indicators/nber_turns.toml) by `fafnir
+indicators nber-sync`.
 
 **SEC EDGAR** (public files; each header read is landed in `landing.edgar_filing_header`):
 

@@ -5,9 +5,9 @@ for byte. `mart.fn_risk_free` feeds fu's factor model, and the indicator registr
 (migration 0057) sits beside the tables it reads. So every Treasury read, `duk yc
 -S db`, and the SQL of the three rate DQ checks are captured as bytes:
 
-1. with 0057 rolled back;
-2. with 0057 applied;
-3. with 0057 applied and the registry holding indicator series, vintages and
+1. with 0057 and 0058 (the indicator reads, EI-4) rolled back;
+2. with 0057 applied, and then with 0058 too;
+3. with both applied and the registry holding indicator series, vintages and
    landed documents, including a daily series in percent whose values would trip
    the rate checks if any indicator row could reach them.
 
@@ -150,20 +150,36 @@ def _snapshot(dsn: str) -> dict[str, bytes]:
     return got
 
 
+def _version(name: str) -> str:
+    """A migration's number, found by its name: the indicator migrations may be
+    renumbered when another lands first (0056's duplicate, PR #385)."""
+    found = [mig.version for mig in m.discover_migrations() if mig.name == name]
+    assert len(found) == 1, (name, found)
+    return found[0]
+
+
 def test_treasury_reads_are_byte_identical_before_and_after_0057(indicator_db):
+    """The registry (0057) and the indicator reads (0058, EI-4): neither changes a
+    Treasury read, applied or rolled back, with or without indicator rows."""
     dsn = indicator_db.dsn
+    registry, reads = _version("indicators"), _version("indicator_mart")
+    since = [mig.version for mig in m.discover_migrations() if mig.version >= registry]
     _observe(indicator_db)
 
-    assert m.rollback(dsn, steps=1) == ["0057"]
+    assert m.rollback(dsn, steps=len(since)) == since[::-1]
     before = _snapshot(dsn)
-    assert m.migrate(dsn) == ["0057"]
+    assert m.migrate(dsn, target=registry) == [registry]
     after = _snapshot(dsn)
+    assert m.migrate(dsn, target=reads)[-1] == reads
+    after_reads = _snapshot(dsn)
+    m.migrate(dsn)
     _indicators(indicator_db)
     with_indicators = _snapshot(dsn)
 
     # The fixture is not vacuous: every read returned something to compare.
     assert all(before.values()), [k for k, v in before.items() if not v]
     assert after == before
+    assert after_reads == before
     assert with_indicators == before
 
 
