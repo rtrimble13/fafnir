@@ -53,10 +53,14 @@ READS = {
     "mart.fn_treasury_rate_as_of('2024-01-31') ORDER BY series_code, obs_date",
     "mart.fn_risk_free": "SELECT * FROM mart.fn_risk_free('2024-01-02', "
     "'2024-01-31') ORDER BY trade_date",
-    "rate_gap": f"SELECT * FROM ({checks.detect_rate_gap()}) q ORDER BY 3::text",
+    # ORDER BY the record key itself: "3::text" was a constant, not column 3, so
+    # these rows came back in no stated order and the comparison could flake.
+    "rate_gap": f"SELECT * FROM ({checks.detect_rate_gap()}) q "
+    'ORDER BY record_key::text COLLATE "C"',
     "rate_out_of_range": f"SELECT * FROM ({checks.detect_rate_out_of_range()}) q "
-    "ORDER BY 3::text",
-    "rate_stale": f"SELECT * FROM ({checks.detect_rate_stale()}) q ORDER BY 3::text",
+    'ORDER BY record_key::text COLLATE "C"',
+    "rate_stale": f"SELECT * FROM ({checks.detect_rate_stale()}) q "
+    'ORDER BY record_key::text COLLATE "C"',
 }
 
 
