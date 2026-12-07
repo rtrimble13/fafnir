@@ -5,7 +5,7 @@ with its **grain**, **source**, **units**, **adjustment status** and **update
 cadence**. This is the contract between the warehouse and everything that reads it.
 
 It describes the schema at migration **0048** (`split_kind`), and the objects of
-migrations 0049, 0050, 0052, 0054, 0056, 0057, 0058 and 0059 where its sections name them. It was
+migrations 0049, 0050, 0052, 0054, 0056, 0057, 0058, 0059 and 0060 where its sections name them. It was
 checked against the live catalog at 0040 (`pg_class`, `pg_attribute`,
 `pg_constraint`, `pg_index`, `pg_proc`, the view definitions and the column comments)
 on 2026-10-31; 0041 adds calendar rows and changes no object. 0042's to 0048's objects
@@ -59,7 +59,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement`](#coreincome_statement-corebalance_sheet-corecash_flow_statement) | tables | `(security_id, period_type, fiscal_date, version_no, loaded_at)` | `ingest fundamentals` | 1.29M, 1.04M, 1.22M |
 | [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12 series; observations not counted here |
 | [`core.indicator_series` and its records, `core.indicator_vintage`, `landing.economic_payload`](#economic-indicators-migration-0057-adrs-00310032) | tables | `indicator_id`; a vintage per `(indicator_id, obs_date, realtime_start, derivation_version)` | `indicators sync`; `ingest indicators`, `indicators backfill` and `indicators calendar` (EI-3) | none: created by 0057 |
-| [`core.nber_turn_announcement`, `core.nber_turn_event`](#corenber_turn_announcement) | tables | `(turn_month, turn_type)`; `event_id` | `indicators nber-sync` | none loaded; the reviewed file lists 12 turns |
+| [`core.nber_turn_announcement`, `core.nber_turn_event`](#corenber_turn_announcement) | tables | `(turn_month, turn_type)`; `event_id` | `indicators nber-sync` | none loaded; the reviewed file lists 69 turns (12 announced, 57 stated) |
 | [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
 | [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
@@ -984,26 +984,29 @@ Append-only. Indexed on `(indicator_id, available_on)` and `landing_id`.
 
 #### `core.nber_turn_announcement`
 
-**Grain:** `(turn_month, turn_type)`. When NBER announced each peak and trough, so
-an as-of read of `USREC` and `USRECM` shows only the turns announced by then
+**Grain:** `(turn_month, turn_type)`. When each NBER peak and trough became known,
+so an as-of read of `USREC` and `USRECM` shows only the turns known by then
 ([the label rule](#economic-indicators-views-and-functions)). Loaded by `fafnir
 indicators nber-sync` from the reviewed file
 [`doc/indicators/nber_turns.toml`](indicators/nber_turns.toml) (#383), whose every
-date was read from NBER's own announcement pages; empty on a warehouse until the sync
-runs. **Append-only** from migration 0058 (a trigger refuses `UPDATE` and
-`DELETE`): the sync refuses a file that changes a loaded turn, and no correction
-path is built yet. Turns dated before the committee announced any (before 1980) are
-not in the file: how to treat them is the owner's open decision (the file's
-header and [ADR 0031 §4](adr/0031-indicator-registry-lifecycle-and-classification.md)).
+date was read from NBER's own pages; empty on a warehouse until the sync runs.
+**Append-only** from migration 0058 (a trigger refuses `UPDATE` and `DELETE`): the
+sync refuses a file that changes a loaded turn, and no correction path is built
+yet. Two kinds of turn, told apart by `basis` (migration 0060): the twelve the
+Business Cycle Dating Committee announced, from the January 1980 peak, and the 57
+of NBER's chronology before 1980, which it never announced and which are known from
+the stated date 1980-06-03, its first announcement (the owner's decision of
+2026-12-07, [ADR 0033](adr/0033-indicator-panels-transforms-and-composites.md#amendment-2026-12-07-the-turns-before-1980-are-known-from-1980-06-03-migration-0060)).
 
 | Column | Type | Notes |
 |---|---|---|
 | `turn_month` | DATE, PK | The month, as its first day. |
 | `turn_type` | TEXT, PK, CHECK | `peak` or `trough`. |
-| `announced_on` | DATE NOT NULL | After `turn_month`. |
-| `source_ref` | TEXT NOT NULL | The announcement as cited in the file. |
+| `announced_on` | DATE NOT NULL | The date the turn is known from, after `turn_month`: the announcement's date (`announced`), or 1980-06-03 (`stated`). |
+| `source_ref` | TEXT NOT NULL | The page cited in the file: the announcement (`announced`), or NBER's chronology table (`stated`). |
 | `source_commit` | TEXT | The file's git commit. |
 | `loaded_at` | TIMESTAMPTZ | |
+| `basis` | TEXT NOT NULL, CHECK | Migration 0060. `announced`: a dated committee announcement. `stated`: a turn before 1980, known from the stated date. No default: every insert states it; every row loaded before 0060 is `announced`. |
 
 #### `core.nber_turn_event`
 
@@ -1019,7 +1022,7 @@ while it holds a row.
 | `authorisation` | TEXT | An agent's statement of the owner's authorisation; NULL for the operator's own. |
 | `action` | TEXT NOT NULL, CHECK | `add`; the only action. |
 | `turn_month`, `turn_type` | DATE, TEXT NOT NULL | The turn. |
-| `change` | JSONB NOT NULL | The row written, with the file's `evidence` and `note`. |
+| `change` | JSONB NOT NULL | The row written (its `basis` included, from 0060), with the file's `evidence` and `note`. |
 | `reason` | TEXT NOT NULL | `--reason`. |
 | `pull_request` | INTEGER | The pull request that reviewed the file (`--pr`). |
 | `source_commit` | TEXT NOT NULL, CHECK | The file's git commit (40 or 64 hex characters). |
@@ -1823,7 +1826,7 @@ computed.
 
 ### Economic indicators (VIEWS and FUNCTIONS)
 
-Migration 0058, [ADR 0032](adr/0032-indicator-vintages-and-availability.md) §3–§5 and
+Migrations 0058 and 0060, [ADR 0032](adr/0032-indicator-vintages-and-availability.md) §3–§5 and
 [ADR 0033](adr/0033-indicator-panels-transforms-and-composites.md) §1–§4, §6–§7
 (#339, #383). The read seam over [the indicator tables](#economic-indicators-migration-0057-adrs-00310032):
 the views have definer rights and are never `security_invoker`; the functions are
@@ -1847,7 +1850,7 @@ and is labelled `latest (revised)`.
 | `mart.v_indicator_vintage` (VIEW) | vintage | `core.indicator_vintage` with `code`. |
 | `mart.v_indicator_classification`, `mart.v_indicator_lifecycle` (VIEWS) | record | The records with `code` and `effective_to` (the next record's `effective_from`). |
 | `mart.v_indicator_landing` (VIEW) | landed document | Its lineage only (contract, dismal version, sha256, run): never the payload. |
-| `mart.v_nber_turn_announcement` (VIEW) | turn | `core.nber_turn_announcement`. |
+| `mart.v_nber_turn_announcement` (VIEW) | turn | `core.nber_turn_announcement`, with `basis` (`announced` or `stated`; migration 0060) as its last column. |
 | `mart.v_indicator_state` (VIEW) | series, including one that holds nothing | `panel` now (`composite:<panel>` for a composite), `state`, `relation` (`core.indicator_vintage`, or `derived on read`), counts, ranges, `last_available_on`, `max_ingestion_run_id`, `latest_loaded_at`, and `last_available_age_days`, the one column read from the clock (US Eastern). What a lineage block reports. |
 | `mart.v_indicator_latest` (VIEW) | `(code, obs_date)` | Every observation at its latest vintage, `read_basis = 'latest (revised)'`. Composites excepted (EI-13). |
 | `mart.fn_indicator_as_of(as_of, codes, real_time)` | `(code, obs_date)` known as of `as_of` | The value, `value_text`, `vintage_source`, `realtime_start`, `realtime_end` (as known then), `available_on`, `available_at`, `dated_by_rule`, `strict_gap`, `hindsight`, `label_basis`, `derivation_version`, and the lineage arrays `vintage_ids`, `landing_ids`, `ingestion_run_ids`, `treasury_inputs`, `nber_turns`. |
@@ -1886,12 +1889,15 @@ earlier; a zero divisor is refused. A composite is refused (EI-13, #347).
 **Labels** (`panel = 'label'`; `USREC`, `USRECM`). A latest read is
 `hindsight`. As of T, a vintage current at T (not dated by rule) is the value
 (`label_basis = 'vintage'`). Otherwise the value is computed from the latest NBER
-turn announced before T at or before the month (`label_basis = 'announcement'`,
-`nber_turns` set, `available_on` the later of the row's and the announcement):
+turn known before T (`announced_on < T`) at or before the month (`nber_turns` set,
+`available_on` the later of the row's and the turn's `announced_on`): `label_basis
+= 'announcement'` when that turn's `basis` is `announced`, and `'stated'` when it is
+a turn before 1980 known from the stated date 1980-06-03 (migration 0060; a strict
+read keeps both). The months:
 `USRECM` is 1 from a peak's month through the next trough's, and `USREC` from the
 month after the peak, both through the trough's month, as FRED defines the two
 series. A peak announced
-before its trough reads as a recession that continues. Where no announced turn
+before its trough reads as a recession that continues. Where no known turn
 answers, the stored value is returned with `hindsight = true` (strict: a gap).
 
 ### Classification history (VIEWS and FUNCTION)

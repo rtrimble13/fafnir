@@ -249,11 +249,63 @@ choices it left open:
   count the trough month, as FRED defines them. A peak announced while its trough
   is not reads as a recession that continues. A month no announced turn decides is
   `hindsight` (a gap under `strict`), as is every latest read of a label. Turns
-  before 1980 have no announcement date, and how to treat them is the owner's
-  open decision (ADR 0031, amendment 2026-12-07).
+  before 1980 have no announcement date; the owner decided how they are read on
+  2026-12-07 (the amendment below).
 - **One state view** (§7), `mart.v_indicator_state`, with a `panel` column
   (`composite:<panel>` for a composite), not one view per panel. Its age column
   is the only value read from the clock.
 - **Lineage** (§6). `inputs` lists only what the rows read, so it is part of the
   leakage test; `sources` and `state` describe the tables now.
 
+## Amendment 2026-12-07: the turns before 1980 are known from 1980-06-03 (migration 0060)
+
+This amends §6 ("Labels as known at the date") and the label rule of the
+amendment above.
+
+**The decision (the owner, 2026-12-07).** NBER's chronology lists 57 turns before
+the January 1980 peak, the first turn the Business Cycle Dating Committee
+announced (on 1980-06-03). They have no announcement date, and until 3.28.0 every
+label month they would decide was `hindsight` in every as-of read. They now have
+one stated known-from date, **1980-06-03**, the date of the committee's first
+announcement:
+
+- As of T after 1980-06-03, a turn before 1980 decides its months exactly as an
+  announced turn does, under the same rule, `announced_on < T`.
+- As of T on or before 1980-06-03, it is not yet known, and a month only it would
+  decide is `hindsight` (a gap under `strict`), as before.
+- A latest read of a label stays `hindsight`.
+
+**Why.** By the committee's first announcement, every earlier turn had been
+published in NBER's chronology. That is UNVERIFIED turn by turn: NBER's pages say
+it first published business cycle dates in 1929 and that the Commerce Department
+carried its chronology from 1961, not when each turn was first published. A
+stated date that is too late only shortens what reads count as known; it never
+leaks. And ALFRED's vintages for most series start well after 1980, so a read as
+of a date before it is rare.
+
+**They stay distinguishable from announcements.** `core.nber_turn_announcement`
+gains `basis`: `announced` (a dated committee announcement) or `stated` (the
+stated known-from date). Every row loaded before 0060 is `announced`; the column
+has no default, so every insert states it. `mart.v_nber_turn_announcement` shows
+it. A label month a stated turn decides has `label_basis = 'stated'`, not
+`'announcement'`: a `strict` read keeps it (it is known by the stated rule), and
+the lineage block counts it apart, in `flags` (`nber_stated` beside
+`nber_announced` and `hindsight`) and in `inputs` (each NBER turn's `basis`, and
+`nber_turn_counts`).
+
+**The revision check.** A turn NBER revised after 1980-06-03 would not be known
+from that date in its revised form, so it would stay out of the file and remain
+`hindsight`. None was found: NBER's chronology page and its table carry no note of
+a revised turn, and the committee's FAQ says that since 1978 "there have not been
+any changes to previously-announced business cycle turning points" (DOCUMENTED,
+read 2026-12-07; the file's header quotes what was read). That no turn before 1980
+was revised after 1980-06-03 is UNVERIFIED: the FAQ speaks of previously-announced
+turns. The file loads all 57.
+
+**What enforces it.** The loader (`fafnir.indicators.nber`, file schema 2)
+requires `basis` on every turn, the file's `stated_known_from` to be 1980-06-03,
+each stated turn's `announced_on` to equal it and its month to be before January
+1980, and each kind to cite its own page (the announcement for `announced`, the
+chronology for `stated`). The leakage test holds stated turns whose date lands on
+T and after T to the same byte-identical reads as everything else. Moving the
+stated date is the owner's decision and a new amendment.

@@ -1936,8 +1936,9 @@ the registry commands and the catalogue (EI-2), and the loader with its
 measure-lags, calendar and replay commands (EI-3,
 [ingestion.md](ingestion.md#economic-indicators-from-dismal)). The reads (EI-4,
 migration 0058) are mart views and functions, read through `duk.datasource.macro`
-([indicators.md](indicators.md)); with them come NBER's turn announcement dates,
-loaded by `fafnir indicators nber-sync`. The checks are EI-5; the nightly step is
+([indicators.md](indicators.md)); with them come NBER's turn dates, loaded by
+`fafnir indicators nber-sync` (the turns before 1980, known from a stated date,
+need migration 0060). The checks are EI-5; the nightly step is
 EI-9. The Treasury rates above are untouched: a separate family of tables,
 unchanged byte for byte.
 
@@ -1975,6 +1976,30 @@ sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
 ```
 
 Its down migration refuses while `core.nber_turn_event` holds a row.
+
+### Applying migration 0060
+
+`0060_nber_stated_turns` (3.28.0) adds `basis` to `core.nber_turn_announcement`:
+`announced` for a turn the Business Cycle Dating Committee announced, `stated` for
+a turn before 1980, known from the stated date 1980-06-03 (the owner's decision of
+2026-12-07; [ADR 0033](adr/0033-indicator-panels-transforms-and-composites.md#amendment-2026-12-07-the-turns-before-1980-are-known-from-1980-06-03-migration-0060)).
+Every turn already loaded becomes `announced`. The column is added with a constant
+default, which PostgreSQL records without rewriting or updating a row, so the
+append-only trigger is not tripped; the default is then dropped, so every later
+insert states its basis. It also replaces `mart.v_nber_turn_announcement` (which
+gains `basis`, keeping its grants) and the label function (a month a stated turn
+decides reads `label_basis = 'stated'`). No Treasury object changes. It takes
+seconds:
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0060 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
+```
+
+Then load the 57 stated turns from the file ([below](#nber-turn-announcement-dates)):
+the file's twelve announced turns are already loaded and unchanged, and the stated
+ones are new keys. Its down migration refuses while any turn is `stated`: dropping
+the column would make such a turn read as an announcement.
 
 ### `fafnir indicators sync`
 
@@ -2167,18 +2192,25 @@ retired series, so a purge never races one.
 
 ### NBER turn announcement dates
 
-The recession labels (`USREC`, `USRECM`) read as of a date use only the turns NBER
-had announced before it, from `core.nber_turn_announcement`
-([indicators.md](indicators.md#recession-labels-and-nbers-dates)). The table is
-loaded from the reviewed file
-[`doc/indicators/nber_turns.toml`](indicators/nber_turns.toml), in the registry's
-style:
+The recession labels (`USREC`, `USRECM`) read as of a date use only the turns known
+before it, from `core.nber_turn_announcement`
+([indicators.md](indicators.md#recession-labels-and-nbers-dates)): the twelve the
+committee announced (`basis = 'announced'`, known from each announcement) and the
+57 before 1980 (`basis = 'stated'`, known from 1980-06-03). The table is loaded
+from the reviewed file
+[`doc/indicators/nber_turns.toml`](indicators/nber_turns.toml), 69 turns, in the
+registry's style:
 
 ```bash
 fafnir indicators nber-sync --dry-run                       # what would be added
 fafnir indicators nber-sync --dry-run --format json
 fafnir indicators nber-sync --yes --pr 412 --reason "NBER's turn dates, as read"
 ```
+
+On a warehouse that loaded the twelve announced turns under 3.26.0, after
+migration 0060 the dry run shows 57 to add (0 announced, 57 stated) and 12
+unchanged; the write adds them, one `core.nber_turn_event` each, and edits none of
+the twelve. On a warehouse that loaded none, it adds all 69.
 
 - **A write needs** `--yes` (off a terminal), `--reason`, `--pr` (the pull request
   that reviewed the file) and a committed file: each turn and its
@@ -2190,13 +2222,17 @@ fafnir indicators nber-sync --yes --pr 412 --reason "NBER's turn dates, as read"
   such a change goes to the owner. A loaded turn missing from the file is reported,
   never removed, and also exits 1.
 - **Idempotent.** A second run adds nothing.
-- **What the file checks** before anything is written: each `turn_month` is a first
-  of the month, `announced_on` is after it, `source_ref` is a page on
+- **What the file checks** before anything is written (file schema 2): each
+  `turn_month` is a first of the month, `announced_on` is after it, `basis` is
+  stated on every turn and never defaulted, `source_ref` is a page on
   www.nber.org, `evidence` is `DOCUMENTED` or `MEASURED`, peaks and troughs
-  alternate, and announcements come in order. A person checks each date against
-  the page it cites; no test can.
-- **Open:** the turns before 1980, which NBER never announced, are not in the file;
-  the owner decides how they are treated (its header lists them and the options).
+  alternate, and announcements come in order. An `announced` turn cites its
+  announcement page. A `stated` turn's month is before January 1980, its
+  `announced_on` equals the file's `stated_known_from`, which must be 1980-06-03,
+  and it cites NBER's chronology page. A person checks each date against the page
+  it cites; no test can.
+- **A loaded turn's basis is part of the turn**: a file that changes it is refused
+  like a changed date.
 
 ### The catalogue
 

@@ -2,7 +2,8 @@
 
 How to read fafnir's economic indicators as they were known on a date: the reads
 migration 0058 built (EI-4, #339), the Python library over them, and the NBER turn
-dates that make the recession labels honest (#383). The registry and its file are
+dates that make the recession labels honest (#383; the turns before 1980,
+migration 0060). The registry and its file are
 in [the catalogue](indicators/catalogue.md); the decisions are
 [ADR 0032](adr/0032-indicator-vintages-and-availability.md) (vintages and
 availability) and [ADR 0033](adr/0033-indicator-panels-transforms-and-composites.md)
@@ -21,7 +22,8 @@ neither, or both, is refused.
 
 - **As of T** reads what fafnir could have known before T's session: a vintage
   whose `available_on` is before T, a Treasury rate whose `vintage_date` is before
-  T, an NBER turn announced before T. A value published on T is used from the
+  T, an NBER turn known before T (announced, or stated, for a turn before 1980). A
+  value published on T is used from the
   next session (ADR 0032 §3). Nothing dated on or after T changes the answer:
   fafnir's leakage test (`test/fafnir/test_indicator_leakage.py`) changes and
   deletes all of it and requires every read as of T to be byte-identical.
@@ -63,8 +65,11 @@ Both return `(table, lineage)`. The lineage block carries `as_of` (an ISO date o
 `latest`), `read_basis`, `real_time`, and `inputs`: the ingestion runs, landed
 dismal documents (contract, version, sha256) and dismal versions behind the
 values, each derivation and its version, the Treasury series a spread read and how
-many rows, and the NBER announcements that dated a label. `flags` counts the rows
-with `strict_gap`, `dated_by_rule` and `hindsight`. `sources` and `state` describe
+many rows, and the NBER turns that dated a label, each with its `basis`
+(`announced` or `stated`) and counted by basis in `nber_turn_counts`. `flags`
+counts the rows with `strict_gap`, `dated_by_rule` and `hindsight`, and the label
+rows an announced turn decided (`nber_announced`) apart from those a stated turn
+decided (`nber_stated`). `sources` and `state` describe
 the tables as they are now, which a later load changes; `inputs` depends only on
 what the rows read.
 
@@ -98,20 +103,30 @@ byte-identical. A zero divisor is refused, not returned as a number.
 
 `USREC` and `USRECM` mark recession months by NBER's peaks and troughs, but NBER
 dates a turn months after it happens, and ALFRED keeps these series' vintages only
-from 2014. So an as-of read decides a label month from the turns **NBER had
-announced before T** (`core.nber_turn_announcement`): `label_basis =
-'announcement'` and `nber_turns` names the turn. A vintage current at T is used as
-it stands (`label_basis = 'vintage'`). Where no announced turn answers, the value is
-the stored one with `hindsight = true` (under `strict`, a gap); a latest read of a
-label is always hindsight.
+from 2014. So an as-of read decides a label month from the turns **known before
+T** (`core.nber_turn_announcement`, `announced_on < T`); `nber_turns` names the
+turn. A vintage current at T is used as it stands (`label_basis = 'vintage'`).
+Where no known turn answers, the value is the stored one with `hindsight = true`
+(under `strict`, a gap); a latest read of a label is always hindsight.
 
-The dates come from [`indicators/nber_turns.toml`](indicators/nber_turns.toml), a
-reviewed file whose every date was read from NBER's announcement pages and cites
-one. It lists the twelve turns the committee has announced, from the January 1980
-peak. **Open, for the owner:** the turns before 1980 have no announcement date,
-because the committee did not yet announce turns. The file's header lists them
-and the two options: (a) a stated "known from" date, or (b) always `hindsight`.
-Until the owner decides, the reads behave as (b).
+A turn is known in one of two ways, its `basis`, and a label says which decided it:
+
+| `basis` | Turns | Known from | `label_basis` |
+|---|---|---|---|
+| `announced` | the twelve the Business Cycle Dating Committee announced, from the January 1980 peak | the announcement's date | `announcement` |
+| `stated` | the 57 of NBER's chronology before 1980, which the committee never announced | 1980-06-03, the committee's first announcement (the owner's decision of 2026-12-07) | `stated` |
+
+So as of a date after 1980-06-03, a month before 1980 is decided by a stated turn
+like any other; as of 1980-06-03 or earlier it is still `hindsight`. A strict read
+keeps a `stated` value: it is known by the stated rule, and the lineage counts it
+apart from announcements. Why that date, and the check that no turn before 1980 was
+revised after it, are in
+[ADR 0033's amendment](adr/0033-indicator-panels-transforms-and-composites.md#amendment-2026-12-07-the-turns-before-1980-are-known-from-1980-06-03-migration-0060).
+
+The turns come from [`indicators/nber_turns.toml`](indicators/nber_turns.toml), a
+reviewed file whose every date was read from NBER's pages and cites one: an
+announced turn its announcement, a stated turn the chronology table. 69 turns in
+all, which is NBER's chronology from the December 1854 trough.
 
 `fafnir indicators nber-sync` loads the file
 ([operations.md](operations.md#nber-turn-announcement-dates)).
