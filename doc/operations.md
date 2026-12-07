@@ -1979,7 +1979,7 @@ Its down migration refuses while `core.nber_turn_event` holds a row.
 
 ### Applying migration 0060
 
-`0060_nber_stated_turns` (3.28.0) adds `basis` to `core.nber_turn_announcement`:
+`0060_nber_stated_turns` (3.29.0) adds `basis` to `core.nber_turn_announcement`:
 `announced` for a turn the Business Cycle Dating Committee announced, `stated` for
 a turn before 1980, known from the stated date 1980-06-03 (the owner's decision of
 2026-12-07; [ADR 0033](adr/0033-indicator-panels-transforms-and-composites.md#amendment-2026-12-07-the-turns-before-1980-are-known-from-1980-06-03-migration-0060)).

@@ -169,7 +169,7 @@ needed it is a schema change and the owner's decision.
 December 1854 trough to the March 1975 trough), but the committee did not announce
 them as they happened, so they have no announcement date. Two treatments were
 possible: (a) a stated "known from" date for them, or (b) a read of a label month
-that rests on them is always `hindsight`. Until 3.28.0 the reads behaved as (b).
+that rests on them is always `hindsight`. Until 3.29.0 the reads behaved as (b).
 **The owner decided (a) on 2026-12-07**: the 57 turns are known from 1980-06-03,
 the committee's first announcement, and carry `basis = 'stated'` so that they stay
 distinguishable from the twelve announced turns (`basis = 'announced'`). The
