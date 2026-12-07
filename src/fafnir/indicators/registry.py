@@ -30,8 +30,10 @@ The rules (ADR 0031 §2 to §4, and the decisions recorded in doc/operations.md,
   reported, not retired or deleted; a series leaves the registry only by purge,
   and a purged code in the file is refused, never registered again.
 - **Source-stated fields** (units, seasonal adjustment, release, release time)
-  are recorded by the loader from the source (EI-3); the file sets them only
-  where it states them.
+  are set only where the file states them. ``fafnir indicators measure-lags``
+  prints what FRED states for the inventory; the loader never writes them, and
+  refuses a FRED series whose units or seasonal adjustment are missing here or
+  differ at FRED (:mod:`fafnir.ingest.indicators`).
 
 The module also holds the two checks the CLI makes outside the database: the
 inventory file's git commit (:func:`inventory_commit`) and the logical dump that

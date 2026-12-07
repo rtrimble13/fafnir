@@ -10,11 +10,15 @@
 #
 # Fields not yet set, and why (each is required before a series can be synced active):
 #   lag_rule_days  ADR 0032 sec. 2: the longest first-release lag over ALFRED's coverage,
-#                  plus 7 days, rounded up to a week. Measured in EI-3 from the vintages.
-#   bounds         hard bounds for indicator_out_of_range, set in EI-3 from the history.
-#   release_id     FRED's release, read through dismal's series-release lookup (EI-1).
-#   units, seasonal_adjustment: recorded from the source's metadata at first sync, and
-#                  checked nightly by indicator_metadata_drift.
+#                  plus 7 days, rounded up to a week. Proposed from the vintages by
+#                  `fafnir indicators measure-lags` (EI-3; doc/operations.md).
+#   bounds         hard bounds for indicator_out_of_range, proposed by measure-lags from
+#                  every value ever published.
+#   release_id     FRED's release, as dismal's series-release lookup gives it (measure-lags).
+#   units, seasonal_adjustment: as FRED states them (measure-lags). The loader never
+#                  writes them: it refuses a FRED series whose units or adjustment are
+#                  missing here or changed at FRED (indicator_metadata_drift).
+#   BLS, BEA and derived series have no ALFRED vintages: their lines are set by hand.
 #
 # Empirical evidence: Phase 0 turning-point measurement, method "tp-phase0" (2026-12-05;
 # doc/plans/indicators-current-state.md#measurements): median turn in months at NBER
