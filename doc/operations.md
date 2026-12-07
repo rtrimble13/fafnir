@@ -1385,7 +1385,11 @@ fafnir db refresh-marts
 
 - **The dry run** prints:
   - the row before and after, and the ticker period it re-opens;
-  - the vendor's bars after `--date` (one request);
+  - the bars after `--date` that show it trading on: for a security another
+    vendor feeds (ADR 0015), that vendor's stored bars with volume, read from
+    `core.daily_price` with no request; otherwise FMP's price feed (one request).
+    FMP has been backup-only since 2026-11-07 and serves nothing for a fed row
+    such as USAC after its move (#390);
   - the price watermark the next nightly resumes from;
   - the feed records it settles, and the flags it accepts or resolves.
 - **The real run:**
@@ -1402,7 +1406,7 @@ fafnir db refresh-marts
   A move to **OTC** is a delisting here: use `security delist`.
 - **Prices load on their own.** The next nightly `ingest prices` resumes from the
   watermark, less the overlap, so the bars since the move arrive before `dq run`
-  and raise no `gap` flags.
+  and raise no `gap` flags. A fed security's vendor goes on loading it as before.
 
 **An announced move** (OBK, 2026-10-13) needs nothing in advance: the sweep and the
 price universe keep it loading. Record it with `venue-transfer --date 2026-10-13`
@@ -1501,6 +1505,14 @@ fafnir db refresh-marts
 
   A rename onto another venue relists with a note: follow it with
   `venue-transfer` if the company moved.
+- **The period a stamp closed** (`relist` and `venue-transfer` both read it,
+  `repository.periods_closed_by_delisting`)
+  is the row's period ending at the delisting date, unless a period of the ticker
+  starts on or after that end: a later issuer listed it again, and re-opening
+  would put two securities on it. An older issuer's period does not count, even
+  though it starts after FMP's `1900-01-01` placeholder: OILT's 2011-2015 issuer
+  and RVI's Retail Value (2018-2022), minted from Sharadar, hid the period their
+  rows' stamps closed until #390.
 
 **`next = venue_transfer`** (TXS, USAC, OILT on TXSE): [Venue transfers](#venue-transfers).
 **`next = pending_decision`**: decide the open `security_delisting_contradicted` flag

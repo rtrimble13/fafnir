@@ -23,8 +23,9 @@ are commands an agent may run after showing the dry run and getting an explicit
 yes, like ``security merge``.
 
 The work is split the usual way: a plan reads the warehouse and says what would
-change and what refuses it; :func:`vendor_bars_after` asks the vendor; the
-repository makes the change.
+change and what refuses it; :func:`fed_bars_after` reads the bars a feeding vendor
+stored, or :func:`vendor_bars_after` asks FMP when none feeds it; the repository
+makes the change.
 """
 
 from __future__ import annotations
@@ -181,10 +182,43 @@ def plan_venue_transfer(
 
 class VendorBars(NamedTuple):
     """The vendor's bars strictly after a date, oldest first, or why it could not
-    be asked."""
+    be asked. ``source`` says where they came from, for the dry run; ``fed_by``
+    names the vendor whose stored bars they are, when one feeds the security."""
 
     bars: list
     error: Optional[str]
+    source: str = "FMP's price feed"
+    fed_by: Optional[str] = None
+
+
+def fed_bars_after(
+    db: Database, security_id: int, *, after: date
+) -> Optional[VendorBars]:
+    """The feeding vendor's stored, traded bars strictly after ``after`` (#390).
+
+    A security another vendor feeds (ADR 0015) takes its bars from that vendor by
+    its key, not from FMP by ticker; with FMP backup-only, FMP serves nothing for
+    it after a move. Those stored bars are the evidence the ticker trades on, and
+    no request is made. Zero-volume bars are fills, not trades, so they do not
+    count. None when no vendor feeds it: then FMP is asked.
+    """
+    link = repo.feeding_link(db, security_id)
+    if link is None:
+        return None
+    rows = db.fetchall(
+        """
+        SELECT trade_date AS date, close, volume FROM core.daily_price
+         WHERE security_id = %s AND trade_date > %s AND source = %s AND volume > 0
+         ORDER BY trade_date
+        """,
+        (security_id, after, link["vendor"]),
+    )
+    return VendorBars(
+        [dict(r) for r in rows],
+        None,
+        f"{link['vendor']} {link['vendor_key']}'s stored bars (the feed)",
+        link["vendor"],
+    )
 
 
 def vendor_bars_after(
@@ -213,10 +247,10 @@ def evidence_refusals(evidence: VendorBars, *, symbol: str, moved_on: date) -> l
         ]
     if not evidence.bars:
         return [
-            f"The vendor has no bar for {symbol} after {moved_on}, so nothing shows it "
-            "trading on. Record the move once it serves one; until then the nightly "
-            "price universe keeps polling a listed security that traded in the last "
-            "30 days (ADR 0014)."
+            f"The vendor has no bar for {symbol} after {moved_on} ({evidence.source}), "
+            "so nothing shows it trading on. Record the move once it serves one; "
+            "until then the nightly price universe keeps polling a listed security "
+            "that traded in the last 30 days (ADR 0014)."
         ]
     return []
 
