@@ -264,7 +264,7 @@ amendment above.
 
 **The decision (the owner, 2026-12-07).** NBER's chronology lists 57 turns before
 the January 1980 peak, the first turn the Business Cycle Dating Committee
-announced (on 1980-06-03). They have no announcement date, and until 3.28.0 every
+announced (on 1980-06-03). They have no announcement date, and until 3.29.0 every
 label month they would decide was `hindsight` in every as-of read. They now have
 one stated known-from date, **1980-06-03**, the date of the committee's first
 announcement:
