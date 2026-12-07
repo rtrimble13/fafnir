@@ -1917,11 +1917,13 @@ Indicators, [the roadmap](plans/indicators-roadmap.md)) are registered from a
 reviewed file, never by a migration
 ([ADR 0031](adr/0031-indicator-registry-lifecycle-and-classification.md)).
 [`doc/indicators/inventory.toml`](indicators/inventory.toml) is the desired state;
-`fafnir indicators sync` makes the registry match it. What exists so far (milestone
-EI-2) is the storage (migration 0057,
+`fafnir indicators sync` makes the registry match it. What exists so far is the
+storage (migration 0057,
 [data dictionary](data_dictionary.md#economic-indicators-migration-0057-adrs-00310032)),
-the registry commands and the catalogue. The loader that fills the vintages is EI-3,
-the reads EI-4, the checks EI-5. The Treasury rates above are untouched: a separate
+the registry commands and the catalogue (EI-2), and the loader with its
+measure-lags, calendar and replay commands (EI-3,
+[ingestion.md](ingestion.md#economic-indicators-from-dismal)). The reads are EI-4,
+the checks EI-5; the nightly step is EI-9. The Treasury rates above are untouched: a separate
 family of tables, unchanged byte for byte.
 
 ### Applying migration 0057
@@ -1986,7 +1988,9 @@ fafnir indicators sync --yes --pr 412 --reason "EI-3: lag rules and bounds"
   refused: a purged code is never registered again.
 - **Source-stated fields** (`units`, `seasonal_adjustment`, `release_id`,
   `release_time_et`) are set where the file states them and left alone where it
-  does not: the loader records them from the source (EI-3).
+  does not. `measure-lags` prints what FRED states for the first three; the
+  loader never writes them, and refuses a FRED series whose units or seasonal
+  adjustment the registry lacks or FRED now states otherwise.
 
 It exits 0 when the registry matches the file afterwards, 1 when anything was
 refused or is registered but not in the file, and 2 on a usage error. Running it
@@ -1994,8 +1998,9 @@ twice changes nothing the second time.
 
 **What the first sync will do.** Refuse all 47 entries of the approved inventory:
 no fetched series has a lag rule or bounds yet, and no derived series or composite
-has bounds. Those are measured from the vintages in EI-3 (the inventory's header
-says so), and the sync applies nothing until a reviewed change sets them.
+has bounds. `measure-lags` proposes them for the FRED series from the vintages (the
+inventory's header says so), and the sync applies nothing until a reviewed change
+sets them.
 
 ### Single changes: `add`, `retire`, `reclassify`
 
@@ -2026,6 +2031,78 @@ read-only `indicator_registry_status` tool is not built yet: it arrives with the
 other indicator MCP tools (EI-6,
 [#342](https://github.com/rtrimble13/fafnir/issues/342)), when the registry holds
 series to report.
+
+### `fafnir indicators measure-lags`
+
+Proposes each FRED series' lag rule, bounds, release, units and seasonal adjustment
+from its whole ALFRED history, and prints the inventory lines to add. It **writes
+nothing**: not the inventory, not the registry, not the database (it needs none).
+
+```bash
+fafnir indicators measure-lags --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y
+fafnir indicators measure-lags --tier core --format json > /tmp/proposals.json
+fafnir indicators measure-lags --series PAYEMS --document PAYEMS=payems.json --offline
+```
+
+For each series: every vintage (`dismal fred data ID --vintages all`), FRED's
+description (`--raw --meta --latest`) and its release (`dismal fred series release
+ID`). The proposal, each line with its evidence as a comment:
+
+- **`lag_rule_days`** (ADR 0032 §2): the longest first-release lag, plus 7 days,
+  rounded up to a whole week, at least 7. A lag is the first vintage in which an
+  observation has a value, less its period's end; observations first valued in
+  ALFRED's **first vintage** are left out, because that vintage republished the back
+  history and its date says when ALFRED began. The median, the 90th percentile and
+  the five longest lags are reported. A longest lag more than twice the 90th
+  percentile is marked `REVIEW` (a delayed release, or an observation added years
+  later): the rule is still the measured one, and a person decides.
+- **`bounds`**: every value in every vintage, minimum to maximum, widened by half the
+  range on each side and rounded outward to the power of ten below the half-range; a
+  series never below zero keeps zero as its floor. This is fafnir's rule: ADR 0035 §4
+  asks for bounds from the history and does not say how.
+- **`release_id`**, **`units`**, **`seasonal_adjustment`**: as FRED states them.
+
+It never invents a value: a series whose history has no first release after ALFRED's
+first vintage, or whose values never change, gets no proposal for that line, and
+says why (`# NOT PROPOSED`). A BLS or BEA series has no vintages to measure: its lag
+rule and bounds are set by hand. A derived series needs no lag rule. `--document
+CODE=PATH` measures a saved `dismal.fred.vintages` document instead of asking dismal;
+`--offline` asks dismal nothing (no units, adjustment or release then). It exits 0
+when every series got a lag rule and bounds, 1 otherwise, 75 when FRED could not be
+reached.
+
+The owner reviews the edit in a pull request; after it merges, `sync` applies it.
+
+### Loading the indicators, in order
+
+The first load on a host, each step the operator's:
+
+1. **Install dismal v0.2.1**, pinned ([install_hetzner.md](install_hetzner.md#42-virtualenv)),
+   with `FRED_API_KEY` (and `BLS_API_KEY`, `BEA_API_KEY` for those series) in
+   `/etc/fafnir/fafnir.env`. `dismal --version` says 0.2.1.
+2. **Migrate** to 0057 ([above](#applying-migration-0057)); EI-3 adds no migration.
+3. **Measure**: `fafnir indicators measure-lags --series <the pilot six>`, then the
+   rest of the core tier. Writes nothing.
+4. **Edit the inventory** with the proposals (and the hand-set lines of any BLS, BEA
+   or derived series), in a pull request the owner reviews and merges.
+5. **Sync**: `fafnir indicators sync --dry-run`, then `--yes --pr N --reason ...`.
+   The series become active.
+6. **Calendar**: `fafnir indicators calendar --start 1990-01-01 --end <a year ahead>
+   --dry-run`, then without `--dry-run`. Loaded before the vintages, so the loader
+   can name each vintage's release date.
+7. **Pilot**: `fafnir indicators backfill --series <the pilot six> --dry-run`, then
+   for real, then `fafnir indicators replay` and a second `fafnir ingest indicators
+   --series <the six>` that must add nothing
+   ([backfill.md](backfill.md#economic-indicators-ei-3-ei-8)). The pilot review
+   (EI-8) decides the full core load.
+
+`fafnir ingest indicators` is the nightly's command once EI-9 adds it to
+`daily_update.sh`; until then it is run by hand. A failed series is in its table
+(`FAILED: ...`) and in `params.failed_series` of its run; the flags it raised
+(`indicator_rejected`, `indicator_metadata_drift`) are in the DQ queue. A metadata
+drift is resolved by checking FRED's change and, if it is the same series, putting
+the new units or adjustment in the inventory and syncing; a different series is a
+new code.
 
 ### `fafnir indicators purge`
 

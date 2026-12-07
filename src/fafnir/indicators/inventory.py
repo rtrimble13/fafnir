@@ -10,7 +10,8 @@ library: the docs gate runs it from a bare checkout.
 What the parser does not do is decide whether a series may be **active**. A series
 with no lag rule or no bounds is a well-formed entry that the sync refuses to make
 active (:mod:`fafnir.indicators.registry`), because the inventory legitimately
-holds such series while their lag rules are measured (EI-3).
+holds such series until ``fafnir indicators measure-lags`` (EI-3) has proposed
+their lag rules and bounds and a reviewed change has set them.
 
 Fields, and where each goes
 ---------------------------
@@ -19,7 +20,7 @@ Registry fields are written to ``core.indicator_series``; ``panel``,
 records; ``retired_from`` and ``active_from`` become
 ``core.indicator_lifecycle`` records. ``first_obs``, ``alfred_from`` and
 ``vintages_measured`` are Phase 0 measurements that the catalogue shows and the
-registry does not store: the loader measures them again from the data. A key the
+registry does not store: ``measure-lags`` measures them again from the data. A key the
 parser does not know refuses the file, so a misspelt ``lag_rule_day`` cannot be
 silently ignored.
 
@@ -154,9 +155,11 @@ SERIES_FIELDS = (
 #: new code). The database holds the same rule by trigger.
 IMMUTABLE_FIELDS = ("source", "source_code", "frequency", "geography", "composite_of")
 
-#: Fields the source states (ADR 0031: "as the source states them"). The loader
-#: records them from the source's metadata (EI-3); the file sets them only where it
-#: states them, so a file that leaves one out leaves the registry's value alone.
+#: Fields the source states (ADR 0031: "as the source states them").
+#: ``fafnir indicators measure-lags`` prints FRED's for the file; the loader never
+#: writes them and checks FRED's against them on every load (EI-3). The file sets
+#: them only where it states them, so a file that leaves one out leaves the
+#: registry's value alone.
 SOURCE_STATED_FIELDS = ("units", "seasonal_adjustment", "release", "release_time_et")
 
 
