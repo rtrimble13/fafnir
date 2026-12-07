@@ -2845,6 +2845,50 @@ These change `fu`'s code, so their runbooks are `fu`'s: `docs/runbooks/` in
 rtrimble13/fu (pending, milestone M10's fu side), with its `add-factor` and
 `retire-factor` skills. They end here: a new model version (above) and its backfill.
 
+## The forecast platform
+
+The forecast platform ([master roadmap](plans/operation-fafnir-forecasts-master-roadmap.md),
+[fafnir's roadmap](plans/forecast-platform-roadmap.md)) is being built in
+milestones. What exists so far is the `forecast` schema (migration 0059,
+[data dictionary](data_dictionary.md#schema-forecast)): the registry, the run
+record, the small results, the targets and accuracy, and the sixteen
+`mart.v_forecast_*` views. Nothing writes it yet: the registry sync comes with
+A2.2 and the loader with VM-A7.
+
+### Applying migration 0059
+
+`0059_forecast_schema` creates the `forecast` schema, its tables, its triggers, its
+grants and the sixteen `mart.v_forecast_*` views. It changes no existing object and
+reads no data, so it takes seconds. Take a logical dump first (issue A2.3 asks
+for one), then apply it like every migration, after the pull that brings it:
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0059 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
+```
+
+If the indicators migrations (0057, 0058) arrive in the same pull, all are pending
+and `db migrate` applies them in order. The migration needs no extension and no new
+role: `fafnir_ingest` writes the schema, `fafnir_ops` reads it, and `fafnir_read`
+and `fafnir_app` (norn's `norn_app` is a member) read only the views. To check
+after it:
+
+```bash
+psql -d fafnir -c '\dn forecast'
+psql -d fafnir -U <a fafnir_app login> -c 'SELECT count(*) FROM mart.v_forecast_series'   # 0
+```
+
+Three of its foreign keys point outside the schema: two to `core.security`
+(an asset class's proxy ETF, a pending security target) and one to
+`ops.ingestion_run`. `fafnir security merge` (and `merge-rename`) moves a
+security's history to the survivor and deletes the merged-away row; once a
+forecast row names that security (as an asset class's proxy, or a pending
+target), the merge fails with a foreign-key error and rolls back, rather than
+orphaning the row. Nothing repoints forecast rows yet: report such a merge rather
+than working around it. The down migration drops
+the schema with everything in it, and leaves the Parquet files on disk; its header
+says how to keep a copy first and how to get the data back.
+
 ## Maintenance tasks
 
 - **Partitions & calendar horizon** — kept rolling automatically by

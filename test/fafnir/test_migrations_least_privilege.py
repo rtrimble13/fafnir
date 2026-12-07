@@ -192,6 +192,46 @@ def test_skipped_role_comments_are_reported(least_privilege_dsn, caplog):
 # answers the question, so that is what these do.
 # ---------------------------------------------------------------------------
 
+# The forecast schema (the forecast_schema migration, ADR 0038; VM-A2): its
+# seventeen tables and the sixteen mart views over them.
+FORECAST_TABLES = (
+    "model_def",
+    "series_def",
+    "model_series",
+    "aggregate_def",
+    "asset_class_def",
+    "run",
+    "designated_run",
+    "partition",
+    "param",
+    "aggregate_state",
+    "aggregate_forecast",
+    "cma",
+    "asset_class_covariance",
+    "aggregate_target",
+    "pending_target",
+    "accuracy",
+    "diagnostic",
+)
+FORECAST_VIEWS = (
+    "model",
+    "series",
+    "aggregate_def",
+    "asset_class_def",
+    "run",
+    "designated_run",
+    "partition",
+    "param",
+    "aggregate_state",
+    "aggregate_forecast",
+    "cma",
+    "asset_class_covariance",
+    "aggregate_target",
+    "pending_target",
+    "accuracy",
+    "diagnostic",
+)
+
 # Every relation duk's db datasource reads. If duk grows a read, it goes here --
 # that is the point of the list.
 DUK_MART_RELATIONS = (
@@ -263,6 +303,10 @@ CLIENT_MART_RELATIONS = (
     # The model configuration (0055, M7): config.artifact declares how each style's
     # transformed exposure is served.
     "mart.v_factor_model_config",
+    # The forecast platform's seam (the forecast_schema migration, ADR 0038): norn
+    # reads as norn_app, a fafnir_app member. `forecast` itself is in
+    # FORBIDDEN_TO_APP.
+    *(f"mart.v_forecast_{v}" for v in FORECAST_VIEWS),
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -335,6 +379,9 @@ FORBIDDEN_TO_APP = (
     "core.indicator_vintage",
     "core.indicator_event",
     "landing.economic_payload",
+    # The forecast schema: mart.v_forecast_* expose it, and forecast.run's manifest
+    # and input lineage are the operations tier's alone.
+    *(f"forecast.{t}" for t in FORECAST_TABLES),
 )
 
 
@@ -594,6 +641,12 @@ OPS_READABLE = (
     "core.indicator_event",
     "core.indicator_vintage",
     "landing.economic_payload",
+    # The forecast run record and its register (the forecast_schema migration).
+    "forecast.run",
+    "forecast.designated_run",
+    "forecast.partition",
+    "forecast.model_def",
+    "forecast.diagnostic",
     # Everything fafnir_read reaches is included by design: triage starts from a
     # flag and ends in the bars and actions that explain it.
     "core.daily_price",
@@ -634,6 +687,15 @@ OPS_FORBIDDEN_WRITES = (
         "purge an indicator",
         "SELECT core.fn_indicator_purge('PROBE', 'probe', 'probe', NULL)",
     ),
+    (
+        "INSERT forecast",
+        "INSERT INTO forecast.aggregate_def (code, name, kind, universe, weighting, "
+        "definition, definition_version, status) VALUES ('probe', 'probe', 'market', "
+        "'common_stock', 'cap_prior_close', '{}', '1', 'active')",
+    ),
+    ("UPDATE forecast", "UPDATE forecast.series_def SET name = 'probe'"),
+    ("DELETE forecast", "DELETE FROM forecast.run"),
+    ("CREATE forecast", "CREATE TABLE forecast.privilege_probe (i int)"),
 )
 
 
@@ -1027,3 +1089,172 @@ def test_the_indicator_purge_is_the_operators_alone(least_privilege_dsn):
                 (role, table, privilege, role, schema),
             )
             assert usable is expected, (role, privilege, table)
+
+
+# The forecast schema (the forecast_schema migration, ADR 0038; VM-A2)
+#
+# As the factor schema: a new schema starts with no privileges, so each tier is
+# asserted, including the two that get nothing but the views.
+# ---------------------------------------------------------------------------
+def test_the_forecast_schema_is_written_by_ingest_and_read_by_ops_only(
+    least_privilege_dsn,
+):
+    """fafnir_ingest writes every forecast table and its sequences and cannot create
+    in the schema; fafnir_ops reads and cannot write; fafnir_read and fafnir_app
+    have no way in but mart."""
+    m.migrate(least_privilege_dsn)
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        tables = {
+            r["tablename"]
+            for r in owner.fetchall(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'forecast'"
+            )
+        }
+        assert tables == set(FORECAST_TABLES)
+        usage = {
+            role: owner.fetchval(
+                "SELECT has_schema_privilege(%s, 'forecast', 'USAGE')", (role,)
+            )
+            for role in FAFNIR_ROLES
+        }
+        assert usage == {
+            "fafnir_ingest": True,
+            "fafnir_ops": True,
+            "fafnir_read": False,
+            "fafnir_app": False,
+        }
+        assert not any(
+            owner.fetchval(
+                "SELECT has_schema_privilege(%s, 'forecast', 'CREATE')", (role,)
+            )
+            for role in FAFNIR_ROLES
+        )
+        for table in FORECAST_TABLES:
+            relation = f"forecast.{table}"
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert owner.fetchval(
+                    "SELECT has_table_privilege('fafnir_ingest', %s, %s)",
+                    (relation, privilege),
+                ), (relation, privilege)
+            assert owner.fetchval(
+                "SELECT has_table_privilege('fafnir_ops', %s, 'SELECT')", (relation,)
+            ), relation
+            for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"):
+                assert not owner.fetchval(
+                    "SELECT has_table_privilege('fafnir_ops', %s, %s)",
+                    (relation, privilege),
+                ), (relation, privilege)
+            for role in ("fafnir_read", "fafnir_app"):
+                assert not owner.fetchval(
+                    "SELECT has_table_privilege(%s, %s, 'SELECT')", (role, relation)
+                ), (role, relation)
+        sequences = owner.fetchall(
+            "SELECT schemaname || '.' || sequencename AS s FROM pg_sequences "
+            "WHERE schemaname = 'forecast'"
+        )
+        assert sequences
+        for row in sequences:
+            assert owner.fetchval(
+                "SELECT has_sequence_privilege('fafnir_ingest', %s, 'USAGE')",
+                (row["s"],),
+            ), row
+
+
+def test_fafnir_read_reads_the_forecast_views_and_nothing_in_forecast(
+    least_privilege_dsn,
+):
+    """The issue's words: fafnir_read and fafnir_app read every mart.v_forecast_*
+    view and nothing in `forecast` (fafnir_app is covered by the client and
+    forbidden lists above; this is the read tier, as a real login)."""
+    with _open_as_read_member(least_privilege_dsn) as reader:
+        failures = _unreadable(reader, [f"mart.v_forecast_{v}" for v in FORECAST_VIEWS])
+        assert not failures, "fafnir_read cannot read:\n  " + "\n  ".join(failures)
+        reachable = [
+            t for t in FORECAST_TABLES if not _unreadable(reader, [f"forecast.{t}"])
+        ]
+    assert not reachable, f"fafnir_read should not reach: {reachable}"
+
+
+def test_fafnir_ingest_writes_the_forecast_schema_as_a_login(least_privilege_dsn):
+    """Grants are not the whole answer (ADR 0009's lesson): a real write as a
+    member of fafnir_ingest, through a sequence, and a refused CREATE."""
+    m.migrate(least_privilege_dsn)
+    role, password = "fafnir_ingest_member_test", "ingest_member_test_password"
+    with _admin() as admin:
+        if admin.fetchval("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)):
+            admin.execute(f"ALTER ROLE {role} LOGIN PASSWORD '{password}'")
+            admin.execute(f"GRANT fafnir_ingest TO {role}")
+        else:
+            admin.execute(
+                f"CREATE ROLE {role} LOGIN PASSWORD '{password}' IN ROLE fafnir_ingest"
+            )
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        owner.execute(f"GRANT CONNECT ON DATABASE {LP_DB} TO fafnir_ingest")
+    parts = conninfo_to_dict(least_privilege_dsn)
+    parts.update(user=role, password=password)
+    with Database(make_conninfo(**parts), autocommit=True) as ingest:
+        aggregate_id = ingest.fetchval(
+            "INSERT INTO forecast.aggregate_def (code, name, kind, universe, "
+            "weighting, definition, definition_version, status) VALUES ('us_market', "
+            "'US market', 'market', 'common_stock', 'cap_prior_close', '{}', '1', "
+            "'active') RETURNING aggregate_id"
+        )
+        assert aggregate_id == 1
+        ingest.execute("DELETE FROM forecast.aggregate_def")
+        with pytest.raises(Exception, match="permission denied"):
+            ingest.execute("CREATE TABLE forecast.privilege_probe (i int)")
+
+
+def test_the_forecast_views_have_definer_rights_and_hide_the_manifest(
+    least_privilege_dsn,
+):
+    """A mart-only role has no USAGE on `forecast`, so the views work only with their
+    owner's rights (ADR 0009). And the run view carries no manifest or lineage."""
+    m.migrate(least_privilege_dsn)
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        views = owner.fetchall("""
+            SELECT c.relname, c.reloptions
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'mart' AND left(c.relname, 11) = 'v_forecast_'
+            """)
+        assert sorted(v["relname"] for v in views) == sorted(
+            f"v_forecast_{v}" for v in FORECAST_VIEWS
+        )
+        assert not [
+            v["relname"]
+            for v in views
+            if any("security_invoker" in o for o in (v["reloptions"] or ()))
+        ]
+        columns = {
+            r["column_name"]
+            for r in owner.fetchall(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'mart' AND table_name = 'v_forecast_run'"
+            )
+        }
+    assert {"run_id", "provenance", "claimed_provenance"} <= columns, columns
+    assert not columns & {
+        "manifest",
+        "inputs",
+        "host",
+        "artifact_sha256",
+        "ingestion_run_id",
+    }, columns
+
+
+def test_the_forecast_trigger_functions_are_not_callable(least_privilege_dsn):
+    """PostgreSQL grants EXECUTE on a new function to PUBLIC; the migration takes
+    it back."""
+    m.migrate(least_privilege_dsn)
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        rows = owner.fetchall("""
+            SELECT p.proname,
+                   has_function_privilege('public', p.oid, 'EXECUTE') AS public_can
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'forecast'
+            """)
+    assert sorted(r["proname"] for r in rows) == [
+        "tg_model_def_frozen",
+        "tg_model_series_frozen",
+    ]
+    assert not any(r["public_can"] for r in rows), rows
