@@ -1258,3 +1258,53 @@ def test_the_forecast_trigger_functions_are_not_callable(least_privilege_dsn):
         "tg_model_series_frozen",
     ]
     assert not any(r["public_can"] for r in rows), rows
+
+
+# ---------------------------------------------------------------------------
+# NBER's stated turns (migration 0060, ADR 0033 §6 amendment)
+# ---------------------------------------------------------------------------
+def test_0060_runs_down_and_up_as_a_non_superuser_and_keeps_the_read_grants(
+    least_privilege_dsn,
+):
+    """0060 adds a column, replaces the turn view in place and the label function,
+    and its down drops and recreates the view: as the unprivileged owner, both
+    directions apply, and afterwards the three read tiers still read the view
+    (basis included) and call the label function, and PUBLIC still cannot."""
+    m.migrate(least_privilege_dsn)
+    stated = [
+        mig.version
+        for mig in m.discover_migrations()
+        if mig.name == "nber_stated_turns"
+    ]
+    assert len(stated) == 1, stated
+    since = [mig.version for mig in m.discover_migrations() if mig.version >= stated[0]]
+    assert m.rollback(least_privilege_dsn, steps=len(since)) == since[::-1]
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        assert not owner.fetchval(
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema = "
+            "'core' AND table_name = 'nber_turn_announcement' AND column_name = "
+            "'basis'"
+        )
+    assert m.migrate(least_privilege_dsn) == since
+    label = "mart.fn_indicator_label_value(text, mart.indicator_value, date, boolean)"
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        for role in ("fafnir_read", "fafnir_app", "fafnir_ops"):
+            assert owner.fetchval(
+                "SELECT has_column_privilege(%s, 'mart.v_nber_turn_announcement', "
+                "'basis', 'SELECT') AND has_schema_privilege(%s, 'mart', 'USAGE')",
+                (role, role),
+            ), role
+            assert owner.fetchval(
+                "SELECT has_function_privilege(%s, %s, 'EXECUTE')", (role, label)
+            ), role
+        assert not owner.fetchval(
+            "SELECT has_function_privilege('public', %s, 'EXECUTE')", (label,)
+        )
+        # The loader's identity writes a turn, stating its basis.
+        assert owner.fetchval(
+            "SELECT has_table_privilege('fafnir_ingest', "
+            "'core.nber_turn_announcement', 'INSERT')"
+        )
+    # A read tier reads the view's basis through mart alone.
+    with Database(_as_app_dsn(least_privilege_dsn), autocommit=True) as app:
+        assert app.fetchall("SELECT basis FROM mart.v_nber_turn_announcement") == []
