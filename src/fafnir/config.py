@@ -35,6 +35,10 @@ Config sections
     nightly_model, fu_bin, fu_dsn, fu_state_dir, fu_sic_map, fu_industry_map,
     fu_config, fu_diagnostics, nightly_max_sessions, nightly_min_bar_share -- the
     nightly factor step (ADR 0029 §3, :mod:`fafnir.factor.nightly`)
+``[forecast]``
+    store_dir, artifact_dir, norn_state_dir, norn_work_dir,
+    artifact_retention_days -- the forecast store, the run artifacts norn writes,
+    and norn's run state and scratch space (ADR 0038, ADR 0039)
 ``[fred]``
     dismal_path -- the ``dismal`` command the FRED loader runs (ADR 0027); the
     FRED API key is ``dismal``'s, read by it from ``FRED_API_KEY``
@@ -80,6 +84,8 @@ SCRIPT_KEYS = (
     "sharadar_bulk_dir",
     "factor_store_dir",
     "factor_artifact_dir",
+    "forecast_store_dir",
+    "forecast_artifact_dir",
 )
 
 
@@ -254,6 +260,56 @@ class FafnirConfig:
         if value < 0:
             raise ValueError(
                 f"[factor] artifact_retention_days must be 0 or more, not {value}"
+            )
+        return value
+
+    # -- forecast platform (ADR 0038, ADR 0039) -----------------------------
+    @property
+    def forecast_store_dir(self) -> str:
+        """The forecast store: the directory of Parquet files fafnir owns, registered
+        in ``forecast.partition`` (ADR 0038 §2).
+
+        Relative by default, like ``factor_store_dir``, so a checkout writes inside
+        the tree; the host sets ``/mnt/fafnir-data/forecast``.
+        """
+        return str(
+            self._get("forecast", "store_dir", "var/fafnir/forecast")
+            or "var/fafnir/forecast"
+        )
+
+    @property
+    def forecast_artifact_dir(self) -> str:
+        """Where norn writes a run's artifact directory and ``fafnir forecast load``
+        reads it (ADR 0039 §1). Beside the store, never inside it."""
+        return str(
+            self._get("forecast", "artifact_dir", "var/fafnir/forecast-artifacts")
+            or "var/fafnir/forecast-artifacts"
+        )
+
+    @property
+    def forecast_norn_state_dir(self) -> str:
+        """norn's run state between runs (``--state-dir``; norn ADR 0006 §12)."""
+        return str(
+            self._get("forecast", "norn_state_dir", "var/fafnir/norn-state")
+            or "var/fafnir/norn-state"
+        )
+
+    @property
+    def forecast_norn_work_dir(self) -> str:
+        """norn's scratch space, and its ``TMPDIR``: never the root disk."""
+        return str(
+            self._get("forecast", "norn_work_dir", "var/fafnir/norn-work")
+            or "var/fafnir/norn-work"
+        )
+
+    @property
+    def forecast_artifact_retention_days(self) -> int:
+        """Days a run's artifact directory is kept after its load, and a superseded
+        run's security-level files after they were superseded (ADR 0038 §5)."""
+        value = int(self._get("forecast", "artifact_retention_days", 30))
+        if value < 0:
+            raise ValueError(
+                f"[forecast] artifact_retention_days must be 0 or more, not {value}"
             )
         return value
 

@@ -211,6 +211,27 @@ default_output_type = "csv"
 # of the five sessions before it. Never lowered to get a session computed.
 # nightly_min_bar_share = 0.95
 
+[forecast]
+# The forecast platform (ADR 0037, ADR 0038, ADR 0039). Nothing of it is on the
+# root disk: on the host every directory below is on the data volume, owned by the
+# service user, mode 0750. Relative paths are inside the checkout.
+#
+# The forecast store: Parquet files of security-level forecasts (state, month-end
+# horizons, parameters, realized estimates, targets). fafnir's loader is its only
+# writer, and every file is registered in forecast.partition.
+# store_dir = "/mnt/fafnir-data/forecast"
+# Where norn writes a run's artifact directory and `fafnir forecast load` reads it.
+# Beside the store, never inside it.
+# artifact_dir = "/mnt/fafnir-data/forecast-artifacts"
+# norn's run state between runs (its --state-dir): one immutable directory per
+# model version and session, which the next run starts from.
+# norn_state_dir = "/mnt/fafnir-data/norn-state"
+# norn's scratch space while a run computes; also norn's TMPDIR.
+# norn_work_dir = "/mnt/fafnir-data/norn-work"
+# Days a run's artifact is kept after its load, and a superseded run's Parquet
+# files after they were superseded.
+# artifact_retention_days = 30
+
 [fred]
 # Treasury rates come from FRED through the dismal command (rtrimble13/dismal;
 # ADR 0027). A bare name is looked up on PATH. The FRED API key is dismal's: it

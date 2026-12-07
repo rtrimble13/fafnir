@@ -1,0 +1,767 @@
+{
+  "contract_version": 1,
+  "run_id": "3f1c2a9e-7b4d-5e21-9a0c-6d8e4f2b1c75",
+  "run_type": "daily",
+  "provenance": "live",
+  "model": {
+    "name": "us_vol_v1",
+    "version": "1",
+    "model_family": "volatility",
+    "config_hash": "51edf18948be4ad0aa821539b6920dca95e7f78781581a9697425138a5924c77"
+  },
+  "origins": {
+    "date_from": "2026-11-30",
+    "date_to": "2026-11-30",
+    "dates": [
+      "2026-11-30"
+    ]
+  },
+  "code": {
+    "norn_version": "0.2.0",
+    "norn_git_sha": "0123456789abcdef0123456789abcdef01234567",
+    "arch_version": "7.2.0",
+    "numpy_version": "2.3.4",
+    "scipy_version": "1.16.3"
+  },
+  "diagnostics": {
+    "config": {
+      "ljung_box_sq_p": {
+        "threshold": 0.01
+      },
+      "nonconverged_share": {
+        "threshold": 0.02
+      },
+      "fallback_share": {
+        "threshold": 0.05
+      }
+    },
+    "config_hash": "bc68756aa5010945e2dc904f1b4477482957cc203cb6689442e33d563a27ca3f"
+  },
+  "started_at": "2026-11-30T23:05:01Z",
+  "finished_at": "2026-11-30T23:24:48Z",
+  "host": "fafnir-host",
+  "inputs": [
+    {
+      "read": "panel_prices",
+      "relations": [
+        "mart.fn_total_return_panel"
+      ],
+      "sources": [
+        {
+          "relation": "core.daily_price",
+          "max_ingestion_run_id": 48211,
+          "latest_loaded_at": "2026-11-30T22:41:07Z"
+        }
+      ],
+      "read_at": "2026-11-30T23:05:12Z",
+      "fafnir_version": "3.25.0",
+      "args": {
+        "start": "2016-12-01",
+        "end": "2026-11-30"
+      }
+    },
+    {
+      "read": "panel_bars",
+      "relations": [
+        "mart.fn_bars_panel"
+      ],
+      "sources": [
+        {
+          "relation": "core.daily_price",
+          "max_ingestion_run_id": 48211,
+          "latest_loaded_at": "2026-11-30T22:41:07Z"
+        }
+      ],
+      "read_at": "2026-11-30T23:05:12Z",
+      "fafnir_version": "3.25.0",
+      "args": {
+        "start": "2026-08-28",
+        "end": "2026-11-30"
+      }
+    },
+    {
+      "read": "panel_universe",
+      "relations": [
+        "mart.v_security_universe"
+      ],
+      "sources": [
+        {
+          "relation": "core.daily_price",
+          "max_ingestion_run_id": 48211,
+          "latest_loaded_at": "2026-11-30T22:41:07Z"
+        }
+      ],
+      "read_at": "2026-11-30T23:05:12Z",
+      "fafnir_version": "3.25.0",
+      "args": {
+        "as_of": "2026-11-30"
+      }
+    },
+    {
+      "read": "calendar_days",
+      "relations": [
+        "ref.trading_calendar"
+      ],
+      "sources": [
+        {
+          "relation": "core.daily_price",
+          "max_ingestion_run_id": 48211,
+          "latest_loaded_at": "2026-11-30T22:41:07Z"
+        }
+      ],
+      "read_at": "2026-11-30T23:05:12Z",
+      "fafnir_version": "3.25.0",
+      "args": {
+        "exchange": "XNYS",
+        "start": "2016-12-01",
+        "end": "2027-01-29"
+      }
+    },
+    {
+      "read": "factor_specific",
+      "relations": [
+        "factor.partition"
+      ],
+      "sources": [],
+      "read_at": "2026-11-30T23:05:14Z",
+      "fafnir_version": "3.25.0",
+      "args": {
+        "model": "us_equity_v1@1",
+        "start": "2026-08-28",
+        "end": "2026-11-30",
+        "delisted_only": true
+      },
+      "fu_run_id": "8a6e0f4c-1d2b-4c3a-9e5f-7b8c9d0e1f2a"
+    },
+    {
+      "read": "norn_state",
+      "session": "2026-11-27",
+      "sha256": "c2a1eac86a4235cd1937ea9ec2226708bc663ff1568bd64a5cfbe0ed7de42b2e",
+      "run_id": "5b2d1e8f-3c4a-5d6e-8f7a-9b0c1d2e3f4a"
+    }
+  ],
+  "outputs": [
+    {
+      "path": "security_state/model=us_vol_v1.1/year=2026/3f1c2a9e-7b4d-5e21-9a0c-6d8e4f2b1c75.parquet",
+      "dataset": "security_state",
+      "sha256": "e647978c46aa595378630a84dff752382b7441b7496eab8adde049ec0b3f481c",
+      "row_count": 5212,
+      "year": 2026,
+      "date_from": "2026-11-30",
+      "date_to": "2026-11-30",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_ewma__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_ewma__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_ewma__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_ewma__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_ewma__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_har_rv__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_har_rv__var_h5",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_har_rv__var_h21",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_har_rv__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_har_rv__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_har_rv__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_har_rv__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "security_monthend/model=us_vol_v1.1/year=2026/3f1c2a9e-7b4d-5e21-9a0c-6d8e4f2b1c75.parquet",
+      "dataset": "security_monthend",
+      "sha256": "5bb409737256e9d059167b38627c24507bdfcc893a1701da415a0e2f0f4bdcf4",
+      "row_count": 15336,
+      "year": 2026,
+      "date_from": "2026-11-30",
+      "date_to": "2026-11-30",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "series_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "variance",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "security_param/model=us_vol_v1.1/year=2026/3f1c2a9e-7b4d-5e21-9a0c-6d8e4f2b1c75.parquet",
+      "dataset": "security_param",
+      "sha256": "3bd5ae44fa1ac108d33b691d4b06badc02182f9a73a1f603b2b7cf5aaa50eda1",
+      "row_count": 10224,
+      "year": 2026,
+      "date_from": "2026-11-30",
+      "date_to": "2026-11-30",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "series_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "refit_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "training_start",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "training_end",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "n_obs",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "mu",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "omega",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "alpha",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "gamma",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "beta",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "nu",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "skew_lambda",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "kappa",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_b0",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_bd",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_bw",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_bm",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "unconditional_var",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "long_run_var_shrunk",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_q95",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_q99",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_es95",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_es99",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "loglik",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "converged",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "param.parquet",
+      "dataset": "param",
+      "sha256": "ab85846bbaa9f8608c2e7997e5dfe0c234d8b720dc701b40c06282d7f41339f2",
+      "row_count": 1,
+      "year": null,
+      "date_from": "2026-11-30",
+      "date_to": "2026-11-30",
+      "columns": [
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "level",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "entity_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "refit_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "training_start",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "training_end",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "n_obs",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "params",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "loglik",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "converged",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "aggregate_state.parquet",
+      "dataset": "aggregate_state",
+      "sha256": "6c37d2238c56c73bcb5f06d8c363d500642d02172537ab90664f5cbe3e9a273b",
+      "row_count": 1,
+      "year": null,
+      "date_from": "2026-11-30",
+      "date_to": "2026-11-30",
+      "columns": [
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "level",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "entity_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "refit_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "aggregate_forecast.parquet",
+      "dataset": "aggregate_forecast",
+      "sha256": "935d9cdd18341f2c3f8ee7e87a8feea4e6a223b8043f25b359d72ad4741282a3",
+      "row_count": 3,
+      "year": null,
+      "date_from": "2026-11-30",
+      "date_to": "2026-11-30",
+      "columns": [
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "level",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "entity_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "variance",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "long_run_variance",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "blend_weight",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "diagnostic.parquet",
+      "dataset": "diagnostic",
+      "sha256": "7d7893d42bb7af30b059ce48410e0a2cfb9e179a68e65109365475220531731e",
+      "row_count": 12,
+      "year": null,
+      "date_from": "2026-11-30",
+      "date_to": "2026-11-30",
+      "columns": [
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "scope",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "level",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "entity_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "value",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "threshold",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "breached",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "universe": {
+      "min": 5212,
+      "max": 5212
+    },
+    "refused": {
+      "short_history": 341,
+      "no_range": 17
+    },
+    "fallback": {
+      "not_converged": 21,
+      "nonstationary": 9
+    },
+    "pending": {},
+    "nonconverged": 21,
+    "input_dq_rows": 4,
+    "fits": 10225
+  },
+  "flag_bits": [
+    {
+      "bit": 0,
+      "name": "fallback",
+      "meaning": "The fallback rule is in force: the row carries the EWMA state."
+    },
+    {
+      "bit": 1,
+      "name": "short_history",
+      "meaning": "Fewer sessions than the series' minimum history; the value is null."
+    },
+    {
+      "bit": 2,
+      "name": "member_pending",
+      "meaning": "An aggregate with a member whose return is pending."
+    },
+    {
+      "bit": 3,
+      "name": "persistence_capped",
+      "meaning": "The persistence cap bound above 63 sessions (norn methodology 6.6)."
+    }
+  ],
+  "limitations": [
+    {
+      "code": "var_10d_approximation",
+      "text": "Ten-session VaR and ES scale the one-session distribution; they ignore the change of shape under aggregation."
+    },
+    {
+      "code": "survivorship_pending",
+      "text": "A security's target waits on fu's imputed delisting return; until it is loaded the target is pending, never scored."
+    }
+  ]
+}

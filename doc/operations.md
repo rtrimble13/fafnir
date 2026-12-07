@@ -2713,8 +2713,9 @@ The forecast platform ([master roadmap](plans/operation-fafnir-forecasts-master-
 milestones. What exists so far is the `forecast` schema (migration 0058,
 [data dictionary](data_dictionary.md#schema-forecast)): the registry, the run
 record, the small results, the targets and accuracy, and the sixteen
-`mart.v_forecast_*` views. Nothing writes it yet: the registry sync comes with
-A2.2 and the loader with VM-A7.
+`mart.v_forecast_*` views; the contract with norn (the manifest and registry
+schemas); and the registry command, [below](#fafnir-forecast-registry-sync). The
+loader, which writes runs into the schema and the store, arrives with VM-A7.
 
 ### Applying migration 0058
 
@@ -2749,6 +2750,155 @@ orphaning the row. Nothing repoints forecast rows yet: report such a merge rathe
 than working around it. The down migration drops
 the schema with everything in it, and leaves the Parquet files on disk; its header
 says how to keep a copy first and how to get the data back.
+
+### Settings
+
+`[forecast]` in the rc file ([etc/fafnirrc](../etc/fafnirrc)). Nothing of the
+forecast platform is on the root disk: on the host each directory is on the data
+volume, owned by the service user, mode 0750 (issue VP1.2 of the [roadmap](plans/forecast-platform-roadmap.md#vp1-issues)).
+
+| Setting | Default | What it is |
+|---|---|---|
+| `store_dir` | `var/fafnir/forecast` | The forecast store: Parquet files of security-level forecasts, registered in `forecast.partition`. On the host, `/mnt/fafnir-data/forecast`. |
+| `artifact_dir` | `var/fafnir/forecast-artifacts` | Where norn writes a run's artifact and the loader reads it. Beside the store, never inside it. |
+| `norn_state_dir` | `var/fafnir/norn-state` | norn's run state between runs (its `--state-dir`). |
+| `norn_work_dir` | `var/fafnir/norn-work` | norn's scratch space while it computes, and its `TMPDIR`. |
+| `artifact_retention_days` | 30 | Days an artifact is kept after its load, and a superseded run's files after they were superseded. |
+
+`fafnir config get forecast_store_dir` and `fafnir config get forecast_artifact_dir`
+print the first two for scripts. The nightly step's keys come with VM-A12.
+
+### `fafnir forecast registry sync`
+
+norn owns the definitions of series, aggregates, asset classes and model versions.
+fafnir stores them so that a run can be checked against them and a reader can see
+what a forecast is ([ADR 0039 §7](adr/0039-forecast-outputs-load-from-run-artifacts.md)).
+norn exports its registry as one JSON file (`norn registry export`), and this
+command loads it:
+
+```bash
+fafnir forecast registry sync registry.json --dry-run    # say what would change
+fafnir forecast registry sync registry.json
+fafnir forecast registry sync registry.json --json       # the plan as one JSON object
+```
+
+What it does:
+
+- **Adds** series, aggregates, asset classes and model versions the warehouse does
+  not hold.
+- **Updates** what may still change: a series', aggregate's or asset class's
+  description, definition version, inputs and other fields, a status that moves
+  forward, and a model version that is still `draft`.
+- **Publishes** a draft model version when the file says `published`.
+- **Refuses the whole file**, writing nothing of it, harmless parts included, with
+  one `Refused:` line per reason, when it would:
+  - change a model version that has left `draft`: a different configuration, a
+    different series list, or a return to `draft`. A change that alters outputs is
+    a new model version;
+  - move a status backward. A series moves only `research` → `candidate` →
+    `active` → `deprecated` → `retired`, an aggregate `gated` → `active` →
+    `retired`, an asset class `active` → `retired`;
+  - name a `fu_model_ref` (Phase B: the fu model version a series reads, written
+    `NAME@VERSION`) that `mart.v_factor_model` does not hold. Sync fu's registry
+    first;
+  - retire a series that the `production` version of a model names. Remove it in
+    a new version, promote that version, and retire it then;
+  - change what a stored value means (`target`, `level`, `method`, `unit`,
+    `horizons`, `stored_horizons`, `cadence`) for a series that a version past
+    `draft` names: a different series is a new code;
+  - name a benchmark, a proxy aggregate or a proxy security that is neither in the
+    file nor stored.
+- **Never deletes.** A stored series the file no longer lists is left as it is and
+  named in the output. Retirement is `"status": "retired"`: the row, its history
+  and its lineage stay. Removing a version's files is `fafnir forecast purge`
+  (VM-A7), an operator act.
+- **Never sets `production`.** That is `fafnir forecast promote` (VM-A7).
+
+Running it twice changes nothing the second time. It exits 0 when the file was
+applied or changed nothing, and 1 when the file was malformed or refused.
+
+### The registry file
+
+The shape is [`doc/schemas/forecast-registry.schema.json`](schemas/forecast-registry.schema.json),
+and [`doc/schemas/examples/forecast-registry.example.json`](schemas/examples/forecast-registry.example.json)
+is a small valid file. In outline:
+
+```json
+{
+  "registry_version": 1,
+  "series": [
+    {"code": "sec_vol_gjr_skewt", "name": "Security volatility, GJR-GARCH(1,1) skew-t",
+     "target": "variance", "level": "security", "method": "gjr_skewt",
+     "unit": "variance_per_session", "horizons": [1, 5, 10, 21, 63, 126, 252],
+     "stored_horizons": [], "cadence": "daily",
+     "definition_ref": "norn.volatility.garch", "definition_version": "1",
+     "min_history_sessions": 504, "benchmark": "sec_vol_ewma", "status": "candidate"}
+  ],
+  "aggregates": [
+    {"code": "us_market", "name": "US market", "kind": "market",
+     "universe": "common_stock", "weighting": "cap_prior_close",
+     "definition": {"...": "the membership rule"}, "status": "active"}
+  ],
+  "asset_classes": [
+    {"code": "us_equity", "name": "US equity", "construction": "aggregate",
+     "proxy_aggregate": "us_market", "first_origin": "2001-01-02"}
+  ],
+  "models": [
+    {"name": "us_vol_v1", "version": "1", "model_family": "volatility",
+     "start_date": "2001-01-02", "status": "published",
+     "config": {"...": "the full configuration"},
+     "config_hash": "<sha256>",
+     "series": [
+       {"code": "sec_vol_ewma", "role": "benchmark", "position": 0, "definition_version": "1"},
+       {"code": "sec_vol_gjr_skewt", "role": "challenger", "position": 1, "definition_version": "1"}
+     ]}
+  ]
+}
+```
+
+Rules the schema cannot state, which the command enforces: `horizons` ascending,
+each once, and `stored_horizons` among them; a model's series `position`s exactly 0
+to n-1, each once (the order of its column groups in the wide Parquet files);
+every series a model names in the file's `series`; and `config_hash` the hash of
+the model document, below.
+
+### The forecast model hash
+
+`config_hash` identifies a forecast model version, as it does a factor model's: two
+versions with different hashes are different models, and the same hash under
+another version label is refused as a duplicate. norn writes it into every run's
+manifest, and the loader (VM-A7) refuses a run whose hash is not the stored one.
+norn computes it in `norn.artifacts.registry.config_hash`, fafnir in
+`fafnir.forecast.registry.config_hash`, by this rule
+([ADR 0039 §7](adr/0039-forecast-outputs-load-from-run-artifacts.md)):
+
+1. Build the **model document**: an object with exactly five keys.
+   - `name`
+   - `model_family`
+   - `start_date` (`YYYY-MM-DD`)
+   - `config`
+   - `series`: the model's series in `position` order, each an object with
+     exactly `code`, `role`, `position` and `definition_version` (empty string
+     when absent or null).
+2. Serialise it as JSON with object keys sorted, no whitespace between tokens
+   (`,` and `:` as separators) and non-ASCII characters written as themselves.
+   A number with an integral value is written as an integer, so `100.0` and `100`
+   are one number with one hash; any other number is written in its shortest form
+   that reads back to the same value (Python's `repr` of the float). NaN and
+   infinities are refused.
+3. Take the sha256 of the UTF-8 bytes, as lower-case hex.
+
+Unlike the factor rule, the **name is in the document** (ADR 0039 §7, norn ADR
+0008 §4): `us_vol_v1` and a model with its configuration under another name are
+different models. The version label and the status are not: neither changes a
+number. The forecast rule is a copy of the factor rule's serialisation, not an
+import of it, so a change to one cannot move the other's hashes. The example
+file's models hash to
+
+- `us_vol_v1@1`: `51edf18948be4ad0aa821539b6920dca95e7f78781581a9697425138a5924c77`
+- `us_cma_v1@1`: `d31e67422cfa920f2917791f9a10fd467748d352f5a20dd67c874f6def934fc1`
+
+which a test pins on this side and norn reproduces on its own.
 
 ## Maintenance tasks
 

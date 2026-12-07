@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rtrimble13/fafnir/blob/main/doc/schemas/forecast-registry.schema.json",
+  "title": "Forecast registry file, version 1",
+  "description": "The file norn exports (`norn registry export`) and `fafnir forecast registry sync` loads: the series library, the aggregates, the asset classes and the model versions (fafnir ADR 0039 section 7; norn ADR 0008). This file in rtrimble13/fafnir is the authoritative copy; norn vendors it byte for byte, and each repository tests the example against it. A change to it is a new registry_version, made in both repositories together. Rules a schema cannot state are enforced by the command: horizons ascending and stored_horizons among them; a model's series positions exactly 0 to n-1; every series a model names is in `series`; a benchmark or proxy aggregate names a series or aggregate in the file or already stored; fu_model_ref names a fu model version fafnir holds; and config_hash is the sha256 of the model document (doc/operations.md, 'The forecast model hash').",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["registry_version", "series"],
+  "properties": {
+    "registry_version": { "const": 1 },
+    "generated_by": {
+      "type": "object",
+      "description": "Who wrote the file: norn's version and commit. Informational.",
+      "additionalProperties": true
+    },
+    "series": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/series" }
+    },
+    "aggregates": {
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/aggregate" }
+    },
+    "asset_classes": {
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/asset_class" }
+    },
+    "models": {
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/model" }
+    }
+  },
+  "$defs": {
+    "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+    "date": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "optional_date": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/date" }] },
+    "sessions": {
+      "type": ["array", "null"],
+      "items": { "type": "integer", "minimum": 1 },
+      "uniqueItems": true,
+      "description": "XNYS sessions after the origin, ascending."
+    },
+    "series": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "name", "target", "level", "method", "unit", "cadence"],
+      "properties": {
+        "code": { "$ref": "#/$defs/code", "description": "The series' stable name: sec_vol_garch_t, agg_vol_ewma, sec_rv_yz_21. Never reused for another definition." },
+        "name": { "type": "string" },
+        "description": { "type": ["string", "null"] },
+        "target": { "enum": ["variance", "return", "quantile", "cma", "covariance", "realized"], "description": "quantile is reserved: VaR and ES are derived from variance series in v1." },
+        "level": { "enum": ["security", "aggregate", "asset_class", "factor"], "description": "factor is reserved for Phase B." },
+        "method": { "$ref": "#/$defs/code", "description": "The estimator: ewma, garch_t, gjr_skewt, har_rv, yang_zhang, capm, building_block, lw ... (norn's methodology)." },
+        "unit": { "enum": ["log_return", "variance_per_session", "annual_rate", "monthly_covariance"] },
+        "horizons": { "$ref": "#/$defs/sessions", "description": "Every horizon served. Empty for a realized series." },
+        "stored_horizons": { "$ref": "#/$defs/sessions", "description": "The horizons stored; the rest are derived on read (fafnir ADR 0038 section 3). A subset of horizons." },
+        "cadence": { "enum": ["daily", "month_end"] },
+        "definition_ref": { "type": ["string", "null"], "description": "The norn module path of the implementation." },
+        "definition_version": { "type": ["string", "null"], "description": "The library's current version of the definition." },
+        "inputs": { "type": ["object", "null"], "description": "The bulk reads the definition depends on." },
+        "min_history_sessions": { "type": ["integer", "null"], "minimum": 0 },
+        "benchmark": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/code" }], "description": "The code of the series this one must beat out of sample. Null: it is a benchmark or an estimate." },
+        "fu_model_ref": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}@[A-Za-z0-9._-]{1,32}$" }],
+          "description": "Phase B only: the fu model version the series reads, NAME@VERSION."
+        },
+        "first_origin": { "$ref": "#/$defs/optional_date" },
+        "status": {
+          "enum": ["research", "candidate", "active", "deprecated", "retired", null],
+          "description": "Default research. Moves only forward, in this order."
+        }
+      }
+    },
+    "aggregate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "name", "kind", "universe", "weighting", "definition"],
+      "properties": {
+        "code": { "$ref": "#/$defs/code", "description": "us_market, us_size_1 ... us_size_5; sectors us_sic_<code>." },
+        "name": { "type": "string" },
+        "kind": { "enum": ["market", "size_bucket", "sector"] },
+        "universe": { "type": "string", "minLength": 1, "description": "The member universe: common_stock." },
+        "weighting": { "enum": ["cap_prior_close"] },
+        "definition": { "type": "object", "description": "The membership rule: breakpoints, review cadence; for sectors the SIC map_version." },
+        "definition_version": { "type": ["string", "null"] },
+        "first_date": { "$ref": "#/$defs/optional_date" },
+        "status": { "enum": ["gated", "active", "retired", null], "description": "Default active. Moves only forward, in this order." },
+        "gate": { "type": ["string", "null"], "description": "What a gated aggregate waits on. Required when gated." }
+      },
+      "if": { "properties": { "status": { "const": "gated" } }, "required": ["status"] },
+      "then": { "required": ["gate"], "properties": { "gate": { "type": "string", "minLength": 1 } } }
+    },
+    "asset_class": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "name", "construction"],
+      "properties": {
+        "code": { "$ref": "#/$defs/code", "description": "us_equity, ust_short, ust_intermediate, ust_long, cash, intl_developed ..." },
+        "name": { "type": "string" },
+        "construction": { "enum": ["aggregate", "treasury_curve", "risk_free", "proxy_security"] },
+        "proxy_aggregate": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/code" }], "description": "The aggregate's code; exactly when construction is aggregate." },
+        "proxy_security_id": { "type": ["integer", "null"], "minimum": 1, "description": "fafnir's security_id of the proxy ETF; exactly when construction is proxy_security." },
+        "curve_series": { "type": ["array", "null"], "items": { "type": "string", "minLength": 1 }, "description": "FRED codes; exactly when construction is treasury_curve or risk_free." },
+        "duration_bucket": { "enum": ["short", "intermediate", "long", null], "description": "Exactly when construction is treasury_curve." },
+        "inception_date": { "$ref": "#/$defs/optional_date" },
+        "first_origin": { "$ref": "#/$defs/optional_date" },
+        "gap_note": { "type": ["string", "null"], "description": "What is absent and why; printed with every CMA table." },
+        "status": { "enum": ["active", "retired", null], "description": "Default active." }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "construction": { "const": "aggregate" } } },
+          "then": { "required": ["proxy_aggregate"], "properties": { "proxy_aggregate": { "$ref": "#/$defs/code" } } }
+        },
+        {
+          "if": { "properties": { "construction": { "const": "proxy_security" } } },
+          "then": { "required": ["proxy_security_id"], "properties": { "proxy_security_id": { "type": "integer" } } }
+        },
+        {
+          "if": { "properties": { "construction": { "enum": ["treasury_curve", "risk_free"] } } },
+          "then": { "required": ["curve_series"], "properties": { "curve_series": { "type": "array", "minItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "construction": { "const": "treasury_curve" } } },
+          "then": { "required": ["duration_bucket"], "properties": { "duration_bucket": { "enum": ["short", "intermediate", "long"] } } }
+        }
+      ]
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "model_family", "start_date", "config", "config_hash", "series"],
+      "properties": {
+        "name": { "$ref": "#/$defs/code", "description": "us_vol_v1, us_ret_v1, us_cma_v1." },
+        "version": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$" },
+        "model_family": { "enum": ["volatility", "return", "cma", "factor_risk", "factor_return"], "description": "factor_risk and factor_return are reserved for Phase B." },
+        "start_date": { "$ref": "#/$defs/date" },
+        "status": {
+          "enum": ["draft", "published", null],
+          "description": "Default draft. A draft may still change; published is frozen. production and superseded are set by `fafnir forecast promote`, never by a file."
+        },
+        "config": { "type": "object", "description": "The full model configuration: every number that changes an output." },
+        "config_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "role", "position"],
+            "properties": {
+              "code": { "$ref": "#/$defs/code" },
+              "role": { "enum": ["benchmark", "challenger"] },
+              "position": { "type": "integer", "minimum": 0, "description": "The series' column-group order in this model's wide files, from 0." },
+              "definition_version": { "type": ["string", "null"], "description": "The definition version this model version uses." }
+            }
+          }
+        }
+      }
+    }
+  }
+}

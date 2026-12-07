@@ -1,0 +1,188 @@
+{
+  "description": "Expected derived horizons, VaR and ES (fafnir ADR 0044 section 4; norn methodology 6.5, 6.6 and 6.11). duk.datasource.forecast_horizons and norn's term structure are both held to these values, so the number served and the number scored cannot drift apart. Variances are of daily log total returns, decimal; variance[h] is cumulative over sessions t+1 ... t+h; VaR and ES are losses, positive, in log-return units, with a mean of the risk-free log return over the horizon (zero excess). Ten-session VaR and ES scale the one-session constants by the square root of variance[10], an approximation. Above blend_start_h a challenger's per-session variance is (1 - w_k) m_k + w_k long_run_var_shrunk with w_k = 1 - blend_delta^(k - blend_start_h), m_k on the capped persistence when phi exceeds phi_cap.",
+  "constants": {
+    "phi_cap": 0.995,
+    "blend_start_h": 63,
+    "blend_delta": 0.998
+  },
+  "cases": [
+    {
+      "name": "garch_t_uncapped",
+      "method": "garch_t",
+      "note": "phi = 0.98 is under the cap: the fitted term structure to 63 sessions, blended towards the shrunk long-run variance above.",
+      "params": {
+        "omega": 6e-06,
+        "alpha": 0.08,
+        "beta": 0.9,
+        "gamma": 0.0,
+        "kappa": 0.5,
+        "nu": 6.0,
+        "long_run_var_shrunk": 0.00032,
+        "z_q95": -1.586600055166926,
+        "z_q99": -2.565978006276703,
+        "z_es95": 2.213308767237332,
+        "z_es99": 3.2925450628162833
+      },
+      "var_h1": 0.0005,
+      "rf_log_return": {
+        "1": 0.00016,
+        "10": 0.0016
+      },
+      "expected": {
+        "phi": 0.98,
+        "long_run_variance": 0.00029999999999999976,
+        "persistence_capped": false,
+        "variance": {
+          "1": 0.0005,
+          "5": 0.002460792032,
+          "10": 0.004829271931124531,
+          "21": 0.009757441876800076,
+          "63": 0.026099453625233165,
+          "64": 0.02645539253087351,
+          "126": 0.04699394487262923,
+          "252": 0.08594265597351654,
+          "756": 0.24291721383771617,
+          "1260": 0.4026135740409645,
+          "2520": 0.8049778651319534
+        },
+        "var": {
+          "1": {
+            "0.05": 0.035317455764581625,
+            "0.01": 0.0572170125080409
+          },
+          "10": {
+            "0.05": 0.10865753921039446,
+            "0.01": 0.17671741510326472
+          }
+        },
+        "es": {
+          "1": {
+            "0.05": 0.049331088587389334,
+            "0.01": 0.07346354579438526
+          },
+          "10": {
+            "0.05": 0.15220938466102926,
+            "0.01": 0.22720871280901536
+          }
+        }
+      }
+    },
+    {
+      "name": "gjr_skewt_capped",
+      "method": "gjr_skewt",
+      "note": "phi = alpha + beta + gamma*kappa = 0.9972 is above phi_cap: to 63 sessions the fitted phi and its V_L, above them phi_cap and the shrunk long-run variance. The skew-t constants are stated inputs; their derivation from (nu, zeta) is norn's, tested there.",
+      "params": {
+        "omega": 7e-07,
+        "alpha": 0.02,
+        "beta": 0.91,
+        "gamma": 0.12,
+        "kappa": 0.56,
+        "nu": 7.0,
+        "skew_lambda": -0.12,
+        "long_run_var_shrunk": 0.00028,
+        "z_q95": -1.7012,
+        "z_q99": -2.6385,
+        "z_es95": 2.2417,
+        "z_es99": 3.2154
+      },
+      "var_h1": 0.0002,
+      "rf_log_return": {
+        "1": 0.00016,
+        "10": 0.0016
+      },
+      "expected": {
+        "phi": 0.9972000000000001,
+        "long_run_variance": 0.0002500000000000077,
+        "persistence_capped": true,
+        "variance": {
+          "1": 0.0002,
+          "5": 0.0010013960854849267,
+          "10": 0.002006253189723338,
+          "21": 0.004228885147061992,
+          "63": 0.012858486059898918,
+          "64": 0.01308026573626454,
+          "126": 0.027523364502937207,
+          "252": 0.05966163706587184,
+          "756": 0.19863388309489083,
+          "1260": 0.3396912779485066,
+          "2520": 0.6924893985451104
+        },
+        "var": {
+          "1": {
+            "0.05": 0.023898601123091095,
+            "0.01": 0.03715402484321412
+          },
+          "10": {
+            "0.05": 0.0745988196779918,
+            "0.01": 0.11658162809803749
+          }
+        },
+        "es": {
+          "1": {
+            "0.05": 0.031542425427717666,
+            "0.01": 0.0453126228845445
+          },
+          "10": {
+            "0.05": 0.09880847288511299,
+            "0.01": 0.14242168163215074
+          }
+        }
+      }
+    },
+    {
+      "name": "ewma_benchmark",
+      "method": "ewma",
+      "note": "The EWMA benchmark: the square-root-of-time rule, never capped or blended; Normal constants.",
+      "params": {
+        "ewma_lambda": 0.94,
+        "z_q95": -1.6448536269514729,
+        "z_q99": -2.3263478740408408,
+        "z_es95": 2.0627128075074253,
+        "z_es99": 2.665214220345808
+      },
+      "var_h1": 0.00036,
+      "rf_log_return": {
+        "1": 0.00016,
+        "10": 0.0016
+      },
+      "expected": {
+        "phi": 1.0,
+        "long_run_variance": null,
+        "persistence_capped": false,
+        "variance": {
+          "1": 0.00036,
+          "5": 0.0018000000000000002,
+          "10": 0.0036000000000000003,
+          "21": 0.007560000000000001,
+          "63": 0.022679999999999968,
+          "64": 0.023039999999999967,
+          "126": 0.04535999999999992,
+          "252": 0.09071999999999983,
+          "756": 0.2721600000000011,
+          "1260": 0.4536000000000147,
+          "2520": 0.9072000000000486
+        },
+        "var": {
+          "1": {
+            "0.05": 0.031048903272533453,
+            "0.01": 0.043979347471157317
+          },
+          "10": {
+            "0.05": 0.09709121761708837,
+            "0.01": 0.13798087244245047
+          }
+        },
+        "es": {
+          "1": {
+            "0.05": 0.038977223783143576,
+            "0.01": 0.050408884331375796
+          },
+          "10": {
+            "0.05": 0.12216276845044552,
+            "0.01": 0.1583128532207485
+          }
+        }
+      }
+    }
+  ]
+}
