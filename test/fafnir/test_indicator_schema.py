@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from test.fafnir.later_migrations import without_later
 
 import pytest
 from psycopg import errors
@@ -167,24 +168,26 @@ def loaded(indicator_db):
 # The migration
 # ---------------------------------------------------------------------------
 def test_0057_runs_up_down_and_up_and_leaves_the_treasury_tables(indicator_db):
-    assert m.rollback(indicator_db.dsn, steps=1) == ["0057"]
-    for table in TABLES:
-        assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is None
-    # 0050's objects never belonged to 0057.
-    for relation in ("core.economic_series", "mart.v_treasury_rate"):
-        assert indicator_db.fetchval("SELECT to_regclass(%s)", (relation,))
-    assert m.migrate(indicator_db.dsn) == ["0057"]
-    for table in TABLES:
-        assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is not None
-    # And the migration wrote no indicator row on the way (EI-R7).
-    for table in TABLES:
-        assert indicator_db.fetchval(f"SELECT count(*) FROM {table}") == 0, table
+    with without_later(indicator_db.dsn, "0057"):
+        assert m.rollback(indicator_db.dsn, steps=1) == ["0057"]
+        for table in TABLES:
+            assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is None
+        # 0050's objects never belonged to 0057.
+        for relation in ("core.economic_series", "mart.v_treasury_rate"):
+            assert indicator_db.fetchval("SELECT to_regclass(%s)", (relation,))
+        assert m.migrate(indicator_db.dsn, target="0057") == ["0057"]
+        for table in TABLES:
+            assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is not None
+        # And the migration wrote no indicator row on the way (EI-R7).
+        for table in TABLES:
+            assert indicator_db.fetchval(f"SELECT count(*) FROM {table}") == 0, table
 
 
 def test_the_down_refuses_while_the_registry_holds_anything(indicator_db):
     _series(indicator_db)
-    with pytest.raises(Exception, match="cannot roll back 0057"):
-        m.rollback(indicator_db.dsn, steps=1)
+    with without_later(indicator_db.dsn, "0057"):
+        with pytest.raises(Exception, match="cannot roll back 0057"):
+            m.rollback(indicator_db.dsn, steps=1)
     states = dict((v, s) for v, _, s in m.status(indicator_db.dsn))
     assert states["0057"] == "applied"
     assert indicator_db.fetchval("SELECT count(*) FROM core.indicator_series") == 1

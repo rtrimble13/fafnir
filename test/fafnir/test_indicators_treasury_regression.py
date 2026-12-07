@@ -16,6 +16,8 @@ The three must be identical. The rates are SYNTHETIC, as are the indicator rows.
 
 from __future__ import annotations
 
+from test.fafnir.later_migrations import without_later
+
 import psycopg
 import pytest
 from click.testing import CliRunner
@@ -154,10 +156,11 @@ def test_treasury_reads_are_byte_identical_before_and_after_0057(indicator_db):
     dsn = indicator_db.dsn
     _observe(indicator_db)
 
-    assert m.rollback(dsn, steps=1) == ["0057"]
-    before = _snapshot(dsn)
-    assert m.migrate(dsn) == ["0057"]
-    after = _snapshot(dsn)
+    with without_later(dsn, "0057"):
+        assert m.rollback(dsn, steps=1) == ["0057"]
+        before = _snapshot(dsn)
+        assert m.migrate(dsn, target="0057") == ["0057"]
+        after = _snapshot(dsn)
     _indicators(indicator_db)
     with_indicators = _snapshot(dsn)
 
