@@ -37,7 +37,7 @@ Conventions:
 
 ## Inventory
 
-Eight schemas: the seven below plus `public`, which holds only the `pg_stat_statements`
+Nine schemas: the eight below plus `public`, which holds only the `pg_stat_statements`
 extension's two views and three functions (query statistics, no fafnir data). Row
 counts are as of 2026-10-31, to give the scale: exact where a section below quotes a
 count, the planner's estimate otherwise. They are not maintained.
@@ -103,6 +103,11 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`factor.run`, `factor.current_run`, `factor.partition`](#the-run-record-factorrun-factorcurrent_run-factorpartition) | tables | `run_id`; `(model_id, trade_date)`; `partition_id` | `factor load` (M6) | 0 |
 | [`factor.factor_return`, `factor.regression_stat`, `factor.factor_covariance`, `factor.index_level`, `factor.diagnostic`](#the-results-factorfactor_return-factorregression_stat-factorfactor_covariance-factorindex_level-factordiagnostic) | tables | see the section | `factor load` (M6) | 0 |
 | [`mart.v_factor_*`](#the-factor-platforms-views-views) | views (11) | the factor table's | — | — |
+| [`forecast.model_def`, `forecast.series_def`, `forecast.model_series`, `forecast.aggregate_def`, `forecast.asset_class_def`](#the-registry-forecastmodel_def-forecastseries_def-forecastmodel_series-forecastaggregate_def-forecastasset_class_def) | tables | `model_id`; `series_id`; `(model_id, series_id)`; `aggregate_id`; `asset_class_id` | `forecast registry sync` | 0 (0058; nothing loaded yet) |
+| [`forecast.run`, `forecast.designated_run`, `forecast.partition`](#the-run-record-forecastrun-forecastdesignated_run-forecastpartition) | tables | `run_id`; `(model_id, origin_date)`; `partition_id` | `forecast load` (VM-A7) | 0 |
+| [`forecast.param`, `forecast.aggregate_state`, `forecast.aggregate_forecast`, `forecast.cma`, `forecast.asset_class_covariance`](#the-small-results-forecastparam-forecastaggregate_state-forecastaggregate_forecast-forecastcma-forecastasset_class_covariance) | tables | see the section | `forecast load` (VM-A7) | 0 |
+| [`forecast.aggregate_target`, `forecast.pending_target`, `forecast.accuracy`, `forecast.diagnostic`](#targets-and-accuracy-forecastaggregate_target-forecastpending_target-forecastaccuracy-forecastdiagnostic) | tables | see the section | `forecast load` (VM-A8) | 0 |
+| [`mart.v_forecast_*`](#the-forecast-platforms-views-views) | views (16) | the forecast table's | — | — |
 
 The mart functions are `mart.fn_statements_as_of` (two forms),
 `mart.fn_fundamentals_ttm`, `mart.fn_fundamental_panel`,
@@ -115,10 +120,10 @@ they serve.
 
 | Role | Schemas it can use | Reads | Writes |
 |---|---|---|---|
-| `fafnir_ingest` | all seven | everything | `landing`, `core`, `ref`, `ops` (0001's default privileges) and `factor` (0049's). `meta` and the mart objects belong to the role that runs the migrations. |
+| `fafnir_ingest` | all eight | everything | `landing`, `core`, `ref`, `ops` (0001's default privileges), `factor` (0049's) and `forecast` (0058's). `meta` and the mart objects belong to the role that runs the migrations. |
 | `fafnir_read` | `core`, `mart`, `ref` | the same | — |
 | `fafnir_app` | `mart`, `ref` | the same | — |
-| `fafnir_ops` | all seven | everything (SELECT only; the agent tier, migration 0021, ADR 0010) | — |
+| `fafnir_ops` | all eight | everything (SELECT only; the agent tier, migration 0021, ADR 0010) | — |
 
 - **`mart` is the read seam** ([ADR 0009](adr/0009-mart-is-the-read-seam.md)). Its
   views run with their owner's rights, so `fafnir_app` reads core-derived data without
@@ -131,6 +136,11 @@ they serve.
   reads it directly** (migration 0049, [ADR 0024](adr/0024-factor-storage-postgres-and-parquet.md)).
   `fafnir_read` and `fafnir_app` have no USAGE on the schema and read it through
   `mart.v_factor_*`. `fafnir_ingest` cannot create objects in it.
+- **`forecast` is written by `fafnir_ingest` and read by `fafnir_ops`; nobody else
+  reads it directly** (migration 0058, [ADR 0038](adr/0038-forecast-storage.md)), as
+  `factor` is. `fafnir_read` and `fafnir_app` (norn's `norn_app` is a member) have no
+  USAGE on the schema and read it through `mart.v_forecast_*`. `fafnir_ingest`
+  cannot create objects in it.
 - **Login roles.** Per-person and per-agent login roles are members of these groups.
   They are deployment facts, not migrations.
 - **`ops.api_key` is the exception in `ops`.** `fafnir_ops` does not read it
@@ -1691,6 +1701,42 @@ read seam over the [`factor` schema](#schema-factor): definer rights, never
 Units are the tables': returns are decimal (0.01 is 1%), covariance is daily
 variance.
 
+### The forecast platform's views (VIEWS)
+
+Migration 0058, [ADR 0037](adr/0037-forecast-platform.md) and
+[ADR 0038](adr/0038-forecast-storage.md). The read seam over the
+[`forecast` schema](#schema-forecast): definer rights, never `security_invoker`.
+`fafnir_read`, `fafnir_app` (and so norn's `norn_app`) and `fafnir_ops` read them;
+`duk forecast ...` will (VM-A9, [ADR 0044](adr/0044-duk-forecast-reads.md)). Each
+joins the model's name and version and the series' and entity's codes, so a reader
+needs no table of `forecast`. `entity_code` is the aggregate's or asset class's
+code; it is NULL for the factor level, reserved for Phase B.
+
+| View | What it holds (its COMMENT) | Columns |
+|---|---|---|
+| `mart.v_forecast_model` | Forecast model versions with their series: one row per model version and series, in position order (a version with no series yet is one row of NULLs). config is in it: duk derives horizons from its cap-and-blend constants (ADR 0044). | `model_id`, `model_name`, `model_version`, `model_family`, `model_status`, `config_hash`, `start_date`, `config`, `published_at`, `promoted_at`, `position`, `series_id`, `series_code`, `series_name`, `target`, `level`, `method`, `unit`, `horizons`, `stored_horizons`, `cadence`, `role`, `definition_version`, `series_status` |
+| `mart.v_forecast_series` | The series library, one row per series, with its benchmark's code. | `series_id`, `code`, `name`, `description`, `target`, `level`, `method`, `unit`, `horizons`, `stored_horizons`, `cadence`, `definition_ref`, `definition_version`, `inputs`, `min_history_sessions`, `benchmark_series_id`, `benchmark_code`, `fu_model_ref`, `first_origin`, `status`, `created_at`, `updated_at`, `retired_at` |
+| `mart.v_forecast_aggregate_def` | The aggregates norn forecasts, one row per aggregate. | `aggregate_id`, `code`, `name`, `kind`, `universe`, `weighting`, `definition`, `definition_version`, `first_date`, `status`, `gate`, `created_at`, `updated_at` |
+| `mart.v_forecast_asset_class_def` | The CMA asset classes, one row per class, with the proxy aggregate's code and the proxy ETF's current symbol (`core.security.primary_symbol`: a label, not an identifier; proxy_security_id is the identity). | `asset_class_id`, `code`, `name`, `construction`, `proxy_aggregate_id`, `proxy_aggregate_code`, `proxy_security_id`, `proxy_symbol`, `curve_series`, `duration_bucket`, `inception_date`, `first_origin`, `gap_note`, `status`, `created_at`, `updated_at` |
+| `mart.v_forecast_run` | Promoted forecast runs, without the manifest, the input lineage, the host, the manifest's checksum or the load id (those are the operations tier's, in `forecast.run`). | `run_id`, `model_id`, `model_name`, `model_version`, `run_type`, `claimed_provenance`, `provenance`, `date_from`, `date_to`, `norn_version`, `norn_git_sha`, `arch_version`, `config_hash`, `row_counts`, `status`, `started_at`, `finished_at`, `loaded_at`, `superseded_at` |
+| `mart.v_forecast_designated_run` | The designated run per model version and origin (model_id NULL: the realized set), with the provenance a reader reports. A reader of the store keeps only rows whose run_id is the one named here for their origin (ADR 0040 §4). | `model_id`, `model_name`, `model_version`, `origin_date`, `run_id`, `provenance`, `designated_at`, `replaced_run_id`, `reason` |
+| `mart.v_forecast_partition` | The forecast store's current Parquet files: what duk opens. Paths are relative to the store. Which run is designated for an origin is `mart.v_forecast_designated_run`. | `partition_id`, `run_id`, `dataset`, `model_id`, `year`, `path`, `sha256`, `row_count`, `date_from`, `date_to`, `columns` |
+| `mart.v_forecast_param` | Fitted parameters of aggregates and asset classes per model version, series, entity and refit, with the codes joined (entity_code NULL for the reserved factor level). | `param_id`, `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `level`, `entity_id`, `entity_code`, `refit_date`, `training_start`, `training_end`, `n_obs`, `params`, `loglik`, `converged`, `fallback_reason`, `run_id` |
+| `mart.v_forecast_aggregate_state` | Daily next-session variance of aggregates and asset classes, with model, series and entity codes. Every derivable horizon comes from it (ADR 0038 §3). | `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `level`, `entity_id`, `entity_code`, `origin_date`, `var_h1`, `param_id`, `input_dq`, `flags`, `run_id`, `provenance` |
+| `mart.v_forecast_aggregate_forecast` | Stored month-end horizons of aggregates and asset classes, with model, series and entity codes. variance is cumulative over the horizon. | `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `level`, `entity_id`, `entity_code`, `origin_date`, `horizon_sessions`, `variance`, `long_run_variance`, `blend_weight`, `input_dq`, `flags`, `run_id`, `provenance` |
+| `mart.v_forecast_cma` | Capital market assumptions per model version, class, origin, horizon and statistic, with the class's code and gap_note (what is absent and why, printed with every CMA table). | `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `asset_class_id`, `asset_class_code`, `origin_date`, `horizon_sessions`, `statistic`, `value`, `assumptions`, `gap_note`, `run_id`, `provenance` |
+| `mart.v_forecast_asset_class_covariance` | The asset-class covariance per model version, method and month-end: the upper triangle, row-major, in classes order, with the classes also as codes (class_codes). Monthly; a reader annualizes by x12. | `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `method`, `origin_date`, `n_classes`, `classes`, `class_codes`, `packed_upper`, `n_months`, `shrinkage`, `psd_min_eig`, `run_id`, `provenance` |
+| `mart.v_forecast_aggregate_target` | Realized targets of aggregates and asset classes, with the entity's code. A pending target reads as pending, with NULL values: never a zero. | `level`, `entity_id`, `entity_code`, `origin_date`, `horizon_sessions`, `matured_on`, `realized_log_return`, `realized_variance`, `pending`, `pending_reason`, `n_members`, `n_members_pending`, `run_id` |
+| `mart.v_forecast_pending_target` | Security targets waiting on a delisting return (and, once resolved, the run that scored them). | `security_id`, `origin_date`, `horizon_sessions`, `delisting_date`, `reason`, `run_id`, `resolved_run_id`, `resolved_at` |
+| `mart.v_forecast_accuracy` | Accuracy aggregates with model, series and entity codes. Live and backfilled are separate rows; n_pending and n_refused are stated with every value. | `accuracy_id`, `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `horizon_sessions`, `level`, `entity_id`, `entity_code`, `slice`, `origin_month`, `measure`, `provenance`, `value`, `n`, `n_pending`, `n_refused`, `n_flagged_input`, `complete_through`, `run_id`, `computed_at` |
+| `mart.v_forecast_diagnostic` | Diagnostics per run, with the model, series and entity named. | `diagnostic_id`, `run_id`, `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `origin_date`, `scope`, `name`, `level`, `entity_id`, `entity_code`, `value`, `threshold`, `breached` |
+
+**Not in `mart.v_forecast_run`:** `manifest`, `inputs`, `host`, `artifact_sha256`
+and `ingestion_run_id`. They name relations, load ids and a machine, and are the
+operations tier's (`forecast.run`), as `mart.v_factor_run` leaves them out.
+`mart.v_forecast_partition` leaves out files that are not current or have been
+removed. Units are the tables': see [Schema: `forecast`](#schema-forecast).
+
 ### Treasury rates (VIEWS and FUNCTIONS)
 
 Migration 0050, [ADR 0027](adr/0027-treasury-rates-from-fred.md). The read seam over
@@ -2623,6 +2669,426 @@ exposure read's columns:
 returns `security_id`, `date`, `run_id`, `covered`, `in_estu`, `total_return`,
 `return_imputed`, `specific_return`, `specific_risk`, `specific_risk_structural` and
 `regression_weight`.
+
+## Schema: `forecast`
+
+Migration 0058 ([ADR 0037](adr/0037-forecast-platform.md),
+[ADR 0038](adr/0038-forecast-storage.md),
+[ADR 0039](adr/0039-forecast-outputs-load-from-run-artifacts.md),
+[ADR 0040](adr/0040-forecast-point-in-time-rules.md); milestone VM-A2 of the
+[forecast platform roadmap](plans/forecast-platform-roadmap.md)). The forecast
+platform's registry, run record, small results, targets and accuracy. `norn`
+computes the forecasts and writes a run artifact; `fafnir forecast load` (VM-A7)
+promotes it into these tables and the forecast store; the registry is written by
+`fafnir forecast registry sync`. Nothing is loaded by the migration: every table
+starts empty.
+
+- **Security-level data is not here.** Each security's state, month-end horizons,
+  parameters, realized measures and targets are Parquet files under
+  `[forecast] store_dir`; `forecast.partition` is their register
+  ([ADR 0038](adr/0038-forecast-storage.md)).
+- **Model outputs are `DOUBLE PRECISION`.** They are estimates, not money. Every
+  stored output is finite: a CHECK refuses NaN and ±Infinity, and an undefined value
+  is NULL, never NaN.
+- **Units.** Horizons are XNYS sessions after the origin (the close of
+  `origin_date`). Variances are of log total returns: `var_h1` per session, a horizon's
+  `variance` cumulative over it. CMAs are annual decimals (0.06 is 6%); the
+  asset-class covariance is monthly.
+- **`level` and `entity_id`.** In `param`, `aggregate_state`, `aggregate_forecast`,
+  `aggregate_target`, `accuracy` and `diagnostic`, `entity_id` is an `aggregate_id`,
+  an `asset_class_id` or (reserved for Phase B) a `factor_id`, as `level` says. It has
+  no foreign key, being one of several tables'; the views join the code.
+- **A model version that has left `draft` does not change**
+  ([ADR 0039 §7](adr/0039-forecast-outputs-load-from-run-artifacts.md)). Triggers
+  (`forecast.tg_model_def_frozen`, `forecast.tg_model_series_frozen`) refuse a change
+  to its name, version, family, configuration, hash or start date, any change to its
+  `model_series` rows (a row moved into or out of it included), its deletion, and a
+  return to `draft`, with `restrict_violation`. Its status may still move forward.
+  One version per name is `production` (`ux_forecast_model_def_one_production`).
+- **Every result row carries `run_id` and `provenance`**, and `forecast.run` ties the
+  run to the code, the configuration and the state of each input (RV4). Which run a
+  reader gets for an origin is `forecast.designated_run`
+  ([ADR 0040](adr/0040-forecast-point-in-time-rules.md)).
+- **Foreign keys outside the schema.** `asset_class_def.proxy_security_id` and
+  `pending_target.security_id` reference `core.security`, and `run.ingestion_run_id`
+  references `ops.ingestion_run`. Merging or deleting a security a forecast row
+  names fails loudly rather than leaving the row orphaned.
+- **Readers use `mart.v_forecast_*`**
+  ([above](#the-forecast-platforms-views-views)). Only `fafnir_ingest` (writes) and
+  `fafnir_ops` (reads) reach the schema itself; `fafnir_ingest` cannot create objects
+  in it, and the trigger functions are not executable by PUBLIC.
+
+### The registry: `forecast.model_def`, `forecast.series_def`, `forecast.model_series`, `forecast.aggregate_def`, `forecast.asset_class_def`
+
+Written by `fafnir forecast registry sync` from the file norn exports (A2.2); `production` and `superseded` are set only by `fafnir forecast promote` (VM-A7). Adding a series, an aggregate or an asset class is a row, never DDL (RV7).
+
+#### `forecast.model_def`
+
+Forecast model versions. Grain: model_id (one row per name and version). Immutable once it leaves draft: a change that alters outputs is a new version (ADR 0039 §7). One production version per name. Written by `fafnir forecast registry sync` from the file norn exports; production and superseded are set only by `fafnir forecast promote`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `model_id` | BIGINT identity PK | fafnir's id for the model version. Never in a manifest: a run names its model by name, version and config_hash. |
+| `name` | TEXT CHECK | The model: us_vol_v1, us_ret_v1, us_cma_v1. |
+| `version` | TEXT CHECK | The version of that model: 1, 2. Unique with name; written NAME@VERSION (us_vol_v1@1). |
+| `model_family` | TEXT CHECK | volatility, return, cma. factor_risk and factor_return are reserved for Phase B and not built (ADR 0037), as 0049 reserves statistical_pca. |
+| `config` | JSONB CHECK | The full configuration: windows, refit cadence, minimum history, the cap-and-blend rule, the fallback rule, the coverage rule, aggregates, asset-class proxies, the CMA's fixed inflation and real-growth assumptions, horizons. A JSON object. |
+| `config_hash` | TEXT UNIQUE CHECK | sha256 of the canonical model document: name, family, start date, config and the series list in position order (doc/operations.md, "The forecast model hash"). The identity of the version; a run names it in its manifest. norn computes it in norn.artifacts.registry.config_hash, fafnir in fafnir.`forecast.registry.config_hash`. |
+| `start_date` | DATE | The first origin the model produces (2001-01-02 for the v1 models). |
+| `status` | TEXT CHECK | draft (may still change), published (frozen), production (the one readers get by default; one per name), superseded (a later version took production). |
+| `created_at` | TIMESTAMPTZ | When the row was first written. |
+| `published_at` | TIMESTAMPTZ CHECK NULL | When the version left draft. NULL exactly while draft. |
+| `promoted_at` | TIMESTAMPTZ CHECK NULL | When the version last became production. NULL: never promoted. |
+
+#### `forecast.series_def`
+
+The series library. Grain: series_id (one row per series; code is its name). A series is target x method x horizon set x level, never an instrument (ADR 0039 §7). Adding a series is a row here, never DDL (RV7). Written by `fafnir forecast registry sync`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `series_id` | BIGINT identity PK CHECK | fafnir's id for the series. |
+| `code` | TEXT UNIQUE CHECK | The series' stable name: sec_vol_garch_t, agg_vol_ewma, sec_rv_yz_21, sec_ret_capm, ac_cma_building_block, ac_cov_lw. Never reused for another definition. |
+| `name` | TEXT | Display name. |
+| `description` | TEXT | What the series is, in a sentence or two. |
+| `target` | TEXT CHECK | variance, return, quantile (reserved: VaR and ES are derived from variance series in v1), cma, covariance, realized. |
+| `level` | TEXT CHECK | security, aggregate, asset_class, factor (reserved for Phase B): what one value of the series is about. |
+| `method` | TEXT CHECK | The estimator: ewma, garch_t, gjr_skewt, har_rv, cc, yang_zhang, parkinson, semidev, trailing_return, shrunk_mean, capm, building_block, yield_rolldown, cash, lw ... (norn's methodology defines each). |
+| `unit` | TEXT CHECK | log_return (over the window or horizon), variance_per_session, annual_rate (CMAs), monthly_covariance. |
+| `horizons` | INTEGER[] CHECK | Every horizon served, in XNYS sessions, ascending. Empty for a realized series (its window is in the definition). |
+| `stored_horizons` | INTEGER[] CHECK | The horizons stored; the rest are derived on read from the stored state (ADR 0038 §3). Always a subset of horizons. |
+| `cadence` | TEXT CHECK | daily, month_end: how often a value is produced. |
+| `definition_ref` | TEXT | Where the implementation lives: the norn module path. |
+| `definition_version` | TEXT | The library's current version of the definition. The version a model was published with is `forecast.model_series.definition_version`. |
+| `inputs` | JSONB | The bulk reads the definition depends on (panel_prices, panel_bars, panel_rates ...), as norn declares them. |
+| `min_history_sessions` | INTEGER CHECK NULL | Sessions of history a security needs before its first value: 63, 252, 504 (norn ADR 0004). NULL: none stated. |
+| `benchmark_series_id` | BIGINT FK CHECK NULL | The series this one must beat out of sample (ADR 0037 §3). NULL: it is a benchmark or an estimate. References `forecast.series_def`. |
+| `fu_model_ref` | TEXT CHECK NULL | Phase B only: the fu model version the series reads, NAME@VERSION (us_equity_v1@1), checked by the registry sync against mart.v_factor_model. NULL in Phase A. |
+| `first_origin` | DATE NULL | The first origin with a value. NULL until measured. |
+| `status` | TEXT CHECK | research (research runs only), candidate (in a model version, computed and scored, never served as the default), active (in a published version and eligible to be served), deprecated, retired. Retirement is soft: the row, its history and its lineage stay (ADR 0039 §7). |
+| `created_at` | TIMESTAMPTZ | When the row was first written. |
+| `updated_at` | TIMESTAMPTZ | When a sync last changed the row. |
+| `retired_at` | TIMESTAMPTZ CHECK NULL | When status became retired. NULL exactly while it is not retired. |
+
+#### `forecast.model_series`
+
+A model version's series. Grain: (model_id, series_id). Frozen with its model once the model leaves draft (forecast.tg_model_series_frozen).
+
+| Column | Type | Notes |
+|---|---|---|
+| `model_id` | BIGINT FK | The model version. References `forecast.model_def`. |
+| `series_id` | BIGINT FK | The series it computes. References `forecast.series_def`. |
+| `position` | INTEGER CHECK | The series' order in this model, from 0: the order of its column groups in the wide Parquet files (security_state). |
+| `role` | TEXT CHECK | benchmark, challenger (norn ADR 0008): a challenger is served only after beating its benchmark out of sample. |
+| `definition_version` | TEXT | The version of the series' definition this model version was published with. |
+
+#### `forecast.aggregate_def`
+
+The aggregates norn forecasts. Grain: aggregate_id (one row per aggregate; code is its name). The registry's current definitions, as factor.factor_def holds; what a model version used is in its config and hashed with it. Written by `fafnir forecast registry sync`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `aggregate_id` | BIGINT identity PK | fafnir's id; entity_id of a level = aggregate row. |
+| `code` | TEXT UNIQUE CHECK | The aggregate's stable name: `us_market`, `us_size_1` ... `us_size_5`; sectors `us_sic_<code>` when ungated. |
+| `name` | TEXT | Display name. |
+| `kind` | TEXT CHECK | market, size_bucket, sector. |
+| `universe` | TEXT | The member universe: common_stock (norn ADR 0004 §5). |
+| `weighting` | TEXT CHECK | cap_prior_close: a member's weight on session s is its market cap at the close of s-1. |
+| `definition` | JSONB | The membership rule: breakpoints, review cadence; for sectors the SIC map_version. |
+| `definition_version` | TEXT | The version of that rule. |
+| `first_date` | DATE NULL | The first session with a value. NULL until measured. |
+| `status` | TEXT CHECK | active, gated, retired. Sectors are gated until ADR 0028's classification history is loaded and reviewed (ADR 0037 §4). |
+| `gate` | TEXT CHECK | What a gated aggregate waits on, in words. Empty unless gated. |
+| `created_at` | TIMESTAMPTZ | When the row was first written. |
+| `updated_at` | TIMESTAMPTZ | When a sync last changed the row. |
+
+#### `forecast.asset_class_def`
+
+The CMA asset classes. Grain: asset_class_id (one row per class; code is its name). The registry's current definitions; the proxy a model version used is in its config and hashed with it. Nothing is spliced: a class before its proxy's inception is absent, and gap_note says so (ADR 0037 §4). Written by `fafnir forecast registry sync`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `asset_class_id` | BIGINT identity PK | fafnir's id; entity_id of a level = asset_class row. |
+| `code` | TEXT UNIQUE CHECK | The class's stable name: us_equity, ust_short, ust_intermediate, ust_long, cash, intl_developed, emerging, ig_credit, high_yield, tips, reits, commodities. |
+| `name` | TEXT | Display name. |
+| `construction` | TEXT CHECK | aggregate (an aggregate of securities), treasury_curve (FRED yields), risk_free (the bill rate), proxy_security (one ETF). |
+| `proxy_aggregate_id` | BIGINT FK CHECK NULL | The aggregate it is built from. Set exactly when construction is aggregate. References `forecast.aggregate_def`. |
+| `proxy_security_id` | BIGINT FK CHECK NULL | The proxy ETF. Set exactly when construction is proxy_security. References `core.security`. |
+| `curve_series` | TEXT[] CHECK | FRED codes, for treasury_curve (DGS2, DGS5 ...) and risk_free (DTB3); empty otherwise. |
+| `duration_bucket` | TEXT CHECK NULL | short, intermediate, long for a Treasury class; NULL otherwise. |
+| `inception_date` | DATE NULL | The proxy's first usable session. |
+| `first_origin` | DATE NULL | Inception plus the model's warm-up: no CMA before it. |
+| `gap_note` | TEXT | What is absent and why ("no proxy before 2003-07-xx; absent, never spliced"), printed with every CMA table. |
+| `status` | TEXT CHECK | active, retired. |
+| `created_at` | TIMESTAMPTZ | When the row was first written. |
+| `updated_at` | TIMESTAMPTZ | When a sync last changed the row. |
+
+### The run record: `forecast.run`, `forecast.designated_run`, `forecast.partition`
+
+Written by `fafnir forecast load` (VM-A7) in its promote transaction.
+
+#### `forecast.run`
+
+Promoted runs of norn. Grain: run_id. Every stored forecast value carries a run_id, and this row ties it to the code, the configuration and the state of each input (RV4). Rows are never deleted: a recomputed run is a new run, the old one is superseded, and its record and manifest stay (ADR 0038 §5, ADR 0040 §2).
+
+| Column | Type | Notes |
+|---|---|---|
+| `run_id` | UUID PK | Generated by norn from everything that determines the output; the key a load is idempotent on. |
+| `model_id` | BIGINT FK CHECK NULL | The model version run. NULL: a realized-set run (model-independent). References `forecast.model_def`. |
+| `run_type` | TEXT CHECK | daily, backfill, research. A research run is never designated. |
+| `claimed_provenance` | TEXT CHECK | live, backfilled, as the manifest claims it: live for a daily run, backfilled otherwise (norn ADR 0006). |
+| `provenance` | TEXT CHECK | As the loader assigned it from its own promotion time (ADR 0040 §3): live, backfilled, or mixed for a daily run that caught up an origin whose next open had passed. Per origin a row is live exactly when run_type is daily and loaded_at precedes 09:30 ET of the session after the origin; `forecast.designated_run.provenance` is the per-origin value. A failed live claim is stored backfilled; a backfilled claim is never upgraded. |
+| `date_from` | DATE CHECK | First origin computed, inclusive. |
+| `date_to` | DATE CHECK | Last origin computed, inclusive. |
+| `norn_version` | TEXT | The norn release that computed the run. |
+| `norn_git_sha` | TEXT | The norn commit that computed the run. |
+| `arch_version` | TEXT | The pinned arch version the fits used. |
+| `config_hash` | TEXT CHECK NULL | The model configuration hash the run was computed under; equals `forecast.model_def.config_hash` of model_id. NULL exactly when model_id is. |
+| `inputs` | JSONB | The lineage block of every bulk read the run made (ADR 0025), and the duk factor specific reads that supplied delisting returns, with the fu run each came from. |
+| `manifest` | JSONB | The run's manifest.json as loaded (doc/schemas/forecast-manifest.schema.json). |
+| `artifact_sha256` | TEXT CHECK | sha256 of the manifest file. |
+| `row_counts` | JSONB | Rows loaded per output, and the refusals, fallbacks and pending targets by reason, as the loader counted them. |
+| `status` | TEXT CHECK | promoted: loaded. superseded: designated for no origin any more (a later run took each), or its model version's files were purged. |
+| `host` | TEXT NULL | The machine norn ran on. |
+| `started_at` | TIMESTAMPTZ CHECK | When norn started the run. |
+| `finished_at` | TIMESTAMPTZ CHECK | When norn finished the run. |
+| `loaded_at` | TIMESTAMPTZ | When fafnir promoted the run: the time the live rule reads. |
+| `superseded_at` | TIMESTAMPTZ CHECK NULL | When the run was superseded; its security-level files are removed `[forecast] artifact_retention_days` later. |
+| `ingestion_run_id` | BIGINT FK NULL | The load that promoted it. References `ops.ingestion_run`. |
+
+#### `forecast.designated_run`
+
+Which run a reader gets. Grain: (model_id, origin_date), one row per model version and origin; model_id NULL is the realized set, and NULLs count as equal in the key. A run computes every series of its version, so this is ADR 0040 §4's rule per series: the latest-promoted live run, else the latest-promoted backfill run; research runs never. A live designation is final once the next open has passed. Written by the loader in its promote transaction.
+
+| Column | Type | Notes |
+|---|---|---|
+| `model_id` | BIGINT FK NULL | The model version. NULL: the realized set. References `forecast.model_def`. |
+| `origin_date` | DATE | The origin: the close of that session. |
+| `run_id` | UUID FK CHECK | The run whose rows a reader gets for it. References `forecast.run`. |
+| `provenance` | TEXT CHECK | live, backfilled: the designated run's provenance for this origin. Authoritative for readers; it is not in the immutable files. |
+| `designated_at` | TIMESTAMPTZ | When this run was designated for the origin. |
+| `replaced_run_id` | UUID FK CHECK NULL | The run this one displaced. NULL exactly for a first designation. References `forecast.run`. |
+| `reason` | TEXT CHECK | first, later_live (a re-run on the same night, both in time), later_backfill (a later backfill over a backfilled origin), live_over_backfill. |
+
+#### `forecast.partition`
+
+The register of Parquet files in the forecast store. Grain: partition_id (one row per file; path is unique). A published file is immutable (ADR 0038 §2); duk opens only files named here, and the backup mirror follows this register (ADR 0038 §6). The row stays after the file is removed.
+
+| Column | Type | Notes |
+|---|---|---|
+| `partition_id` | BIGINT identity PK | fafnir's id for the file. |
+| `run_id` | UUID FK | The run that wrote the file. References `forecast.run`. |
+| `dataset` | TEXT CHECK | security_state, security_monthend, security_param (per model), security_target, security_realized (the realized set). |
+| `model_id` | BIGINT FK CHECK NULL | The model version. NULL exactly for security_realized and security_target. References `forecast.model_def`. |
+| `year` | INTEGER CHECK | The calendar year of the file's origins. |
+| `path` | TEXT UNIQUE CHECK | The file, relative to `[forecast] store_dir`, under its dataset's directory: `<dataset>/[model=<model_id>/]year=YYYY/<run_id>.parquet`. |
+| `sha256` | TEXT CHECK | sha256 of the file. |
+| `row_count` | BIGINT CHECK | Rows in the file. |
+| `date_from` | DATE CHECK | First origin in the file, inclusive. |
+| `date_to` | DATE CHECK | Last origin in the file, inclusive. |
+| `columns` | JSONB | The file's columns: name, type and encoding, in order. |
+| `is_current` | BOOLEAN CHECK | A model dataset: true while `forecast.designated_run` names the file's run for an origin in it. security_target: true until a later full realized-set run covers the file's whole origin range (a pending-only rescoring run never retires a file). False: nothing reads it by default, and retention may remove it. |
+| `removed_at` | TIMESTAMPTZ CHECK NULL | When retention or `fafnir forecast purge` removed the file from the store. NULL: still in the store. Never set while is_current. |
+
+### The small results: `forecast.param`, `forecast.aggregate_state`, `forecast.aggregate_forecast`, `forecast.cma`, `forecast.asset_class_covariance`
+
+Written by `fafnir forecast load` (VM-A7). Each holds the designated run's rows: a later designated run replaces them. Security-level values are not here; they are Parquet files under `[forecast] store_dir`, registered in `forecast.partition`.
+
+#### `forecast.param`
+
+Fitted parameters for the non-security levels (a security's are in the security_param dataset). Grain: param_id; natural key (model_id, series_id, level, entity_id, refit_date). Holds the designated run's rows.
+
+| Column | Type | Notes |
+|---|---|---|
+| `param_id` | BIGINT identity PK | fafnir's id for the parameter set; aggregate_state.param_id points here. |
+| `model_id` | BIGINT FK | The model version. References `forecast.model_def`. |
+| `series_id` | BIGINT FK | The series (method) fitted. References `forecast.series_def`. |
+| `level` | TEXT CHECK | aggregate, asset_class, factor (reserved for Phase B). |
+| `entity_id` | BIGINT | The aggregate_id, asset_class_id or factor_id, by level. |
+| `refit_date` | DATE CHECK | The origin of the refit (a month-end). |
+| `training_start` | DATE CHECK | First session of the fit window. |
+| `training_end` | DATE CHECK | Last session of the fit window: never after refit_date. A row at origin t is served only with parameters whose training_end <= t (ADR 0040 §1). |
+| `n_obs` | INTEGER CHECK | Observations in the fit (at most 2,520 sessions, at least 504; norn ADR 0005). |
+| `params` | JSONB CHECK | Named float64 parameters: mu, omega, alpha, gamma, beta, nu, skew_lambda, kappa (the exact E[z^2 1{z<0}] of the fitted law; 0.5 if symmetric), har_b0, har_bd, har_bw, har_bm, ewma_lambda, unconditional_var, long_run_var_shrunk (the blend's state), and the standardized distribution's constants z_q95, z_q99, z_es95, z_es99 that VaR and ES are derived from (ADR 0038 §3). |
+| `loglik` | DOUBLE PRECISION CHECK NULL | Log-likelihood under arch's definition (norn ADR 0002). Finite or NULL. |
+| `converged` | BOOLEAN | Whether the optimizer converged. |
+| `fallback_reason` | TEXT NULL | NULL: the fit is used. Else why the fallback rule applied (not_converged, nonstationary, short_history ...). |
+| `run_id` | UUID FK | The run that produced the row. References `forecast.run`. |
+
+#### `forecast.aggregate_state`
+
+Daily state for aggregates and asset classes: what every derivable horizon comes from (ADR 0038 §3). Grain: (model_id, series_id, level, entity_id, origin_date). Holds the designated run's rows only: a later designated run replaces them.
+
+| Column | Type | Notes |
+|---|---|---|
+| `model_id` | BIGINT FK | The model version. References `forecast.model_def`. |
+| `series_id` | BIGINT FK | The series (method). References `forecast.series_def`. |
+| `level` | TEXT CHECK | aggregate, asset_class. |
+| `entity_id` | BIGINT | The aggregate_id or asset_class_id, by level. |
+| `origin_date` | DATE | The origin: the close of that session. |
+| `var_h1` | DOUBLE PRECISION CHECK | Next-session variance of the log total return, sigma^2_{t+1}, per session. Positive and finite. |
+| `param_id` | BIGINT FK NULL | The refit in force (training_end <= origin_date). NULL for a parameter-free method: EWMA's lambda is in the config. References `forecast.param`. |
+| `input_dq` | BOOLEAN | An error-level input flag was open at the origin on a bar in the fit window (ADR 0042 §1). The row is kept, never dropped; the flag ids are in the run's lineage. |
+| `flags` | INTEGER CHECK | Bitmask, bits defined in the manifest's flag_bits: 0 fallback in force, 1 short history, 2 a member pending (aggregates) ... |
+| `run_id` | UUID FK | The run that produced the row. References `forecast.run`. |
+| `provenance` | TEXT CHECK | live, backfilled: the run's for this origin, held equal by the loader. |
+
+#### `forecast.aggregate_forecast`
+
+Stored horizons for aggregates and asset classes, month-end: the ones with no closed form, the blended long-run variances and the long horizons (ADR 0038 §3). Grain: (model_id, series_id, level, entity_id, origin_date, horizon_sessions). Holds the designated run's rows only.
+
+| Column | Type | Notes |
+|---|---|---|
+| `model_id` | BIGINT FK | The model version. References `forecast.model_def`. |
+| `series_id` | BIGINT FK | The series (method). References `forecast.series_def`. |
+| `level` | TEXT CHECK | aggregate, asset_class. |
+| `entity_id` | BIGINT | The aggregate_id or asset_class_id, by level. |
+| `origin_date` | DATE | The origin, a month-end session. |
+| `horizon_sessions` | INTEGER CHECK | The horizon, in XNYS sessions: 63 ... 2,520. |
+| `variance` | DOUBLE PRECISION CHECK | The variance of the log total return over sessions t+1 ... t+h: cumulative, the sum of the sessions' variances. Positive and finite. |
+| `long_run_variance` | DOUBLE PRECISION CHECK NULL | The blend's target, per session. NULL: no blend at this horizon. |
+| `blend_weight` | DOUBLE PRECISION CHECK NULL | Weight on the long-run variance at this horizon, 0 to 1. |
+| `input_dq` | BOOLEAN | As `forecast.aggregate_state.input_dq`. |
+| `flags` | INTEGER CHECK | As `forecast.aggregate_state.flags`. |
+| `run_id` | UUID FK | The run that produced the row. References `forecast.run`. |
+| `provenance` | TEXT CHECK | live, backfilled: the run's for this origin. |
+
+#### `forecast.cma`
+
+Capital market assumptions. Grain: (model_id, asset_class_id, origin_date, horizon_sessions, statistic). Holds the designated run's rows only. Every row states its assumptions: until Phase C inflation and real growth are fixed in the model configuration, and are assumptions, not data (ADR 0037 §6).
+
+| Column | Type | Notes |
+|---|---|---|
+| `model_id` | BIGINT FK | The model version (us_cma_v1). References `forecast.model_def`. |
+| `series_id` | BIGINT FK | The method: ac_cma_building_block, ac_cma_yield_rolldown, ac_cma_cash. References `forecast.series_def`. |
+| `asset_class_id` | BIGINT FK | The asset class. References `forecast.asset_class_def`. |
+| `origin_date` | DATE | The origin, a month-end session. |
+| `horizon_sessions` | INTEGER CHECK | 756, 1,260 or 2,520 sessions: 3, 5 or 10 years. |
+| `statistic` | TEXT CHECK | exp_return_geo, exp_return_arith, volatility, band_low, band_high. |
+| `value` | DOUBLE PRECISION CHECK | Annual, decimal (0.06 is 6%). The band is around exp_return_geo. Finite. |
+| `assumptions` | JSONB CHECK | The building blocks and every stated assumption: inflation and real_growth (fixed, from the config, until Phase C), yield, roll-down, valuation term, band coverage; source "assumption" on each non-data input. |
+| `run_id` | UUID FK | The run that produced the row. References `forecast.run`. |
+| `provenance` | TEXT CHECK | live, backfilled: the run's for this origin. |
+
+#### `forecast.asset_class_covariance`
+
+The asset-class covariance for the CMAs. Grain: (model_id, series_id, origin_date): one row per method and month-end, the matrix packed, as factor.factor_covariance is. Holds the designated run's rows only. A matrix that is not positive semi-definite is refused by norn, never repaired (ADR 0037 §5).
+
+| Column | Type | Notes |
+|---|---|---|
+| `model_id` | BIGINT FK | The model version (us_cma_v1). References `forecast.model_def`. |
+| `series_id` | BIGINT FK | The method's series: ac_cov_ewma, or ac_cov_lw (its benchmark). References `forecast.series_def`. |
+| `method` | TEXT CHECK | lw, ewma; held equal to the series' method. |
+| `origin_date` | DATE | The origin, a month-end session. |
+| `n_classes` | INTEGER CHECK | The matrix's dimension: the classes present at the origin. |
+| `classes` | BIGINT[] CHECK | asset_class_ids in matrix order: only the classes present at the origin. |
+| `packed_upper` | DOUBLE PRECISION[] CHECK | The upper triangle, row-major, in classes order: (0,0), (0,1) ... (0,n-1), (1,1) ... Covariance of monthly log total returns; a reader annualizes by x12. |
+| `n_months` | INTEGER CHECK | The common window, in months. |
+| `shrinkage` | DOUBLE PRECISION CHECK NULL | Ledoit-Wolf's shrinkage intensity, 0 to 1. NULL exactly for EWMA. |
+| `psd_min_eig` | DOUBLE PRECISION CHECK | The smallest eigenvalue, as norn computed it; the loader re-checks it (forecast_covariance_psd). |
+| `run_id` | UUID FK | The run that produced the row. References `forecast.run`. |
+| `provenance` | TEXT CHECK | live, backfilled: the run's for this origin. |
+
+### Targets and accuracy: `forecast.aggregate_target`, `forecast.pending_target`, `forecast.accuracy`, `forecast.diagnostic`
+
+Written by `fafnir forecast load` from scoring and rescoring runs (VM-A8).
+
+#### `forecast.aggregate_target`
+
+Realized targets of aggregates and asset classes, written at maturity and never read before it (ADR 0040 §7). Model-independent. Grain: (level, entity_id, origin_date, horizon_sessions). A later run's row replaces an earlier one: a pending target is replaced by its scored row.
+
+| Column | Type | Notes |
+|---|---|---|
+| `level` | TEXT CHECK | aggregate, asset_class. |
+| `entity_id` | BIGINT | The aggregate_id or asset_class_id, by level. |
+| `origin_date` | DATE CHECK | The origin of the forecasts this target scores. |
+| `horizon_sessions` | INTEGER CHECK | The horizon, in sessions. |
+| `matured_on` | DATE CHECK | Session t+h: the target is computed only once its price load is complete. |
+| `realized_log_return` | DOUBLE PRECISION CHECK NULL | The log total return over sessions t+1 ... t+h. NULL exactly while pending. |
+| `realized_variance` | DOUBLE PRECISION CHECK NULL | The sum of squared daily log returns over t+1 ... t+h. NULL exactly while pending. |
+| `pending` | BOOLEAN CHECK | True while a value waits on a delisting return (ADR 0040 §8): neither scored nor dropped. |
+| `pending_reason` | TEXT CHECK NULL | member_pending (an aggregate with a pending member), delisting_return_not_loaded. NULL exactly when not pending. |
+| `n_members` | INTEGER CHECK NULL | Members over the window. Aggregates only. |
+| `n_members_pending` | INTEGER CHECK NULL | Members whose target is pending. Aggregates only. |
+| `run_id` | UUID FK | The run that produced the row. References `forecast.run`. |
+
+#### `forecast.pending_target`
+
+The register of pending security targets, so SQL, `fafnir forecast status` and the nightly plan see them without opening Parquet. Grain: (security_id, origin_date, horizon_sessions). A target waits here until fu's imputed delisting return is loaded; it is then scored by a rescoring run and marked resolved (ADR 0040 §8).
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id` | BIGINT FK | The security whose target is pending. References `core.security`. |
+| `origin_date` | DATE | The origin of the forecasts the target scores. |
+| `horizon_sessions` | INTEGER CHECK | The horizon, in sessions. |
+| `delisting_date` | DATE | The security's last bar inside the window. |
+| `reason` | TEXT CHECK | delisting_return_not_loaded: fu's run for the delisting session is not loaded. |
+| `run_id` | UUID FK | The run that wrote the target pending. References `forecast.run`. |
+| `resolved_run_id` | UUID FK CHECK NULL | The rescoring run that scored it. NULL: still pending. References `forecast.run`. |
+| `resolved_at` | TIMESTAMPTZ CHECK NULL | When it was resolved. Set exactly with resolved_run_id. |
+
+#### `forecast.accuracy`
+
+Accuracy aggregates (RV3). Grain: accuracy_id; natural key (model_id, series_id, horizon_sessions, level, entity_id, slice, origin_month, measure, provenance), entity_id NULL meaning pooled. Current values: a recomputation replaces the row. Live and backfilled are kept apart, always (ADR 0040 §6). Never a loss per forecast (norn ADR 0007).
+
+| Column | Type | Notes |
+|---|---|---|
+| `accuracy_id` | BIGINT identity PK | A surrogate: the natural key has an optional part. |
+| `model_id` | BIGINT FK | The model version. References `forecast.model_def`. |
+| `series_id` | BIGINT FK | The series scored. References `forecast.series_def`. |
+| `horizon_sessions` | INTEGER CHECK | The horizon scored, in sessions. |
+| `level` | TEXT CHECK | security, aggregate, asset_class, factor. |
+| `entity_id` | BIGINT NULL | The aggregate, class or factor. NULL: pooled over the level (always so for securities). |
+| `slice` | TEXT CHECK | all, input_clean, input_flagged, common, etf, fund, size_1 ... size_5: the subset scored. |
+| `origin_month` | DATE CHECK | The month of the origins scored: its first day. |
+| `measure` | TEXT CHECK | qlike, mse_var, mz_alpha, mz_beta, mz_r2, var_hit_rate, kupiec_p, christoffersen_p, oos_r2, rank_ic, dm_stat_vs_benchmark, dm_p_vs_benchmark ... (norn ADR 0007). |
+| `provenance` | TEXT CHECK | live, backfilled, any: the forecasts scored. |
+| `value` | DOUBLE PRECISION CHECK NULL | The measure. NULL where it is undefined for the slice; never NaN. |
+| `n` | INTEGER CHECK | Forecast-target pairs scored. |
+| `n_pending` | INTEGER CHECK | Targets pending in the month: stated in every accuracy report. |
+| `n_refused` | INTEGER CHECK | Uncovered securities whose targets were refused (ADR 0040 §8): counted, never imputed. |
+| `n_flagged_input` | INTEGER CHECK | Pairs whose forecast carried input_dq. |
+| `complete_through` | DATE | The last maturity date the value includes; the as-of read keeps the row only when it is on or before the as-of date. |
+| `run_id` | UUID FK | The run that produced the row. References `forecast.run`. |
+| `computed_at` | TIMESTAMPTZ | When norn computed the value. |
+
+#### `forecast.diagnostic`
+
+Fit, evaluation and output diagnostics, as factor.diagnostic. Grain: diagnostic_id; natural key (run_id, model_id, series_id, origin_date, scope, name, level, entity_id), the optional parts NULL where the statistic has none. Kept per run, so a superseded run's diagnostics stay readable.
+
+| Column | Type | Notes |
+|---|---|---|
+| `diagnostic_id` | BIGINT identity PK | A surrogate: the natural key has optional parts. |
+| `run_id` | UUID FK | The run that produced the statistic. References `forecast.run`. |
+| `model_id` | BIGINT FK NULL | The model version. NULL where the statistic has none. References `forecast.model_def`. |
+| `series_id` | BIGINT FK NULL | The series. NULL where the statistic has none. References `forecast.series_def`. |
+| `origin_date` | DATE NULL | The origin. NULL: a whole-run statistic. |
+| `scope` | TEXT CHECK | fit (model fit), evaluation (forecast evaluation), output (properties of the outputs: refusal counts, the reverse-optimization cross-check). |
+| `name` | TEXT CHECK | The statistic: ljung_box_sq_p, sign_bias_p, nonconverged_share, fallback_share, reverse_opt_gap ... |
+| `level` | TEXT CHECK NULL | security, aggregate, asset_class, factor. NULL: model-wide. |
+| `entity_id` | BIGINT CHECK NULL | The entity of the level. NULL: pooled over it, or model-wide. |
+| `value` | DOUBLE PRECISION CHECK NULL | Its value. NULL: not computable for this key; never NaN. |
+| `threshold` | DOUBLE PRECISION CHECK NULL | The alert threshold it was judged against, from norn's diagnostics configuration (outside the model hash). NULL: none. |
+| `breached` | BOOLEAN | True when value crossed threshold; what the morning report reads. |
+
+### The forecast store (Parquet files under `[forecast] store_dir`)
+
+Not tables: the security-level outputs, one file per run, dataset and calendar
+year, registered in `forecast.partition` and read only through that register
+([ADR 0038 §2](adr/0038-forecast-storage.md)). A file's path is relative to the
+store and starts with its dataset's directory (`ck_partition_path_dataset`):
+
+```
+<store_dir>/security_realized/year=YYYY/<run_id>.parquet
+<store_dir>/security_target/year=YYYY/<run_id>.parquet
+<store_dir>/security_state/model=<model_id>/year=YYYY/<run_id>.parquet
+<store_dir>/security_monthend/model=<model_id>/year=YYYY/<run_id>.parquet
+<store_dir>/security_param/model=<model_id>/year=YYYY/<run_id>.parquet
+```
+
+The realized set and the targets are model-independent (`model_id` NULL); the other
+three are per model version. The files' columns are the contract's (norn's manifest,
+`doc/schemas/forecast-manifest.schema.json`, A2.2) and are documented here with the
+loader (VM-A7). A file is never rewritten.
 
 ---
 

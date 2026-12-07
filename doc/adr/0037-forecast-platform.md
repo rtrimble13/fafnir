@@ -124,7 +124,7 @@ forecast once the factor history exists (memo, Q12).
      factor-derived is Phase B.
    - **Additive only.** Every migration creates; none alters an existing object.
      `panel_bars` is a new read beside `panel_prices`, which is unchanged.
-   - **Shared numbers** (ADRs 0037–0044, migration 0057; 0056 went to `panel_bars`) are taken when each pull
+   - **Shared numbers** (ADRs 0037–0044, migration 0058; 0056 went to `panel_bars`, 0057 is left to the indicators effort's migration) are taken when each pull
      request opens, and renumbered by rebase if another effort takes them first.
    - **The host** runs the forecast step after `fafnir-dq`, outside the factor
      step's budget, and the backfill never at the same time as fu's

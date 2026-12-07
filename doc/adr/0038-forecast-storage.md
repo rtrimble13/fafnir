@@ -48,7 +48,7 @@ about 40%.
 1. **Small outputs in a new `forecast` schema** (Q3 a). Its role split is
    `factor`'s (migration 0049): `fafnir_ingest` writes, `fafnir_ops` reads, and every
    other reader gets definer-rights `mart.v_forecast_*` views (ADR 0009), each a
-   deliberate grant. Its tables, named in migration 0057:
+   deliberate grant. Its tables, named in migration 0058:
    - the registry: model definitions, model versions and series definitions
      (ADR 0039);
    - the run record, the designation of runs per model and origin (ADR 0040), and
