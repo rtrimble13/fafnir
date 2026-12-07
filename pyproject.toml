@@ -88,6 +88,8 @@ package-dir = { "" = "src" }
 # doc/schemas, which stays their authoritative home (a test holds the two equal).
 [tool.setuptools.package-data]
 "fafnir.factor.schemas" = ["*.json"]
+# dismal's contract schemas (v0.2.1), which the indicator loader validates against.
+"fafnir.indicators.schemas" = ["*.json"]
 
 [tool.setuptools.dynamic]
 version = { attr = "fafnir.__version__" }

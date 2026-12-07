@@ -57,7 +57,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.vendor_security_event`](#corevendor_security_event--a-vendors-lifecycle-events-grain-vendor-vendor_key-event_date-action-contra_ticker) | table | `(vendor, vendor_key, event_date, action, contra_ticker)` | `ingest sharadar-master` | 154k |
 | [`core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement`](#coreincome_statement-corebalance_sheet-corecash_flow_statement) | tables | `(security_id, period_type, fiscal_date, version_no, loaded_at)` | `ingest fundamentals` | 1.29M, 1.04M, 1.22M |
 | [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12 series; observations not counted here |
-| [`core.indicator_series` and its records, `core.indicator_vintage`, `landing.economic_payload`](#economic-indicators-migration-0057-adrs-00310032) | tables | `indicator_id`; a vintage per `(indicator_id, obs_date, realtime_start, derivation_version)` | `indicators sync`; the loader (EI-3, not built) | none: created by 0057 |
+| [`core.indicator_series` and its records, `core.indicator_vintage`, `landing.economic_payload`](#economic-indicators-migration-0057-adrs-00310032) | tables | `indicator_id`; a vintage per `(indicator_id, obs_date, realtime_start, derivation_version)` | `indicators sync`; `ingest indicators`, `indicators backfill` and `indicators calendar` (EI-3) | none: created by 0057 |
 | [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
 | [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
@@ -761,8 +761,10 @@ the registry and its storage and writes no row: a series is added by editing
 [`doc/indicators/inventory.toml`](indicators/inventory.toml) and running
 `fafnir indicators sync` ([operations.md](operations.md#the-indicator-registry)),
 never by a migration. The vintages, the landed documents and the release dates are
-filled by the loader (EI-3, not built); the reads are mart objects (EI-4, not built).
-Until then nothing outside `core` and `landing` reads these tables.
+filled by the loader (EI-3: `fafnir ingest indicators`, `fafnir indicators backfill`
+and `fafnir indicators calendar`, [ingestion.md](ingestion.md#economic-indicators-from-dismal));
+the reads are mart objects (EI-4, not built). Until then nothing outside `core` and
+`landing` reads these tables.
 
 These tables sit **beside** the [Treasury tables](#economic-series-migration-0050-adr-0027),
 not in them: 0050's tables, views and functions are unchanged, and nothing on the
@@ -792,7 +794,10 @@ showed.
 #### `core.indicator_release`
 
 **Grain:** `release_id`; unique `(source, source_release_id)`. A source's release
-(FRED's release id). Written by the loader from series-release documents (EI-3).
+(FRED's release id). Added by `fafnir indicators sync` from the inventory's
+`release_id`; its `name`, `link` and `press_release` are written by the loader from
+`dismal.fred.series_release` documents (EI-3), on a backfill and whenever `name` is
+NULL. The loader refuses a FRED series whose current release is not the registry's.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -816,7 +821,7 @@ the inventory, and removed only by a purge.
 | `source` | TEXT NOT NULL, CHECK | `fred`, `bls`, `bea` (through `dismal`) or `derived` (computed by fafnir). Never changes. |
 | `source_code` | TEXT | The id at the source; NULL exactly when derived. Never changes. |
 | `title` | TEXT NOT NULL | From the inventory. |
-| `units`, `seasonal_adjustment` | TEXT | As the source states them, recorded by the loader (EI-3); a sync sets them only where the inventory states them. NULL until known. |
+| `units`, `seasonal_adjustment` | TEXT | As the source states them: `fafnir indicators measure-lags` prints FRED's, the inventory records them, and a sync sets them (only where the inventory states them). The loader never writes them: it compares FRED's with them on every load and refuses a FRED series whose units or seasonal adjustment differ, or are NULL (`indicator_metadata_drift`). NULL until the inventory states them. |
 | `frequency` | TEXT NOT NULL, CHECK | `D`, `W`, `M`, `Q`; `M` for a composite. Sets each value's `period_end`. Never changes. |
 | `geography` | TEXT NOT NULL, CHECK | ISO 3166 alpha-2; `US` for every series in v1. Never changes. |
 | `tier` | TEXT NOT NULL, CHECK | `core` (the v1 panels) or `extended`. |
@@ -824,7 +829,7 @@ the inventory, and removed only by a purge.
 | `licence_note` | TEXT | The terms as the owner read them. |
 | `release_id` | BIGINT FK → `core.indicator_release` | NULL until known, and for a derived series. |
 | `release_time_et` | TIME | The release's usual time, US Eastern; needs `release_id`. Sets a vintage's `available_at`. |
-| `lag_rule_days` | INTEGER, CHECK | Days after `period_end` from which a back-history value is treated as available (ADR 0032 §2): positive, a multiple of 7. NULL until set in EI-1/EI-3. |
+| `lag_rule_days` | INTEGER, CHECK | Days after `period_end` from which a back-history value is treated as available (ADR 0032 §2): positive, a multiple of 7. Proposed by `fafnir indicators measure-lags` (the longest first-release lag since ALFRED's first vintage, plus 7 days, rounded up to a week), set in the inventory. NULL until set. |
 | `bound_low`, `bound_high` | NUMERIC | Hard bounds in the series' units, set together, low below high (`indicator_out_of_range`, EI-5). |
 | `derivation` | TEXT | A derived series' expression (`DGS10 - DFF`) or a composite's method (`cb_style_v1`). Present exactly when derived. |
 | `derivation_version` | INTEGER | A derived spread's or ratio's version; a new method is a new version, never a rewrite (ADR 0033). NULL for a composite, whose method name carries its version. |
@@ -923,7 +928,11 @@ Ground truth for every vintage. Append-only. Indexed on
 #### `core.indicator_release_date`
 
 **Grain:** `release_date_id`; unique `(release_id, release_date)`. A release's
-calendar, from `dismal.fred.release_calendar` documents (EI-3).
+calendar, from `dismal.fred.release_calendar` documents (EI-3): `fafnir indicators
+calendar --start D --end D` lands each release's document and adds the dates it
+lacks; a date held is never changed or deleted. Only FRED releases have a calendar:
+dismal has no BLS or BEA calendar contract, so a BLS or BEA series' values are dated
+`observed` (when seen) until its release has dates.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -1967,7 +1976,7 @@ One row per load, and per operator command that changes identity. Written throug
 | Column | Type | Notes |
 |---|---|---|
 | `ingestion_run_id` | BIGINT IDENTITY PK | Referenced by every lineage column (`core.daily_price`, `core.corporate_action`, the statements, the vendor tables, `ops.data_quality_flag`, `landing.*`). |
-| `source` | TEXT NOT NULL | `fmp` (default), `sharadar`, `operator` or `dorq`. |
+| `source` | TEXT NOT NULL | `fmp` (default), `sharadar`, `operator`, `dorq`, `fred`, `edgar` or `dismal` (the indicator loader). |
 | `endpoint` | TEXT NOT NULL | What ran (below). |
 | `params` | JSONB NOT NULL | The arguments, and what the run reports about itself: `params.progress` (checkpoints), `params.counts` and `params.through` (the Sharadar nightly), `params.mode` (`corporate-actions`: per-symbol or calendar), `params.by` and `params.changed` (`feed`), `params.skipped` (the master load). |
 | `window_from` / `window_to` | DATE | The date window asked for, where there is one. |
@@ -2010,6 +2019,7 @@ has no rows.
 | `sharadar` | `prune` | `source sharadar-prune` |
 | `operator` | `security-delist`, `security-relist`, `security-venue-transfer`, `security-descope`, `security-merge-across-vendors` | the `fafnir security` commands of those names |
 | `dorq` | `dq-shadow`, `dq-run` | `dq run --engine dorq`, in shadow or queue mode |
+| `dismal` | `indicators`, `indicators-backfill`, `indicator-calendar` | `ingest indicators`, `indicators backfill`, `indicators calendar` (EI-3; not run on a warehouse yet). `params` holds the series, the load date (`seen_on`, US Eastern), dismal's version, each series' result and `failed_series`. A dry run writes no row |
 
 ### `ops.data_quality_flag` — quarantine/anomaly queue. **Grain:** `dq_flag_id`.
 
@@ -2165,6 +2175,8 @@ A check marked † had written no row by 2026-10-31.
 | `fundamentals_version_chain`† | `dq run` | the statement's table | the period |
 | `rate_gap`, `rate_out_of_range`, `rate_stale` (0050) | `dq run` (no security) | `core.economic_observation` | `series_code` with `from`, `to` (a stretch of sessions with no rate); with `obs_date`; alone |
 | `rate_rejected` (0050) | `ingest rates` (no security) | `core.economic_observation` | `series_code`, `obs_date`: a value that was not a rate in percent, quarantined and not stored |
+| `indicator_rejected` (EI-3) | `ingest indicators`, `indicators backfill` (no security; error) | `core.indicator_vintage` | `series_code`, `obs_date`, `realtime_start`: the source sent another value under a key already stored (for a window read from the watermark, the period FRED clipped to start there, compared with the value held current then). Not written; the stored row is unchanged. `detail`: both texts, the stored `vintage_id`, the `landing_id` of the document, `reason` |
+| `indicator_metadata_drift` (EI-3) | `ingest indicators`, `indicators backfill` (no security; error) | `core.indicator_series` | `series_code`, `field` (`units`, `seasonal_adjustment`, `frequency`, `release` or `title`): the source describes the series otherwise than the registry. `detail`: `registry`, `source`, `refused` (true: the series was not loaded; false for `title`, which is flagged and loads) |
 | `classification_missing` (0052) | `dq run` | `core.security_classification_history` | `scheme`: a security trading today with statements and no interval covering today (info) |
 | `classification_coverage_low` (0052) | `dq run` (no security) | `core.security_classification_history` | `scheme`, `universe`: under 90% of those securities classified today |
 | `classification_unmapped` (0052) | `dq run` (no security) | `core.security_classification_history` | `map_version`, `code`: a code the latest published or grouped map does not map |
@@ -2397,7 +2409,8 @@ is its trace. 914,989 rows, 6.2 GB, on 2026-10-31 (the largest relation outside
 
 Described with the [economic indicators](#landingeconomic_payload--dismals-documents-as-landed)
 (migration 0057). The Treasury loader lands nothing; the indicator loader (EI-3)
-lands every document it reads.
+lands every document it reads, before parsing it, and parses only the landed copy.
+A dry run lands nothing.
 
 ### `landing.sharadar_file` — the Sharadar file ledger. **Grain:** `file_id`.
 One row per file downloaded from Sharadar (migration 0030, plan v2). The file is

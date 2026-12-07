@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rtrimble13/dismal/blob/main/src/dismal/fred/schemas/vintages.v1.schema.json",
+  "title": "dismal.fred.vintages, contract version 1",
+  "description": "Every ALFRED real-time period of one FRED series in one real-time window, as FRED's text (dismal ADR 0022, sections 4 to 6). Emitted by `dismal fred data SERIES_ID --vintages all --format json` and `--realtime-start D [--realtime-end D]`. Within contract version 1 fields are only added, each optional; readers ignore fields they do not know. The document holds no wall-clock time and no key.",
+  "type": "object",
+  "required": [
+    "contract",
+    "contract_version",
+    "dismal_version",
+    "series_id",
+    "request",
+    "vintage_dates",
+    "chunks",
+    "messages",
+    "observations"
+  ],
+  "properties": {
+    "contract": {"const": "dismal.fred.vintages"},
+    "contract_version": {"const": 1},
+    "dismal_version": {"$ref": "#/$defs/version"},
+    "series_id": {"type": "string", "pattern": "^[A-Z0-9_.]+$"},
+    "request": {
+      "description": "What dismal asked FRED for: the caller's real-time window, not each chunk's.",
+      "type": "object",
+      "required": [
+        "endpoint",
+        "output_type",
+        "realtime_start",
+        "realtime_end",
+        "observation_start",
+        "observation_end",
+        "units"
+      ],
+      "properties": {
+        "endpoint": {"const": "series/observations"},
+        "output_type": {"const": 1},
+        "realtime_start": {"$ref": "#/$defs/date"},
+        "realtime_end": {"$ref": "#/$defs/date"},
+        "observation_start": {"oneOf": [{"$ref": "#/$defs/date"}, {"type": "null"}]},
+        "observation_end": {"oneOf": [{"$ref": "#/$defs/date"}, {"type": "null"}]},
+        "units": {"const": "lin"}
+      }
+    },
+    "vintage_dates": {
+      "description": "The series' vintage dates inside the real-time window, ascending (/series/vintagedates).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/date"}
+    },
+    "chunks": {
+      "description": "The real-time windows dismal asked for, in order (ADR 0022 section 5).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "realtime_start",
+          "realtime_end",
+          "vintage_dates",
+          "requests",
+          "rows",
+          "joined_rows",
+          "response"
+        ],
+        "properties": {
+          "realtime_start": {"$ref": "#/$defs/date"},
+          "realtime_end": {"$ref": "#/$defs/date"},
+          "vintage_dates": {"description": "Vintage dates in this chunk's group.", "type": "integer", "minimum": 0},
+          "requests": {"description": "Pages requested for this chunk.", "type": "integer", "minimum": 1},
+          "rows": {"description": "Rows FRED returned for this chunk, before joining.", "type": "integer", "minimum": 0},
+          "joined_rows": {"description": "Rows of this chunk joined onto a period of the previous chunk; 0 for the first.", "type": "integer", "minimum": 0},
+          "response": {
+            "description": "The metadata of the chunk's first page as FRED sent it, without observations; keys sorted.",
+            "type": "object"
+          }
+        }
+      }
+    },
+    "messages": {
+      "description": "What the reader should know, e.g. vintage dates that start no row.",
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "observations": {
+      "description": "Every real-time period, sorted by date then realtime_start.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["date", "realtime_start", "realtime_end", "value"],
+        "properties": {
+          "date": {"$ref": "#/$defs/date"},
+          "realtime_start": {"$ref": "#/$defs/date"},
+          "realtime_end": {"description": "9999-12-31 means the value is current.", "$ref": "#/$defs/date"},
+          "value": {
+            "description": "FRED's text: a plain decimal, or '.' for a missing value. Never a number.",
+            "type": "string",
+            "pattern": "^(\\.|-?[0-9]+(\\.[0-9]+)?)$"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"}
+  }
+}

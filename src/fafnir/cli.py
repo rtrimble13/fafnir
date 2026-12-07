@@ -1085,6 +1085,155 @@ def _echo_sharadar_actions(result) -> None:
         )
 
 
+#: The --format option of the indicator commands.
+_INDICATOR_FORMAT = click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["table", "json"]),
+    default="table",
+    show_default=True,
+    help="json: one object on stdout.",
+)
+
+
+@ingest.command("indicators")
+@click.option(
+    "--series",
+    "series",
+    help="Only these registered series, comma-separated (default: every series "
+    "active today).",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Ask dismal, check and plan; write nothing at all, not even a run row.",
+)
+@click.option(
+    "--pause",
+    type=click.FloatRange(min=0),
+    help="Seconds between dismal commands (default 0.5).",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def ingest_indicators(ctx, series, dry_run, pause, fmt):
+    """Load economic indicators' new vintages through dismal (ADR 0035 §1).
+
+    \b
+      fafnir ingest indicators --dry-run
+      fafnir ingest indicators                   # nightly: what is new
+      fafnir ingest indicators --series PAYEMS --format json
+
+    Every series the registry holds active today, or those named. For each: the
+    source's units, frequency and seasonal adjustment are checked against the
+    registry (a difference refuses the series: indicator_metadata_drift); one
+    dismal document is fetched (every vintage on a first load, else those from
+    the series' watermark), landed, and parsed from landing; the vintages it adds
+    are written, change-only, each dated by ADR 0032 §2. A value changed under a
+    key already stored is quarantined (indicator_rejected), never written. One
+    transaction per series: one that fails leaves the others.
+
+    Needs the dismal command, v0.2.1 ([fred] dismal_path), and its keys in the
+    environment. Exits 1 if any series failed, 75 if every failure was the
+    source being unreachable.
+    """
+    _run_indicator_load(ctx, series=series, dry_run=dry_run, pause=pause, fmt=fmt)
+
+
+def _run_indicator_load(
+    ctx,
+    *,
+    series=None,
+    tier=None,
+    backfill=False,
+    dry_run=False,
+    pause=None,
+    fmt="table",
+):
+    import json as _json
+
+    from fafnir.ingest import indicators as loader
+    from fafnir.sources.base import SourceError, TransientSourceError
+
+    cfg = ctx.obj["config"]
+    sources = loader.Sources.from_path(cfg.dismal_path)
+    with Database(cfg.dsn) as database:
+        try:
+            result = loader.load_indicators(
+                database,
+                sources,
+                series_codes=_split_symbols(series),
+                tier=tier,
+                backfill=backfill,
+                dry_run=dry_run,
+                pause=pause,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except SourceError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if fmt == "json":
+        click.echo(_json.dumps(result.as_dict(), default=str, indent=2, sort_keys=True))
+    else:
+        head = "Dry run: nothing written." if dry_run else f"Run {result.run_id}."
+        click.echo(
+            f"{head} Load date {result.seen_on} (US Eastern); dismal "
+            f"{result.dismal_version or '-'}."
+        )
+        if not result.series:
+            click.echo("No series to load: none is active in the registry.")
+        rows = []
+        for one in result.series:
+            c = one.counts
+            rows.append(
+                [
+                    one.code,
+                    one.source,
+                    one.mode or "-",
+                    str(one.new),
+                    " ".join(
+                        f"{k}={c[k]}"
+                        for k in (
+                            "alfred",
+                            "lag_rule",
+                            "observed",
+                            "calendar",
+                            "withdrawn",
+                        )
+                        if c.get(k)
+                    )
+                    or "-",
+                    str(one.unchanged),
+                    str(one.rejected),
+                    str(one.watermark_after or "-"),
+                    one.skipped or ("FAILED: " + one.error if one.error else ""),
+                ]
+            )
+        if rows:
+            _echo_table(
+                [
+                    "CODE",
+                    "SOURCE",
+                    "MODE",
+                    "NEW",
+                    "BY SOURCE",
+                    "UNCHANGED",
+                    "REJECTED",
+                    "WATERMARK",
+                    "NOTE",
+                ],
+                rows,
+                right=(3, 5, 6),
+            )
+    if result.failed:
+        if all(one.transient for one in result.failed):
+            raise VendorUnavailable(
+                f"a source could not be reached for {len(result.failed)} series"
+            )
+        ctx.exit(1)
+
+
 @ingest.command("rates")
 @click.option(
     "--series",
@@ -11508,14 +11657,7 @@ def classification_map_load(
 # ---------------------------------------------------------------------------
 # indicators group (ADR 0031, migration 0057)
 # ---------------------------------------------------------------------------
-_INDICATOR_FORMAT = click.option(
-    "--format",
-    "fmt",
-    type=click.Choice(["table", "json"]),
-    default="table",
-    show_default=True,
-    help="json: one object on stdout.",
-)
+# _INDICATOR_FORMAT is defined above, before `ingest indicators`.
 
 
 def _indicator_writer_options(func):
@@ -12164,6 +12306,378 @@ def indicators_purge(
             + ", ".join(f"{t} {n}" for t, n in (deleted or counts).items())
         )
     if refusals:
+        ctx.exit(1)
+
+
+@indicators.command("backfill")
+@click.option("--series", "series", help="These registered series, comma-separated.")
+@click.option(
+    "--tier",
+    type=click.Choice(["core", "extended"]),
+    help="Every active series of this tier.",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Ask dismal, check and plan; write nothing at all, not even a run row.",
+)
+@click.option(
+    "--pause",
+    type=click.FloatRange(min=0),
+    help="Seconds between dismal commands (default 1.0; FRED allows 120 requests "
+    "a minute).",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_backfill(ctx, series, tier, dry_run, pause, fmt):
+    """Load series from the start of their history. The operator's (ADR 0035 §2).
+
+    \b
+      fafnir indicators backfill --series PAYEMS,GDPC1 --dry-run
+      fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y
+      fafnir indicators backfill --tier core
+
+    The same loader as `fafnir ingest indicators`, one series at a time, paced,
+    and reading each FRED series' release as well. Restartable by series: a
+    series already loaded continues from its watermark, so a backfill stopped
+    midway and run again ends with the rows an uninterrupted one writes. The
+    operator runs every production backfill; the pilot comes first (EI-8).
+    """
+    if bool(series) == bool(tier):
+        raise click.UsageError("Give --series or --tier (one of them).")
+    _run_indicator_load(
+        ctx,
+        series=series,
+        tier=tier,
+        backfill=True,
+        dry_run=dry_run,
+        pause=pause,
+        fmt=fmt,
+    )
+
+
+@indicators.command("measure-lags")
+@click.option("--series", "series", help="Inventory series, comma-separated.")
+@click.option(
+    "--tier",
+    type=click.Choice(["core", "extended"]),
+    help="Every FRED series of this tier in the inventory.",
+)
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@click.option(
+    "--document",
+    "documents",
+    multiple=True,
+    metavar="CODE=PATH",
+    help="Measure CODE from a saved `dismal fred data ID --vintages all --format "
+    "json` document instead of running dismal for it. Repeatable.",
+)
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="Run dismal for nothing: only --document files are measured, without "
+    "FRED's units, seasonal adjustment or release.",
+)
+@click.option(
+    "--pause",
+    type=click.FloatRange(min=0),
+    default=1.0,
+    show_default=True,
+    help="Seconds between dismal commands.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_measure_lags(ctx, series, tier, path, documents, offline, pause, fmt):
+    """Propose lag rules and bounds from ALFRED's vintages. Writes nothing.
+
+    \b
+      fafnir indicators measure-lags --series PAYEMS,GDPC1
+      fafnir indicators measure-lags --tier core --format json > proposals.json
+      fafnir indicators measure-lags --series PAYEMS --document PAYEMS=payems.json --offline
+
+    For each FRED series of the inventory named: every vintage (dismal fred
+    data ID --vintages all), FRED's description and its release. Prints the
+    inventory lines to add, each with its evidence: lag_rule_days (the longest
+    first-release lag since ALFRED's first vintage, plus 7 days, rounded up to a
+    week: ADR 0032 §2), bounds (every value ever published, widened by half its
+    range), release_id, units and seasonal_adjustment as FRED states them. It
+    never writes the inventory or the database, and proposes nothing it could
+    not measure. The owner reviews the edit in a pull request; then `sync`.
+
+    Exits 0 when every series got a lag rule and bounds, 1 otherwise.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.indicators import contracts, lags
+    from fafnir.ingest.indicators import Pacer
+    from fafnir.sources import dismal
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fred import FredClient, parse_series_release, parse_vintages
+
+    if bool(series) == bool(tier):
+        raise click.UsageError("Give --series or --tier (one of them).")
+    target, inventory = _indicator_inventory(path)
+    files = {}
+    for item in documents:
+        code, sep, where = item.partition("=")
+        if not sep or not code.strip() or not where.strip():
+            raise click.UsageError(f"--document {item!r} is not CODE=PATH")
+        files[code.strip().upper()] = Path(where.strip())
+    if series:
+        codes = _split_symbols(series)
+        unknown = [c for c in codes if c not in inventory.series]
+        if unknown:
+            raise click.ClickException(f"not in {target.name}: {', '.join(unknown)}")
+    else:
+        codes = [c for c, e in inventory.series.items() if e.tier == tier]
+    stray = sorted(set(files) - set(codes))
+    if stray:
+        raise click.UsageError(
+            f"--document for a series not measured: {', '.join(stray)}"
+        )
+    client = FredClient(ctx.obj["config"].dismal_path)
+    pacer = Pacer(pause)
+    results, failed = [], False
+    for code in codes:
+        entry = inventory.series[code]
+        if entry.source != "fred":
+            results.append(
+                {
+                    "code": code,
+                    "source": entry.source,
+                    "refusals": [
+                        (
+                            "measure-lags reads ALFRED's vintages: a "
+                            f"{entry.source} series has none to measure. Set its lag rule "
+                            "and bounds by hand"
+                            if entry.source != "derived"
+                            else "derived: its availability is its inputs', so it needs no "
+                            "lag rule; its bounds are set by hand"
+                        )
+                    ],
+                    "edit": None,
+                }
+            )
+            failed = failed or entry.source != "derived"
+            continue
+        try:
+            if code in files:
+                document = dismal.read_document(
+                    files[code].read_text(encoding="utf-8"), dismal.FRED_VINTAGES
+                )
+            elif offline:
+                raise SourceError("--offline, and no --document for it")
+            else:
+                pacer()
+                document = client.vintages(entry.source_code)
+            contracts.validate_document(document)
+            info = releases = None
+            if not offline:
+                pacer()
+                info = client.series_info(entry.source_code)
+                pacer()
+                release_doc = client.series_release(entry.source_code)
+                contracts.validate_document(release_doc)
+                releases = parse_series_release(release_doc.payload, entry.source_code)
+            m = lags.measure(
+                code,
+                entry.frequency,
+                parse_vintages(document.payload, entry.source_code),
+                info=info,
+                releases=releases,
+            )
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except (SourceError, OSError, ValueError) as exc:
+            results.append(
+                {"code": code, "source": "fred", "refusals": [str(exc)], "edit": None}
+            )
+            failed = True
+            continue
+        failed = failed or m.lag_rule_days is None or m.bounds is None
+        results.append(
+            {**m.as_dict(), "source": "fred", "edit": lags.inventory_edit(m)}
+        )
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "command": "measure-lags",
+                    "inventory": str(target),
+                    "writes": "nothing",
+                    "series": results,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        click.echo(
+            f"Proposals for {target.name} (nothing written; review, edit the file, "
+            "then sync):"
+        )
+        for one in results:
+            click.echo("")
+            if one["edit"]:
+                click.echo(one["edit"])
+            else:
+                click.echo(
+                    f"# {one['code']}: NOT PROPOSED: " + "; ".join(one["refusals"])
+                )
+    if failed:
+        ctx.exit(1)
+
+
+@indicators.command("calendar")
+@click.option(
+    "--start",
+    required=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The first date, inclusive.",
+)
+@click.option(
+    "--end",
+    required=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The last date, inclusive.",
+)
+@click.option(
+    "--release",
+    "releases",
+    help="Only these FRED release ids, comma-separated (default: every release "
+    "the registry knows).",
+)
+@click.option("--dry-run", is_flag=True, help="Ask dismal and report; write nothing.")
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_calendar(ctx, start, end, releases, dry_run, fmt):
+    """Load the release calendar for an explicit range (dismal's release dates).
+
+    \b
+      fafnir indicators calendar --start 1990-01-01 --end 2026-12-31 --dry-run
+      fafnir indicators calendar --start 2026-01-01 --end 2026-12-31 --release 50
+
+    Every FRED release a registered series names, or those given: each release's
+    dates in the range, landed and parsed from landing into
+    core.indicator_release_date. A date already held stays as it is (its kind
+    included); nothing is deleted. Both dates are required: nothing is counted
+    from today. Exits 1 if any release failed.
+    """
+    import json
+
+    from fafnir.ingest import indicators as loader
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fred import FredClient
+
+    cfg = ctx.obj["config"]
+    wanted = [r.strip() for r in (releases or "").split(",") if r.strip()]
+    with Database(cfg.dsn) as database:
+        try:
+            result = loader.load_release_calendar(
+                database,
+                FredClient(cfg.dismal_path),
+                start=start.date(),
+                end=end.date(),
+                releases=wanted,
+                dry_run=dry_run,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except SourceError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if fmt == "json":
+        click.echo(json.dumps(result.as_dict(), default=str, indent=2, sort_keys=True))
+    else:
+        head = "Dry run: nothing written." if dry_run else f"Run {result.run_id}."
+        click.echo(f"{head} Release dates {result.start} .. {result.end}.")
+        if not result.releases:
+            click.echo("No release to read: no registered series names one.")
+        else:
+            _echo_table(
+                ["RELEASE", "NAME", "DATES", "NEW", "FIRST", "LAST", "NOTE"],
+                [
+                    [
+                        r.release,
+                        r.name or "-",
+                        str(r.dates),
+                        str(r.new),
+                        str(r.first or "-"),
+                        str(r.last or "-"),
+                        "FAILED: " + r.error if r.error else "",
+                    ]
+                    for r in result.releases
+                ],
+                right=(2, 3),
+            )
+    if result.failed:
+        if all(r.transient for r in result.failed):
+            raise VendorUnavailable(
+                f"FRED could not be reached for {len(result.failed)} releases"
+            )
+        ctx.exit(1)
+
+
+@indicators.command("replay")
+@click.option(
+    "--series",
+    "series",
+    help="These series, comma-separated (default: every fetched series registered).",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_replay(ctx, series, fmt):
+    """Rebuild vintages from landed documents alone and compare. Writes nothing.
+
+    \b
+      fafnir indicators replay --series PAYEMS
+      fafnir indicators replay --format json
+
+    Re-parses each series' landed dismal documents, in landing order, with the
+    loader's own rules and each load's date, and compares the rows with
+    core.indicator_vintage: the evidence that the warehouse can be rebuilt from
+    landing without a vendor call (EI-R4). Exits 0 when every series matches.
+    """
+    import json
+
+    from fafnir.db import repository as repo
+    from fafnir.ingest import indicators as loader
+
+    with Database(ctx.obj["config"].dsn) as database:
+        codes = _split_symbols(series) or [
+            r["code"]
+            for r in repo.indicator_load_targets(database, dt.date.max)
+            if r["source"] in loader.FETCHED_SOURCES
+        ]
+        results = [loader.replay_series(database, code) for code in codes]
+        database.rollback()
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {"command": "replay", "series": [r.as_dict() for r in results]},
+                default=str,
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        for r in results:
+            state = "matches" if r.matches else (r.error or "DIFFERS")
+            click.echo(
+                f"{r.code:<10} {r.documents} documents, {r.rebuilt} rows rebuilt, "
+                f"{r.stored} stored: {state}"
+            )
+            for kind in ("missing", "extra", "different"):
+                for item in getattr(r, kind):
+                    click.echo(f"  {kind}: {item}")
+    if not all(r.matches for r in results):
         ctx.exit(1)
 
 
