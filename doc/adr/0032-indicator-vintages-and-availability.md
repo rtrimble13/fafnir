@@ -94,10 +94,11 @@ earlier than the slowest release on record. A series without a lag rule cannot b
 active (ADR 0031). Every row the rule dates is flagged `lag_rule`.
 
 A `lag_rule` row is right in **time** but wrong in **value**, and only for a while.
-Read as of a date between its `available_on` and its `realtime_start`, it shows the
-revised value from ALFRED's first vintage, dated as if it were the first release. That
-is look-ahead in value. Read as of `realtime_start` or later, it is exactly what was
-published by then, a genuine vintage like any `alfred` row. Strict reads therefore
+Read as of a date after its `available_on` and on or before its `realtime_start`, it
+shows the revised value from ALFRED's first vintage, dated as if it were the first
+release. That is look-ahead in value. Read as of a date after `realtime_start` (the
+next-session rule, §3), it is exactly what was published by then, a genuine vintage
+like any `alfred` row. Strict reads therefore
 exclude a `lag_rule` row only in the first window (§4), not for good. Excluding it for
 good would also drop back history that is genuinely known today. The Philadelphia Fed's Real-Time
 Data Set (EI-L2, later) would replace them with first releases for the variables it
@@ -125,11 +126,13 @@ and it is never a default.
   default, because they feed models. The CLI defaults to latest and says so on stderr
   and in the lineage block ([ADR 0033](0033-indicator-panels-transforms-and-composites.md)).
 - **`real_time=strict`**, the default for as-of reads, excludes a `lag_rule` row when
-  the as-of date is before its `realtime_start`, and reports the gap. From its
-  `realtime_start` on, the row is read like any vintage. `real_time=dated` includes
-  the row in that window too. Every value then carries a per-read flag,
-  `dated_by_rule`, which is true when the value is served before its `realtime_start`.
-  A read never mixes such values in silently.
+  the as-of date is on or before its `realtime_start`, and reports the gap. As of a
+  date **after** its `realtime_start`, the row is ordinary and read like any vintage:
+  the first vintage that published it is usable from the next session (§3), as every
+  vintage is. `real_time=dated` includes the row in that window too. Every value then
+  carries a per-read flag, `dated_by_rule`, which is true when the value is served as
+  of a date on or before its `realtime_start`. A read never mixes such values in
+  silently.
 - **Every read returns `vintage_source` and `available_on`** for each value, and its
   lineage block names the landing payloads and ingestion runs behind it (EI-R4).
 
@@ -176,13 +179,17 @@ The reads are `mart.fn_indicator_as_of`, `fn_indicator_vintages`,
 Where §3–§4 left a choice, the reads make it as follows; each is the owner's to
 revisit.
 
-- **The `lag_rule` boundary.** §4 says a `lag_rule` row is read like any vintage
+- **The `lag_rule` boundary.** §4 said a `lag_rule` row is read like any vintage
   "from its `realtime_start` on". The reads apply the next-session rule (§3) to it
   as to every vintage: the row is ordinary as of a date **after** its
   `realtime_start`. As of `realtime_start` itself, `strict` still excludes it and
   `dated` still flags it, because the first vintage that published it is not yet
-  usable on that session. This is one session stricter than §4's wording, never
-  looser.
+  usable on that session. This is one session stricter than §4's first wording,
+  never looser.
+
+  *Accepted by the owner on 2026-12-07.* §2 and §4 now say a `lag_rule` row is
+  ordinary as of a date after its `realtime_start`, so the text and the reads
+  agree.
 - **A gap is a row.** Under `strict`, an observation whose only known vintage is
   excluded is returned with `strict_gap = true` and a NULL value. An older
   observation is never put in its place, and a withdrawn value (`.`) is a NULL,
