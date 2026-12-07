@@ -10531,6 +10531,237 @@ def indicator_registry_rows(db: Database) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Indicator loading (EI-3: ADR 0032 §1-§2, ADR 0035 §1-§2)
+# ---------------------------------------------------------------------------
+def indicator_load_targets(db: Database, on: date) -> list[dict]:
+    """Every registered series with what the loader needs of it, and its
+    lifecycle state on ``on`` (NULL before its first record). Ordered by code."""
+    return db.fetchall(
+        """
+        SELECT s.indicator_id, s.code, s.source, s.source_code, s.title, s.units,
+               s.frequency, s.seasonal_adjustment, s.tier, s.lag_rule_days,
+               s.release_time_et, s.release_id, r.source_release_id,
+               r.name AS release_name,
+               l.state, l.effective_from::text AS state_from
+          FROM core.indicator_series s
+          LEFT JOIN core.indicator_release r ON r.release_id = s.release_id
+          LEFT JOIN LATERAL (
+                SELECT state, effective_from FROM core.indicator_lifecycle
+                 WHERE indicator_id = s.indicator_id AND effective_from <= %s
+                 ORDER BY effective_from DESC LIMIT 1) l ON true
+         ORDER BY s.code COLLATE "C"
+        """,
+        (on,),
+    )
+
+
+def indicator_stored_vintages(db: Database, indicator_id: int) -> list[dict]:
+    """A fetched series' stored vintages (not derived rows), by observation and
+    start."""
+    return db.fetchall(
+        """
+        SELECT vintage_id, obs_date, realtime_start, value_text
+          FROM core.indicator_vintage
+         WHERE indicator_id = %s AND derivation_version IS NULL
+         ORDER BY obs_date, realtime_start
+        """,
+        (indicator_id,),
+    )
+
+
+def indicator_release_dates(
+    db: Database, release_id: Optional[int], *, landed_before: Optional[int] = None
+) -> dict[date, int]:
+    """A release's calendar, date -> release_date_id. ``landed_before`` keeps the
+    dates landed by a document before that landing id (a replay's view of the
+    calendar as the load saw it)."""
+    if release_id is None:
+        return {}
+    rows = db.fetchall(
+        """
+        SELECT release_date, release_date_id FROM core.indicator_release_date
+         WHERE release_id = %s
+           AND (%s::bigint IS NULL OR landing_id < %s::bigint)
+        """,
+        (release_id, landed_before, landed_before),
+    )
+    return {r["release_date"]: r["release_date_id"] for r in rows}
+
+
+def land_economic_payload(
+    db: Database,
+    *,
+    source: str,
+    document: Any,
+    subject: str,
+    ingestion_run_id: int,
+    indicator_id: Optional[int] = None,
+    release_id: Optional[int] = None,
+) -> int:
+    """Land one dismal contract document (``fafnir.sources.dismal.Document``) in
+    ``landing.economic_payload``; returns its landing_id."""
+    return db.fetchval(
+        """
+        INSERT INTO landing.economic_payload
+               (source, contract, contract_version, dismal_version, indicator_id,
+                release_id, subject, payload, payload_sha256, bytes, ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+        RETURNING landing_id
+        """,
+        (
+            source,
+            document.contract,
+            document.contract_version,
+            document.dismal_version,
+            indicator_id,
+            release_id,
+            subject,
+            document.text,
+            document.sha256,
+            document.nbytes,
+            ingestion_run_id,
+        ),
+    )
+
+
+def economic_payload(db: Database, landing_id: int) -> dict:
+    """A landed document's payload, as stored: what core rows are parsed from."""
+    return db.fetchval(
+        "SELECT payload FROM landing.economic_payload WHERE landing_id = %s",
+        (landing_id,),
+    )
+
+
+def landed_indicator_documents(
+    db: Database, indicator_id: int, contract: str
+) -> list[dict]:
+    """A series' landed documents of one contract, in landing order, each with the
+    load date its run recorded (``params.seen_on``)."""
+    return db.fetchall(
+        """
+        SELECT p.landing_id, p.payload, r.params->>'seen_on' AS seen_on
+          FROM landing.economic_payload p
+          JOIN ops.ingestion_run r ON r.ingestion_run_id = p.ingestion_run_id
+         WHERE p.indicator_id = %s AND p.contract = %s
+         ORDER BY p.landing_id
+        """,
+        (indicator_id, contract),
+    )
+
+
+def insert_indicator_vintages(
+    db: Database,
+    indicator_id: int,
+    rows: Sequence[Any],
+    *,
+    landing_id: int,
+    ingestion_run_id: int,
+    release_date_ids: dict,
+) -> int:
+    """Write planned ``fafnir.indicators.vintages.NewVintage`` rows. The key is
+    unique: a row already stored would raise, never be overwritten (the planner
+    leaves stored keys out)."""
+    if not rows:
+        return 0
+    db.executemany(
+        """
+        INSERT INTO core.indicator_vintage
+               (indicator_id, obs_date, period_end, realtime_start, value_text, value,
+                vintage_source, available_on, available_at, release_date_id,
+                landing_id, ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        [
+            (
+                indicator_id,
+                r.obs_date,
+                r.period_end,
+                r.realtime_start,
+                r.value_text,
+                r.value,
+                r.vintage_source,
+                r.available_on,
+                r.available_at,
+                release_date_ids.get(r.release_date) if r.release_date else None,
+                landing_id,
+                ingestion_run_id,
+            )
+            for r in rows
+        ],
+    )
+    return len(rows)
+
+
+def update_indicator_release(
+    db: Database,
+    release_id: int,
+    *,
+    name: str,
+    link: Optional[str],
+    press_release: bool,
+) -> bool:
+    """Record a release's name, link and press-release flag as FRED states them
+    (reference data the loader keeps current). True when anything changed."""
+    return (
+        db.execute(
+            """
+            UPDATE core.indicator_release
+               SET name = %s, link = %s, press_release = %s, updated_at = now()
+             WHERE release_id = %s
+               AND (name, link, press_release) IS DISTINCT FROM (%s, %s, %s)
+            """,
+            (name, link, press_release, release_id, name, link, press_release),
+        )
+        > 0
+    )
+
+
+def indicator_releases(db: Database, source: str = "fred") -> list[dict]:
+    """The releases the registry knows of a source, with how many registered
+    series each publishes."""
+    return db.fetchall(
+        """
+        SELECT r.release_id, r.source_release_id, r.name,
+               (SELECT count(*) FROM core.indicator_series s
+                 WHERE s.release_id = r.release_id) AS series
+          FROM core.indicator_release r
+         WHERE r.source = %s
+         ORDER BY r.source_release_id::bigint
+        """,
+        (source,),
+    )
+
+
+def insert_indicator_release_dates(
+    db: Database,
+    release_id: int,
+    dates: Sequence[date],
+    *,
+    landing_id: int,
+    ingestion_run_id: int,
+) -> int:
+    """Add a release's dates; a date already held is left as it is (its kind,
+    from a reviewed file, included). Returns how many were new."""
+    if not dates:
+        return 0
+    return (
+        db.fetchval(
+            """
+            WITH ins AS (
+                INSERT INTO core.indicator_release_date
+                       (release_id, release_date, landing_id, ingestion_run_id)
+                SELECT %s, d, %s, %s FROM unnest(%s::date[]) AS d
+                ON CONFLICT (release_id, release_date) DO NOTHING
+                RETURNING 1)
+            SELECT count(*) FROM ins
+            """,
+            (release_id, landing_id, ingestion_run_id, list(dates)),
+        )
+        or 0
+    )
+
+
+# ---------------------------------------------------------------------------
 # The forecast registry (0058; ADR 0038, ADR 0039 §7)
 # ---------------------------------------------------------------------------
 def lock_forecast_registry(db: Database) -> None:

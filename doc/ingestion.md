@@ -1209,6 +1209,112 @@ loaded, 1 when one failed, and 75 when every failure was FRED being unreachable.
 `daily_update.sh` it is an upkeep step: a failure is reported and the marts are
 still refreshed. `rate_stale` flags a series that stops advancing.
 
+## Economic indicators from dismal
+
+`fafnir ingest indicators` loads every series the [indicator
+registry](operations.md#the-indicator-registry) holds **active** into
+`core.indicator_vintage`, one row per vintage
+([ADR 0032](adr/0032-indicator-vintages-and-availability.md),
+[ADR 0035](adr/0035-indicator-loading-dq-and-operations.md) §1,
+[data dictionary](data_dictionary.md#economic-indicators-migration-0057-adrs-00310032)).
+`fafnir indicators backfill` is the same loader from the start of each series'
+history ([backfill.md](backfill.md#economic-indicators-ei-3-ei-8)). Neither is in the
+nightly yet: `daily_update.sh` gains the step in EI-9, after the pilot backfill
+(EI-8). The Treasury rates above are a separate loader and unchanged.
+
+| | |
+|---|---|
+| Source | dismal **v0.2.1**'s contract documents (`fafnir.sources.fred`, `.bls`, `.bea`, one `dismal` command each): FRED's ALFRED vintages, `dismal fred data ID --vintages all` on a series' first load and `--realtime-start W` (its watermark) after (`dismal.fred.vintages` v1); FRED's description of the series, `--raw --meta --latest`; its release, `dismal fred series release ID` (`dismal.fred.series_release` v1), on a backfill and while the release has no name; BLS's current values, `dismal bls data ID --document` (`dismal.bls.values` v1); BEA's, `dismal bea data DATASET --table T --frequency F --document` (`dismal.bea.values` v1, the inventory's `source_code` being `DATASET/TABLE/SERIES_KEY`). The API keys are dismal's: `FRED_API_KEY`, `BLS_API_KEY`, `BEA_API_KEY`. |
+| Which series | Every series active in the registry on the load's date (US Eastern), or those named with `--series` (a backfill also takes `--tier`). A series retired from a date is not loaded from that date, and naming it reports why. A derived series is computed, never fetched: naming one is refused. |
+| Window | FRED: every vintage on a first load, else the real-time periods current on or after the watermark. BLS: from 1913-01 on a first load, else from January two years back. BEA: from 1929, else two years back. |
+| Target | `landing.economic_payload` (every document, before it is parsed), then `core.indicator_vintage`, grain `(indicator_id, obs_date, realtime_start)` |
+| Idempotent | Change-only and append-only. A row held with the same text writes nothing, so a re-pull adds nothing. FRED clips a period begun before the window to start on it: that row is the vintage held current then when its text matches, and a conflict when it does not. |
+| Watermark | Not a separate row: the series' latest `realtime_start` stored. It moves exactly when the series' rows commit. |
+| Lineage | `ops.ingestion_run` (`source = 'dismal'`, `endpoint = 'indicators'`, `'indicators-backfill'`): `params` hold the series, the load date, dismal's version, each series' result and `failed_series`. Every vintage names its landed document (`landing_id`) and run. |
+| Validation | Below. |
+
+**Contracts.** Each document must name a contract and version fafnir reads, and
+validate against dismal v0.2.1's JSON schema for it, vendored byte for byte in
+`src/fafnir/indicators/schemas/` (a test holds their checksums). Anything else is
+refused before anything is written: the series fails, nothing is landed. Fields
+dismal adds within a version are read past. A value stays the source's text
+(`value_text`); `value` is its decimal, or NULL for a missing marker.
+
+**Dating** (ADR 0032 §2), every row carrying `available_on` no later than its
+`realtime_start`:
+
+- `alfred`: a FRED period, from the day ALFRED says it began; `available_at` is that
+  day at the series' `release_time_et`, when the registry has one;
+- `lag_rule`: back history republished in ALFRED's first vintage, dated
+  `period_end + lag_rule_days` where that is earlier; on a BLS or BEA first load,
+  every value whose `period_end + lag_rule_days` is before the load date
+  (`realtime_start` is then the load date);
+- `calendar`: a BLS or BEA value that the latest release date of its release, after
+  the period's end, after the series' watermark and no later than today, could have
+  published. If two releases fell since the last load, the later is taken: late,
+  never early. Only FRED releases have dates so far (`fafnir indicators calendar`),
+  so in practice BLS and BEA values are `observed` until a calendar exists for their
+  release;
+- `observed`: otherwise, on the day fafnir saw it.
+
+A row whose `release_date` the calendar holds names it (`release_date_id`).
+
+**Missing markers.** FRED's `.` is a withdrawal: a row with NULL `value` and its text
+kept (DOCUMENTED in dismal's ADR 0022 as what FRED sends; FRED's own documentation does not say). BLS's `-` is the marker
+dismal's schema names (DOCUMENTED there). BEA's `(D)`, `(NA)`, `(NM)`, `(L)`, `(S)`
+and `(X)` are its published notation, UNVERIFIED on a live response. Other text that
+is not a number refuses the series. BEA's thousands separators are read
+(`1,234.5` is 1234.5) and kept in `value_text`.
+
+**Quarantine.** A value the source sent under a key already stored, with another
+text, is never written: it raises `indicator_rejected` (error) with both texts, the
+stored `vintage_id` and the document's `landing_id`, and the stored row stays as it
+was. So does a FRED period that starts before the latest one held for its
+observation, and an agency value dated no later than the latest held.
+
+**Refusals** (the series is not loaded; the others are):
+
+- FRED's units, frequency or seasonal adjustment differ from the registry's:
+  `indicator_metadata_drift` (error), one flag per field. A changed title raises the
+  same flag (`refused` false in its detail) and the series still loads.
+- the registry has not recorded units or seasonal adjustment: nothing is compared
+  against a blank. `fafnir indicators measure-lags` prints what FRED states, for the
+  inventory;
+- FRED publishes the series in another release than the registry's, or in none or
+  several at once: `indicator_metadata_drift` with `field` `release`;
+- a BLS or BEA document holding none of the series' frequency (a series that
+  changed frequency): `indicator_metadata_drift` with `field` `frequency`. Rows of
+  other frequencies (BLS's annual averages, `M13`) are skipped and counted;
+- no lag rule (an active series has one; ADR 0032 §2).
+
+**One transaction per series**: its landed documents, rows and quarantine flags
+commit together or not at all. One series failing does not stop the others, and its
+watermark does not move. The command exits 0 when every series loaded, 1 when one
+failed or was refused, and 75 when every failure was a source being unreachable.
+
+**`--dry-run`** asks dismal, checks and plans everything, and writes nothing: not a
+landed document, not a row, not a flag, not a run row.
+
+**Pacing.** dismal does not pace itself (its ADR 0022 §11), and FRED documents 120
+requests a minute (DOCUMENTED in dismal; UNVERIFIED live). The loader waits `--pause`
+seconds between dismal commands: 0.5 for `ingest indicators`, 1.0 for a backfill. A
+FRED series costs two or three commands (description, vintages, release).
+
+**Replay.** `fafnir indicators replay [--series ...]` rebuilds each series' rows from
+its landed documents alone, in landing order, with each load's date and the calendar
+as that load found it, and compares them with the stored rows. It writes nothing and
+needs no vendor call (EI-R4); it exits 1 on any difference. A lag rule changed since
+a load makes that load's `lag_rule` rows differ, because the replay uses today's
+registry: that is a finding to read, not a fault.
+
+**The release calendar.** `fafnir indicators calendar --start D --end D [--release
+ID,...]` reads each FRED release the registry knows (or those named) over the range,
+`dismal fred releases calendar ID --start D --end D`
+(`dismal.fred.release_calendar` v1), lands each document and adds the dates
+`core.indicator_release_date` lacks. Both dates are required: nothing is counted
+from today. A date held is never changed or deleted (its `kind` included). Run row
+`('dismal', 'indicator-calendar')`; `--dry-run` writes nothing.
+
 ## Industry classification from SEC EDGAR
 
 `fafnir ingest classification` reads the SIC code the SEC assigned each filer from

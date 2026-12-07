@@ -1,7 +1,7 @@
 """`fafnir.sources.fred`: reading `dismal fred data --raw`, without FRED.
 
 Nothing here reaches the network or runs `dismal`: the runner is a stand-in, and
-every document is SYNTHETIC, written in the shape `dismal` 0.0.1's `--raw` output
+every document is SYNTHETIC, written in the shape `dismal` v0.2.1's `--raw` output
 has (`dismal.fred.models.DataResponse.to_api_dict`). The numbers are made up and
 are not rates FRED published. What a live `dismal` returns is checked on the host,
 on the first `fafnir ingest rates --backfill --dry-run`.

@@ -98,7 +98,7 @@ platform's R1–R16:
 | ID | Milestone (fafnir's part) | Depends on | RV-IDs | ADRs | Status |
 |---|---|---|---|---|---|
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
-| VM-A2 | Forecast schema foundations: migration 0058, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.25.0, migration 0058, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.26.0, A2.2); the host's migration (A2.3) open |
+| VM-A2 | Forecast schema foundations: migration 0058, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.26.0, migration 0058, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.27.0, A2.2); the host's migration (A2.3) open |
 | VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); the host's timing and migration (A3.2) open |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | not started |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
@@ -156,8 +156,8 @@ version.
 
 ## VM-A2 — Forecast schema foundations
 
-**Status:** the schema, grants and views built in fafnir 3.25.0 (migration 0058,
-A2.1); the contract (version 1) and `fafnir forecast registry sync` in 3.26.0
+**Status:** the schema, grants and views built in fafnir 3.26.0 (migration 0058,
+A2.1); the contract (version 1) and `fafnir forecast registry sync` in 3.27.0
 (A2.2), with the expected derived horizons, VaR and ES in
 `doc/schemas/examples/forecast-horizons.example.json`. Open: the host's migration
 (A2.3). **Scope.** The `forecast` schema's tables, roles and

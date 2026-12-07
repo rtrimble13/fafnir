@@ -643,23 +643,42 @@ All three CLIs report the same number: one repository, one version (ADR 0011). T
 Add `dev` extras (`pip install -e '/opt/fafnir[dev]'`) only if you intend to run the
 test suite on the server.
 
-**`dismal`, for the Treasury rates.** `fafnir ingest rates` runs the `dismal`
-command (rtrimble13/dismal, [ADR 0027](adr/0027-treasury-rates-from-fred.md)); it
-is a separate tool with its own dependencies, so it gets its own venv:
+**`dismal`, for the Treasury rates and the economic indicators.** `fafnir ingest
+rates` and the indicator loader (`fafnir ingest indicators`, `fafnir indicators
+backfill | measure-lags | calendar`) run the `dismal` command (rtrimble13/dismal,
+[ADR 0027](adr/0027-treasury-rates-from-fred.md),
+[ADR 0035](adr/0035-indicator-loading-dq-and-operations.md)); it is a separate tool
+with its own dependencies, so it gets its own venv:
 
 ```bash
 sudo install -d -o fafnir -g fafnir /opt/dismal
 sudo -u fafnir -H python3 -m venv /opt/dismal/.venv
 sudo -u fafnir -H /opt/dismal/.venv/bin/pip install \
-    "git+https://github.com/rtrimble13/dismal@<tag-or-commit>"
+    "git+https://github.com/rtrimble13/dismal@v0.2.1"
 sudo ln -sf /opt/dismal/.venv/bin/dismal /usr/local/bin/dismal
 sudo -u fafnir -H dismal --version
 ```
 
-Pin the tag or commit: fafnir parses `dismal fred data --raw`'s JSON, and its tests
-hold the shape of the version they were written against (0.0.1). `/usr/local/bin`
-is on the nightly's `PATH` (§4.4); otherwise set `[fred] dismal_path` in
-`~fafnir/.fafnirrc`. The host also needs outbound HTTPS to `api.stlouisfed.org`.
+Pin the tag: fafnir is written against dismal **v0.2.1**
+(`fafnir.sources.dismal.DISMAL_RELEASE`). The rates read `dismal fred data --raw`'s
+JSON, whose shape fafnir's tests hold. The indicators read dismal's versioned
+contract documents, and fafnir refuses any contract or version it does not know
+before writing anything. It parses these, each at **contract version 1**, and
+validates each against dismal v0.2.1's schema, vendored byte for byte in
+`src/fafnir/indicators/schemas/`:
+
+- `dismal.fred.vintages` (`fred data ID --vintages all | --realtime-start D`)
+- `dismal.fred.series_release` (`fred series release ID`)
+- `dismal.fred.release_calendar` (`fred releases calendar ID --start D --end D`)
+- `dismal.bls.values` (`bls data ID --document`)
+- `dismal.bea.values` (`bea data DATASET --table T --document`)
+
+`/usr/local/bin` is on the nightly's `PATH` (§4.4); otherwise set `[fred]
+dismal_path` in `~fafnir/.fafnirrc`. The host needs outbound HTTPS to
+`api.stlouisfed.org`, and for BLS or BEA series to `api.bls.gov` and `apps.bea.gov`.
+dismal reads `FRED_API_KEY`, `BLS_API_KEY` and `BEA_API_KEY` from the environment
+(`/etc/fafnir/fafnir.env`); a key a series needs and the host lacks fails that series
+and names the variable.
 
 The industry classification history (ADR 0028) reads SEC EDGAR: the host needs
 outbound HTTPS to `www.sec.gov`, and `[edgar] user_agent` set to a name and a contact
