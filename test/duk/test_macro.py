@@ -89,6 +89,10 @@ def test_a_refusal_from_the_warehouse_is_its_message():
     assert isinstance(refused, DataSourceError)
     assert str(refused) == "unknown indicator code(s): X"
     assert "migration 0058" in str(macro._refusal(exc("42883")))
+    # A warehouse with the reads but not NBER's stated turns (0060).
+    missing = exc("42703", 'column "basis" does not exist')
+    assert "migration 0060" in str(macro._refusal(missing))
+    assert macro._refusal(exc("42703", 'column "other" does not exist')) is None
     # Anything else is not a refusal: it propagates as the error it is.
     assert macro._refusal(exc("23505")) is None
     assert macro._refusal(ValueError("x")) is None

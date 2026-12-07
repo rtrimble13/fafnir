@@ -5,7 +5,8 @@ of T must be byte-identical. The warehouse is built three times: the past alone
 (the future deleted), and the past with each of two different futures. A future
 holds what a later load brings: revisions of past observations, new observations,
 withdrawals, lag_rule back history, Treasury revisions and new rates, and NBER
-turns announced on or after T. Each lands on T itself as well as after it, since
+turns announced on or after T, or stated to be known from a date on or after T
+(migration 0060). Each lands on T itself as well as after it, since
 the session rule makes T's own date the boundary.
 
 The reads covered, each strict and dated where it has the mode:
@@ -14,7 +15,7 @@ The reads covered, each strict and dated where it has the mode:
 * ``mart.fn_indicator_transform`` on the native, session and month-end grids,
   with every transform;
 * derived spreads (Treasury legs, an indicator leg) and a ratio, through both;
-* the recession labels, dated by the NBER announcements;
+* the recession labels, dated by the NBER announcements and by stated turns;
 * ``mart.fn_indicator_vintages`` and ``mart.fn_indicator_panel_members``;
 * ``duk.datasource.macro.panel_indicators`` and ``panel_indicator_vintages``: the
   table, and the lineage block's ``inputs``, ``flags`` and arguments.
@@ -125,6 +126,9 @@ def _past(rows: Rows) -> None:
     rows.turn("2021-03-01", "trough", "2021-10-04")
     rows.turn("2022-05-01", "peak", "2022-12-12")
     rows.turn("2023-02-01", "trough", "2024-01-08")
+    # A stated turn (migration 0060) known before T: it decides 2021-01 and
+    # 2021-02, which precede every announced turn.
+    rows.turn("2020-06-01", "peak", "2024-02-01", "stated")
 
 
 def _future(rows: Rows, variant: int) -> None:
@@ -164,6 +168,10 @@ def _future(rows: Rows, variant: int) -> None:
     rows.turn("2024-01-01", "peak", on[variant])
     if variant:
         rows.turn("2024-02-01", "trough", "2024-04-01")
+    # Stated turns whose stated date lands on T and after it: either, read too
+    # early, would decide 2021-01 and 2021-02 in place of the stated peak above.
+    rows.turn("2020-12-01", "trough", on[variant], "stated")
+    rows.turn("2020-10-01", "trough", "2024-04-30", "stated")
 
 
 def _months(first: str, last: str) -> list[str]:
@@ -294,6 +302,9 @@ def test_every_read_as_of_t_ignores_every_vintage_available_on_or_after_t(
     # The rows exercise every flag the reads carry.
     flags = alone_lib["panel_indicators lagging native diff dated"][1]["flags"]
     assert flags["dated_by_rule"] and flags["hindsight"] is not None
+    assert flags["nber_stated"] and flags["nber_announced"]
+    inputs = alone_lib["panel_indicators lagging native diff dated"][1]["inputs"]
+    assert inputs["nber_turn_counts"]["stated"] == 1
     strict = alone_lib["panel_indicators session yoy"][1]["flags"]
     assert strict["strict_gaps"]
 
