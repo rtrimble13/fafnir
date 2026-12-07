@@ -49,7 +49,7 @@ class Dismal:
         self.commands.append(list(command))
         args = command[1:]
         if args == ["--version"]:
-            return subprocess.CompletedProcess(command, 0, "dismal 0.0.1\n", "")
+            return subprocess.CompletedProcess(command, 0, "dismal 0.2.1\n", "")
         code = args[2]
         if code in self.fail:
             status, said = self.fail[code]
@@ -286,7 +286,7 @@ def test_one_series_failing_leaves_the_others_and_holds_the_watermark(db):
         "SELECT status, params FROM ops.ingestion_run WHERE endpoint = 'rates'"
     )
     assert run["params"]["failed_series"] == ["DGS10"]
-    assert run["params"]["dismal"] == "dismal 0.0.1"
+    assert run["params"]["dismal"] == "dismal 0.2.1"
     assert (
         db.fetchval("SELECT count(*) FROM ops.load_watermark WHERE source = 'fred'")
         == 0
