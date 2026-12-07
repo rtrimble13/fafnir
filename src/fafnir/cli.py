@@ -3316,7 +3316,9 @@ def security_venue_transfer(
         'security-venue-transfer') holds the row before and after.
 
     Refuses a ticker another security now holds, and one the vendor has no bar for
-    after --date: the dry run shows those bars (1 request). Never for a move to OTC,
+    after --date: the dry run shows those bars. For a security another vendor
+    feeds (ADR 0015), they are that vendor's stored bars with volume; otherwise
+    FMP's price feed is asked (1 request). Never for a move to OTC,
     which is a delisting here: use `security delist`. The next nightly
     `ingest prices` resumes from the watermark, so the bars since load on their own.
     """
@@ -3343,9 +3345,13 @@ def security_venue_transfer(
             for refusal in plan.refusals:
                 _echo_wrapped(f"Refused: {refusal}")
             raise click.ClickException("Nothing was changed.")
-        evidence = vt.vendor_bars_after(
-            _fmp_client(cfg), plan.symbol, after=moved, today=dt.date.today()
-        )
+        # A fed security's own stored bars when a vendor feeds it (#390); FMP's
+        # price feed by ticker otherwise.
+        evidence = vt.fed_bars_after(database, security_id, after=moved)
+        if evidence is None:
+            evidence = vt.vendor_bars_after(
+                _fmp_client(cfg), plan.symbol, after=moved, today=dt.date.today()
+            )
 
         stamped = plan.delisted_date is not None
         click.echo(f"  {'':<10} {'before':<12} after")
@@ -3373,8 +3379,14 @@ def security_venue_transfer(
                     if isinstance(volume, (int, float))
                     else str(volume)
                 )
+                + (f" ({evidence.source})" if evidence.fed_by else "")
             )
-        if plan.watermark is not None:
+        if evidence.fed_by:
+            click.echo(
+                f"Prices: {evidence.fed_by} feeds it, and its nightly load goes on "
+                "as before."
+            )
+        elif plan.watermark is not None:
             resume = plan.watermark - dt.timedelta(days=cfg.overlap_days)
             click.echo(
                 f"Prices: watermark {plan.watermark}. The next nightly `ingest prices` "
@@ -3441,6 +3453,7 @@ def security_venue_transfer(
                     for p in plan.periods
                 ],
                 "vendor_bars_after": len(evidence.bars),
+                "vendor_bars_source": evidence.source,
                 "feed_records_settled": plan.arm_keys,
             },
         ) as run:

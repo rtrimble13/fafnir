@@ -945,8 +945,13 @@ def periods_closed_by_delisting(
     """The ticker periods :func:`mark_delisted` closed on this security.
 
     It closes every open period at ``GREATEST(valid_from, delisted_date)``, so a
-    period ending there is one of them -- provided it is still the ticker's latest
-    period, which a later issuer re-listing the ticker would have superseded.
+    period ending there is one of them -- provided no period of the ticker starts
+    on or after that end, which is what a later issuer re-listing the ticker (or
+    this row taking it again) would leave.
+
+    Not "the ticker's latest ``valid_from``" (#390): FMP's rows start their period at
+    1900-01-01, so an older issuer's period on the same ticker -- a Sharadar-minted
+    row ended years before -- starts later and would hide the period it closed.
     """
     return db.fetchall(
         """
@@ -954,8 +959,11 @@ def periods_closed_by_delisting(
           FROM core.symbol_xref x
          WHERE x.security_id = %s
            AND x.valid_to = GREATEST(x.valid_from, %s::date)
-           AND x.valid_from = (SELECT max(y.valid_from) FROM core.symbol_xref y
-                                WHERE y.symbol = x.symbol)
+           AND NOT EXISTS (SELECT 1 FROM core.symbol_xref y
+                            WHERE y.symbol = x.symbol
+                              AND y.valid_from >= x.valid_to
+                              AND (y.security_id, y.valid_from)
+                                  <> (x.security_id, x.valid_from))
          ORDER BY x.symbol, x.valid_from
         """,
         (security_id, delisted_date),
