@@ -21,6 +21,14 @@ The rules:
   file where two peaks or two troughs follow each other is refused.
 - **Every entry cites NBER.** ``source_ref`` is a page on www.nber.org, and
   ``evidence`` labels the claim DOCUMENTED or MEASURED (the project's rule).
+- **Every entry states its basis** (migration 0060; the owner's decision of
+  2026-12-07, ADR 0033 §6). ``announced``: ``announced_on`` is the date of the
+  Business Cycle Dating Committee's announcement, and ``source_ref`` is that
+  announcement's page. ``stated``: the turn predates the committee's
+  announcements (its month is before January 1980), ``announced_on`` is the
+  file's ``stated_known_from``, which must be :data:`STATED_KNOWN_FROM`
+  (1980-06-03, the committee's first announcement), and ``source_ref`` is NBER's
+  chronology page. ``basis`` is never defaulted: an entry without it is refused.
 
 Standard library only, like the inventory: nothing here touches the database.
 """
@@ -33,17 +41,35 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-#: The file format this fafnir reads.
-SCHEMA_VERSION = 1
+#: The file format this fafnir reads. Version 2 added ``basis`` and
+#: ``stated_known_from`` (migration 0060).
+SCHEMA_VERSION = 2
 TURN_TYPES = ("peak", "trough")
 EVIDENCE = ("DOCUMENTED", "MEASURED")
+#: How a turn's ``announced_on`` is known (``core.nber_turn_announcement.basis``).
+BASES = ("announced", "stated")
 SOURCE_PREFIX = "https://www.nber.org/"
+#: Where an announced turn's date is read: the committee's announcement pages.
+ANNOUNCEMENT_PREFIX = (
+    "https://www.nber.org/news/business-cycle-dating-committee-announcement-"
+)
+#: Where a stated turn's month is read: NBER's chronology table.
+CHRONOLOGY_PAGE = (
+    "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+)
+#: The stated known-from date of every turn before the committee's announcements:
+#: its first announcement, of the January 1980 peak (the owner's decision of
+#: 2026-12-07; ADR 0033 §6). Changing it is the owner's decision, and an ADR.
+STATED_KNOWN_FROM = dt.date(1980, 6, 3)
+#: The month of the committee's first announced turn: a stated turn is before it.
+FIRST_ANNOUNCED_MONTH = dt.date(1980, 1, 1)
 
-_TOP_KEYS = {"schema_version", "turn"}
+_TOP_KEYS = {"schema_version", "stated_known_from", "turn"}
 _TURN_KEYS = {
     "turn_month",
     "turn_type",
     "announced_on",
+    "basis",
     "source_ref",
     "evidence",
     "note",
@@ -60,12 +86,13 @@ class TurnsRefused(ValueError):
 
 @dataclass(frozen=True)
 class Turn:
-    """One announced turn, as the file or the table holds it."""
+    """One turn and the date it is known from, as the file or the table holds it."""
 
     turn_month: dt.date
     turn_type: str
     announced_on: dt.date
     source_ref: str
+    basis: str
     evidence: Optional[str] = None
     note: Optional[str] = None
 
@@ -82,6 +109,7 @@ class Turn:
             "turn_month": self.turn_month.isoformat(),
             "turn_type": self.turn_type,
             "announced_on": self.announced_on.isoformat(),
+            "basis": self.basis,
             "source_ref": self.source_ref,
         }
 
@@ -132,6 +160,13 @@ def parse(doc: Any) -> list[Turn]:
             f"schema_version is {doc.get('schema_version')!r}; this fafnir reads "
             f"{SCHEMA_VERSION}"
         )
+    stated_from = doc.get("stated_known_from")
+    if stated_from is not None and stated_from != STATED_KNOWN_FROM:
+        problems.append(
+            f"stated_known_from is {stated_from!r}; the stated known-from date is "
+            f"{STATED_KNOWN_FROM} (the committee's first announcement), and changing "
+            "it is the owner's decision (ADR 0033 §6)"
+        )
     entries = doc.get("turn", [])
     if not isinstance(entries, list):
         problems.append("turn must be an array of tables ([[turn]])")
@@ -149,6 +184,7 @@ def parse(doc: Any) -> list[Turn]:
         kind = entry.get("turn_type")
         announced = entry.get("announced_on")
         source = entry.get("source_ref")
+        basis = entry.get("basis")
         evidence = entry.get("evidence")
         note = entry.get("note")
         bad = False
@@ -178,6 +214,44 @@ def parse(doc: Any) -> list[Turn]:
                 f"{SOURCE_PREFIX}"
             )
             bad = True
+        if basis not in BASES:
+            problems.append(
+                f"{where}: basis must be one of {', '.join(BASES)}, not {basis!r}; "
+                "it is never defaulted"
+            )
+            bad = True
+        elif basis == "announced":
+            if isinstance(source, str) and not source.startswith(ANNOUNCEMENT_PREFIX):
+                problems.append(
+                    f"{where}: an announced turn cites the committee's announcement "
+                    f"page, a URL starting {ANNOUNCEMENT_PREFIX}"
+                )
+                bad = True
+        else:
+            if stated_from is None:
+                problems.append(
+                    f"{where}: a stated turn needs the file's stated_known_from"
+                )
+                bad = True
+            elif type(announced) is dt.date and announced != STATED_KNOWN_FROM:
+                problems.append(
+                    f"{where}: a stated turn is known from the stated date "
+                    f"{STATED_KNOWN_FROM}, not {announced}"
+                )
+                bad = True
+            if type(month) is dt.date and month >= FIRST_ANNOUNCED_MONTH:
+                problems.append(
+                    f"{where}: a stated turn predates the committee's first announced "
+                    f"turn ({FIRST_ANNOUNCED_MONTH:%Y-%m}); a turn from then on has an "
+                    "announcement and is basis announced"
+                )
+                bad = True
+            if isinstance(source, str) and source != CHRONOLOGY_PAGE:
+                problems.append(
+                    f"{where}: a stated turn cites NBER's chronology page, "
+                    f"{CHRONOLOGY_PAGE}"
+                )
+                bad = True
         if evidence not in EVIDENCE:
             problems.append(
                 f"{where}: evidence must be one of {', '.join(EVIDENCE)}, not "
@@ -189,7 +263,7 @@ def parse(doc: Any) -> list[Turn]:
             bad = True
         if bad:
             continue
-        turn = Turn(month, kind, announced, source, evidence, note)
+        turn = Turn(month, kind, announced, source, basis, evidence, note)
         if turn.key in seen:
             problems.append(f"{where}: listed twice")
             continue
@@ -234,6 +308,9 @@ class Plan:
                 "unchanged": len(self.unchanged),
                 "not_in_file": len(self.not_in_file),
             },
+            "add_by_basis": {
+                basis: sum(t.basis == basis for t in self.add) for basis in BASES
+            },
             "add": [t.row() for t in self.add],
             "refused": [{**t.row(), "reason": why} for t, why in self.refused],
             "not_in_file": [t.row() for t in self.not_in_file],
@@ -249,15 +326,19 @@ def plan(file_turns: Iterable[Turn], stored: Iterable[Turn]) -> Plan:
         old = have.get(turn.key)
         if old is None:
             out.add.append(turn)
-        elif (old.announced_on, old.source_ref) == (turn.announced_on, turn.source_ref):
+        elif (old.announced_on, old.source_ref, old.basis) == (
+            turn.announced_on,
+            turn.source_ref,
+            turn.basis,
+        ):
             out.unchanged.append(turn)
         else:
             out.refused.append(
                 (
                     turn,
-                    f"loaded as announced on {old.announced_on} ({old.source_ref}); a "
-                    "loaded turn is never edited. Restore the loaded entry, and raise "
-                    "the correction with the owner",
+                    f"loaded as known from {old.announced_on} (basis {old.basis}, "
+                    f"{old.source_ref}); a loaded turn is never edited. Restore the "
+                    "loaded entry, and raise the correction with the owner",
                 )
             )
     keys = {t.key for t in wanted}

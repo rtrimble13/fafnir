@@ -1,6 +1,5 @@
-# NBER's business-cycle turn announcements: when NBER's Business Cycle Dating
-# Committee announced each monthly peak and trough (rtrimble13/fafnir#383; ADR 0031
-# §4, ADR 0033 §6).
+# NBER's business-cycle turns and the date each is known from (rtrimble13/fafnir#383;
+# ADR 0031 §4, ADR 0033 §6 and its 2026-12-07 amendment; migration 0060).
 #
 # This file is the desired state of core.nber_turn_announcement. It is reviewed in
 # a pull request, and `fafnir indicators nber-sync` loads it: one
@@ -8,38 +7,54 @@
 # edited; the sync refuses a file that changes one.
 #
 # How the reads use it: a recession label (USREC, USRECM) read as of T shows only
-# the turns announced before T (announced_on < T, the next-session rule). Where the
+# the turns known before T (announced_on < T, the next-session rule). Where the
 # label's own vintage was not current at T (FRED's USREC vintages begin in 2014),
-# the value is computed from the turns announced before T; where no turn here
-# decides it, the value is flagged hindsight.
+# the value is computed from the turns known before T; where no turn here decides
+# it, the value is flagged hindsight.
 #
-# Where every date was read (DOCUMENTED, 2026-12-06, from www.nber.org; none is
-# from memory)
+# Two kinds of turn (basis), told apart in the table, the reads and the lineage
 # ------------------------------------------------------------------------------
-# * The committee's list of announcements:
+# * basis = "announced": the Business Cycle Dating Committee announced the turn,
+#   and announced_on is the date of that announcement. Twelve turns, from the
+#   January 1980 peak (announced June 3, 1980) to the April 2020 trough. A label
+#   month one decides has label_basis 'announcement'.
+# * basis = "stated": the 57 turns of NBER's chronology before the January 1980
+#   peak, which the committee never announced. The owner decided on 2026-12-07
+#   (ADR 0033 §6, amendment) that they are known from one stated date,
+#   stated_known_from = 1980-06-03, the date of the committee's first
+#   announcement. Each one's announced_on is that date, and a label month one
+#   decides has label_basis 'stated'. As of T after 1980-06-03 they decide their
+#   months like announced turns; as of T on or before 1980-06-03 they are not yet
+#   known (hindsight).
+#   The reasoning: by the committee's first announcement every earlier turn had
+#   been published in NBER's chronology. That is UNVERIFIED turn by turn: NBER's
+#   pages say it published its first business cycle dates in 1929 and that the
+#   Commerce Department carried the chronology from 1961, but not when each turn
+#   was first published. A date too late only shortens what reads count as
+#   known; it never leaks. And ALFRED's vintages for most series start well after
+#   1980, so an as-of read before then is rare.
+#
+# Where every date was read (DOCUMENTED, from www.nber.org; none is from memory)
+# ------------------------------------------------------------------------------
+# * The committee's list of announcements (read 2026-12-06):
 #   https://www.nber.org/research/business-cycle-dating/business-cycle-dating-committee-announcements
 #   It lists twelve announcements of a peak or a trough, from June 3, 1980 to
 #   July 19, 2021, and memos (July 27, October 25 and December 31, 1979;
 #   December 21, 1990; October 21, 2003; January 7, 2008; April 12, 2010) that
 #   announce no turn and are not entries here.
-# * Each announcement's own page, cited in its entry's source_ref. Each entry's
-#   turn month is the month the page says the committee determined, and its
-#   announced_on is the date the list gives, which is also the date in the page's
-#   address and its dateline. Two pages carry a heading date that disagrees with
-#   both; their entries say so in their note.
-# * The chronology itself (turn months, peaks and troughs), "Business Cycle
-#   Dates": https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions
+# * Each announcement's own page, cited in its entry's source_ref. Each announced
+#   entry's turn month is the month the page says the committee determined, and
+#   its announced_on is the date the list gives, which is also the date in the
+#   page's address and its dateline. Two pages carry a heading date that
+#   disagrees with both; their entries say so in their note.
+# * The chronology itself (turn months, peaks and troughs), "US Business Cycle
+#   Expansions and Contractions", linked from
+#   https://www.nber.org/research/business-cycle-dating as "Business Cycle Dates":
+#   https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions
 #   ("Business cycle data last updated: 03/14/2023"). It lists 69 turns, from the
-#   December 1854 trough to the April 2020 trough. Every turn month here matches it.
-#
-# These dates are checked by a person against NBER's pages, not by a test (doc/
-# plans/indicators-test-strategy.md, "What is not tested").
-#
-# OPEN QUESTION FOR THE OWNER: turns before the committee announced turns
-# -----------------------------------------------------------------------
-# The committee's first announcement of a turn is June 3, 1980 (the January 1980
-# peak). NBER's chronology has 57 earlier turns, which carry no announcement date
-# on NBER's pages:
+#   December 1854 trough to the April 2020 trough. Every turn month here matches
+#   it. Each stated entry's turn month was read from its table on 2026-12-07, and
+#   its source_ref cites it. The 57 read are, in month order:
 #
 #   troughs 1854-12, 1858-12, 1861-06, 1867-12, 1870-12, 1879-03, 1885-05,
 #           1888-04, 1891-05, 1894-06, 1897-06, 1900-12, 1904-08, 1908-06,
@@ -51,28 +66,506 @@
 #           1913-01, 1918-08, 1920-01, 1923-05, 1926-10, 1929-08, 1937-05,
 #           1945-02, 1948-11, 1953-07, 1957-08, 1960-04, 1969-12, 1973-11
 #
-# The owner decides between:
-#   (a) a stated "known from" date for these turns (for example, a date by which
-#       NBER had published them), recorded here with its source, so a label read
-#       as of a later date treats them as known; or
-#   (b) always hindsight: a label month that only these turns decide is flagged
-#       hindsight in every as-of read (and is a gap under strict).
+#   They match the list this header carried before the decision (EI-4, read
+#   2026-12-06), turn for turn. The table's spreadsheet, linked from the same page
+#   (BCDC_spreadsheet_for_website.xlsx), gives the same months.
 #
-# Until the owner decides, none of them is in this file, and the reads behave as
-# (b): a label month before January 1980, and a label month read as of a date
-# before June 4, 1980, is hindsight unless its own vintage was current. The
-# decision is to be recorded here and in ADR 0031 §4.
+# Revisions after 1980-06-03 (checked 2026-12-07)
+# -----------------------------------------------
+# A turn whose date NBER revised after 1980-06-03 would not be known from that date
+# in its revised form, so it would not be given basis "stated": it would be left
+# out of this file (and stay hindsight) and be listed here. None is left out.
+# DOCUMENTED, what was read: the chronology page above and its table carry no
+# note of a revised turn (its only annotation, in red, marks a turn quarter that
+# does not contain the turn month); the Business Cycle Dating page carries none;
+# the committee's FAQ
+# (https://www.nber.org/research/business-cycle-dating/business-cycle-dating-procedure-frequently-asked-questions,
+# "Revised October 7, 2025") answers "Has the committee ever changed a cycle
+# date?" with: "Since 1978, when the Business Cycle Dating Committee was created,
+# there have not been any changes to previously-announced business cycle turning
+# points. Prior to 1978, there were some revisions in turning points". The
+# article that answer links for the earlier revisions resolves to a 2021 copy of
+# the chronology spreadsheet, whose turn months before 1980 equal today's.
+# UNVERIFIED: that no turn before 1980 was revised after 1980-06-03. The FAQ's
+# answer speaks of previously-announced turns, and the pages say nothing of the
+# earlier ones in particular.
 #
-# Fields: turn_month (the month's first day), turn_type (peak or trough),
-# announced_on (the date of the announcement), source_ref (the announcement's page
-# on www.nber.org), evidence (DOCUMENTED: read from that page), note (optional).
+# These dates are checked by a person against NBER's pages, not by a test (doc/
+# plans/indicators-test-strategy.md, "What is not tested"). A test checks only the
+# file's shape: the count of each basis, that it parses, its order, no duplicate.
+#
+# Fields: stated_known_from (the one stated known-from date, 1980-06-03; the
+# loader refuses another), and per turn: turn_month (the month's first day),
+# turn_type (peak or trough), announced_on (the date the turn is known from: the
+# announcement's date, or stated_known_from), basis ("announced" or "stated";
+# required, never defaulted), source_ref (the announcement's page for an announced
+# turn, the chronology page for a stated one), evidence (DOCUMENTED: read from that
+# page), note (optional).
 
-schema_version = 1
+schema_version = 2
+stated_known_from = 1980-06-03
+
+[[turn]]
+turn_month = 1854-12-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1857-06-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1858-12-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1860-10-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1861-06-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1865-04-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1867-12-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1869-06-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1870-12-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1873-10-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1879-03-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1882-03-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1885-05-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1887-03-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1888-04-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1890-07-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1891-05-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1893-01-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1894-06-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1895-12-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1897-06-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1899-06-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1900-12-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1902-09-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1904-08-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1907-05-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1908-06-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1910-01-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1912-01-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1913-01-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1914-12-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1918-08-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1919-03-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1920-01-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1921-07-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1923-05-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1924-07-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1926-10-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1927-11-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1929-08-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1933-03-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1937-05-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1938-06-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1945-02-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1945-10-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1948-11-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1949-10-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1953-07-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1954-05-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1957-08-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1958-04-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1960-04-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1961-02-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1969-12-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1970-11-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1973-11-01
+turn_type = "peak"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1975-03-01
+turn_type = "trough"
+announced_on = 1980-06-03
+basis = "stated"
+source_ref = "https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions"
+evidence = "DOCUMENTED"
 
 [[turn]]
 turn_month = 1980-01-01
 turn_type = "peak"
 announced_on = 1980-06-03
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-june-3-1980"
 evidence = "DOCUMENTED"
 
@@ -80,6 +573,7 @@ evidence = "DOCUMENTED"
 turn_month = 1980-07-01
 turn_type = "trough"
 announced_on = 1981-07-08
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-july-8-1981"
 evidence = "DOCUMENTED"
 note = "the page's heading reads July 8, 1991; the announcements list, the page's address and its dateline (CAMBRIDGE, July 08, identifying July 1980 as the most recent trough) give July 8, 1981"
@@ -88,6 +582,7 @@ note = "the page's heading reads July 8, 1991; the announcements list, the page'
 turn_month = 1981-07-01
 turn_type = "peak"
 announced_on = 1982-01-06
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-january-6-1982"
 evidence = "DOCUMENTED"
 note = "the page's heading reads December 19, 1982; the announcements list, the page's address, its dateline (CAMBRIDGE, January 06) and its closing line (January 6, 1982) give January 6, 1982"
@@ -96,6 +591,7 @@ note = "the page's heading reads December 19, 1982; the announcements list, the 
 turn_month = 1982-11-01
 turn_type = "trough"
 announced_on = 1983-07-08
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-july-8-1983"
 evidence = "DOCUMENTED"
 
@@ -103,6 +599,7 @@ evidence = "DOCUMENTED"
 turn_month = 1990-07-01
 turn_type = "peak"
 announced_on = 1991-04-25
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-april-25-1991"
 evidence = "DOCUMENTED"
 
@@ -110,6 +607,7 @@ evidence = "DOCUMENTED"
 turn_month = 1991-03-01
 turn_type = "trough"
 announced_on = 1992-12-22
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-december-22-1992"
 evidence = "DOCUMENTED"
 
@@ -117,6 +615,7 @@ evidence = "DOCUMENTED"
 turn_month = 2001-03-01
 turn_type = "peak"
 announced_on = 2001-11-26
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-november-26-2001"
 evidence = "DOCUMENTED"
 
@@ -124,6 +623,7 @@ evidence = "DOCUMENTED"
 turn_month = 2001-11-01
 turn_type = "trough"
 announced_on = 2003-07-17
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-july-17-2003"
 evidence = "DOCUMENTED"
 
@@ -131,6 +631,7 @@ evidence = "DOCUMENTED"
 turn_month = 2007-12-01
 turn_type = "peak"
 announced_on = 2008-12-01
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-december-1-2008"
 evidence = "DOCUMENTED"
 
@@ -138,6 +639,7 @@ evidence = "DOCUMENTED"
 turn_month = 2009-06-01
 turn_type = "trough"
 announced_on = 2010-09-20
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-september-20-2010"
 evidence = "DOCUMENTED"
 
@@ -145,6 +647,7 @@ evidence = "DOCUMENTED"
 turn_month = 2020-02-01
 turn_type = "peak"
 announced_on = 2020-06-08
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-june-8-2020"
 evidence = "DOCUMENTED"
 
@@ -152,5 +655,6 @@ evidence = "DOCUMENTED"
 turn_month = 2020-04-01
 turn_type = "trough"
 announced_on = 2021-07-19
+basis = "announced"
 source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-july-19-2021"
 evidence = "DOCUMENTED"

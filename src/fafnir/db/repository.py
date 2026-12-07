@@ -10539,7 +10539,7 @@ def indicator_registry_rows(db: Database) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# NBER's turn announcements (migration 0058, #383)
+# NBER's turn announcements (migrations 0058 and 0060, #383)
 # ---------------------------------------------------------------------------
 def lock_nber_turns(db: Database) -> None:
     """Serialise ``nber-sync`` writers for the rest of the transaction: a sync
@@ -10555,9 +10555,15 @@ def nber_turn_state(db: Database) -> list:
     from fafnir.indicators import nber
 
     return [
-        nber.Turn(r["turn_month"], r["turn_type"], r["announced_on"], r["source_ref"])
+        nber.Turn(
+            r["turn_month"],
+            r["turn_type"],
+            r["announced_on"],
+            r["source_ref"],
+            r["basis"],
+        )
         for r in db.fetchall(
-            "SELECT turn_month, turn_type, announced_on, source_ref "
+            "SELECT turn_month, turn_type, announced_on, source_ref, basis "
             "FROM core.nber_turn_announcement "
             'ORDER BY turn_month, turn_type COLLATE "C"'
         )
@@ -10582,12 +10588,13 @@ def apply_nber_turns(
         row = turn.row()
         db.execute(
             "INSERT INTO core.nber_turn_announcement "
-            "(turn_month, turn_type, announced_on, source_ref, source_commit) "
-            "VALUES (%s, %s, %s, %s, %s)",
+            "(turn_month, turn_type, announced_on, basis, source_ref, source_commit) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
             (
                 turn.turn_month,
                 turn.turn_type,
                 turn.announced_on,
+                turn.basis,
                 turn.source_ref,
                 source_commit,
             ),
