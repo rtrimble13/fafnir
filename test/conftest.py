@@ -79,13 +79,14 @@ def db(migrated_dsn):
                      core.vendor_security,
                      core.vendor_security_event,
                      landing.fmp_raw, landing.sharadar_file,
-                     -- The indicator registry (0057). Append-only by trigger,
-                     -- which TRUNCATE does not fire: a test starts empty.
+                     -- The indicator registry (0057) and the NBER audit (0058).
+                     -- Append-only by trigger, which TRUNCATE does not fire: a
+                     -- test starts empty.
                      core.indicator_vintage, landing.economic_payload,
                      core.indicator_release_date, core.indicator_classification,
                      core.indicator_lifecycle, core.indicator_event,
                      core.indicator_series, core.indicator_release,
-                     core.nber_turn_announcement,
+                     core.nber_turn_announcement, core.nber_turn_event,
                      -- ref is otherwise kept (it is seeded reference data), but the
                      -- declared universe is per-test state, not reference data.
                      ref.tracked_symbol
@@ -94,7 +95,7 @@ def db(migrated_dsn):
         yield database
 
 
-#: The indicator tables (migration 0057), children first.
+#: The indicator tables (migrations 0057 and 0058), children first.
 INDICATOR_TABLES = (
     "core.indicator_vintage",
     "landing.economic_payload",
@@ -105,6 +106,7 @@ INDICATOR_TABLES = (
     "core.indicator_series",
     "core.indicator_release",
     "core.nber_turn_announcement",
+    "core.nber_turn_event",
 )
 
 
