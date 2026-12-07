@@ -1,0 +1,407 @@
+{
+  "registry_version": 1,
+  "generated_by": {
+    "tool": "norn",
+    "version": "0.2.0",
+    "git_sha": "0123456789abcdef0123456789abcdef01234567"
+  },
+  "series": [
+    {
+      "code": "sec_vol_ewma",
+      "name": "Security volatility, EWMA",
+      "description": "RiskMetrics EWMA variance of daily log total returns, lambda 0.94: the benchmark every security volatility challenger must beat.",
+      "target": "variance",
+      "level": "security",
+      "method": "ewma",
+      "unit": "variance_per_session",
+      "horizons": [
+        1,
+        5,
+        10,
+        21,
+        63,
+        126,
+        252
+      ],
+      "stored_horizons": [],
+      "cadence": "daily",
+      "definition_ref": "norn.volatility.ewma",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "calendar_days"
+        ]
+      },
+      "min_history_sessions": 63,
+      "benchmark": null,
+      "fu_model_ref": null,
+      "first_origin": null,
+      "status": "active"
+    },
+    {
+      "code": "sec_vol_gjr_skewt",
+      "name": "Security volatility, GJR-GARCH(1,1) skew-t",
+      "description": "GJR-GARCH(1,1) with Hansen's skewed t, refit each month-end on up to 2,520 sessions; capped and blended above 63 sessions.",
+      "target": "variance",
+      "level": "security",
+      "method": "gjr_skewt",
+      "unit": "variance_per_session",
+      "horizons": [
+        1,
+        5,
+        10,
+        21,
+        63,
+        126,
+        252
+      ],
+      "stored_horizons": [],
+      "cadence": "daily",
+      "definition_ref": "norn.volatility.garch",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "calendar_days"
+        ]
+      },
+      "min_history_sessions": 504,
+      "benchmark": "sec_vol_ewma",
+      "fu_model_ref": null,
+      "first_origin": null,
+      "status": "candidate"
+    },
+    {
+      "code": "sec_vol_har_rv",
+      "name": "Security volatility, HAR-RV",
+      "description": "Corsi's HAR on daily, weekly and monthly realized variance; its own horizons above 21 sessions are stored at month-ends.",
+      "target": "variance",
+      "level": "security",
+      "method": "har_rv",
+      "unit": "variance_per_session",
+      "horizons": [
+        1,
+        5,
+        21,
+        63,
+        126,
+        252
+      ],
+      "stored_horizons": [
+        63,
+        126,
+        252
+      ],
+      "cadence": "daily",
+      "definition_ref": "norn.volatility.har",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_bars",
+          "panel_universe",
+          "calendar_days"
+        ]
+      },
+      "min_history_sessions": 63,
+      "benchmark": "sec_vol_ewma",
+      "fu_model_ref": null,
+      "first_origin": null,
+      "status": "candidate"
+    },
+    {
+      "code": "agg_vol_ewma",
+      "name": "Aggregate volatility, EWMA",
+      "description": "EWMA variance of a cap-weighted aggregate's daily log total return.",
+      "target": "variance",
+      "level": "aggregate",
+      "method": "ewma",
+      "unit": "variance_per_session",
+      "horizons": [
+        1,
+        5,
+        10,
+        21,
+        63,
+        126,
+        252
+      ],
+      "stored_horizons": [],
+      "cadence": "daily",
+      "definition_ref": "norn.volatility.ewma",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "calendar_days"
+        ]
+      },
+      "min_history_sessions": 63,
+      "benchmark": null,
+      "fu_model_ref": null,
+      "first_origin": null,
+      "status": "active"
+    },
+    {
+      "code": "sec_rv_yz_21",
+      "name": "Realized volatility, Yang-Zhang, 21 sessions",
+      "description": "Yang-Zhang range-based variance over the trailing 21 sessions: a realized estimate, model-independent.",
+      "target": "realized",
+      "level": "security",
+      "method": "yang_zhang",
+      "unit": "variance_per_session",
+      "horizons": [],
+      "stored_horizons": [],
+      "cadence": "daily",
+      "definition_ref": "norn.realized.range",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_bars",
+          "calendar_days"
+        ]
+      },
+      "min_history_sessions": 21,
+      "benchmark": null,
+      "fu_model_ref": null,
+      "first_origin": null,
+      "status": "active"
+    },
+    {
+      "code": "ac_cma_building_block",
+      "name": "CMA, building block",
+      "description": "Expected geometric and arithmetic annual returns, volatility and a band, from income, growth, inflation and valuation blocks.",
+      "target": "cma",
+      "level": "asset_class",
+      "method": "building_block",
+      "unit": "annual_rate",
+      "horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "stored_horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "cadence": "month_end",
+      "definition_ref": "norn.cma.building_block",
+      "definition_version": "1",
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_statements",
+          "panel_rates"
+        ]
+      },
+      "min_history_sessions": null,
+      "benchmark": null,
+      "fu_model_ref": null,
+      "first_origin": null,
+      "status": "research"
+    }
+  ],
+  "aggregates": [
+    {
+      "code": "us_market",
+      "name": "US market",
+      "kind": "market",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close",
+      "definition": {
+        "members": "every covered common stock",
+        "review": "daily"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "status": "active",
+      "gate": ""
+    },
+    {
+      "code": "us_sic_35",
+      "name": "Industrial machinery (SIC 35)",
+      "kind": "sector",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close",
+      "definition": {
+        "sic_prefix": "35",
+        "map_version": "sic-2026-01"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "status": "gated",
+      "gate": "ADR 0028's classification history loaded and reviewed"
+    }
+  ],
+  "asset_classes": [
+    {
+      "code": "us_equity",
+      "name": "US equity",
+      "construction": "aggregate",
+      "proxy_aggregate": "us_market",
+      "proxy_security_id": null,
+      "curve_series": [],
+      "duration_bucket": null,
+      "inception_date": "1999-01-04",
+      "first_origin": "2001-01-02",
+      "gap_note": "",
+      "status": "active"
+    },
+    {
+      "code": "ust_long",
+      "name": "US Treasuries, long",
+      "construction": "treasury_curve",
+      "proxy_aggregate": null,
+      "proxy_security_id": null,
+      "curve_series": [
+        "DGS10",
+        "DGS30"
+      ],
+      "duration_bucket": "long",
+      "inception_date": "1999-01-04",
+      "first_origin": "2001-01-02",
+      "gap_note": "DGS30 is absent from 2002 to 2006, when the 30-year bond was not issued: DGS10 alone in that span, never spliced.",
+      "status": "active"
+    },
+    {
+      "code": "cash",
+      "name": "Cash",
+      "construction": "risk_free",
+      "proxy_aggregate": null,
+      "proxy_security_id": null,
+      "curve_series": [
+        "DTB3"
+      ],
+      "duration_bucket": null,
+      "inception_date": "1999-01-04",
+      "first_origin": "2001-01-02",
+      "gap_note": "",
+      "status": "active"
+    }
+  ],
+  "models": [
+    {
+      "name": "us_vol_v1",
+      "version": "1",
+      "model_family": "volatility",
+      "start_date": "2001-01-02",
+      "status": "published",
+      "config": {
+        "ewma_lambda": 0.94,
+        "ewma_seed_n": 63,
+        "history_min_ewma_har": 63,
+        "history_min_garch": 504,
+        "fit_window_max": 2520,
+        "refit_schedule": "month_end",
+        "garch_mean": "constant",
+        "fit_scale": 100.0,
+        "fit_maxiter": 1000,
+        "nu_min_accept": 2.1,
+        "zeta_max_accept": 0.99,
+        "omega_min": 1e-12,
+        "fallback": {
+          "method": "ewma",
+          "max_age_months": 3
+        },
+        "phi_cap": 0.995,
+        "blend_start_h": 63,
+        "blend_delta": 0.998,
+        "shrink_lr_min": 0.2,
+        "kurtosis_clamp": [
+          3,
+          30
+        ],
+        "har_lags": [
+          1,
+          5,
+          22
+        ],
+        "var_levels": [
+          0.05,
+          0.01
+        ],
+        "var_horizons": [
+          1,
+          10
+        ],
+        "coverage": {
+          "universe": [
+            "common_stock",
+            "etf",
+            "fund"
+          ],
+          "min_price": 1.0
+        },
+        "aggregates": [
+          "us_market"
+        ]
+      },
+      "series": [
+        {
+          "code": "sec_vol_ewma",
+          "role": "benchmark",
+          "position": 0,
+          "definition_version": "1"
+        },
+        {
+          "code": "sec_vol_gjr_skewt",
+          "role": "challenger",
+          "position": 1,
+          "definition_version": "1"
+        },
+        {
+          "code": "sec_vol_har_rv",
+          "role": "challenger",
+          "position": 2,
+          "definition_version": "1"
+        },
+        {
+          "code": "agg_vol_ewma",
+          "role": "benchmark",
+          "position": 3,
+          "definition_version": "1"
+        }
+      ],
+      "config_hash": "51edf18948be4ad0aa821539b6920dca95e7f78781581a9697425138a5924c77"
+    },
+    {
+      "name": "us_cma_v1",
+      "version": "1",
+      "model_family": "cma",
+      "start_date": "2001-01-02",
+      "status": "draft",
+      "config": {
+        "cma_horizons_years": [
+          3,
+          5,
+          10
+        ],
+        "cma_inflation": 0.025,
+        "cma_real_growth": 0.02,
+        "cma_min_cap_coverage": 0.9,
+        "ey_window_months": 120,
+        "phi_cap": 0.995,
+        "blend_start_h": 63,
+        "blend_delta": 0.998,
+        "asset_classes": [
+          "us_equity",
+          "ust_long",
+          "cash"
+        ]
+      },
+      "series": [
+        {
+          "code": "ac_cma_building_block",
+          "role": "benchmark",
+          "position": 0,
+          "definition_version": "1"
+        }
+      ],
+      "config_hash": "d31e67422cfa920f2917791f9a10fd467748d352f5a20dd67c874f6def934fc1"
+    }
+  ]
+}

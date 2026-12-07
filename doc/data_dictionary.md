@@ -2835,7 +2835,8 @@ starts empty.
 
 ### The registry: `forecast.model_def`, `forecast.series_def`, `forecast.model_series`, `forecast.aggregate_def`, `forecast.asset_class_def`
 
-Written by `fafnir forecast registry sync` from the file norn exports (A2.2); `production` and `superseded` are set only by `fafnir forecast promote` (VM-A7). Adding a series, an aggregate or an asset class is a row, never DDL (RV7).
+Written by `fafnir forecast registry sync` from the file norn exports
+([operations.md](operations.md#fafnir-forecast-registry-sync)); `production` and `superseded` are set only by `fafnir forecast promote` (VM-A7). Adding a series, an aggregate or an asset class is a row, never DDL (RV7).
 
 #### `forecast.model_def`
 

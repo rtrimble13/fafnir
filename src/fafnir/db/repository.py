@@ -10848,3 +10848,354 @@ def insert_indicator_release_dates(
         )
         or 0
     )
+
+
+# ---------------------------------------------------------------------------
+# The forecast registry (0059; ADR 0038, ADR 0039 §7)
+# ---------------------------------------------------------------------------
+def lock_forecast_registry(db: Database) -> None:
+    """Serialise forecast registry writers for the rest of the transaction.
+
+    A sync reads the stored registry, plans, then writes; the lock makes a second
+    sync wait for the first. Readers are not blocked. ``model_series`` is locked
+    with its models, so a promote cannot change which version is production
+    between the plan and the write.
+    """
+    db.execute(
+        "LOCK TABLE forecast.series_def, forecast.aggregate_def, "
+        "forecast.asset_class_def, forecast.model_def, forecast.model_series "
+        "IN SHARE ROW EXCLUSIVE MODE"
+    )
+
+
+def forecast_registry_state(db: Database) -> dict:
+    """The stored registry, as :func:`fafnir.forecast.registry.plan_sync` reads
+    it: series, aggregates and asset classes by code with the file's field names,
+    and model versions by (name, version) with their status, hash and series
+    codes. The caller adds ``fu_model_refs`` and ``security_ids``."""
+    series = {row["code"]: row for row in db.fetchall("""
+            SELECT s.code, s.name, s.description, s.target, s.level, s.method,
+                   s.unit, s.horizons, s.stored_horizons, s.cadence,
+                   s.definition_ref, s.definition_version, s.inputs,
+                   s.min_history_sessions, b.code AS benchmark, s.fu_model_ref,
+                   s.first_origin, s.status
+              FROM forecast.series_def s
+              LEFT JOIN forecast.series_def b
+                ON b.series_id = s.benchmark_series_id
+            """)}
+    aggregates = {row["code"]: row for row in db.fetchall("""
+            SELECT code, name, kind, universe, weighting, definition,
+                   definition_version, first_date, status, gate
+              FROM forecast.aggregate_def
+            """)}
+    classes = {row["code"]: row for row in db.fetchall("""
+            SELECT c.code, c.name, c.construction, a.code AS proxy_aggregate,
+                   c.proxy_security_id, c.curve_series, c.duration_bucket,
+                   c.inception_date, c.first_origin, c.gap_note, c.status
+              FROM forecast.asset_class_def c
+              LEFT JOIN forecast.aggregate_def a
+                ON a.aggregate_id = c.proxy_aggregate_id
+            """)}
+    models: dict = {}
+    for row in db.fetchall(
+        "SELECT model_id, name, version, status, config_hash FROM forecast.model_def"
+    ):
+        models[(row["name"], row["version"])] = {**row, "series": []}
+    named = db.fetchall("""
+        SELECT m.name, m.version, s.code
+          FROM forecast.model_series ms
+          JOIN forecast.model_def m ON m.model_id = ms.model_id
+          JOIN forecast.series_def s ON s.series_id = ms.series_id
+         ORDER BY m.name, m.version, ms.position
+        """)
+    for row in named:
+        models[(row["name"], row["version"])]["series"].append(row["code"])
+    return {
+        "series": series,
+        "aggregates": aggregates,
+        "asset_classes": classes,
+        "models": models,
+    }
+
+
+def factor_model_refs(db: Database, refs: Sequence[str]) -> set[str]:
+    """Which of ``refs`` (``NAME@VERSION``) name a fu model version fafnir holds,
+    read through ``mart.v_factor_model`` as the forecast contract states."""
+    if not refs:
+        return set()
+    rows = db.fetchall(
+        """
+        SELECT DISTINCT model_name || '@' || model_version AS ref
+          FROM mart.v_factor_model
+         WHERE model_name || '@' || model_version = ANY(%s)
+        """,
+        (list(refs),),
+    )
+    return {r["ref"] for r in rows}
+
+
+def existing_security_ids(db: Database, ids: Sequence[int]) -> set[int]:
+    """Which of ``ids`` are rows of ``core.security``."""
+    if not ids:
+        return set()
+    rows = db.fetchall(
+        "SELECT security_id FROM core.security WHERE security_id = ANY(%s)",
+        (list(ids),),
+    )
+    return {r["security_id"] for r in rows}
+
+
+def _forecast_ids(db: Database, table: str, key: str) -> dict[str, int]:
+    return {
+        r["code"]: r[key]
+        for r in db.fetchall(f"SELECT code, {key} FROM forecast.{table}")
+    }
+
+
+def _write_aggregate(db: Database, agg: dict, insert: bool) -> None:
+    params = (
+        agg["name"],
+        agg["kind"],
+        agg["universe"],
+        agg["weighting"],
+        json.dumps(agg["definition"]),
+        agg["definition_version"],
+        agg["first_date"],
+        agg["status"],
+        agg["gate"],
+        agg["code"],
+    )
+    if insert:
+        db.execute(
+            """
+            INSERT INTO forecast.aggregate_def
+                   (name, kind, universe, weighting, definition, definition_version,
+                    first_date, status, gate, code)
+            VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s)
+            """,
+            params,
+        )
+    else:
+        db.execute(
+            """
+            UPDATE forecast.aggregate_def
+               SET name = %s, kind = %s, universe = %s, weighting = %s,
+                   definition = %s::jsonb, definition_version = %s,
+                   first_date = %s, status = %s, gate = %s, updated_at = now()
+             WHERE code = %s
+            """,
+            params,
+        )
+
+
+def _write_asset_class(
+    db: Database, ac: dict, aggregate_ids: dict[str, int], insert: bool
+) -> None:
+    params = (
+        ac["name"],
+        ac["construction"],
+        None if ac["proxy_aggregate"] is None else aggregate_ids[ac["proxy_aggregate"]],
+        ac["proxy_security_id"],
+        ac["curve_series"],
+        ac["duration_bucket"],
+        ac["inception_date"],
+        ac["first_origin"],
+        ac["gap_note"],
+        ac["status"],
+        ac["code"],
+    )
+    if insert:
+        db.execute(
+            """
+            INSERT INTO forecast.asset_class_def
+                   (name, construction, proxy_aggregate_id, proxy_security_id,
+                    curve_series, duration_bucket, inception_date, first_origin,
+                    gap_note, status, code)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            params,
+        )
+    else:
+        db.execute(
+            """
+            UPDATE forecast.asset_class_def
+               SET name = %s, construction = %s, proxy_aggregate_id = %s,
+                   proxy_security_id = %s, curve_series = %s,
+                   duration_bucket = %s, inception_date = %s, first_origin = %s,
+                   gap_note = %s, status = %s, updated_at = now()
+             WHERE code = %s
+            """,
+            params,
+        )
+
+
+def _write_series(db: Database, series: dict, insert: bool) -> None:
+    """Write a series without its benchmark, which may be a series written after
+    it; :func:`_link_benchmarks` sets it once every series exists."""
+    params = (
+        series["name"],
+        series["description"],
+        series["target"],
+        series["level"],
+        series["method"],
+        series["unit"],
+        series["horizons"],
+        series["stored_horizons"],
+        series["cadence"],
+        series["definition_ref"],
+        series["definition_version"],
+        json.dumps(series["inputs"]),
+        series["min_history_sessions"],
+        series["fu_model_ref"],
+        series["first_origin"],
+        series["status"],
+        series["status"],
+        series["code"],
+    )
+    if insert:
+        db.execute(
+            """
+            INSERT INTO forecast.series_def
+                   (name, description, target, level, method, unit, horizons,
+                    stored_horizons, cadence, definition_ref, definition_version,
+                    inputs, min_history_sessions, fu_model_ref, first_origin,
+                    status, retired_at, code)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,
+                    %s, %s, CASE WHEN %s = 'retired' THEN now() END, %s)
+            """,
+            params,
+        )
+    else:
+        db.execute(
+            """
+            UPDATE forecast.series_def
+               SET name = %s, description = %s, target = %s, level = %s,
+                   method = %s, unit = %s, horizons = %s, stored_horizons = %s,
+                   cadence = %s, definition_ref = %s, definition_version = %s,
+                   inputs = %s::jsonb, min_history_sessions = %s,
+                   fu_model_ref = %s, first_origin = %s, status = %s,
+                   retired_at = CASE WHEN %s = 'retired'
+                                     THEN COALESCE(retired_at, now()) END,
+                   updated_at = now()
+             WHERE code = %s
+            """,
+            params,
+        )
+
+
+def _link_benchmarks(db: Database, written: list[dict]) -> None:
+    ids = _forecast_ids(db, "series_def", "series_id")
+    for series in written:
+        bench = series["benchmark"]
+        db.execute(
+            "UPDATE forecast.series_def SET benchmark_series_id = %s "
+            "WHERE code = %s AND benchmark_series_id IS DISTINCT FROM %s",
+            (
+                None if bench is None else ids[bench],
+                series["code"],
+                None if bench is None else ids[bench],
+            ),
+        )
+
+
+def _forecast_model_id(db: Database, model: dict) -> int:
+    return db.fetchval(
+        "SELECT model_id FROM forecast.model_def WHERE name = %s AND version = %s",
+        (model["name"], model["version"]),
+    )
+
+
+def _write_model_series(db: Database, model_id: int, model: dict) -> None:
+    """Replace a draft model's series rows with the file's. The model must be
+    draft: forecast.tg_model_series_frozen refuses otherwise."""
+    ids = _forecast_ids(db, "series_def", "series_id")
+    db.execute("DELETE FROM forecast.model_series WHERE model_id = %s", (model_id,))
+    db.executemany(
+        """
+        INSERT INTO forecast.model_series
+               (model_id, series_id, position, role, definition_version)
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        [
+            (
+                model_id,
+                ids[s["code"]],
+                s["position"],
+                s["role"],
+                s["definition_version"],
+            )
+            for s in model["series"]
+        ],
+    )
+
+
+def _publish_forecast_model(db: Database, model_id: int) -> None:
+    db.execute(
+        "UPDATE forecast.model_def SET status = 'published', published_at = now() "
+        "WHERE model_id = %s AND status = 'draft'",
+        (model_id,),
+    )
+
+
+def apply_forecast_registry_sync(db: Database, plan: Any) -> None:
+    """Write a :class:`fafnir.forecast.registry.SyncPlan`. The caller holds
+    :func:`lock_forecast_registry`, planned against the state read under it, and
+    commits. A plan with refusals is never applied."""
+    if plan.refusals:
+        raise ValueError("a refused registry sync writes nothing")
+    for agg in plan.aggregates_add:
+        _write_aggregate(db, agg, insert=True)
+    for agg in plan.aggregates_update:
+        _write_aggregate(db, agg, insert=False)
+    aggregate_ids = _forecast_ids(db, "aggregate_def", "aggregate_id")
+    for ac in plan.asset_classes_add:
+        _write_asset_class(db, ac, aggregate_ids, insert=True)
+    for ac in plan.asset_classes_update:
+        _write_asset_class(db, ac, aggregate_ids, insert=False)
+    for series in plan.series_add:
+        _write_series(db, series, insert=True)
+    for series in plan.series_update:
+        _write_series(db, series, insert=False)
+    _link_benchmarks(db, plan.series_add + plan.series_update)
+    for model in plan.models_add:
+        model_id = db.fetchval(
+            """
+            INSERT INTO forecast.model_def
+                   (name, version, model_family, config, config_hash, start_date)
+            VALUES (%s, %s, %s, %s::jsonb, %s, %s)
+            RETURNING model_id
+            """,
+            (
+                model["name"],
+                model["version"],
+                model["model_family"],
+                json.dumps(model["config"]),
+                model["config_hash"],
+                model["start_date"],
+            ),
+        )
+        _write_model_series(db, model_id, model)
+        if model["status"] == "published":
+            _publish_forecast_model(db, model_id)
+    for model in plan.models_update:
+        model_id = _forecast_model_id(db, model)
+        db.execute(
+            """
+            UPDATE forecast.model_def
+               SET model_family = %s, config = %s::jsonb, config_hash = %s,
+                   start_date = %s
+             WHERE model_id = %s AND status = 'draft'
+            """,
+            (
+                model["model_family"],
+                json.dumps(model["config"]),
+                model["config_hash"],
+                model["start_date"],
+                model_id,
+            ),
+        )
+        _write_model_series(db, model_id, model)
+        if model["status"] == "published":
+            _publish_forecast_model(db, model_id)
+    for model in plan.models_publish:
+        _publish_forecast_model(db, _forecast_model_id(db, model))

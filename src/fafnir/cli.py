@@ -155,7 +155,8 @@ def config_get(ctx, key):
       fafnir config get fmp_secondary          # true | false
 
     KEY is one of primary_price_vendor, fmp_secondary, actions_mode, dq_engine,
-    log_dir, sharadar_bulk_dir, factor_store_dir, factor_artifact_dir. Booleans
+    log_dir, sharadar_bulk_dir, factor_store_dir, factor_artifact_dir,
+    forecast_store_dir, forecast_artifact_dir. Booleans
     print as true or false. A value that does
     not validate exits non-zero, so a script stops rather than guessing. Keys and
     passwords are never printed.
@@ -11533,6 +11534,150 @@ def factor_status(ctx, disk_warn_pct, as_json):
         click.echo(f"Store                       : {store['store_dir']} (absent)")
     for p in report["problems"]:
         click.echo(f"!! {p}")
+
+
+# ---------------------------------------------------------------------------
+# forecast group (ADR 0037, ADR 0038, ADR 0039)
+# ---------------------------------------------------------------------------
+@main.group()
+def forecast():
+    """The forecast platform: norn's registry (and, from VM-A7, its runs)."""
+
+
+@forecast.group("registry")
+def forecast_registry():
+    """The series, aggregates, asset classes and model versions norn exports."""
+
+
+@forecast_registry.command("sync")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False, allow_dash=True))
+@click.option("--dry-run", is_flag=True, help="Say what would change; write nothing.")
+@click.option("--json", "as_json", is_flag=True, help="The plan as one JSON object.")
+@click.pass_context
+def forecast_registry_sync(ctx, path, dry_run, as_json):
+    """Load forecast definitions from a registry file norn exported.
+
+    \b
+      fafnir forecast registry sync registry.json --dry-run
+      fafnir forecast registry sync registry.json
+
+    Adds new series, aggregates, asset classes and model versions, and updates
+    what may still change: a model version still in draft, and the other rows'
+    descriptions and statuses. Refused, with nothing written: a change to a
+    model version that has left draft (a change that alters outputs is a new
+    version, ADR 0039 §7); a status that moves backward; a fu_model_ref that
+    mart.v_factor_model does not hold; retiring a series the production version
+    of a model names. Production is set by fafnir forecast promote, never here.
+    Nothing is ever deleted. Running it twice changes nothing the second time.
+    The file's shape is doc/schemas/forecast-registry.schema.json.
+
+    Exits 0 when the file was applied or changed nothing, 1 when it was refused.
+    """
+    import json
+    import sys
+    from pathlib import Path
+
+    from fafnir.db import repository as repo
+    from fafnir.forecast import registry as fr
+
+    name = "stdin" if path == "-" else Path(path).name
+    try:
+        text = sys.stdin.read() if path == "-" else Path(path).read_text("utf-8")
+        parsed = fr.load_registry(text)
+    except fr.RegistryRefused as exc:
+        raise click.ClickException(f"{name}: {exc}") from exc
+
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_forecast_registry(database)
+        state = repo.forecast_registry_state(database)
+        wanted = fr.references(parsed)
+        state["fu_model_refs"] = repo.factor_model_refs(
+            database, wanted["fu_model_refs"]
+        )
+        state["security_ids"] = repo.existing_security_ids(
+            database, wanted["security_ids"]
+        )
+        plan = fr.plan_sync(parsed, state)
+        applied = not (dry_run or plan.refusals or not plan.changes)
+        if applied:
+            repo.apply_forecast_registry_sync(database, plan)
+            # Commit before saying so: a line printed ahead of the commit is a
+            # claim, not a fact (see test_cli_commit_before_output).
+            database.commit()
+        else:
+            database.rollback()
+
+    summary = plan.summary()
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "file": name,
+                    "dry_run": dry_run,
+                    "applied": applied,
+                    "refused": bool(plan.refusals),
+                    **summary,
+                },
+                indent=2,
+            )
+        )
+    else:
+        rows = []
+        for key, label in (
+            ("series", "series"),
+            ("aggregates", "aggregates"),
+            ("asset_classes", "asset classes"),
+            ("models", "model versions"),
+        ):
+            part = summary[key]
+            rows.append(
+                [
+                    label,
+                    str(len(part["added"])),
+                    str(len(part["updated"])),
+                    str(len(part["published"])) if key == "models" else "-",
+                    str(part["unchanged"]),
+                ]
+            )
+        _echo_table(
+            ["", "ADDED", "UPDATED", "PUBLISHED", "UNCHANGED"],
+            rows,
+            right=(1, 2, 3, 4),
+        )
+        s, m = summary["series"], summary["models"]
+        for label, names in (
+            ("Series added", s["added"]),
+            ("Series updated", s["updated"]),
+            ("Aggregates added", summary["aggregates"]["added"]),
+            ("Aggregates updated", summary["aggregates"]["updated"]),
+            ("Asset classes added", summary["asset_classes"]["added"]),
+            ("Asset classes updated", summary["asset_classes"]["updated"]),
+            ("Model versions added", m["added"]),
+            ("Draft model versions updated", m["updated"]),
+            ("Model versions published", m["published"]),
+        ):
+            if names:
+                click.echo(f"{label}: {', '.join(names)}")
+        if s["not_in_file"]:
+            click.echo(
+                f"Stored and not in the file (left as they are): "
+                f"{', '.join(s['not_in_file'])}"
+            )
+    if plan.refusals:
+        for reason in plan.refusals:
+            click.echo(f"Refused: {reason}", err=True)
+        raise click.ClickException(
+            f"{name} was refused; nothing was written "
+            f"({_plural(len(plan.refusals), 'reason')} above)."
+        )
+    if as_json:
+        return
+    if dry_run:
+        click.echo("Dry run: nothing written.")
+    elif not plan.changes:
+        click.echo("Nothing to change: the registry already matches the file.")
+    else:
+        click.echo(f"Synced the forecast registry from {name}.")
 
 
 @main.group()
