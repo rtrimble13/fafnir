@@ -67,8 +67,8 @@ def test_0058_runs_up_down_and_up(indicator_db):
     db = indicator_db
     db.execute(
         "INSERT INTO core.nber_turn_announcement (turn_month, turn_type, "
-        "announced_on, source_ref, source_commit) VALUES ('2030-02-01', 'peak', "
-        "'2030-09-10', 'https://www.nber.org/synthetic', %s)",
+        "announced_on, basis, source_ref, source_commit) VALUES ('2030-02-01', "
+        "'peak', '2030-09-10', 'announced', 'https://www.nber.org/synthetic', %s)",
         ("c" * 40,),
     )
     assert set(_reads(db).values()) == {1, True}

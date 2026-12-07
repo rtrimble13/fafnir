@@ -1,5 +1,5 @@
-"""The indicator reads (migration 0058; ADR 0032 §3-§5, ADR 0033 §1-§4, §6-§7; #339,
-#383). The test strategy's Reads section, except the leakage test
+"""The indicator reads (migrations 0058 and 0060; ADR 0032 §3-§5, ADR 0033 §1-§4,
+§6-§7; #339, #383). The test strategy's Reads section, except the leakage test
 (test_indicator_leakage.py).
 
 What could silently go wrong, and so what is tested:
@@ -11,7 +11,9 @@ What could silently go wrong, and so what is tested:
 * a spread dated by one leg only: its availability is the later leg's;
 * a revised value shown as a first release: a lag_rule row as of a date before,
   on and after its realtime_start, strict and dated;
-* a recession label known before NBER said so, or used as a feature;
+* a recession label known before NBER said so, or used as a feature; a turn
+  before 1980 known only from its stated date (1980-06-03), read before, on and
+  after it, and told apart from an announced turn (``label_basis = 'stated'``);
 * a withdrawn value read as zero, or replaced by an older one;
 * a read with no stated time (neither as_of nor latest).
 
@@ -561,6 +563,119 @@ def test_a_label_the_turns_cannot_date_is_hindsight(labels, indicator_db):
         "mart.v_indicator_latest WHERE code = 'USREC'",
     )
     assert latest == [{"hindsight": True, "label_basis": "hindsight"}]
+
+
+# ---------------------------------------------------------------------------
+# Labels decided by a stated turn (migration 0060; ADR 0033 §6, amendment)
+# ---------------------------------------------------------------------------
+@pytest.fixture()
+def labels_1980(rows):
+    """USREC and USRECM over 1979-1980, back history from a first vintage of
+    2016-09-01, as FRED's are. The turns are shaped like the real file's at its
+    boundary (the rows are SYNTHETIC): a stated trough 1975-03 known from the
+    stated date 1980-06-03, the announced peak 1980-01 (announced that same day)
+    and the announced trough 1980-07 (1981-07-08)."""
+    for code in ("USREC", "USRECM"):
+        rows.series(code, panel="label", units="+1 or 0")
+        first = "1980-01-01" if code == "USRECM" else "1980-02-01"
+        for year in (1979, 1980):
+            for m in range(1, 13):
+                month = f"{year}-{m:02d}-01"
+                rows.vintage(
+                    code,
+                    month,
+                    "2016-09-01",
+                    "1" if first <= month <= "1980-07-01" else "0",
+                    source="lag_rule",
+                    available_on=dt_plus(month, 40),
+                )
+    rows.turn("1975-03-01", "trough", "1980-06-03", "stated")
+    rows.turn("1980-01-01", "peak", "1980-06-03")
+    rows.turn("1980-07-01", "trough", "1981-07-08")
+    return rows
+
+
+@pytest.mark.parametrize("as_of", ["1980-06-02", "1980-06-03"])
+def test_a_stated_turn_is_unknown_on_or_before_its_stated_date(
+    labels_1980, indicator_db, as_of
+):
+    dsn = indicator_db.dsn
+    for code in ("USREC", "USRECM"):
+        for month in ("1979-06-01", "1980-03-01"):
+            strict = _as_of(dsn, code, as_of, "strict")[month]
+            assert (
+                strict["value"],
+                strict["strict_gap"],
+                strict["hindsight"],
+                strict["label_basis"],
+                strict["nber_turns"],
+            ) == (None, True, True, "hindsight", []), (code, as_of, month)
+            dated = _as_of(dsn, code, as_of, "dated")[month]
+            assert (dated["dated_by_rule"], dated["hindsight"]) == (True, True)
+            assert dated["label_basis"] == "hindsight"
+
+
+def test_a_stated_turn_decides_its_months_after_its_stated_date(
+    labels_1980, indicator_db
+):
+    dsn = indicator_db.dsn
+    for mode in ("strict", "dated"):
+        for code, month, want, basis, turn in (
+            # Before the January 1980 peak, the stated trough 1975-03 decides.
+            ("USREC", "1979-06-01", 0, "stated", "trough 1975-03-01"),
+            ("USRECM", "1979-12-01", 0, "stated", "trough 1975-03-01"),
+            # From the peak on, the announced peak decides.
+            ("USREC", "1980-01-01", 0, "announcement", "peak 1980-01-01"),
+            ("USRECM", "1980-01-01", 1, "announcement", "peak 1980-01-01"),
+            ("USREC", "1980-03-01", 1, "announcement", "peak 1980-01-01"),
+        ):
+            row = _as_of(dsn, code, "1980-06-04", mode)[month]
+            assert (
+                row["value"],
+                row["label_basis"],
+                row["hindsight"],
+                row["strict_gap"],
+                row["dated_by_rule"],
+                row["nber_turns"],
+            ) == (Decimal(want), basis, False, False, False, [turn]), (
+                code,
+                month,
+                mode,
+            )
+            # Known from the stated date, never from the row's own lag rule.
+            assert row["available_on"].isoformat() == "1980-06-03"
+    # A transform read carries the basis through.
+    grid = _grid(
+        dsn, "USREC", "1980-06-04", "native", "level", "1979-11-01", "1980-02-01"
+    )
+    assert [(r["obs_date"].isoformat(), r["label_basis"]) for r in grid] == [
+        ("1979-11-01", "stated"),
+        ("1979-12-01", "stated"),
+        ("1980-01-01", "announcement"),
+        ("1980-02-01", "announcement"),
+    ]
+
+
+def test_a_latest_read_of_a_stated_month_is_still_hindsight(labels_1980, indicator_db):
+    latest = _rows(
+        indicator_db.dsn,
+        "SELECT DISTINCT hindsight, label_basis FROM mart.v_indicator_latest "
+        "WHERE code IN ('USREC', 'USRECM')",
+    )
+    assert latest == [{"hindsight": True, "label_basis": "hindsight"}]
+
+
+def test_the_turn_view_exposes_each_basis(labels_1980, indicator_db):
+    got = _rows(
+        indicator_db.dsn,
+        "SELECT turn_month::text, basis FROM mart.v_nber_turn_announcement "
+        "ORDER BY turn_month",
+    )
+    assert [(r["turn_month"], r["basis"]) for r in got] == [
+        ("1975-03-01", "stated"),
+        ("1980-01-01", "announced"),
+        ("1980-07-01", "announced"),
+    ]
 
 
 def test_a_label_is_never_in_a_panel_read_unless_named(labels, indicator_db):

@@ -5,11 +5,12 @@ for byte. `mart.fn_risk_free` feeds fu's factor model, and the indicator registr
 (migration 0057) sits beside the tables it reads. So every Treasury read, `duk yc
 -S db`, and the SQL of the three rate DQ checks are captured as bytes:
 
-1. with 0057 and 0058 (the indicator reads, EI-4) rolled back;
-2. with 0057 applied, and then with 0058 too;
-3. with both applied and the registry holding indicator series, vintages and
-   landed documents, including a daily series in percent whose values would trip
-   the rate checks if any indicator row could reach them.
+1. with 0057, 0058 (the indicator reads, EI-4) and 0060 (NBER's stated turns)
+   rolled back;
+2. with 0057 applied, then with 0058 too, then with 0060 too;
+3. with all applied and the registry holding indicator series, vintages, landed
+   documents and NBER turns of both bases, including a daily series in percent
+   whose values would trip the rate checks if any indicator row could reach them.
 
 The three must be identical. The rates are SYNTHETIC, as are the indicator rows.
 """
@@ -53,10 +54,14 @@ READS = {
     "mart.fn_treasury_rate_as_of('2024-01-31') ORDER BY series_code, obs_date",
     "mart.fn_risk_free": "SELECT * FROM mart.fn_risk_free('2024-01-02', "
     "'2024-01-31') ORDER BY trade_date",
-    "rate_gap": f"SELECT * FROM ({checks.detect_rate_gap()}) q ORDER BY 3::text",
+    # ORDER BY the record key itself: "3::text" was a constant, not column 3, so
+    # these rows came back in no stated order and the comparison could flake.
+    "rate_gap": f"SELECT * FROM ({checks.detect_rate_gap()}) q "
+    'ORDER BY record_key::text COLLATE "C"',
     "rate_out_of_range": f"SELECT * FROM ({checks.detect_rate_out_of_range()}) q "
-    "ORDER BY 3::text",
-    "rate_stale": f"SELECT * FROM ({checks.detect_rate_stale()}) q ORDER BY 3::text",
+    'ORDER BY record_key::text COLLATE "C"',
+    "rate_stale": f"SELECT * FROM ({checks.detect_rate_stale()}) q "
+    'ORDER BY record_key::text COLLATE "C"',
 }
 
 
@@ -114,6 +119,17 @@ def _indicators(db):
                 "(%s, %s, %s, %s, %s, %s, 'alfred', %s, %s, %s)",
                 (sid, obs, obs, obs, value, value, obs, landing, run_id),
             )
+    # NBER turns of both bases (0060), dated inside the rates' span.
+    for month, kind, known_from, basis in (
+        ("1975-03-01", "trough", "2024-01-03", "stated"),
+        ("2023-10-01", "peak", "2024-01-04", "announced"),
+    ):
+        db.execute(
+            "INSERT INTO core.nber_turn_announcement (turn_month, turn_type, "
+            "announced_on, basis, source_ref, source_commit) VALUES "
+            "(%s, %s, %s, %s, 'https://www.nber.org/synthetic', %s)",
+            (month, kind, known_from, basis, "e" * 40),
+        )
 
 
 def _copy(conn, sql: str) -> bytes:
@@ -159,10 +175,12 @@ def _version(name: str) -> str:
 
 
 def test_treasury_reads_are_byte_identical_before_and_after_0057(indicator_db):
-    """The registry (0057) and the indicator reads (0058, EI-4): neither changes a
-    Treasury read, applied or rolled back, with or without indicator rows."""
+    """The registry (0057), the indicator reads (0058, EI-4) and NBER's stated
+    turns (0060): none changes a Treasury read, applied or rolled back, with or
+    without indicator rows."""
     dsn = indicator_db.dsn
     registry, reads = _version("indicators"), _version("indicator_mart")
+    stated = _version("nber_stated_turns")
     since = [mig.version for mig in m.discover_migrations() if mig.version >= registry]
     _observe(indicator_db)
 
@@ -172,6 +190,8 @@ def test_treasury_reads_are_byte_identical_before_and_after_0057(indicator_db):
     after = _snapshot(dsn)
     assert m.migrate(dsn, target=reads)[-1] == reads
     after_reads = _snapshot(dsn)
+    assert m.migrate(dsn, target=stated)[-1] == stated
+    after_stated = _snapshot(dsn)
     m.migrate(dsn)
     _indicators(indicator_db)
     with_indicators = _snapshot(dsn)
@@ -180,6 +200,7 @@ def test_treasury_reads_are_byte_identical_before_and_after_0057(indicator_db):
     assert all(before.values()), [k for k, v in before.items() if not v]
     assert after == before
     assert after_reads == before
+    assert after_stated == before
     assert with_indicators == before
 
 

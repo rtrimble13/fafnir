@@ -12495,8 +12495,9 @@ def indicators_nber_sync(
     lacks, with one core.nber_turn_event per turn and the file's git commit. A
     loaded turn is never edited: a file that changes one is refused for that turn.
     A loaded turn missing from the file is reported. Running it twice adds nothing
-    the second time. The recession labels read as of a date use these turns
-    (migration 0058).
+    the second time. Each turn's basis is announced (a dated committee
+    announcement) or stated (a turn before 1980, known from 1980-06-03; migration
+    0060). The recession labels read as of a date use these turns (migration 0058).
 
     Exits 0 when the table matches the file afterwards, 1 when anything was refused
     or is loaded but missing from the file.
@@ -12537,7 +12538,9 @@ def indicators_nber_sync(
         if apply and not yes:
             for turn in plan.add:
                 click.echo(
-                    f"add {turn.label()} announced {turn.announced_on}", err=True
+                    f"add {turn.label()} known from {turn.announced_on} "
+                    f"({turn.basis})",
+                    err=True,
                 )
             click.confirm("Load these turns?", abort=True, err=True)
         if apply:
@@ -12580,12 +12583,13 @@ def indicators_nber_sync(
         click.echo(headline)
         if plan.add:
             _echo_table(
-                ["TURN", "MONTH", "ANNOUNCED", "SOURCE"],
+                ["TURN", "MONTH", "KNOWN FROM", "BASIS", "SOURCE"],
                 [
                     [
                         t.turn_type,
                         f"{t.turn_month:%Y-%m}",
                         str(t.announced_on),
+                        t.basis,
                         t.source_ref,
                     ]
                     for t in plan.add
@@ -12598,9 +12602,11 @@ def indicators_nber_sync(
                 "Loaded but not in the file (a loaded turn is never removed): "
                 + ", ".join(t.label() for t in plan.not_in_file)
             )
-        counts = plan.summary()["counts"]
+        summary = plan.summary()
+        counts, by_basis = summary["counts"], summary["add_by_basis"]
         click.echo(
-            f"{counts['add']} to add, {counts['refused']} refused, "
+            f"{counts['add']} to add ({by_basis['announced']} announced, "
+            f"{by_basis['stated']} stated), {counts['refused']} refused, "
             f"{counts['unchanged']} unchanged, {counts['not_in_file']} not in the file."
         )
     if plan.drift:

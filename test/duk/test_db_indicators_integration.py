@@ -1,9 +1,9 @@
-"""The indicator panels against fafnir (duk.datasource.macro; migration 0058).
+"""The indicator panels against fafnir (duk.datasource.macro; migrations 0058, 0060).
 
 What a reader gets: values as decimal text beside the float, a read's stated time
 in its lineage block, and the block's ``inputs``, which name every ingestion run,
 landed dismal document and version, derivation (with its version), Treasury series
-and NBER announcement behind the rows. A refusal in the warehouse reaches the
+and NBER turn behind the rows, each turn with its basis. A refusal in the warehouse reaches the
 caller as its message. Every row is SYNTHETIC (test/fafnir/indicator_reads_fixture).
 """
 
@@ -108,7 +108,15 @@ def test_the_lineage_block_names_everything_the_rows_read(loaded, indicator_db):
         for t in inputs["nber_turns"]
     ] == [("peak", "2023-11-01", "2024-02-20")]
     assert inputs["nber_turns"][0]["source_commit"] == "b" * 40
-    assert lineage["flags"] == {"strict_gaps": 0, "dated_by_rule": 1, "hindsight": 1}
+    assert inputs["nber_turns"][0]["basis"] == "announced"
+    assert inputs["nber_turn_counts"] == {"announced": 1, "stated": 0}
+    assert lineage["flags"] == {
+        "strict_gaps": 0,
+        "dated_by_rule": 1,
+        "hindsight": 1,
+        "nber_announced": 3,
+        "nber_stated": 0,
+    }
     assert {s["relation"] for s in lineage["sources"]} == {
         "core.indicator_vintage",
         "core.economic_observation",
@@ -116,6 +124,27 @@ def test_the_lineage_block_names_everything_the_rows_read(loaded, indicator_db):
     }
     assert lineage["state"]["SPRD"]["relation"] == "derived on read"
     assert lineage["state"]["SYNA"]["vintages"] == 3
+
+
+def test_the_lineage_block_counts_stated_turns_apart(loaded, indicator_db):
+    """A turn before 1980 known from the stated date (migration 0060) dates the
+    October the announced peak cannot; the block says it was a stated turn."""
+    loaded.turn("2023-03-01", "trough", "2024-01-10", "stated")
+    _, lineage = macro.panel_indicators(
+        dsn=indicator_db.dsn, as_of="2024-03-15", codes=["USREC"], real_time="dated"
+    )
+    assert [(t["turn_month"], t["basis"]) for t in lineage["inputs"]["nber_turns"]] == [
+        ("2023-03-01", "stated"),
+        ("2023-11-01", "announced"),
+    ]
+    assert lineage["inputs"]["nber_turn_counts"] == {"announced": 1, "stated": 1}
+    assert lineage["flags"] == {
+        "strict_gaps": 0,
+        "dated_by_rule": 0,
+        "hindsight": 0,
+        "nber_announced": 3,
+        "nber_stated": 1,
+    }
 
 
 def test_a_latest_read_says_so(loaded, indicator_db):

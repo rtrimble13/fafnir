@@ -165,11 +165,15 @@ corrected with the file: the sync refuses a file that changes a loaded turn, and
 correction path (a new event that supersedes a turn) is not built. If one is ever
 needed it is a schema change and the owner's decision.
 
-**Open: the turns before 1980.** NBER's table dates 57 earlier turns (the
+**Decided: the turns before 1980.** NBER's table dates 57 earlier turns (the
 December 1854 trough to the March 1975 trough), but the committee did not announce
-them as they happened, so they have no announcement date. Two treatments are
-possible, and **the owner decides**: (a) a stated "known from" date for them, or
-(b) a read of a label month that rests on them is always `hindsight`. Until the
-owner decides, the reads behave as (b): a month before the first turn in the
-table is `hindsight` (and a gap under `strict`). The file's header lists the 57
-turns.
+them as they happened, so they have no announcement date. Two treatments were
+possible: (a) a stated "known from" date for them, or (b) a read of a label month
+that rests on them is always `hindsight`. Until 3.28.0 the reads behaved as (b).
+**The owner decided (a) on 2026-12-07**: the 57 turns are known from 1980-06-03,
+the committee's first announcement, and carry `basis = 'stated'` so that they stay
+distinguishable from the twelve announced turns (`basis = 'announced'`). The
+decision, its reasoning and what it changes in the reads are recorded in
+[ADR 0033 §6's amendment](0033-indicator-panels-transforms-and-composites.md#amendment-2026-12-07-the-turns-before-1980-are-known-from-1980-06-03-migration-0060);
+migration 0060 adds the column, and the file lists the 57 with their source and
+the revision check.

@@ -1,4 +1,4 @@
-"""`fafnir indicators nber-sync` against a database (#383; migration 0058).
+"""`fafnir indicators nber-sync` against a database (#383; migrations 0058, 0060).
 
 On a SYNTHETIC turn file committed to a throwaway git repository: a dry run writes
 nothing; writing needs --pr and a committed file; a sync writes one row and one
@@ -19,28 +19,38 @@ import pytest
 from click.testing import CliRunner
 
 from fafnir import cli
+from fafnir.indicators import nber
 
 pytestmark = pytest.mark.integration
 
 WRITE = ("--yes", "--reason", "synthetic test", "--pr", "9", "--by", "tester")
-SRC = "https://www.nber.org/synthetic"
+SRC = nber.ANNOUNCEMENT_PREFIX + "synthetic"
 
 TURNS = [
     ("2030-02-01", "peak", "2030-09-10"),
     ("2031-06-01", "trough", "2032-01-05"),
     ("2034-11-01", "peak", "2035-04-02"),
 ]
+#: Turns before 1980, known from the stated date (migration 0060).
+STATED = [
+    ("1973-11-01", "peak", "1980-06-03"),
+    ("1975-03-01", "trough", "1980-06-03"),
+]
 
 
 def _text(turns) -> str:
-    body = ["schema_version = 1"]
+    body = ["schema_version = 2", "stated_known_from = 1980-06-03"]
     for month, kind, announced in turns:
+        stated = month < "1980-01-01"
+        basis = "stated" if stated else "announced"
+        source = nber.CHRONOLOGY_PAGE if stated else f"{SRC}/{month}"
         body.append(textwrap.dedent(f"""
                 [[turn]]
                 turn_month = {month}
                 turn_type = "{kind}"
                 announced_on = {announced}
-                source_ref = "{SRC}/{month}"
+                basis = "{basis}"
+                source_ref = "{source}"
                 evidence = "DOCUMENTED"
                 note = "synthetic"
                 """))
@@ -141,6 +151,7 @@ def test_a_sync_writes_each_turn_and_its_event_and_is_idempotent(
     } == {("add", "tester", "synthetic test", 9, commit)}
     assert events[0]["change"]["evidence"] == "DOCUMENTED"
     assert events[0]["change"]["announced_on"] == "2030-09-10"
+    assert events[0]["change"]["basis"] == "announced"
 
     again = run("--file", str(path), *WRITE, "--format", "json")
     assert again.exit_code == 0, again.output
@@ -152,6 +163,48 @@ def test_a_sync_writes_each_turn_and_its_event_and_is_idempotent(
     assert (
         indicator_db.fetchval("SELECT count(*) FROM mart.v_nber_turn_announcement") == 3
     )
+
+
+def test_stated_turns_are_loaded_as_new_keys_with_their_basis(
+    run, indicator_db, tmp_path
+):
+    """The file of 3.26.0 loaded the announced turns; the turns before 1980 are new
+    keys, so a later sync adds them beside the loaded ones and edits nothing."""
+    repo = tmp_path / "repo"
+    path = _commit(repo, TURNS[:1])
+    assert run("--file", str(path), *WRITE).exit_code == 0
+    before = indicator_db.fetchall("SELECT * FROM core.nber_turn_announcement")
+
+    _commit(repo, STATED + TURNS[:1])
+    result = run("--file", str(path), *WRITE, "--format", "json")
+    assert result.exit_code == 0, result.output
+    out = _json(result)
+    assert out["counts"] == {"add": 2, "refused": 0, "unchanged": 1, "not_in_file": 0}
+    assert out["add_by_basis"] == {"announced": 0, "stated": 2}
+    rows = indicator_db.fetchall(
+        "SELECT turn_month::text, announced_on::text, basis, source_ref "
+        "FROM mart.v_nber_turn_announcement ORDER BY turn_month"
+    )
+    assert [(r["turn_month"], r["announced_on"], r["basis"]) for r in rows] == [
+        ("1973-11-01", "1980-06-03", "stated"),
+        ("1975-03-01", "1980-06-03", "stated"),
+        ("2030-02-01", "2030-09-10", "announced"),
+    ]
+    assert rows[0]["source_ref"] == nber.CHRONOLOGY_PAGE
+    after = indicator_db.fetchall(
+        "SELECT * FROM core.nber_turn_announcement WHERE turn_month = '2030-02-01'"
+    )
+    assert after == before
+    changes = [
+        e["change"]
+        for e in indicator_db.fetchall(
+            "SELECT change FROM core.nber_turn_event ORDER BY event_id"
+        )
+    ]
+    assert [c["basis"] for c in changes] == ["announced", "stated", "stated"]
+
+    text = run("--file", str(path), "--dry-run")
+    assert "0 to add (0 announced, 0 stated)" in text.output, text.output
 
 
 def test_a_changed_turn_is_refused_and_the_table_is_unchanged(

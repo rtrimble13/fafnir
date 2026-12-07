@@ -56,7 +56,7 @@
 | [EI-P1](https://github.com/rtrimble13/fafnir/milestone/18) | Operator readiness | dismal's first release (EI-1) | EI-R14 | not started |
 | [EI-2](https://github.com/rtrimble13/fafnir/milestone/19) | Registry, lifecycle and vintage tables | — | EI-R1, EI-R2, EI-R4, EI-R7, EI-R8 | not started |
 | [EI-3](https://github.com/rtrimble13/fafnir/milestone/20) | Loader and backfill command | EI-1, EI-2 | EI-R2, EI-R3, EI-R4, EI-R9 | built (3.25.0); the host steps are EI-8 |
-| [EI-4](https://github.com/rtrimble13/fafnir/milestone/21) | Mart panels | EI-2 | EI-R1, EI-R3, EI-R4 | built (3.26.0, migration 0058): #339, #383; the owner's pre-1980 NBER decision is open |
+| [EI-4](https://github.com/rtrimble13/fafnir/milestone/21) | Mart panels | EI-2 | EI-R1, EI-R3, EI-R4 | built (3.26.0, migration 0058): #339, #383; the turns before 1980 are known from 1980-06-03, the owner's decision of 2026-12-07 (3.28.0, migration 0060) |
 | [EI-5](https://github.com/rtrimble13/fafnir/milestone/22) | Indicator DQ | EI-3 | EI-R10, EI-R13 | not started |
 | [EI-6](https://github.com/rtrimble13/fafnir/milestone/23) | `duk macro`, the API and MCP | EI-4 | EI-R5 | not started |
 | [EI-8](https://github.com/rtrimble13/fafnir/milestone/24) | Backfill: pilot, review, full core | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 | not started |
@@ -114,7 +114,8 @@ and the storage half of [ADR 0032](../adr/0032-indicator-vintages-and-availabili
 - `landing.economic_payload`
 - `core.indicator_release`, `core.indicator_release_date`
 - NBER's announcement dates: a small reference table, filled from a reviewed file. Its
-  source is UNVERIFIED until NBER's page is read.
+  source was read in EI-4 (#383); the turns before 1980 are known from a stated date
+  and marked `stated` (migration 0060).
 
 Grants follow the existing roles. Every column gets a comment.
 `doc/data_dictionary.md` gains the tables and fixes its stale line ("not loaded yet").

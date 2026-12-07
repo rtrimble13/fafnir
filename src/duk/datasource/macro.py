@@ -1,5 +1,6 @@
 """
-The indicator reads (fafnir ADR 0032 §3-§5, ADR 0033 §1-§4 and §7; migration 0058).
+The indicator reads (fafnir ADR 0032 §3-§5, ADR 0033 §1-§4 and §7; migrations 0058
+and 0060).
 
 Two bulk reads of the economic indicators, each a
 :class:`~duk.datasource.base.Panel` that unpacks as ``(table, lineage)``:
@@ -91,6 +92,13 @@ def _refusal(exc: Exception) -> Optional[DataSourceError]:
             "this warehouse has no indicator reads: they arrive with fafnir migration "
             "0058 (`fafnir db migrate` on the host)"
         )
+    if state == "42703" and "basis" in (
+        getattr(getattr(exc, "diag", None), "message_primary", None) or str(exc)
+    ):
+        return DataSourceError(
+            "this warehouse's NBER turns have no basis (announced or stated): it "
+            "arrives with fafnir migration 0060 (`fafnir db migrate` on the host)"
+        )
     if state in _REFUSALS:
         diag = getattr(exc, "diag", None)
         return DataSourceError(getattr(diag, "message_primary", None) or str(exc))
@@ -169,7 +177,7 @@ _TREASURY_STATE_SQL = """
 """
 
 _NBER_SQL = """
-    SELECT turn_month, turn_type, announced_on, source_ref, source_commit
+    SELECT turn_month, turn_type, announced_on, basis, source_ref, source_commit
       FROM mart.v_nber_turn_announcement
      WHERE (turn_type || ' ' || turn_month::text) = ANY(%(turns)s)
      ORDER BY turn_month, turn_type COLLATE "C"
@@ -245,6 +253,7 @@ def _inputs(cur, table, codes: list[str]) -> tuple[dict, list[dict], dict]:
             "turn_month": _iso(r["turn_month"]),
             "turn_type": r["turn_type"],
             "announced_on": _iso(r["announced_on"]),
+            "basis": r["basis"],
             "source_ref": r["source_ref"],
             "source_commit": r["source_commit"],
         }
@@ -258,6 +267,12 @@ def _inputs(cur, table, codes: list[str]) -> tuple[dict, list[dict], dict]:
         "treasury_series": treasury,
         "treasury_rows_read": len(_unique(table, "treasury_inputs")),
         "nber_turns": nber,
+        # Announced and stated turns are counted apart: a stated turn's date is
+        # the stated known-from date, not an announcement (migration 0060).
+        "nber_turn_counts": {
+            basis: sum(t["basis"] == basis for t in nber)
+            for basis in ("announced", "stated")
+        },
     }
 
     state_codes = sorted(set(codes) | set(stored) | {d["code"] for d in derivations})
@@ -406,6 +421,17 @@ def _count(table, name: str) -> int:
     return int(pc.sum(pc.cast(table.column(name), "int64")).as_py() or 0)
 
 
+def _count_equal(table, name: str, value: str) -> int:
+    """The rows whose ``name`` is ``value`` (a NULL is not)."""
+    import pyarrow.compute as pc
+
+    if not table.num_rows:
+        return 0
+    return int(
+        pc.sum(pc.cast(pc.equal(table.column(name), value), "int64")).as_py() or 0
+    )
+
+
 def panel_indicators(
     *,
     dsn: str,
@@ -445,7 +471,12 @@ def panel_indicators(
     basis, the real-time mode, the grid and transform, and ``inputs``: the
     ingestion runs, landed dismal documents and dismal versions behind the values,
     the derivations (with versions) and Treasury series they computed from, and
-    the NBER announcements that dated a label. ``sources`` and ``state`` describe
+    the NBER turns that dated a label, each with its ``basis`` (``announced``, a
+    dated committee announcement, or ``stated``, a turn before 1980 known from
+    1980-06-03), counted by basis in ``nber_turn_counts``. ``flags`` counts the rows
+    with ``strict_gap``, ``dated_by_rule`` and ``hindsight``, and the label rows an
+    announced turn decided (``nber_announced``, ``label_basis = 'announcement'``)
+    apart from those a stated turn decided (``nber_stated``). ``sources`` and ``state`` describe
     the tables as they are now, which a later load changes; ``inputs`` depends only
     on what the rows read.
     """
@@ -505,6 +536,8 @@ def panel_indicators(
         "strict_gaps": _count(table, "strict_gap"),
         "dated_by_rule": _count(table, "dated_by_rule"),
         "hindsight": _count(table, "hindsight"),
+        "nber_announced": _count_equal(table, "label_basis", "announcement"),
+        "nber_stated": _count_equal(table, "label_basis", "stated"),
     }
     table = table.drop_columns(_LINEAGE_LISTS)
     return Panel(

@@ -1,4 +1,4 @@
-"""SYNTHETIC rows for the indicator read tests (migration 0058, EI-4).
+"""SYNTHETIC rows for the indicator read tests (migrations 0058 and 0060, EI-4).
 
 Every code, value, date and NBER turn here is invented; none is a real series'
 value or a real announcement. The shapes are the real ones: a series revises,
@@ -153,11 +153,23 @@ class Rows:
             (obs, vintage_date, value, self.run_id, series),
         )
 
-    def turn(self, month: str, kind: str, announced_on: str) -> None:
+    def turn(
+        self, month: str, kind: str, announced_on: str, basis: str = "announced"
+    ) -> None:
+        """One NBER turn. ``basis`` is stated on every insert (migration 0060 gives
+        the column no default): ``announced`` or ``stated``."""
         self.db.execute(
             "INSERT INTO core.nber_turn_announcement (turn_month, turn_type, "
-            "announced_on, source_ref, source_commit) VALUES (%s, %s, %s, %s, %s)",
-            (month, kind, announced_on, "https://www.nber.org/synthetic", "b" * 40),
+            "announced_on, basis, source_ref, source_commit) VALUES "
+            "(%s, %s, %s, %s, %s, %s)",
+            (
+                month,
+                kind,
+                announced_on,
+                basis,
+                "https://www.nber.org/synthetic",
+                "b" * 40,
+            ),
         )
 
 
