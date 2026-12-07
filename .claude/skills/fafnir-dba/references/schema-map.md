@@ -129,7 +129,7 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_security_universe` | lifecycle events, share-class role and today's attributes as `*_current` (0053) | live |
 | `mart.v_factor_*` (0049) | the factor registry, runs, factor returns, regression statistics, covariance (packed), index levels, diagnostics, the current files and the current run per session: what `duk factor` reads | live |
 | `mart.v_factor_model_config` | each model version's full configuration as published; `config.artifact` declares how each style's transformed exposure is served (0055, M7) | live |
-| `mart.v_forecast_*` (0058) | the forecast registry, runs, designated run per origin, current files, aggregate and asset-class forecasts, CMAs, covariance, targets, accuracy, diagnostics: what `duk forecast` will read (VM-A9) | once migration 0058 is applied (fafnir 3.24.0); empty until the loader |
+| `mart.v_forecast_*` (0058) | the forecast registry, runs, designated run per origin, current files, aggregate and asset-class forecasts, CMAs, covariance, targets, accuracy, diagnostics: what `duk forecast` will read (VM-A9) | once migration 0058 is applied (fafnir 3.26.0); empty until the loader |
 | `mart.v_panel_input_state` | per fact table, its highest run, latest load and size: what a bulk read's lineage reports (0053) | live — scans the tables it names |
 
 **`core.daily_price` is partitioned by year.** A per-security probe of it —
