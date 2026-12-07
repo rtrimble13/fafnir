@@ -116,7 +116,9 @@ read through the `duk` CLI.
     [fafnir's roadmap](plans/indicators-roadmap.md) (milestones and draft issues),
     the [test strategy](plans/indicators-test-strategy.md), the
     [sizing report](plans/indicators-sizing.md), the
-    [catalogue](indicators/catalogue.md) and its [inventory](indicators/inventory.toml);
+    [catalogue](indicators/catalogue.md) and its [inventory](indicators/inventory.toml),
+    [reading indicators as of a date](indicators.md) and
+    [NBER's turn dates](indicators/nber_turns.toml);
     the inputs are the [current-state survey](plans/indicators-current-state.md) and
     the [decision brief](plans/indicators-decision-brief.md)
 - Architecture Decision Records:
