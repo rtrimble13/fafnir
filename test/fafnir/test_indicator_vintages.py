@@ -1,5 +1,5 @@
-"""How a source's rows become vintages (ADR 0032 §1–§2; #337). Pure
-functions; every value is SYNTHETIC.
+"""How a source's rows become vintages, and the proposals measure-lags makes
+(ADR 0032 §1–§2; #337, #338). Pure functions; every value is SYNTHETIC.
 """
 
 from __future__ import annotations
@@ -10,9 +10,10 @@ from test.fafnir import dismal_documents as docs
 
 import pytest
 
+from fafnir.indicators import lags
 from fafnir.indicators import vintages as vt
 from fafnir.sources.dismal import PeriodValue
-from fafnir.sources.fred import parse_vintages
+from fafnir.sources.fred import ReleaseRow, SeriesInfo, parse_vintages
 
 END = "9999-12-31"
 SPEC = vt.SeriesSpec(
@@ -244,3 +245,135 @@ def test_a_period_end_is_the_month_or_quarter_end_and_a_misaligned_date_is_refus
         vt.period_end(_d("2024-02-15"), "M")
     with pytest.raises(ValueError):
         vt.period_end(_d("2024-02-01"), "Q")
+
+
+# -- measure-lags ----------------------------------------------------------
+def _monthly(first_vintage: str, released: dict[str, str], back: list[str]):
+    rows = [(o, first_vintage, END, "100") for o in back]
+    value = 100
+    for obs, start in released.items():
+        value += 5
+        rows.append((obs, start, END, str(value)))
+    return parse_vintages(docs.vintages("TESTA", rows))
+
+
+def test_the_lag_rule_is_the_longest_lag_plus_a_week_rounded_up_to_a_week():
+    assert lags.lag_rule(33) == 42
+    assert lags.lag_rule(35) == 42
+    assert lags.lag_rule(36) == 49
+    assert lags.lag_rule(0) == 7
+    assert lags.lag_rule(-1) == 7
+
+
+def test_first_releases_leave_out_alfreds_first_vintage():
+    vintages = _monthly(
+        "2010-01-15",
+        {"2009-12-01": "2010-02-05", "2010-01-01": "2010-03-05"},
+        back=["2009-10-01", "2009-11-01"],
+    )
+    alfred_from, found = lags.first_releases(vintages, "M")
+    assert alfred_from == _d("2010-01-15")
+    assert [(str(f.obs_date), f.lag_days) for f in found] == [
+        ("2009-12-01", 36),
+        ("2010-01-01", 33),
+    ]
+
+
+def test_measure_proposes_a_lag_rule_bounds_and_what_fred_states():
+    vintages = _monthly(
+        "2010-01-15",
+        {"2009-12-01": "2010-02-05", "2010-01-01": "2010-03-05"},
+        back=["2009-10-01"],
+    )
+    m = lags.measure(
+        "TESTA",
+        "M",
+        vintages,
+        info=SeriesInfo(
+            title="Synthetic",
+            units="Index",
+            frequency="Monthly",
+            observation_start=None,
+            observation_end=None,
+            seasonal_adjustment="Seasonally Adjusted",
+        ),
+        releases=[
+            ReleaseRow(50, "Synthetic Release", True, None, _d("2000-01-01"), _d(END))
+        ],
+    )
+    assert m.refusals == []
+    assert (m.max_lag, m.lag_rule_days) == (36, 49)
+    assert m.value_range == (Decimal(100), Decimal(110))
+    assert m.bounds == (Decimal(95), Decimal(115))
+    assert (m.units, m.seasonal_adjustment, m.release_id) == (
+        "Index",
+        "Seasonally Adjusted",
+        50,
+    )
+    edit = lags.inventory_edit(m)
+    assert "lag_rule_days = 49" in edit
+    assert 'bounds = ["95", "115"]' in edit
+    assert "release_id = 50" in edit
+    assert 'units = "Index"' in edit
+    assert "E+" not in edit
+
+
+def test_measure_refuses_a_window_that_is_not_every_vintage():
+    clipped = parse_vintages(
+        docs.vintages(
+            "TESTA", [("2010-01-01", "2010-03-05", END, "1")], start="2010-03-01"
+        )
+    )
+    m = lags.measure("TESTA", "M", clipped)
+    assert m.lag_rule_days is None and m.bounds is None
+    assert "every vintage" in m.refusals[0]
+
+
+def test_measure_invents_nothing_when_the_history_gives_nothing():
+    only_first = _monthly("2010-01-15", {}, back=["2009-10-01", "2009-11-01"])
+    m = lags.measure("TESTA", "M", only_first)
+    assert m.lag_rule_days is None and m.bounds is None
+    assert len(m.refusals) == 2
+    edit = lags.inventory_edit(m)
+    assert "lag_rule_days" not in edit.replace("# NOT PROPOSED", "")
+    assert edit.count("# NOT PROPOSED") == 2
+
+
+def test_a_freds_frequency_unlike_the_inventorys_is_refused():
+    vintages = _monthly("2010-01-15", {"2009-12-01": "2010-02-05"}, back=["2009-11-01"])
+    m = lags.measure(
+        "TESTA",
+        "M",
+        vintages,
+        info=SeriesInfo("", "Index", "Quarterly", None, None),
+    )
+    assert any("Quarterly" in r for r in m.refusals)
+
+
+def test_an_outlying_longest_lag_is_marked_for_review_and_still_proposed():
+    released = {f"2010-{m:02d}-01": f"2010-{m + 1:02d}-05" for m in range(1, 11)}
+    released["2010-11-01"] = "2011-06-01"  # a long delay
+    vintages = _monthly("2010-01-15", released, back=["2009-12-01"])
+    m = lags.measure("TESTA", "M", vintages)
+    assert m.max_lag == (date(2011, 6, 1) - date(2010, 11, 30)).days
+    assert m.lag_rule_days == lags.lag_rule(m.max_lag)
+    assert m.review and "REVIEW" in lags.inventory_edit(m)
+
+
+@pytest.mark.parametrize(
+    "values, bounds",
+    [
+        (["120", "160"], ("100", "180")),
+        (["-2.5", "3.1"], ("-6", "6")),
+        (["130000", "159000"], ("110000", "180000")),
+        (["0", "4"], ("0", "6")),
+    ],
+)
+def test_bounds_widen_the_range_by_half_and_round_outward(values, bounds):
+    got = lags.propose_bounds([Decimal(v) for v in values])
+    assert tuple(str(b) for b in got) == bounds
+
+
+def test_a_constant_series_gets_no_bounds():
+    assert lags.propose_bounds([Decimal("5"), Decimal("5.0")]) is None
+    assert lags.propose_bounds([]) is None

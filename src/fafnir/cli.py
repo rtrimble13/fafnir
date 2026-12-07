@@ -12356,6 +12356,184 @@ def indicators_backfill(ctx, series, tier, dry_run, pause, fmt):
     )
 
 
+@indicators.command("measure-lags")
+@click.option("--series", "series", help="Inventory series, comma-separated.")
+@click.option(
+    "--tier",
+    type=click.Choice(["core", "extended"]),
+    help="Every FRED series of this tier in the inventory.",
+)
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@click.option(
+    "--document",
+    "documents",
+    multiple=True,
+    metavar="CODE=PATH",
+    help="Measure CODE from a saved `dismal fred data ID --vintages all --format "
+    "json` document instead of running dismal for it. Repeatable.",
+)
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="Run dismal for nothing: only --document files are measured, without "
+    "FRED's units, seasonal adjustment or release.",
+)
+@click.option(
+    "--pause",
+    type=click.FloatRange(min=0),
+    default=1.0,
+    show_default=True,
+    help="Seconds between dismal commands.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_measure_lags(ctx, series, tier, path, documents, offline, pause, fmt):
+    """Propose lag rules and bounds from ALFRED's vintages. Writes nothing.
+
+    \b
+      fafnir indicators measure-lags --series PAYEMS,GDPC1
+      fafnir indicators measure-lags --tier core --format json > proposals.json
+      fafnir indicators measure-lags --series PAYEMS --document PAYEMS=payems.json --offline
+
+    For each FRED series of the inventory named: every vintage (dismal fred
+    data ID --vintages all), FRED's description and its release. Prints the
+    inventory lines to add, each with its evidence: lag_rule_days (the longest
+    first-release lag since ALFRED's first vintage, plus 7 days, rounded up to a
+    week: ADR 0032 §2), bounds (every value ever published, widened by half its
+    range), release_id, units and seasonal_adjustment as FRED states them. It
+    never writes the inventory or the database, and proposes nothing it could
+    not measure. The owner reviews the edit in a pull request; then `sync`.
+
+    Exits 0 when every series got a lag rule and bounds, 1 otherwise.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.indicators import contracts, lags
+    from fafnir.ingest.indicators import Pacer
+    from fafnir.sources import dismal
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fred import FredClient, parse_series_release, parse_vintages
+
+    if bool(series) == bool(tier):
+        raise click.UsageError("Give --series or --tier (one of them).")
+    target, inventory = _indicator_inventory(path)
+    files = {}
+    for item in documents:
+        code, sep, where = item.partition("=")
+        if not sep or not code.strip() or not where.strip():
+            raise click.UsageError(f"--document {item!r} is not CODE=PATH")
+        files[code.strip().upper()] = Path(where.strip())
+    if series:
+        codes = _split_symbols(series)
+        unknown = [c for c in codes if c not in inventory.series]
+        if unknown:
+            raise click.ClickException(f"not in {target.name}: {', '.join(unknown)}")
+    else:
+        codes = [c for c, e in inventory.series.items() if e.tier == tier]
+    stray = sorted(set(files) - set(codes))
+    if stray:
+        raise click.UsageError(
+            f"--document for a series not measured: {', '.join(stray)}"
+        )
+    client = FredClient(ctx.obj["config"].dismal_path)
+    pacer = Pacer(pause)
+    results, failed = [], False
+    for code in codes:
+        entry = inventory.series[code]
+        if entry.source != "fred":
+            results.append(
+                {
+                    "code": code,
+                    "source": entry.source,
+                    "refusals": [
+                        (
+                            "measure-lags reads ALFRED's vintages: a "
+                            f"{entry.source} series has none to measure. Set its lag rule "
+                            "and bounds by hand"
+                            if entry.source != "derived"
+                            else "derived: its availability is its inputs', so it needs no "
+                            "lag rule; its bounds are set by hand"
+                        )
+                    ],
+                    "edit": None,
+                }
+            )
+            failed = failed or entry.source != "derived"
+            continue
+        try:
+            if code in files:
+                document = dismal.read_document(
+                    files[code].read_text(encoding="utf-8"), dismal.FRED_VINTAGES
+                )
+            elif offline:
+                raise SourceError("--offline, and no --document for it")
+            else:
+                pacer()
+                document = client.vintages(entry.source_code)
+            contracts.validate_document(document)
+            info = releases = None
+            if not offline:
+                pacer()
+                info = client.series_info(entry.source_code)
+                pacer()
+                release_doc = client.series_release(entry.source_code)
+                contracts.validate_document(release_doc)
+                releases = parse_series_release(release_doc.payload, entry.source_code)
+            m = lags.measure(
+                code,
+                entry.frequency,
+                parse_vintages(document.payload, entry.source_code),
+                info=info,
+                releases=releases,
+            )
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except (SourceError, OSError, ValueError) as exc:
+            results.append(
+                {"code": code, "source": "fred", "refusals": [str(exc)], "edit": None}
+            )
+            failed = True
+            continue
+        failed = failed or m.lag_rule_days is None or m.bounds is None
+        results.append(
+            {**m.as_dict(), "source": "fred", "edit": lags.inventory_edit(m)}
+        )
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "command": "measure-lags",
+                    "inventory": str(target),
+                    "writes": "nothing",
+                    "series": results,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        click.echo(
+            f"Proposals for {target.name} (nothing written; review, edit the file, "
+            "then sync):"
+        )
+        for one in results:
+            click.echo("")
+            if one["edit"]:
+                click.echo(one["edit"])
+            else:
+                click.echo(
+                    f"# {one['code']}: NOT PROPOSED: " + "; ".join(one["refusals"])
+                )
+    if failed:
+        ctx.exit(1)
+
+
 @indicators.command("calendar")
 @click.option(
     "--start",
