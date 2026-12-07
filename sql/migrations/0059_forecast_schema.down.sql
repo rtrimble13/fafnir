@@ -1,5 +1,5 @@
--- 0058_forecast_schema.down.sql
--- Drops the forecast schema (0058) and its mart views.
+-- 0059_forecast_schema.down.sql
+-- Drops the forecast schema (0059) and its mart views.
 --
 -- This removes the registry, every run record with its manifest, the designation,
 -- the small results, the targets and accuracy, and the register of the forecast

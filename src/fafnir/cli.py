@@ -12454,6 +12454,146 @@ def indicators_purge(
         ctx.exit(1)
 
 
+@indicators.command("nber-sync")
+@click.option(
+    "--file",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/nber_turns.toml.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request that reviewed the file. Required to write.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_nber_sync(
+    ctx, path, pull_request, dry_run, yes, reason, actor, authorisation, fmt
+):
+    """Load NBER's turn announcement dates from the reviewed file (#383).
+
+    \b
+      fafnir indicators nber-sync --dry-run
+      fafnir indicators nber-sync --yes --pr 412 --reason "NBER's dates, read"
+
+    Adds each turn in doc/indicators/nber_turns.toml that core.nber_turn_announcement
+    lacks, with one core.nber_turn_event per turn and the file's git commit. A
+    loaded turn is never edited: a file that changes one is refused for that turn.
+    A loaded turn missing from the file is reported. Running it twice adds nothing
+    the second time. The recession labels read as of a date use these turns
+    (migration 0058).
+
+    Exits 0 when the table matches the file afterwards, 1 when anything was refused
+    or is loaded but missing from the file.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.db import repository as repo
+    from fafnir.indicators import nber
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    if not dry_run and pull_request is None:
+        raise click.UsageError(
+            "--pr is required to write: the file is loaded from a reviewed pull request."
+        )
+    try:
+        target = Path(path) if path else nber.find_turns_file()
+        turns = nber.load(target)
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except nber.TurnsRefused as exc:
+        raise click.ClickException(
+            f"{target.name} is refused:\n" + "\n".join(f"  {p}" for p in exc.problems)
+        ) from exc
+    commit = reg.inventory_commit(target)
+    if not dry_run and (commit.commit is None or commit.dirty):
+        raise click.ClickException(
+            f"{target} has uncommitted changes or is not committed "
+            f"({commit.problem or 'git status shows it modified'}): every row records "
+            "the file's commit, so only a committed file is loaded."
+        )
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_nber_turns(database)
+        plan = nber.plan(turns, repo.nber_turn_state(database))
+        events: list = []
+        apply = not dry_run and bool(plan.add)
+        if apply and not yes:
+            for turn in plan.add:
+                click.echo(
+                    f"add {turn.label()} announced {turn.announced_on}", err=True
+                )
+            click.confirm("Load these turns?", abort=True, err=True)
+        if apply:
+            events = repo.apply_nber_turns(
+                database,
+                plan.add,
+                actor=actor or _os_user(),
+                reason=reason,
+                source_commit=commit.commit,
+                pull_request=pull_request,
+                authorisation=authorisation,
+            )
+            database.commit()
+        else:
+            database.rollback()
+    headline = (
+        "Dry run: nothing written."
+        if dry_run
+        else (f"Loaded {len(events)} turn(s)." if apply else "Nothing to load.")
+    )
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "command": "nber-sync",
+                    "file": str(target),
+                    "source_commit": commit.commit,
+                    "file_dirty": commit.dirty,
+                    "dry_run": dry_run,
+                    "applied": apply,
+                    "event_ids": events,
+                    "headline": headline,
+                    **plan.summary(),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        click.echo(headline)
+        if plan.add:
+            _echo_table(
+                ["TURN", "MONTH", "ANNOUNCED", "SOURCE"],
+                [
+                    [
+                        t.turn_type,
+                        f"{t.turn_month:%Y-%m}",
+                        str(t.announced_on),
+                        t.source_ref,
+                    ]
+                    for t in plan.add
+                ],
+            )
+        for turn, why in plan.refused:
+            click.echo(f"REFUSED {turn.label()}: {why}")
+        if plan.not_in_file:
+            click.echo(
+                "Loaded but not in the file (a loaded turn is never removed): "
+                + ", ".join(t.label() for t in plan.not_in_file)
+            )
+        counts = plan.summary()["counts"]
+        click.echo(
+            f"{counts['add']} to add, {counts['refused']} refused, "
+            f"{counts['unchanged']} unchanged, {counts['not_in_file']} not in the file."
+        )
+    if plan.drift:
+        ctx.exit(1)
+
+
 @indicators.command("backfill")
 @click.option("--series", "series", help="These registered series, comma-separated.")
 @click.option(

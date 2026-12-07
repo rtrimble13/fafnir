@@ -98,7 +98,7 @@ platform's R1–R16:
 | ID | Milestone (fafnir's part) | Depends on | RV-IDs | ADRs | Status |
 |---|---|---|---|---|---|
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
-| VM-A2 | Forecast schema foundations: migration 0058, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.26.0, migration 0058, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.27.0, A2.2); the host's migration (A2.3) open |
+| VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); the host's migration (A2.3) open |
 | VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); the host's timing and migration (A3.2) open |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | not started |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
@@ -118,8 +118,9 @@ has no Phase C milestone ([below](#phase-c)).
 Every milestone that adds a migration is at least a minor release
 ([releasing.md](../releasing.md), ADR 0022). VM-A3 took migration 0056, the next
 free number when its pull request opened (fafnir 3.23.0). VM-A2's forecast schema
-was planned as 0057 and took 0058 when its pull request opened: 0057 is left to
-the indicators effort's migration (#379), whose pull request opened first. If that number
+was planned as 0057, took 0058 when its pull request opened, and moved to 0059 when
+the indicators effort merged its migrations first: 0057 (#379) and 0058 (the
+indicator reads, #387). If that number
 moves again, the migration's two files are renamed and the references here follow;
 its tests find it by name (`forecast_schema`), not number. Phase B's take the next
 free number when their pull requests open. Nothing merged is renumbered.
@@ -156,8 +157,8 @@ version.
 
 ## VM-A2 — Forecast schema foundations
 
-**Status:** the schema, grants and views built in fafnir 3.26.0 (migration 0058,
-A2.1); the contract (version 1) and `fafnir forecast registry sync` in 3.27.0
+**Status:** the schema, grants and views built in fafnir 3.27.0 (migration 0059,
+A2.1); the contract (version 1) and `fafnir forecast registry sync` in 3.28.0
 (A2.2), with the expected derived horizons, VaR and ES in
 `doc/schemas/examples/forecast-horizons.example.json`. Open: the host's migration
 (A2.3). **Scope.** The `forecast` schema's tables, roles and
@@ -168,7 +169,7 @@ registry sync`. On a development database first. No data. **Decisions:** [ADR 00
 [ADR 0039](../adr/0039-forecast-outputs-load-from-run-artifacts.md) (the artifact contract). **RV-IDs:**
 RV4, RV7, RV17. **Depends on:** G1; it runs beside VM-A1 and VM-A3.
 
-### Tables (migration 0058, with a `.down.sql`)
+### Tables (migration 0059, with a `.down.sql`)
 
 House rules, as migration 0049:
 
@@ -523,7 +524,7 @@ dorq's findings on forecast series are **not** a table here. By ADR 0042 §5 the
 are queue rows in `ops.data_quality_flag` named `forecast_dorq_<check>` (never
 `dorq_<check>`, so no selector of the efficacy study or the labels draws them),
 with dorq's output files under `/mnt/fafnir-data/forecast-dq/`. That namespace
-needs no table in migration 0058.
+needs no table in migration 0059.
 
 #### Mart views
 
@@ -635,7 +636,7 @@ fixed document equals a committed value (the cross-repository test's anchor).
 
 ### Exit criteria
 
-- Migration 0058 applies and rolls back on a development database; CI's migration
+- Migration 0059 applies and rolls back on a development database; CI's migration
   tests pass; no existing object changed (RV17).
 - The data dictionary documents every table, column and view; the docs gate
   passes.
@@ -1373,7 +1374,7 @@ RV14.
 | Output | Likely storage (decided by the VM-B0 ADR) |
 |---|---|
 | F(h), the factor covariance's horizon term structure | a new table, e.g. `forecast.factor_covariance_term`, packed as `factor.factor_covariance` is, per model, origin and horizon, in `model_factor.position` order of the fu version named by `fu_model_ref` |
-| Factor-level volatility state and parameters | `level = 'factor'` rows in `forecast.aggregate_state` and `forecast.param` (reserved in 0058: no migration) |
+| Factor-level volatility state and parameters | `level = 'factor'` rows in `forecast.aggregate_state` and `forecast.param` (reserved in 0059: no migration) |
 | Specific-volatility models | per-security state in `security_state` under a new model family (`factor_risk`, reserved) |
 | The composed security variance x′F(h)x + s²(h) | derived on read in `duk forecast vol` from fu's exposures, F(h) and s²(h), never stored; the security's univariate series stay as benchmark and fallback |
 | Factor-premia forecasts and factor-implied returns (`factor_return`, reserved) | premia in a small table per factor and origin; security returns in `security_monthend` |
@@ -1446,11 +1447,11 @@ VM-A11 assumes on the host.
 
 ### VM-A2 issues
 
-**A2.1 — Migration 0058: the forecast schema, its grants and the mart views** ([#356](https://github.com/rtrimble13/fafnir/issues/356))
+**A2.1 — Migration 0059: the forecast schema, its grants and the mart views** ([#356](https://github.com/rtrimble13/fafnir/issues/356))
 Labels: `op-forecasts`, `milestone:VM-A2`. RV4, RV7, RV17. Implements: ADR 0037,
-0038. Blocked by: G1. Goal: the seventeen tables of [VM-A2](#tables-migration-0058-with-a-downsql),
+0038. Blocked by: G1. Goal: the seventeen tables of [VM-A2](#tables-migration-0059-with-a-downsql),
 their constraints, triggers, grants and the sixteen views.
-- [ ] `0058_forecast_schema.up.sql` and `.down.sql`; every table and column has a COMMENT with its grain.
+- [ ] `0059_forecast_schema.up.sql` and `.down.sql`; every table and column has a COMMENT with its grain.
 - [ ] Up, down and up again on a fresh database and on one at the migration before it; no existing object altered (a test diffs the catalog outside `forecast` and the new views).
 - [ ] Least privilege: `fafnir_read` and `fafnir_app` read every `mart.v_forecast_*` view and nothing in `forecast`; `fafnir_ops` reads `forecast` and cannot write it; `fafnir_ingest` writes it and cannot create.
 - [ ] The freeze triggers refuse each frozen change; one production version per name; `stored_horizons <@ horizons`; `designated_run` unique with `model_id` NULL; the partition path and model CHECKs.
@@ -1466,11 +1467,11 @@ Blocked by: A2.1. Goal: the contract norn vendors, and the registry's one writer
 - [ ] It refuses: a change to a published version; a status moving backward; an unknown `fu_model_ref`; retiring a series a production version names. Each refusal has a test.
 - [ ] `[forecast]` keys in `etc/fafnirrc` with comments; `forecast_store_dir` and `forecast_artifact_dir` added to `fafnir config get`'s keys for the scripts; `operations.md` documents the sync.
 
-**A2.3 — Apply migration 0058 in production** ([#358](https://github.com/rtrimble13/fafnir/issues/358))
+**A2.3 — Apply migration 0059 in production** ([#358](https://github.com/rtrimble13/fafnir/issues/358))
 Labels: `op-forecasts`, `milestone:VM-A2`, `owner:operator`. RV17. Implements:
 ADR 0038. Blocked by: A2.1, A2.2 released.
 - [ ] Logical dump taken.
-- [ ] `fafnir db status` shows 0058 as the only pending migration (with the indicators effort's 0057 if it is not yet applied); then `fafnir db migrate`.
+- [ ] `fafnir db status` shows 0059 as the only pending migration (with the indicators effort's 0057 and 0058 if they are not yet applied); then `fafnir db migrate`.
 - [ ] `\dn forecast` exists; `SELECT count(*) FROM mart.v_forecast_series` returns 0 as `fafnir_app`.
 - [ ] The host upgraded to the release; `fafnir-api` restarted; the API reports the version.
 

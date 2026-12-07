@@ -1,0 +1,156 @@
+# NBER's business-cycle turn announcements: when NBER's Business Cycle Dating
+# Committee announced each monthly peak and trough (rtrimble13/fafnir#383; ADR 0031
+# §4, ADR 0033 §6).
+#
+# This file is the desired state of core.nber_turn_announcement. It is reviewed in
+# a pull request, and `fafnir indicators nber-sync` loads it: one
+# core.nber_turn_event row per turn added, append-only. A loaded turn is never
+# edited; the sync refuses a file that changes one.
+#
+# How the reads use it: a recession label (USREC, USRECM) read as of T shows only
+# the turns announced before T (announced_on < T, the next-session rule). Where the
+# label's own vintage was not current at T (FRED's USREC vintages begin in 2014),
+# the value is computed from the turns announced before T; where no turn here
+# decides it, the value is flagged hindsight.
+#
+# Where every date was read (DOCUMENTED, 2026-12-06, from www.nber.org; none is
+# from memory)
+# ------------------------------------------------------------------------------
+# * The committee's list of announcements:
+#   https://www.nber.org/research/business-cycle-dating/business-cycle-dating-committee-announcements
+#   It lists twelve announcements of a peak or a trough, from June 3, 1980 to
+#   July 19, 2021, and memos (July 27, October 25 and December 31, 1979;
+#   December 21, 1990; October 21, 2003; January 7, 2008; April 12, 2010) that
+#   announce no turn and are not entries here.
+# * Each announcement's own page, cited in its entry's source_ref. Each entry's
+#   turn month is the month the page says the committee determined, and its
+#   announced_on is the date the list gives, which is also the date in the page's
+#   address and its dateline. Two pages carry a heading date that disagrees with
+#   both; their entries say so in their note.
+# * The chronology itself (turn months, peaks and troughs), "Business Cycle
+#   Dates": https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions
+#   ("Business cycle data last updated: 03/14/2023"). It lists 69 turns, from the
+#   December 1854 trough to the April 2020 trough. Every turn month here matches it.
+#
+# These dates are checked by a person against NBER's pages, not by a test (doc/
+# plans/indicators-test-strategy.md, "What is not tested").
+#
+# OPEN QUESTION FOR THE OWNER: turns before the committee announced turns
+# -----------------------------------------------------------------------
+# The committee's first announcement of a turn is June 3, 1980 (the January 1980
+# peak). NBER's chronology has 57 earlier turns, which carry no announcement date
+# on NBER's pages:
+#
+#   troughs 1854-12, 1858-12, 1861-06, 1867-12, 1870-12, 1879-03, 1885-05,
+#           1888-04, 1891-05, 1894-06, 1897-06, 1900-12, 1904-08, 1908-06,
+#           1912-01, 1914-12, 1919-03, 1921-07, 1924-07, 1927-11, 1933-03,
+#           1938-06, 1945-10, 1949-10, 1954-05, 1958-04, 1961-02, 1970-11,
+#           1975-03
+#   peaks   1857-06, 1860-10, 1865-04, 1869-06, 1873-10, 1882-03, 1887-03,
+#           1890-07, 1893-01, 1895-12, 1899-06, 1902-09, 1907-05, 1910-01,
+#           1913-01, 1918-08, 1920-01, 1923-05, 1926-10, 1929-08, 1937-05,
+#           1945-02, 1948-11, 1953-07, 1957-08, 1960-04, 1969-12, 1973-11
+#
+# The owner decides between:
+#   (a) a stated "known from" date for these turns (for example, a date by which
+#       NBER had published them), recorded here with its source, so a label read
+#       as of a later date treats them as known; or
+#   (b) always hindsight: a label month that only these turns decide is flagged
+#       hindsight in every as-of read (and is a gap under strict).
+#
+# Until the owner decides, none of them is in this file, and the reads behave as
+# (b): a label month before January 1980, and a label month read as of a date
+# before June 4, 1980, is hindsight unless its own vintage was current. The
+# decision is to be recorded here and in ADR 0031 §4.
+#
+# Fields: turn_month (the month's first day), turn_type (peak or trough),
+# announced_on (the date of the announcement), source_ref (the announcement's page
+# on www.nber.org), evidence (DOCUMENTED: read from that page), note (optional).
+
+schema_version = 1
+
+[[turn]]
+turn_month = 1980-01-01
+turn_type = "peak"
+announced_on = 1980-06-03
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-june-3-1980"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1980-07-01
+turn_type = "trough"
+announced_on = 1981-07-08
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-july-8-1981"
+evidence = "DOCUMENTED"
+note = "the page's heading reads July 8, 1991; the announcements list, the page's address and its dateline (CAMBRIDGE, July 08, identifying July 1980 as the most recent trough) give July 8, 1981"
+
+[[turn]]
+turn_month = 1981-07-01
+turn_type = "peak"
+announced_on = 1982-01-06
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-january-6-1982"
+evidence = "DOCUMENTED"
+note = "the page's heading reads December 19, 1982; the announcements list, the page's address, its dateline (CAMBRIDGE, January 06) and its closing line (January 6, 1982) give January 6, 1982"
+
+[[turn]]
+turn_month = 1982-11-01
+turn_type = "trough"
+announced_on = 1983-07-08
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-july-8-1983"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1990-07-01
+turn_type = "peak"
+announced_on = 1991-04-25
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-april-25-1991"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 1991-03-01
+turn_type = "trough"
+announced_on = 1992-12-22
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-december-22-1992"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 2001-03-01
+turn_type = "peak"
+announced_on = 2001-11-26
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-november-26-2001"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 2001-11-01
+turn_type = "trough"
+announced_on = 2003-07-17
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-july-17-2003"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 2007-12-01
+turn_type = "peak"
+announced_on = 2008-12-01
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-december-1-2008"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 2009-06-01
+turn_type = "trough"
+announced_on = 2010-09-20
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-september-20-2010"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 2020-02-01
+turn_type = "peak"
+announced_on = 2020-06-08
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-june-8-2020"
+evidence = "DOCUMENTED"
+
+[[turn]]
+turn_month = 2020-04-01
+turn_type = "trough"
+announced_on = 2021-07-19
+source_ref = "https://www.nber.org/news/business-cycle-dating-committee-announcement-july-19-2021"
+evidence = "DOCUMENTED"

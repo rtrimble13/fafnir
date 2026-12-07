@@ -213,3 +213,47 @@ age, and feeds the lineage block and the nightly report.
   factors). That is look-ahead. Rejected by the owner's expanding-window rule.
 - **FRED's published spreads.** Their vintages start in 2014. Spreads derived from the
   Treasury tables fafnir already holds cover the whole history with known availability.
+
+## Amendment 2026-12-07: what EI-4 built (migration 0058)
+
+EI-4 built §1–§4 and §7 as mart objects, the library reads of §6, and the label
+rule with NBER's dates (#339, #383). Composites (§5, EI-13), `duk macro`, the API
+and MCP (§6, EI-6) are not built. The differences from the text above, and the
+choices it left open:
+
+- **The library is `duk.datasource.macro`**, not `duk.datasource.panels`:
+  `panel_indicators` and `panel_indicator_vintages`. Every public read in
+  `panels.py` is a served read (ADR 0021; `test/duk/test_remote.py` holds it to
+  that), and serving waits on EI-6, which enforces a `third_party` licence
+  (ADR 0034). EI-6 moves or registers them.
+- **The Treasury legs come from `mart.v_treasury_rate_vintage`**, not
+  `mart.v_treasury_rate` (§4): an as-of read needs each vintage. Nothing in the
+  Treasury objects changes, and a test holds their reads byte-identical across
+  0057 and 0058.
+- **Grids are the real-time diagonal** (§2). On the session and month-end grids
+  each row is read as known on its own session, so a range is what a model run on
+  each date saw. An as-of read's range must end on or before T and is refused
+  otherwise; the native grid is one vintage set as of T. A latest read places each
+  observation at its first availability and reads its latest vintage.
+- **Year on year** (§3) is taken against the same month or quarter a year earlier;
+  364 days earlier for a weekly series; and, for a daily series, the last
+  observation on or before the date a year earlier, if within 7 days. Units decide
+  points or percent (`Percent…` or `pct_points` are points), and a series with no
+  units is refused rather than guessed. `pct` and `yoy` are ×100.
+- **Derived series** are parsed from the registry's `derivation` and `inputs`
+  (`A - B` or `A / B`), computed on the dates both legs observe. A zero divisor is
+  refused; a composite is refused, naming EI-13.
+- **Labels** (§6). As of T, a label vintage current at T stands. Otherwise the
+  month is decided by the latest turn announced before T at or before it:
+  `USRECM` counts the peak month as a recession month and `USREC` does not, both
+  count the trough month, as FRED defines them. A peak announced while its trough
+  is not reads as a recession that continues. A month no announced turn decides is
+  `hindsight` (a gap under `strict`), as is every latest read of a label. Turns
+  before 1980 have no announcement date, and how to treat them is the owner's
+  open decision (ADR 0031, amendment 2026-12-07).
+- **One state view** (§7), `mart.v_indicator_state`, with a `panel` column
+  (`composite:<panel>` for a composite), not one view per panel. Its age column
+  is the only value read from the clock.
+- **Lineage** (§6). `inputs` lists only what the rows read, so it is part of the
+  leakage test; `sources` and `state` describe the tables now.
+

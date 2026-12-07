@@ -60,7 +60,7 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `factor.factor_return`, `factor.regression_stat`, `factor.factor_covariance`, `factor.index_level` | `(model_id[, factor_id], trade_date)`, `(index_id, trade_date)`: current values; a recomputing run replaces the row |
 | `factor.diagnostic` | per run: `(run_id, model_id, trade_date, scope, name, factor_id)` |
 | the factor store (files) | `<store_dir>/exposure/model=<model_id>/year=YYYY/<run_id>.parquet` and `descriptor/year=YYYY/...`; `.staging/` is a load in progress. Read through `factor.partition` only; never edit a file (data_dictionary.md, "The factor store"). `duk factor exposures` reads them, current runs only, under `FAFNIR_FACTOR_STORE` or `[factor] store_dir` |
-| `forecast.model_def`, `forecast.series_def`, `forecast.model_series`, `forecast.aggregate_def`, `forecast.asset_class_def` | the forecast registry (0058, ADR 0037): model versions frozen once out of `draft`, one `production` per name; written by `fafnir forecast registry sync` |
+| `forecast.model_def`, `forecast.series_def`, `forecast.model_series`, `forecast.aggregate_def`, `forecast.asset_class_def` | the forecast registry (0059, ADR 0037): model versions frozen once out of `draft`, one `production` per name; written by `fafnir forecast registry sync` |
 | `forecast.run`, `forecast.designated_run`, `forecast.partition` | `run_id`; `(model_id, origin_date)`, NULLs equal (NULL: the realized set): the run a reader gets, with its `provenance`; `partition_id`, one row per Parquet file under `[forecast] store_dir` |
 | `forecast.param`, `forecast.aggregate_state`, `forecast.aggregate_forecast`, `forecast.cma`, `forecast.asset_class_covariance`, `forecast.aggregate_target`, `forecast.pending_target`, `forecast.accuracy`, `forecast.diagnostic` | the forecast platform's small results, targets and accuracy (data_dictionary.md, "Schema: forecast"); empty until the loader (VM-A7) |
 | `meta.schema_migration` | `version` |
@@ -129,7 +129,7 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_security_universe` | lifecycle events, share-class role and today's attributes as `*_current` (0053) | live |
 | `mart.v_factor_*` (0049) | the factor registry, runs, factor returns, regression statistics, covariance (packed), index levels, diagnostics, the current files and the current run per session: what `duk factor` reads | live |
 | `mart.v_factor_model_config` | each model version's full configuration as published; `config.artifact` declares how each style's transformed exposure is served (0055, M7) | live |
-| `mart.v_forecast_*` (0058) | the forecast registry, runs, designated run per origin, current files, aggregate and asset-class forecasts, CMAs, covariance, targets, accuracy, diagnostics: what `duk forecast` will read (VM-A9) | once migration 0058 is applied (fafnir 3.26.0); empty until the loader |
+| `mart.v_forecast_*` (0059) | the forecast registry, runs, designated run per origin, current files, aggregate and asset-class forecasts, CMAs, covariance, targets, accuracy, diagnostics: what `duk forecast` will read (VM-A9) | once migration 0059 is applied (fafnir 3.27.0); empty until the loader |
 | `mart.v_panel_input_state` | per fact table, its highest run, latest load and size: what a bulk read's lineage reports (0053) | live — scans the tables it names |
 
 **`core.daily_price` is partitioned by year.** A per-security probe of it —

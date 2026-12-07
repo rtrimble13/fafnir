@@ -1,4 +1,4 @@
--- 0058_forecast_schema.up.sql
+-- 0059_forecast_schema.up.sql
 -- The forecast schema: the registry, the run record, the designation, the register
 -- of the forecast store, and the small results of norn's forecasts (ADR 0037, ADR
 -- 0038, ADR 0039, ADR 0040; milestone VM-A2 of doc/plans/forecast-platform-

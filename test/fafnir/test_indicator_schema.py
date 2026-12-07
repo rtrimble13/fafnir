@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from test.fafnir.later_migrations import without_later
 
 import pytest
 from psycopg import errors
@@ -167,30 +166,42 @@ def loaded(indicator_db):
 # ---------------------------------------------------------------------------
 # The migration
 # ---------------------------------------------------------------------------
+def _since_0057() -> list[str]:
+    """0057 and every migration after it, which a rollback to before 0057 undoes
+    first (0058's reads depend on its tables)."""
+    return [mig.version for mig in m.discover_migrations() if mig.version >= "0057"]
+
+
 def test_0057_runs_up_down_and_up_and_leaves_the_treasury_tables(indicator_db):
-    with without_later(indicator_db.dsn, "0057"):
-        assert m.rollback(indicator_db.dsn, steps=1) == ["0057"]
-        for table in TABLES:
-            assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is None
-        # 0050's objects never belonged to 0057.
-        for relation in ("core.economic_series", "mart.v_treasury_rate"):
-            assert indicator_db.fetchval("SELECT to_regclass(%s)", (relation,))
-        assert m.migrate(indicator_db.dsn, target="0057") == ["0057"]
-        for table in TABLES:
-            assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is not None
-        # And the migration wrote no indicator row on the way (EI-R7).
-        for table in TABLES:
-            assert indicator_db.fetchval(f"SELECT count(*) FROM {table}") == 0, table
+    since = _since_0057()
+    assert m.rollback(indicator_db.dsn, steps=len(since)) == since[::-1]
+    for table in TABLES:
+        assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is None
+    # 0050's objects never belonged to 0057.
+    for relation in ("core.economic_series", "mart.v_treasury_rate"):
+        assert indicator_db.fetchval("SELECT to_regclass(%s)", (relation,))
+    assert m.migrate(indicator_db.dsn, target="0057") == ["0057"]
+    for table in TABLES:
+        assert indicator_db.fetchval("SELECT to_regclass(%s)", (table,)) is not None
+    # And the migration wrote no indicator row on the way (EI-R7).
+    for table in TABLES:
+        assert indicator_db.fetchval(f"SELECT count(*) FROM {table}") == 0, table
+    assert m.migrate(indicator_db.dsn) == since[1:]
 
 
 def test_the_down_refuses_while_the_registry_holds_anything(indicator_db):
+    since = _since_0057()
     _series(indicator_db)
-    with without_later(indicator_db.dsn, "0057"):
+    try:
         with pytest.raises(Exception, match="cannot roll back 0057"):
-            m.rollback(indicator_db.dsn, steps=1)
-    states = dict((v, s) for v, _, s in m.status(indicator_db.dsn))
-    assert states["0057"] == "applied"
-    assert indicator_db.fetchval("SELECT count(*) FROM core.indicator_series") == 1
+            m.rollback(indicator_db.dsn, steps=len(since))
+        states = dict((v, s) for v, _, s in m.status(indicator_db.dsn))
+        assert states["0057"] == "applied"
+        assert indicator_db.fetchval("SELECT count(*) FROM core.indicator_series") == 1
+    finally:
+        # A later migration's down holds no history while only the registry has
+        # rows, so it may have rolled back before 0057 refused: restore it.
+        m.migrate(indicator_db.dsn)
 
 
 def test_no_migration_writes_an_indicator_series_row():

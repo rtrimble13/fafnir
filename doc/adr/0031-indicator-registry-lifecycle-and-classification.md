@@ -103,7 +103,8 @@ is a file change and a sync. It is not a schema change (EI-R7).
   A panel as of T uses the classification in force at T.
 - **The reference cycle** is NBER's monthly peaks and troughs, read from `USREC`. NBER's
   announcement dates are a separate small table, because a peak is known only when it
-  is announced. Its source and accuracy are UNVERIFIED until EI-2 reads NBER's page.
+  is announced. Its source was read in EI-4: see the
+  [amendment](#amendment-2026-12-07-nbers-announcement-dates-read-ei-4).
 - **The empirical method of record** is the one measured in Phase 0. Each series is taken
   at a stated basis (levels for level series, year-on-year for price and credit
   aggregates), smoothed over three months and signed. Its turn is the extreme in a
@@ -141,3 +142,34 @@ is a file change and a sync. It is not a schema change (EI-R7).
 - **An agent applies registry changes on the host.** Fast, but ADR 0010 keeps
   production mutations with the operator. The file-and-sync design keeps the change
   reviewable and lets an authorised agent apply it.
+
+## Amendment 2026-12-07: NBER's announcement dates, read (EI-4)
+
+**The source, now read** (#383). Every date in
+[`doc/indicators/nber_turns.toml`](../indicators/nber_turns.toml) was read on
+2026-12-06 from NBER's own pages on www.nber.org, none from memory: the Business
+Cycle Dating Committee's announcements list, the announcement page of each turn
+(cited per entry in `source_ref`), and the US Business Cycle Expansions and
+Contractions table. DOCUMENTED: the committee has announced twelve turns, from the
+January 1980 peak (announced 1980-06-03) to the April 2020 trough (announced
+2021-07-19). Two pages carry a heading date that disagrees with their own list
+entry, URL and dateline; the file uses the agreeing date and notes each. The
+committee's other memos (1979, 1990, 2003, 2008, 2010) announce no turn and are
+not entries.
+
+**How it is loaded.** `fafnir indicators nber-sync` applies the file in the
+registry's style (§2): a dry run, `--yes`, `--pr`, one `core.nber_turn_event` per
+turn with the file's commit. From migration 0058 `core.nber_turn_announcement` is
+append-only by trigger, which supersedes the 0057 note that a mistyped date is
+corrected with the file: the sync refuses a file that changes a loaded turn, and a
+correction path (a new event that supersedes a turn) is not built. If one is ever
+needed it is a schema change and the owner's decision.
+
+**Open: the turns before 1980.** NBER's table dates 57 earlier turns (the
+December 1854 trough to the March 1975 trough), but the committee did not announce
+them as they happened, so they have no announcement date. Two treatments are
+possible, and **the owner decides**: (a) a stated "known from" date for them, or
+(b) a read of a label month that rests on them is always `hindsight`. Until the
+owner decides, the reads behave as (b): a month before the first turn in the
+table is `hindsight` (and a gap under `strict`). The file's header lists the 57
+turns.

@@ -10531,6 +10531,87 @@ def indicator_registry_rows(db: Database) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# NBER's turn announcements (migration 0058, #383)
+# ---------------------------------------------------------------------------
+def lock_nber_turns(db: Database) -> None:
+    """Serialise ``nber-sync`` writers for the rest of the transaction: a sync
+    reads the table, plans, then writes."""
+    db.execute(
+        "LOCK TABLE core.nber_turn_announcement, core.nber_turn_event "
+        "IN SHARE ROW EXCLUSIVE MODE"
+    )
+
+
+def nber_turn_state(db: Database) -> list:
+    """The turns loaded, as :func:`fafnir.indicators.nber.plan` reads them."""
+    from fafnir.indicators import nber
+
+    return [
+        nber.Turn(r["turn_month"], r["turn_type"], r["announced_on"], r["source_ref"])
+        for r in db.fetchall(
+            "SELECT turn_month, turn_type, announced_on, source_ref "
+            "FROM core.nber_turn_announcement "
+            'ORDER BY turn_month, turn_type COLLATE "C"'
+        )
+    ]
+
+
+def apply_nber_turns(
+    db: Database,
+    turns: list,
+    *,
+    actor: str,
+    reason: str,
+    source_commit: str,
+    pull_request: Optional[int] = None,
+    authorisation: Optional[str] = None,
+) -> list[int]:
+    """Insert each turn and its ``add`` event; the caller holds
+    :func:`lock_nber_turns`, planned under it, and commits. Returns the event
+    ids, in order."""
+    events = []
+    for turn in turns:
+        row = turn.row()
+        db.execute(
+            "INSERT INTO core.nber_turn_announcement "
+            "(turn_month, turn_type, announced_on, source_ref, source_commit) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (
+                turn.turn_month,
+                turn.turn_type,
+                turn.announced_on,
+                turn.source_ref,
+                source_commit,
+            ),
+        )
+        events.append(
+            db.fetchval(
+                """
+                INSERT INTO core.nber_turn_event
+                       (actor, authorisation, action, turn_month, turn_type, change,
+                        reason, pull_request, source_commit)
+                VALUES (%s, %s, 'add', %s, %s, %s::jsonb, %s, %s, %s)
+                RETURNING event_id
+                """,
+                (
+                    actor,
+                    authorisation,
+                    turn.turn_month,
+                    turn.turn_type,
+                    json.dumps(
+                        {**row, "evidence": turn.evidence, "note": turn.note},
+                        sort_keys=True,
+                    ),
+                    reason,
+                    pull_request,
+                    source_commit,
+                ),
+            )
+        )
+    return events
+
+
+# ---------------------------------------------------------------------------
 # Indicator loading (EI-3: ADR 0032 §1-§2, ADR 0035 §1-§2)
 # ---------------------------------------------------------------------------
 def indicator_load_targets(db: Database, on: date) -> list[dict]:
@@ -10762,7 +10843,7 @@ def insert_indicator_release_dates(
 
 
 # ---------------------------------------------------------------------------
-# The forecast registry (0058; ADR 0038, ADR 0039 §7)
+# The forecast registry (0059; ADR 0038, ADR 0039 §7)
 # ---------------------------------------------------------------------------
 def lock_forecast_registry(db: Database) -> None:
     """Serialise forecast registry writers for the rest of the transaction.

@@ -167,3 +167,38 @@ path is added to it in the same commit (EI-R3).
   row on every revision and breaks the append-only rule.
 - **Same-session use by default.** Wrong for every series ALFRED dates on its own day,
   and so a look-ahead by construction.
+
+## Amendment 2026-12-07: what EI-4 built (migration 0058)
+
+The reads are `mart.fn_indicator_as_of`, `fn_indicator_vintages`,
+`fn_indicator_transform` and `fn_indicator_panel_members`
+([data dictionary](../data_dictionary.md#economic-indicators-views-and-functions)).
+Where §3–§4 left a choice, the reads make it as follows; each is the owner's to
+revisit.
+
+- **The `lag_rule` boundary.** §4 says a `lag_rule` row is read like any vintage
+  "from its `realtime_start` on". The reads apply the next-session rule (§3) to it
+  as to every vintage: the row is ordinary as of a date **after** its
+  `realtime_start`. As of `realtime_start` itself, `strict` still excludes it and
+  `dated` still flags it, because the first vintage that published it is not yet
+  usable on that session. This is one session stricter than §4's wording, never
+  looser.
+- **A gap is a row.** Under `strict`, an observation whose only known vintage is
+  excluded is returned with `strict_gap = true` and a NULL value. An older
+  observation is never put in its place, and a withdrawn value (`.`) is a NULL,
+  never the vintage before it.
+- **The boundaries.** As of T: `available_on < T` for a vintage,
+  `vintage_date < T` for a Treasury leg (`mart.fn_risk_free`'s rule), `announced_on
+  < T` for an NBER turn, and `effective_from <= T` for a lifecycle or
+  classification record (a record dated T is in force on T: ADR 0031 §3–§4).
+- **A derived value's `available_at` is NULL**: a spread has no release time of its
+  own.
+- **The leakage test** (§5) is `test/fafnir/test_indicator_leakage.py`. It builds
+  the past alone and the past with two different futures (revisions, new
+  observations, withdrawals, `lag_rule` back history, Treasury revisions and new
+  rates, NBER turns, each landing on T as well as after it), and compares every
+  read as of T byte for byte: both real-time modes, all three grids and five
+  transforms, the derived spreads and a ratio, the labels, the revision history,
+  the panel members, and duk's table and lineage `inputs`. Composites and the
+  regime read join it when they are built.
+

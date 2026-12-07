@@ -1922,9 +1922,12 @@ storage (migration 0057,
 [data dictionary](data_dictionary.md#economic-indicators-migration-0057-adrs-00310032)),
 the registry commands and the catalogue (EI-2), and the loader with its
 measure-lags, calendar and replay commands (EI-3,
-[ingestion.md](ingestion.md#economic-indicators-from-dismal)). The reads are EI-4,
-the checks EI-5; the nightly step is EI-9. The Treasury rates above are untouched: a separate
-family of tables, unchanged byte for byte.
+[ingestion.md](ingestion.md#economic-indicators-from-dismal)). The reads (EI-4,
+migration 0058) are mart views and functions, read through `duk.datasource.macro`
+([indicators.md](indicators.md)); with them come NBER's turn announcement dates,
+loaded by `fafnir indicators nber-sync`. The checks are EI-5; the nightly step is
+EI-9. The Treasury rates above are untouched: a separate family of tables,
+unchanged byte for byte.
 
 ### Applying migration 0057
 
@@ -1946,6 +1949,20 @@ recorded it as 0056; `fafnir db migrate` moves that row to 0057 and records (or,
 if its function is missing, applies) `0056_panel_bars`, changing no indicator
 object. `fafnir db status` shows both as applied, or 0056 pending, before it runs.
 A database migrated from the 3.23.0 release needs nothing.
+
+### Applying migration 0058
+
+`0058_indicator_mart` creates the indicator reads (mart views and functions, granted
+to `fafnir_read`, `fafnir_app` and `fafnir_ops`), the NBER audit table
+`core.nber_turn_event`, and a trigger that makes `core.nber_turn_announcement`
+append-only. It writes no row and changes no Treasury object, so it takes seconds:
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0058 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
+```
+
+Its down migration refuses while `core.nber_turn_event` holds a row.
 
 ### `fafnir indicators sync`
 
@@ -2135,6 +2152,39 @@ The dump is how a purge is undone: restore the series' rows from it
 (`pg_restore -a -t ...` into a scratch database, then copy). A dump started while a
 write to the series was still uncommitted could miss it; the loader stops for a
 retired series, so a purge never races one.
+
+### NBER turn announcement dates
+
+The recession labels (`USREC`, `USRECM`) read as of a date use only the turns NBER
+had announced before it, from `core.nber_turn_announcement`
+([indicators.md](indicators.md#recession-labels-and-nbers-dates)). The table is
+loaded from the reviewed file
+[`doc/indicators/nber_turns.toml`](indicators/nber_turns.toml), in the registry's
+style:
+
+```bash
+fafnir indicators nber-sync --dry-run                       # what would be added
+fafnir indicators nber-sync --dry-run --format json
+fafnir indicators nber-sync --yes --pr 412 --reason "NBER's turn dates, as read"
+```
+
+- **A write needs** `--yes` (off a terminal), `--reason`, `--pr` (the pull request
+  that reviewed the file) and a committed file: each turn and its
+  `core.nber_turn_event` row record the file's git commit. `--by` and
+  `--authorised-by` work as for `sync`. A dry run writes nothing.
+- **Append-only.** A loaded turn is never edited (a trigger refuses it). A file
+  that gives a loaded turn another date or source is refused for that turn, the
+  rest is applied, and the command exits 1; no correction path is built yet, so
+  such a change goes to the owner. A loaded turn missing from the file is reported,
+  never removed, and also exits 1.
+- **Idempotent.** A second run adds nothing.
+- **What the file checks** before anything is written: each `turn_month` is a first
+  of the month, `announced_on` is after it, `source_ref` is a page on
+  www.nber.org, `evidence` is `DOCUMENTED` or `MEASURED`, peaks and troughs
+  alternate, and announcements come in order. A person checks each date against
+  the page it cites; no test can.
+- **Open:** the turns before 1980, which NBER never announced, are not in the file;
+  the owner decides how they are treated (its header lists them and the options).
 
 ### The catalogue
 
@@ -2787,27 +2837,27 @@ rtrimble13/fu (pending, milestone M10's fu side), with its `add-factor` and
 
 The forecast platform ([master roadmap](plans/operation-fafnir-forecasts-master-roadmap.md),
 [fafnir's roadmap](plans/forecast-platform-roadmap.md)) is being built in
-milestones. What exists so far is the `forecast` schema (migration 0058,
+milestones. What exists so far is the `forecast` schema (migration 0059,
 [data dictionary](data_dictionary.md#schema-forecast)): the registry, the run
 record, the small results, the targets and accuracy, and the sixteen
 `mart.v_forecast_*` views; the contract with norn (the manifest and registry
 schemas); and the registry command, [below](#fafnir-forecast-registry-sync). The
 loader, which writes runs into the schema and the store, arrives with VM-A7.
 
-### Applying migration 0058
+### Applying migration 0059
 
-`0058_forecast_schema` creates the `forecast` schema, its tables, its triggers, its
+`0059_forecast_schema` creates the `forecast` schema, its tables, its triggers, its
 grants and the sixteen `mart.v_forecast_*` views. It changes no existing object and
 reads no data, so it takes seconds. Take a logical dump first (issue A2.3 asks
 for one), then apply it like every migration, after the pull that brings it:
 
 ```bash
-sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0058 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0059 pending
 sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
 ```
 
-If the indicators migration (0057) arrives in the same pull, both are pending and
-`db migrate` applies them in order. The migration needs no extension and no new
+If the indicators migrations (0057, 0058) arrive in the same pull, all are pending
+and `db migrate` applies them in order. The migration needs no extension and no new
 role: `fafnir_ingest` writes the schema, `fafnir_ops` reads it, and `fafnir_read`
 and `fafnir_app` (norn's `norn_app` is a member) read only the views. To check
 after it:
