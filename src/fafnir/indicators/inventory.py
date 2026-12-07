@@ -51,7 +51,7 @@ COMPOSITE_BASES = ("level", "yoy")
 COMPOSITE_CHANGES = ("sym_pct", "diff")
 INPUT_KINDS = ("treasury", "indicator")
 
-#: The first record of a series holds over its whole history (migration 0056).
+#: The first record of a series holds over its whole history (migration 0057).
 FROM_THE_START = "-infinity"
 
 #: ADR 0033 §5: a composite is built month by month; ADR 0034 §4: its licence is

@@ -5,12 +5,12 @@ with its **grain**, **source**, **units**, **adjustment status** and **update
 cadence**. This is the contract between the warehouse and everything that reads it.
 
 It describes the schema at migration **0048** (`split_kind`), and the objects of
-migrations 0049, 0050, 0052, 0054 and 0056 where its sections name them. It was
+migrations 0049, 0050, 0052, 0054, 0056 and 0057 where its sections name them. It was
 checked against the live catalog at 0040 (`pg_class`, `pg_attribute`,
 `pg_constraint`, `pg_index`, `pg_proc`, the view definitions and the column comments)
 on 2026-10-31; 0041 adds calendar rows and changes no object. 0042's to 0048's objects
-are described from the migrations and their tests, and 0056's
-([economic indicators](#economic-indicators-migration-0056-adrs-00310032)) from the
+are described from the migrations and their tests, and 0057's
+([economic indicators](#economic-indicators-migration-0057-adrs-00310032)) from the
 migration and a test database's column comments. A migration that adds, drops or re-types a column updates this file in
 the same pull request: the PR template's first box.
 
@@ -57,7 +57,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.vendor_security_event`](#corevendor_security_event--a-vendors-lifecycle-events-grain-vendor-vendor_key-event_date-action-contra_ticker) | table | `(vendor, vendor_key, event_date, action, contra_ticker)` | `ingest sharadar-master` | 154k |
 | [`core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement`](#coreincome_statement-corebalance_sheet-corecash_flow_statement) | tables | `(security_id, period_type, fiscal_date, version_no, loaded_at)` | `ingest fundamentals` | 1.29M, 1.04M, 1.22M |
 | [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12 series; observations not counted here |
-| [`core.indicator_series` and its records, `core.indicator_vintage`, `landing.economic_payload`](#economic-indicators-migration-0056-adrs-00310032) | tables | `indicator_id`; a vintage per `(indicator_id, obs_date, realtime_start, derivation_version)` | `indicators sync`; the loader (EI-3, not built) | none: created by 0056 |
+| [`core.indicator_series` and its records, `core.indicator_vintage`, `landing.economic_payload`](#economic-indicators-migration-0057-adrs-00310032) | tables | `indicator_id`; a vintage per `(indicator_id, obs_date, realtime_start, derivation_version)` | `indicators sync`; the loader (EI-3, not built) | none: created by 0057 |
 | [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
 | [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
@@ -752,11 +752,11 @@ to be on date D".
 **Privileges:** `fafnir_ingest` writes both tables; `fafnir_read` and `fafnir_ops`
 read them; `fafnir_app` reaches them only through mart.
 
-### Economic indicators (migration 0056, ADRs 0031–0032)
+### Economic indicators (migration 0057, ADRs 0031–0032)
 
 The U.S. leading, coincident and lagging indicators with their revision history
 ([ADR 0031](adr/0031-indicator-registry-lifecycle-and-classification.md),
-[ADR 0032](adr/0032-indicator-vintages-and-availability.md)). Migration 0056 creates
+[ADR 0032](adr/0032-indicator-vintages-and-availability.md)). Migration 0057 creates
 the registry and its storage and writes no row: a series is added by editing
 [`doc/indicators/inventory.toml`](indicators/inventory.toml) and running
 `fafnir indicators sync` ([operations.md](operations.md#the-indicator-registry)),
@@ -768,7 +768,7 @@ These tables sit **beside** the [Treasury tables](#economic-series-migration-005
 not in them: 0050's tables, views and functions are unchanged, and nothing on the
 Treasury path reads an indicator table. A test holds `mart.fn_risk_free`, the
 `v_treasury_rate*` views, `duk yc -S db` and the rate checks to byte-identical
-output before and after 0056, with and without indicator rows
+output before and after 0057, with and without indicator rows
 (`test/fafnir/test_indicators_treasury_regression.py`).
 
 **Append-only.** `UPDATE` and `DELETE` are refused by trigger on
@@ -2396,7 +2396,7 @@ is its trace. 914,989 rows, 6.2 GB, on 2026-10-31 (the largest relation outside
 ### `landing.economic_payload` — dismal's documents
 
 Described with the [economic indicators](#landingeconomic_payload--dismals-documents-as-landed)
-(migration 0056). The Treasury loader lands nothing; the indicator loader (EI-3)
+(migration 0057). The Treasury loader lands nothing; the indicator loader (EI-3)
 lands every document it reads.
 
 ### `landing.sharadar_file` — the Sharadar file ledger. **Grain:** `file_id`.
@@ -2705,7 +2705,7 @@ symbol-change and delisted rows are FMP mode's.
 Domains not built are on [extending.md](extending.md)'s roadmap. Treasury rates come
 from FRED since migration 0050 ([ADR 0027](adr/0027-treasury-rates-from-fred.md)):
 `duk yc -S db` reads them, and falls back to FMP's curve while the warehouse holds
-none. Economic indicators are stored from migration 0056
+none. Economic indicators are stored from migration 0057
 ([ADR 0031](adr/0031-indicator-registry-lifecycle-and-classification.md)); their
 loader and reads are later milestones of
 [the indicators roadmap](plans/indicators-roadmap.md).

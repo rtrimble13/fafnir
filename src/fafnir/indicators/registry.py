@@ -1,7 +1,7 @@
 """What ``fafnir indicators`` writes to the registry, planned before it is written.
 
 The inventory (:mod:`fafnir.indicators.inventory`) is the desired state; the
-registry (migration 0056) is what the database holds. :func:`plan_sync` compares
+registry (migration 0057) is what the database holds. :func:`plan_sync` compares
 the two and returns a :class:`Plan`: the changes it would apply, each of which
 becomes one ``core.indicator_event`` row, and the series it refuses, each with
 every reason. Nothing here touches the database: the repository reads the state

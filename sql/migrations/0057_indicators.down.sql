@@ -1,5 +1,5 @@
--- 0056_indicators.down.sql
--- Reverse of 0056: drops the indicator registry and its storage.
+-- 0057_indicators.down.sql
+-- Reverse of 0057: drops the indicator registry and its storage.
 --
 -- Refuses while the registry holds anything: an event, a landed document or a
 -- vintage. Dropping them would delete the indicators' whole revision history and
@@ -31,7 +31,7 @@ BEGIN
     SELECT count(*) INTO n_vintages FROM core.indicator_vintage;
     IF n_events + n_landing + n_vintages > 0 THEN
         RAISE EXCEPTION
-            'cannot roll back 0056: the indicator tables hold % event(s), % landed '
+            'cannot roll back 0057: the indicator tables hold % event(s), % landed '
             'document(s) and % vintage(s). Take a dump, then empty them by hand (see '
             'this file''s header).', n_events, n_landing, n_vintages;
     END IF;

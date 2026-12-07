@@ -2,12 +2,12 @@
 
 The operation's guardrail: the Treasury and risk-free reads stay unchanged, byte
 for byte. `mart.fn_risk_free` feeds fu's factor model, and the indicator registry
-(migration 0056) sits beside the tables it reads. So every Treasury read, `duk yc
+(migration 0057) sits beside the tables it reads. So every Treasury read, `duk yc
 -S db`, and the SQL of the three rate DQ checks are captured as bytes:
 
-1. with 0056 rolled back;
-2. with 0056 applied;
-3. with 0056 applied and the registry holding indicator series, vintages and
+1. with 0057 rolled back;
+2. with 0057 applied;
+3. with 0057 applied and the registry holding indicator series, vintages and
    landed documents, including a daily series in percent whose values would trip
    the rate checks if any indicator row could reach them.
 
@@ -150,13 +150,13 @@ def _snapshot(dsn: str) -> dict[str, bytes]:
     return got
 
 
-def test_treasury_reads_are_byte_identical_before_and_after_0056(indicator_db):
+def test_treasury_reads_are_byte_identical_before_and_after_0057(indicator_db):
     dsn = indicator_db.dsn
     _observe(indicator_db)
 
-    assert m.rollback(dsn, steps=1) == ["0056"]
+    assert m.rollback(dsn, steps=1) == ["0057"]
     before = _snapshot(dsn)
-    assert m.migrate(dsn) == ["0056"]
+    assert m.migrate(dsn) == ["0057"]
     after = _snapshot(dsn)
     _indicators(indicator_db)
     with_indicators = _snapshot(dsn)

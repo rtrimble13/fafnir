@@ -1918,25 +1918,32 @@ reviewed file, never by a migration
 ([ADR 0031](adr/0031-indicator-registry-lifecycle-and-classification.md)).
 [`doc/indicators/inventory.toml`](indicators/inventory.toml) is the desired state;
 `fafnir indicators sync` makes the registry match it. What exists so far (milestone
-EI-2) is the storage (migration 0056,
-[data dictionary](data_dictionary.md#economic-indicators-migration-0056-adrs-00310032)),
+EI-2) is the storage (migration 0057,
+[data dictionary](data_dictionary.md#economic-indicators-migration-0057-adrs-00310032)),
 the registry commands and the catalogue. The loader that fills the vintages is EI-3,
 the reads EI-4, the checks EI-5. The Treasury rates above are untouched: a separate
 family of tables, unchanged byte for byte.
 
-### Applying migration 0056
+### Applying migration 0057
 
-`0056_indicators` creates nine tables, their triggers and the purge function, and
+`0057_indicators` creates nine tables, their triggers and the purge function, and
 writes no row. It changes no existing object, so it takes seconds:
 
 ```bash
-sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0056 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0057 pending
 sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
 ```
 
 Its down migration refuses while the event log, the landed documents or the
 vintages hold a row: that history is not dropped by a rollback. Its header says how
 to empty them deliberately, after a dump.
+
+It merged numbered 0056, beside `0056_panel_bars` (3.23.0), and became 0057 in
+3.24.0 before any release carried it. A database migrated from `main` in between
+recorded it as 0056; `fafnir db migrate` moves that row to 0057 and records (or,
+if its function is missing, applies) `0056_panel_bars`, changing no indicator
+object. `fafnir db status` shows both as applied, or 0056 pending, before it runs.
+A database migrated from the 3.23.0 release needs nothing.
 
 ### `fafnir indicators sync`
 

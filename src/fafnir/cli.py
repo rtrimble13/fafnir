@@ -11506,7 +11506,7 @@ def classification_map_load(
 
 
 # ---------------------------------------------------------------------------
-# indicators group (ADR 0031, migration 0056)
+# indicators group (ADR 0031, migration 0057)
 # ---------------------------------------------------------------------------
 _INDICATOR_FORMAT = click.option(
     "--format",

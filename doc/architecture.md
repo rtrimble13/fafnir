@@ -158,7 +158,7 @@ production. Every query is parameterized.
 
 ## Economic indicators
 
-The indicator registry (migration 0056) sits beside the Treasury rates
+The indicator registry (migration 0057) sits beside the Treasury rates
 ([ADR 0027](adr/0027-treasury-rates-from-fred.md)) and touches none of
 their objects: `mart.fn_risk_free`, the `v_treasury_rate*` views, `duk yc -S db` and
 the rate checks read exactly what they read before, which a regression test holds
