@@ -69,6 +69,13 @@ section "OPEN DQ QUEUE"
 section "FACTORS"
 "${FAF[@]}" factor status 2>&1
 
+# The economic indicators (ADR 0035 §3-§4): the night's load, the releases the
+# calendar expected and whether each brought a vintage, quarantines, registry drift,
+# the open indicator_* flags, and dorq's shadow run beside the SQL checks. Its "!!"
+# lines are the problems. Read-only.
+section "INDICATORS"
+"${FAF[@]}" indicators report 2>&1
+
 section "VENDOR GAPS (live securities FMP stopped serving)"
 "${FAF[@]}" source vendor-gaps 2>&1
 

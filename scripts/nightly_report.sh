@@ -78,7 +78,15 @@ Write a plain-text email body, at most 40 lines. Structure:
    against the last loaded price session; breached diagnostics and open
    factor flags; every "!!" line there. Before a model is production, one
    line saying so.
-6. "Needs a human" -- a short bulleted list, or "nothing" if clean.
+6. "Indicators" -- from the INDICATORS section: whether the night's
+   indicator load ran and how many series loaded (name any that failed), the
+   new vintages, each expected release that brought no new vintage, values
+   quarantined, registry drift, and the open indicator_* flags (error first,
+   new ones named). dorq's line is a shadow comparison that gates nothing:
+   report its findings and where it and the SQL checks disagree, never as a
+   failure. Every "!!" line there. Before any indicator load is on record, one
+   line saying so.
+7. "Needs a human" -- a short bulleted list, or "nothing" if clean.
 
 Report on tonight; use the previous block only to say what changed. No
 preamble, no markdown headers or bold, no invented numbers. Where evidence is

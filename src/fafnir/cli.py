@@ -12408,6 +12408,77 @@ def indicators_status(ctx, path, fmt):
     )
 
 
+@indicators.command("report")
+@click.option(
+    "--night",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The load date (US Eastern) to report on. Default: the latest nightly "
+    "indicator load.",
+)
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_report(ctx, night, path, fmt):
+    """The nightly report's indicators section. Read-only; writes nothing.
+
+    \b
+      fafnir indicators report
+      fafnir indicators report --night 2026-12-08 --format json
+
+    The night's load (the series loaded, failed or skipped, and their new
+    vintages), the releases the calendar expected that night and whether each
+    brought one, quarantined values, registry drift, the open indicator_* flags,
+    and dorq's shadow run beside the SQL checks (ADR 0035 §3-§4). Lines starting
+    "!!" are problems. Exits 0 whatever it finds; scripts/collect_facts.sh puts it
+    in the morning email (doc/nightly_report.md).
+    """
+    import json
+
+    from fafnir.db import repository as repo
+    from fafnir.dq import checks
+    from fafnir.dq import dorq as dorq_engine
+    from fafnir.dq import dorq_indicators
+    from fafnir.indicators import registry as reg
+    from fafnir.indicators import report
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        if not checks.indicator_tables_exist(database):
+            raise click.ClickException(
+                "no indicator tables: migration 0057 is not applied"
+            )
+        registry = None
+        try:
+            _, inventory = _indicator_inventory(path)
+        except click.ClickException as exc:
+            # The report still runs; it says the comparison was not made.
+            click.echo(f"!! the inventory was not read: {exc.message}", err=True)
+        else:
+            plan = reg.plan_sync(inventory, repo.indicator_registry_state(database))
+            registry = {
+                "in_sync": not (plan.changes or plan.drift),
+                "changes": len(plan.changes),
+            }
+        shadow = dorq_indicators.newest_shadow(dorq_engine.settings_from(cfg))
+        section = report.build(
+            database,
+            shadow_file=shadow,
+            night=night.date() if night else None,
+            registry=registry,
+        )
+        database.rollback()
+    if fmt == "json":
+        click.echo(json.dumps(report.jsonable(section), indent=2, sort_keys=True))
+        return
+    for line in report.render(section):
+        click.echo(line)
+
+
 @indicators.command("purge")
 @click.argument("code")
 @click.option(
