@@ -1,0 +1,58 @@
+"""The indicator MCP tools' arguments (EI-6), refused before any connection.
+
+An agent states the read's time -- as_of or latest -- and the tools have no
+default for it (fafnir ADR 0032 §4), unlike the CLI, which says on stderr that it
+defaulted. The DSN below points nowhere: none of these may dial it.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from fafnir_mcp import tools as T
+from fafnir_mcp.errors import ToolError
+
+NOWHERE = "host=invalid.invalid dbname=none"
+
+
+@pytest.mark.parametrize(
+    "as_of, latest",
+    [(None, False), ("2024-03-15", True), ("", False)],
+)
+def test_an_indicator_read_states_its_time(as_of, latest):
+    for tool in (T.macro_panel, T.macro_series):
+        kwargs = {"code": "SYN"} if tool is T.macro_series else {"panel": "leading"}
+        with pytest.raises(ToolError, match="say when"):
+            tool(dsn=NOWHERE, as_of=as_of, latest=latest, **kwargs)
+
+
+def test_as_of_is_an_iso_date():
+    with pytest.raises(ToolError, match="ISO date"):
+        T.macro_panel(dsn=NOWHERE, panel="leading", as_of="15/03/2024")
+
+
+def test_latest_is_a_boolean():
+    with pytest.raises(ToolError, match="true or false"):
+        T.macro_panel(dsn=NOWHERE, panel="leading", latest="yes")
+
+
+def test_the_composites_are_refused_naming_their_milestone():
+    with pytest.raises(ToolError, match="EI-13"):
+        T.macro_panel(dsn=NOWHERE, panel="composites", latest=True)
+
+
+def test_vintages_take_no_grid_or_transform():
+    with pytest.raises(ToolError, match="no real_time, grid or transform"):
+        T.macro_series(
+            dsn=NOWHERE, code="SYN", latest=True, vintages=True, grid="session"
+        )
+
+
+def test_the_calendar_needs_both_ends():
+    with pytest.raises(ToolError, match="both required"):
+        T.macro_calendar(dsn=NOWHERE, start_date="2024-01-01", end_date="")
+
+
+def test_macro_dq_reads_only_the_indicator_checks():
+    with pytest.raises(ToolError, match="indicator_"):
+        T.macro_dq(dsn=NOWHERE, check_name="price_*")

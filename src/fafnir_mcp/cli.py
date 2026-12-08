@@ -69,6 +69,16 @@ def main(argv: list[str] | None = None) -> int:
             "tool failure inside an agent conversation."
         ),
     )
+    parser.add_argument(
+        "--third-party",
+        action="store_true",
+        help=(
+            "Serve indicator series under a third-party licence (fafnir ADR 0034 "
+            "§4). Only for the owner's own use: without it they are withheld, and "
+            "every read's lineage lists what was withheld. No environment variable "
+            "sets it, so it is always visible in the client's MCP configuration."
+        ),
+    )
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
 
@@ -98,7 +108,13 @@ def main(argv: list[str] | None = None) -> int:
     # the reordering costs nothing.
     from fafnir_mcp.server import build_server
 
-    server = build_server(dsn=dsn, profile=args.profile)
+    server = build_server(dsn=dsn, profile=args.profile, third_party=args.third_party)
+    if args.third_party:
+        print(
+            "fafnir-mcp: --third-party: indicator series under a third-party "
+            "licence are served (the owner's use only, ADR 0034 §4)",
+            file=sys.stderr,
+        )
 
     if not _refuse_writable_role(dsn):
         return 1

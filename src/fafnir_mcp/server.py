@@ -60,6 +60,14 @@ Tickers are reused and renamed. `ticker_history` shows which security a ticker
 named on each day, with its security_id; name that security to any other tool as
 `sid:<security_id>` to be sure which one you mean.
 
+Economic indicators (`macro_*`) are vintaged: every read states its time, as_of
+(what was known before that session -- a backtest's answer) or latest=true (the
+revised history, which a backtest must never use). Read lineage.as_of back. Values
+are decimal text. `macro_catalogue` lists the series and panels; `macro_series`
+with vintages=true is a series' revision history. Series under a third-party
+licence are withheld unless this server was started with --third-party, and the
+lineage lists them: say so, never treat them as missing data.
+
 Nothing here writes. Changes to the warehouse go through the `fafnir` CLI.
 """
 
@@ -98,8 +106,16 @@ def _surfaced(fn: Callable) -> Callable:
     return wrapper
 
 
-def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
-    """Construct an MCP server exposing the tools for ``profile``."""
+def build_server(
+    *, dsn: str, profile: str = DEFAULT_PROFILE, third_party: bool = False
+):
+    """Construct an MCP server exposing the tools for ``profile``.
+
+    ``third_party`` says whether this server serves indicator series under a
+    third-party licence (fafnir ADR 0034 §4). The default withholds them: only the
+    owner's own server, started with ``--third-party``, is served them. A tool takes
+    no argument for it, so an agent cannot ask its way past the decision.
+    """
     if profile not in PROFILES:
         raise ValueError(
             f"unknown profile {profile!r}; expected one of {', '.join(PROFILES)}"
@@ -516,6 +532,108 @@ def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
             dsn=dsn, date=date, model=model, correlation=correlation
         )
 
+    # -- economic indicators (EI-6): the reads behind `duk macro` ---------------
+    withhold = not third_party
+
+    @server.tool()
+    @_surfaced
+    def macro_catalogue(
+        codes: Optional[list[str]] = None, details: bool = False
+    ) -> dict:
+        """The indicator registry: every series with its title, units, frequency,
+        source, panel (leading, coincident, lagging, none) and lifecycle state now,
+        what it holds, and its licence. codes narrows it. details=true adds every
+        classification record (with the evidence: leads and lags measured on revised
+        data) and every lifecycle record, each with its dates."""
+        return T.macro_catalogue(dsn=dsn, codes=codes, details=details)
+
+    @server.tool()
+    @_surfaced
+    def macro_panel(
+        panel: Optional[str] = None,
+        codes: Optional[list[str]] = None,
+        as_of: Optional[str] = None,
+        latest: bool = False,
+        real_time: Optional[str] = None,
+        grid: str = "native",
+        transform: str = "level",
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """A panel's series (leading, coincident, lagging, none; and/or codes), as
+        known as_of a date or latest=true (one of the two is required).
+
+        real_time: 'strict' (only what was published then; a gap stays a gap) or
+        'dated' (back history dated by each series' lag rule, flagged) -- with as_of
+        only. grid: native, session (each NYSE session carries the last value known
+        before it) or month_end. transform: level, diff, pct, log_diff, yoy, applied
+        within one vintage. Values are decimal text."""
+        return T.macro_panel(
+            dsn=dsn,
+            panel=panel,
+            codes=codes,
+            as_of=as_of,
+            latest=latest,
+            real_time=real_time,
+            grid=grid,
+            transform=transform,
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
+            withhold_third_party=withhold,
+        )
+
+    @server.tool()
+    @_surfaced
+    def macro_series(
+        code: str,
+        as_of: Optional[str] = None,
+        latest: bool = False,
+        real_time: Optional[str] = None,
+        grid: str = "native",
+        transform: str = "level",
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        vintages: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """One indicator series as known as_of a date or latest=true (one of the two
+        is required), with macro_panel's real_time, grid and transform.
+
+        vintages=true returns its revision history instead: every value each
+        observation has had, with the date each became available -- as_of limits it
+        to what was known then, latest=true gives every vintage."""
+        return T.macro_series(
+            dsn=dsn,
+            code=code,
+            as_of=as_of,
+            latest=latest,
+            real_time=real_time,
+            grid=grid,
+            transform=transform,
+            start_date=start_date,
+            end_date=end_date,
+            vintages=vintages,
+            limit=limit,
+            withhold_third_party=withhold,
+        )
+
+    @server.tool()
+    @_surfaced
+    def macro_calendar(
+        start_date: str,
+        end_date: str,
+        codes: Optional[list[str]] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Scheduled release dates between start_date and end_date (both required),
+        with each release's name, the series it publishes and its kind where a
+        reviewed file declares one. codes narrows to releases of those series."""
+        return T.macro_calendar(
+            dsn=dsn, start_date=start_date, end_date=end_date, codes=codes, limit=limit
+        )
+
     if profile == "ops":
         _register_ops_tools(server, dsn)
 
@@ -636,6 +754,47 @@ def _register_ops_tools(server, dsn: str) -> None:
         """
         return T.sharadar_files(
             dsn=dsn, table=table, kind=kind, status=status, limit=limit
+        )
+
+    @server.tool()
+    @_surfaced
+    def macro_registry_status(code: Optional[str] = None) -> dict:
+        """The indicator registry's state per series: panel and lifecycle state now,
+        what it holds, the last availability and its age in days, the highest
+        ingestion run and latest load, and its licence as served. code narrows it
+        to one series."""
+        return T.macro_registry_status(dsn=dsn, code=code)
+
+    @server.tool()
+    @_surfaced
+    def macro_ingestion_runs(
+        status: Optional[str] = None,
+        since: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """The indicator loads in the lineage log -- the nightly upkeep, the backfill
+        and the release calendar -- with timings, row counts and failures."""
+        return T.macro_ingestion_runs(dsn=dsn, status=status, since=since, limit=limit)
+
+    @server.tool()
+    @_surfaced
+    def macro_dq(
+        check_name: Optional[str] = None,
+        severity: Optional[str] = None,
+        state: str = "open",
+        since: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """The indicator checks' flags (indicator_*) with detail and resolution
+        history; check_name narrows to one check or an indicator_* glob. Resolving
+        is `fafnir dq resolve`."""
+        return T.macro_dq(
+            dsn=dsn,
+            check_name=check_name,
+            severity=severity,
+            state=state,
+            since=since,
+            limit=limit,
         )
 
     @server.tool()
