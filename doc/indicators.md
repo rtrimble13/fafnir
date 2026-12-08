@@ -10,10 +10,12 @@ availability) and [ADR 0033](adr/0033-indicator-panels-transforms-and-composites
 (panels, transforms, composites). Every object is described in
 [the data dictionary](data_dictionary.md#economic-indicators-views-and-functions).
 
-Not built yet: `duk macro`, the HTTP API and the MCP tools (EI-6, #341 and #342);
-composites (EI-13, #347); the regime read (EI-14). Until EI-6 the reads are the
-mart functions and `duk.datasource.macro`, in-process against a DSN; they are not
-served, because a `third_party` series' licence is enforced at the API (ADR 0034).
+The reads are served three ways (EI-6, #341 and #342): `duk macro` on the command
+line, the HTTP API (the same reads, over a key) and the MCP tools `macro_*`. A
+series under a `third_party` licence is served only to the owner's own keys and
+server, and withheld, by name, from everyone else ([below](#licences-who-is-served-what)).
+
+Not built yet: composites (EI-13, #347) and the regime read (EI-14).
 
 ## The one rule: say when
 
@@ -59,9 +61,21 @@ panel member: it is read by naming it. `value` is a float for computing;
 
 `panel_indicator_vintages(*, dsn, codes, as_of=None, latest=False, start_date=None,
 end_date=None)` is the revision history of stored series: every vintage known as of
-the date, with `realtime_end` as it was known then.
+the date, with `realtime_end` as it was known then. `value_exact` is the stored
+decimal as text, beside `value_text`, the source's own text.
 
-Both return `(table, lineage)`. The lineage block carries `as_of` (an ISO date or
+Both take `withhold_third_party=False`. A direct connection is the host's own, so
+it is served everything; the API sets the argument from the key and refuses it
+from a request ([licences](#licences-who-is-served-what)).
+
+Two more reads describe the registry rather than values, and so take no as-of:
+`indicator_series(*, dsn, codes=None)` (each series' title, units, frequency,
+source, panel and lifecycle state now, what it holds, and its licence, with every
+classification and lifecycle record in `extras`) and `indicator_calendar(*, dsn,
+start_date, end_date, codes=None)` (release dates in an explicit range, each with
+its release and the series it publishes).
+
+The value reads return `(table, lineage)`. The lineage block carries `as_of` (an ISO date or
 `latest`), `read_basis`, `real_time`, and `inputs`: the ingestion runs, landed
 dismal documents (contract, version, sha256) and dismal versions behind the
 values, each derivation and its version, the Treasury series a spread read and how
@@ -71,7 +85,94 @@ counts the rows with `strict_gap`, `dated_by_rule` and `hindsight`, and the labe
 rows an announced turn decided (`nber_announced`) apart from those a stated turn
 decided (`nber_stated`). `sources` and `state` describe
 the tables as they are now, which a later load changes; `inputs` depends only on
-what the rows read.
+what the rows read. `third_party` says whether this reader was `served` or
+`withheld` third-party series, and `withheld` names each series withheld, with
+its licence and the `third_party_inputs` that made a derived one restricted.
+
+## From the command line: `duk macro`
+
+```bash
+duk macro series                         # the registry: what each series is
+duk macro series PAYEMS --json           # one series, with its classification evidence
+duk macro panel leading --as-of 2024-03-15 --grid month_end --transform yoy \
+    -s 2022-01-01 -e 2024-02-29          # a panel, as known then
+duk macro obs PAYEMS --as-of 2024-03-15  # one series, as known then
+duk macro vintages PAYEMS -s 2024-01-01 -e 2024-02-01 --latest   # its revisions
+duk macro calendar -s 2024-01-01 -e 2024-03-31                    # release dates
+```
+
+The flags are the library's arguments: `--as-of DATE` or `--latest`,
+`--real-time strict|dated`, `--grid`, `--transform`, `-s/-e`, `--codes`. Unlike the
+library, **a bare call reads latest**, and says so: a line on stderr, and
+`requested: "none (latest by default)"` in the lineage block. A script that means
+latest passes `--latest`; one that means a date passes `--as-of` and checks the
+block's `as_of` against it.
+
+`--json` writes `{"lineage": ..., "rows": [...]}` with every value as decimal
+text exactly as stored, never a binary float, so a consumer with a no-float rule
+parses it once. `--csv` writes the rows to stdout and the lineage block to stderr
+as `#` lines (with `-o FILE`, beside the file as `FILE.lineage.json`). A table
+rounds to four places for display only, and heads itself with the block. `--wide`
+gives one row per date and one column per series.
+
+**Regressors for one series.** `--for-series DATES.csv --lag 1` writes, for each
+date in the file's `date` column (or its first), the panel's values on the NYSE
+session `lag` sessions **strictly before** it, as known on that session (the
+session grid). So the row for a Monday is Friday's session, and Friday's session
+uses what was available before Friday (ADR 0032 §3): the regressor at t is known
+by the close of t−1 with a session to spare. Each row carries `session_date`, the
+session it was read on.
+
+```bash
+duk macro panel coincident --as-of 2024-06-28 --for-series returns.csv --lag 1 --csv
+```
+
+**Live from the vendor.** `duk -S fred|bls|bea macro …` runs the owner's `dismal`
+command (`[dismal].path` in `~/.dukrc`, or `FAFNIR_DISMAL_PATH`; `dismal` on PATH
+otherwise) through the same clients the loader uses, and **stores nothing**: no
+landing row, no ingestion run, no connection to the warehouse at all. It is not
+fafnir's data: it has no availability dates, session rule or DQ. Every answer says
+so, on stderr and in its block (`stored: false`, `fafnir_lineage: null`, `basis`).
+FRED answers `series CODE`, `obs CODE` (the current value of every observation),
+`vintages CODE` (ALFRED's real-time periods, as ALFRED dates them) and `calendar
+--release ID`; BLS and BEA answer `obs CODE -s … -e …` (BEA's code is
+`DATASET/TABLE/KEY` and takes `--frequency M|Q`). An as-of read, a panel, a grid or
+a transform is the warehouse's, and is refused live. The reference is
+[duk.md](duk.md#macro--economic-indicators).
+
+## Licences: who is served what
+
+A series' licence is `public`, `third_party` or `derived` (ADR 0034 §4). A derived
+series is served as its most restrictive input: a spread of a `third_party`
+series, or a composite with one among its members, is `third_party` too
+(`mart.v_indicator_licence`, migration 0062, computes `served_as` once for every
+reader).
+
+| Reader | `third_party` series |
+|---|---|
+| a direct connection (`FAFNIR_DSN`, on the host) | served |
+| the HTTP API, a key issued with `fafnir api key create NAME --third-party` | served |
+| the HTTP API, any other key (every key issued before 0062) | withheld |
+| MCP, a server started with `fafnir-mcp --third-party` | served |
+| MCP, any other server | withheld |
+
+A withheld series is dropped from the rows and **named** in the lineage block's
+`withheld` (and on `duk`'s stderr), never silently missing; a read of nothing but
+withheld series is refused, naming them. Neither an API request nor an MCP tool
+can choose: the key or the server decides, so an agent cannot ask its way past it.
+
+## Over the API and MCP
+
+The four reads are in `SERVED_READS`, so `duk macro` with `FAFNIR_API_URL` and
+`FAFNIR_API_KEY` reads exactly as it does over a DSN (the comparison is
+`test/fafnir_api/test_api_integration.py`). A value read of more than 250,000 rows
+is refused over the API, naming what to narrow; over a DSN there is no cap.
+
+MCP's read profile has `macro_catalogue` (the registry), `macro_panel`,
+`macro_series` (one series, or with `vintages=true` its revision history) and
+`macro_calendar`; the ops profile adds `macro_registry_status`,
+`macro_ingestion_runs` and `macro_dq`. An MCP read has no default time: it gives
+`as_of` or `latest=true`, or is refused. See [agent.md](agent.md#economic-indicators).
 
 ## Grids and transforms
 
@@ -137,3 +238,96 @@ A read is refused, with the reason, for: no stated time or two; an unknown code;
 a `real_time` mode on a latest read; a grid range past T or a missing range; a
 year-on-year change of a series with no units; the `label` panel (a label is never
 a feature); a composite (EI-13); the revision history of a derived series.
+
+## Worked examples
+
+The commands are real; the series are in the inventory. No value is quoted here:
+run them on the host.
+
+### An as-of read
+
+What a model run on 15 March 2024 could have known of payrolls:
+
+```bash
+duk macro obs PAYEMS --as-of 2024-03-15 -s 2023-01-01 -e 2024-02-01 --json
+```
+
+Each row is the vintage of its month with the latest `available_on` before 15
+March. February's first print came out on 8 March, a Friday, so it is in the
+answer; a print on 15 March itself would not be, because a value is used from the
+session after it is available. The block's `as_of` is `2024-03-15` and
+`read_basis` is `as of`; a script checks both before using the rows.
+
+### A vintage history
+
+How January 2024's payrolls were revised, and when each figure was known:
+
+```bash
+duk macro vintages PAYEMS -s 2024-01-01 -e 2024-01-01 --latest --csv
+```
+
+One row per vintage: `realtime_start` and `realtime_end` (ALFRED's period),
+`available_on` (fafnir's: the session after which it is usable), `value` and
+`value_text`. `--as-of 2024-04-15` instead shows the vintages known then, with
+`realtime_end` as it was known then. `duk -S fred macro vintages PAYEMS` reads
+ALFRED's periods live, to compare with what the warehouse holds.
+
+### Real-time against revised
+
+```bash
+duk macro panel coincident --as-of 2024-03-15 -s 2023-01-01 -e 2024-02-01 --wide --csv > asof.csv
+duk macro panel coincident --latest           -s 2023-01-01 -e 2024-02-01 --wide --csv > latest.csv
+```
+
+The two files differ wherever a value was revised after 15 March 2024. The first is
+what could have been traded on; the second is today's knowledge of the same months,
+and a backtest that uses it has looked ahead. `--grid month_end` on the as-of read
+gives the real-time diagonal instead: each month's row as known on that month's
+last session.
+
+### The real-time Sahm rule
+
+The Sahm rule signals a recession when the three-month average of the unemployment
+rate is half a point or more above its lowest three-month average of the previous
+twelve months. Computed on the revised history it is hindsight; computed in real
+time, each month uses only the unemployment rates known on that month's decision
+date. One as-of read per decision date does that, in `Decimal` throughout:
+
+```python
+import datetime as dt
+from decimal import Decimal
+
+from duk.datasource import macro
+
+
+def sahm_as_of(dsn, decision: dt.date) -> Decimal | None:
+    """The Sahm indicator from the unemployment rates known before `decision`."""
+    start = dt.date(decision.year - 2, decision.month, 1)
+    table, lineage = macro.panel_indicators(
+        dsn=dsn, as_of=decision, codes=["UNRATE"], start_date=start
+    )
+    assert lineage["as_of"] == decision.isoformat()  # what was asked
+    rates = [
+        Decimal(r["value_exact"])
+        for r in table.to_pylist()
+        if r["value_exact"] is not None
+    ]  # strict: a gap is a row with no value, never an older figure
+    if len(rates) < 15:
+        return None  # too little known then to compute it
+    three = [sum(rates[i - 2 : i + 1]) / 3 for i in range(2, len(rates))]
+    return three[-1] - min(three[-13:-1])
+
+
+# One decision a month: the first session after each employment report would be
+# exact; the first of the month is close enough to show the idea.
+signals = {
+    d: sahm_as_of(dsn, d)
+    for d in (dt.date(y, m, 1) for y in (2023, 2024) for m in range(1, 13))
+}
+```
+
+The same loop with `latest=True` in place of `as_of` is the revised Sahm rule; the
+months where the two disagree are those where revisions moved the signal. Reading
+one vintage set per decision date, never the session grid, matters here: the rule
+averages several months, and each must be the figure known on the decision date,
+not each month's first print.

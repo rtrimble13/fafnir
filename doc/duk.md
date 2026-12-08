@@ -50,6 +50,7 @@ python3 scripts/install_duk.py
 | `db` (**default**) | fafnir PostgreSQL `mart` | normal use; fast, offline, point-in-time stable, every security the warehouse holds |
 | `fmp` | FMP's API, through the warehouse's client | a symbol not yet in the warehouse; checking a series against FMP; no-DB use. `live` is the older name and still works |
 | `sharadar` | Sharadar's SEP/SFP price tables and DAILY's market cap, through the warehouse's client | checking a series against Sharadar; reading a security before it is loaded. `ph` and `mc` only |
+| `fred`, `bls`, `bea` | FRED (with ALFRED), BLS or BEA **live**, by running the owner's `dismal` command through the warehouse's clients; nothing is stored | checking an indicator against its source; `macro` only ([below](#macro--economic-indicators)) |
 
 Both vendor sources request through the clients in `fafnir.sources`
 ([ADR 0017](adr/0017-vendor-access-is-one-library-not-a-distribution-per-vendor.md)):
@@ -101,6 +102,10 @@ listing, say) prints the candidates on stderr and exits 1. Pass the ticker inste
 | `yc` | ✅ the stored curve (FRED); ⤳ FMP's until the warehouse holds one | ✅ | ✖ no treasury data |
 | `rc`, `ti` | source-agnostic | source-agnostic | source-agnostic |
 
+`-S fred`, `-S bls` and `-S bea` serve `macro` and nothing else: any other command
+with one of them is refused. What each answers is in [the macro
+section](#macro--economic-indicators).
+
 ### The Sharadar source
 
 Sharadar's price tables carry split-adjusted `open`/`high`/`low`/`close`/`volume`,
@@ -137,6 +142,9 @@ sharadar_key = ""         # or SHARADAR_API_KEY env (-S sharadar)
 [database]
 dsn = "host=localhost dbname=fafnir user=fafnir_app"   # or FAFNIR_DSN env (-S db)
 
+[dismal]
+# path = "/home/rob/.local/bin/dismal"   # or FAFNIR_DISMAL_PATH env; `dismal` on PATH otherwise (-S fred|bls|bea)
+
 [general]
 default_source = "db"     # "db" (default), "fmp" or "sharadar"
 console_format = "auto"   # "auto" (table on a terminal, CSV in a pipe), "table", "csv", "json"
@@ -170,6 +178,7 @@ with no database connection at all through the host's HTTP API
 | `yc` | treasury yield curve | ✅ `mart.v_treasury_rate` / `mart.fn_treasury_rate_as_of` (⤳ FMP until loaded) | ✅ FMP |
 | `panel NAME` | a bulk point-in-time read (`prices`, `statements`, `universe`, `classification`, `rates`, `filings`, `attribute-snapshots`, `bars`) as Parquet with its lineage block; [below](#panel--bulk-point-in-time-reads-with-a-lineage-block) | ✅ `mart.fn_total_return_panel` / `mart.v_statement_item_versions` / `mart.v_security_universe` / … | ✖ db only |
 | `factor NOUN` | factor data: `models`, `exposures`, `returns`, `specific`, `covariance`, `indices`, `runs`, `diagnostics`, each with a provenance block; [below](#factor--the-factor-api) | ✅ `mart.v_factor_*` and the factor store | ✖ db only |
+| `macro NOUN` | economic indicators: `series`, `panel`, `obs`, `vintages`, `calendar`, each with a lineage block; [below](#macro--economic-indicators) | ✅ `mart.fn_indicator_*` / `mart.v_indicator_*` | ✖ (`-S fred\|bls\|bea`: live through dismal) |
 | `rc` | return calculations from an input file | source-agnostic | source-agnostic |
 | `ti` | technical indicators (sma/ema/rsi/macd) from a file | source-agnostic | source-agnostic |
 
@@ -1138,6 +1147,80 @@ directory named by `FAFNIR_FACTOR_STORE`, else `[factor] store_dir` of that proc
 client's argument, and a request estimated at more than 250,000 rows is refused as
 the bulk reads' are. The MCP read profile has `factor_models`, `factor_exposures`,
 `factor_returns` and `factor_covariance` ([agent.md](agent.md)).
+
+## `macro` — economic indicators
+
+The indicator reads of migration 0058 (EI-4) on the command line (EI-6, fafnir
+3.30.0, migration 0062; ADRs
+[0032](adr/0032-indicator-vintages-and-availability.md),
+[0033](adr/0033-indicator-panels-transforms-and-composites.md) and
+[0034](adr/0034-indicator-sources-precedence-and-licensing.md)). How to read them,
+with worked examples, is [indicators.md](indicators.md).
+
+| Command | Library read | Returns |
+|---|---|---|
+| `duk macro series [CODE…]` | `indicator_series(codes=None)` | the registry: title, units, frequency, source, panel and state now, coverage, licence and how it is served; with a CODE (or `--json`) every classification record, with its evidence, and every lifecycle record |
+| `duk macro panel NAME` | `panel_indicators(panel=NAME, …)` | a panel's members (`leading`, `coincident`, `lagging`, `none`; `--codes` adds series) as of a date or latest |
+| `duk macro obs CODE` | `panel_indicators(codes=[CODE], …)` | one series, the same way |
+| `duk macro vintages CODE… -s -e` | `panel_indicator_vintages(codes, …)` | every vintage of the observations: the revision history |
+| `duk macro calendar -s -e [--codes C]` | `indicator_calendar(start_date, end_date, codes=None)` | release dates in the range, each with its release, kind and the series it publishes |
+
+```bash
+duk macro series
+duk macro panel leading --as-of 2024-03-15 --grid month_end --transform yoy \
+    -s 2022-01-01 -e 2024-02-29 --wide
+duk macro obs UNRATE --as-of 2024-03-15 --real-time dated --json
+duk macro vintages PAYEMS -s 2024-01-01 -e 2024-02-01 --latest --csv
+duk macro calendar -s 2024-01-01 -e 2024-03-31 --codes PAYEMS
+duk macro panel coincident --as-of 2024-06-28 --for-series returns.csv --lag 1 --csv
+```
+
+**Say when.** `--as-of DATE` reads what was known before DATE's session (`strict`
+unless `--real-time dated`); `--latest` reads the revised history. With neither,
+the command reads latest and says so on stderr, and the lineage block's
+`requested` is `none (latest by default)` (the library and MCP refuse instead).
+
+**Value options.** `--grid native|session|month_end` (the last two need `-s` and
+`-e`, ending on or before an as-of date), `--transform level|diff|pct|log_diff|yoy`,
+`--wide` (one row per date, one column per series; the per-row flags stay in the
+block), and `--for-series FILE --lag N`: for each date in the file, the values on
+the NYSE session N sessions strictly before it, as known on that session, with
+that `session_date` ([indicators.md](indicators.md#from-the-command-line-duk-macro)).
+`duk macro panel composites` is refused until EI-13 (#347).
+
+**Output.** `--json` prints `{"lineage": …, "rows": […]}` (and the series command
+`classification` and `lifecycle`), every value decimal text exactly as stored,
+never a float. CSV prints rows to stdout and the lineage block to stderr as `#`
+lines; `-o FILE.csv` writes `FILE.lineage.json` beside it. A table rounds to four
+places for display only. A series withheld under a `third_party` licence is named
+on stderr in every format ([licences](indicators.md#licences-who-is-served-what)).
+
+**Live from the vendor: `-S fred|bls|bea`.** These run the owner's `dismal` (the
+`[dismal]` path above) through `fafnir.sources`' clients, with the contract
+versions the loader checks, and store nothing: no warehouse connection is opened.
+stderr says *live vendor data through dismal: nothing stored in fafnir, no fafnir
+lineage* with dismal's version; the block has `stored: false`, `fafnir_lineage:
+null` and the document's contract, version and sha256. dismal's keys are its own
+(`FRED_API_KEY`, `BLS_API_KEY`, `BEA_API_KEY`).
+
+| | `fred` | `bls` | `bea` |
+|---|---|---|---|
+| `series CODE` | FRED's description | ✖ | ✖ |
+| `obs CODE` | every observation's current value (ALFRED's open periods) | current values, `-s`/`-e` required | current values, `-s`/`-e` and `--frequency M\|Q` required; CODE is `DATASET/TABLE/KEY` |
+| `vintages CODE` | ALFRED's real-time periods, as ALFRED dates them | ✖ keeps no vintages | ✖ keeps no vintages |
+| `calendar --release ID -s -e` | FRED's release calendar | ✖ | ✖ |
+
+`--as-of`, `panel`, `--real-time`, `--grid`, `--transform`, `--wide` and
+`--for-series` are the warehouse's and are refused live: fafnir's as-of rule needs
+the availability dates and the calendar it stores. A vendor value is its text (`value_text`) and
+the same digits as decimal text (`value`; BEA's thousands separators removed), null
+for a missing marker.
+
+**Over the HTTP API.** The four reads are served; a value read of more than 250,000
+rows is refused, as the bulk reads' are. A key issued with `--third-party` is served
+`third_party` series; any other is withheld them, by name. The MCP read profile has
+`macro_catalogue`, `macro_panel`, `macro_series` and `macro_calendar`
+([agent.md](agent.md#economic-indicators)).
 
 ## Reading dead issuers
 

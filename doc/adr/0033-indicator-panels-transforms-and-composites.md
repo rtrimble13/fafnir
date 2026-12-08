@@ -4,8 +4,9 @@
   Operation Fafnir: Economic Indicators; rtrimble13/fafnir#330)
 - Date: 2026-12-06
 - Implemented by: milestones EI-4 (mart), EI-6 (`duk macro`, the API and MCP) and
-  EI-13 (composites) of the [indicators roadmap](../plans/indicators-roadmap.md). Not
-  started.
+  EI-13 (composites) of the [indicators roadmap](../plans/indicators-roadmap.md).
+  EI-4 built (3.26.0, migration 0058; amendment below), EI-6 built (3.30.0,
+  migration 0062; amendment below); EI-13 not started.
 - Related:
   - [ADR 0009](0009-mart-is-the-read-seam.md): mart is the read seam.
   - [ADR 0019](0019-derived-metrics-not-vendor-metrics.md): fafnir derives its metrics.
@@ -309,3 +310,64 @@ each stated turn's `announced_on` to equal it and its month to be before January
 chronology for `stated`). The leakage test holds stated turns whose date lands on
 T and after T to the same byte-identical reads as everything else. Moving the
 stated date is the owner's decision and a new amendment.
+
+## Amendment 2026-12-08: what EI-6 built (migration 0062)
+
+EI-6 built §6: `duk macro`, its vendor modes, the HTTP API's reads and the MCP
+tools (#341, #342; 3.30.0). The differences from the text above, and the choices
+it left open, each for the owner to confirm or reverse:
+
+- **Formats are duk's flags.** `--json`, `--csv` and `--table` (and `-o FILE`), as
+  every other duk command has them, not `--format json|csv`. JSON is
+  `{"lineage": …, "rows": […]}` with every value decimal text; CSV writes the
+  lineage block to stderr as `#` lines and, with `-o`, to `FILE.lineage.json`.
+- **The library reads stay in `duk.datasource.macro`** and are registered in
+  `SERVED_READS` from there, as the factor reads are from `factors.py`. Two reads
+  join them: `indicator_series` (the registry, with every classification and
+  lifecycle record) and `indicator_calendar` (an explicit range only). The
+  calendar needs a mart view, `mart.v_indicator_release_calendar`, because the
+  read tiers have no USAGE on `core` (migration 0062).
+- **The commands.** `series [CODE…]`, `panel NAME`, `obs CODE`, `vintages CODE…`,
+  `calendar -s -e`. `panel` also takes `none` (the registry's panel of
+  unclassified series) beside the four; `composites` is refused naming EI-13.
+  `--wide` pivots to one row per date and one column per series, and drops the
+  per-row flags (their counts stay in the block).
+- **A bare call reads latest and says so** on stderr, and in the block as
+  `requested: "none (latest by default)"`, beside `as_of: "latest"` and
+  `read_basis: "latest (revised)"`. The block now carries `requested` (what the
+  call asked) beside `as_of` (what was read). MCP, like the library, has no
+  default: it requires `as_of` or `latest`.
+- **`--for-series FILE --lag N`** reads the session grid and writes, for each date
+  in the file, the values on the NYSE session N sessions **strictly before** it, as
+  known on that session, with that `session_date`. With `--lag 1` the row for t is
+  the session t−1's row, which (by ADR 0032 §3) used what was available before
+  t−1: one session more conservative than "known at the close of t−1". The
+  narrower reading (the session grid at t itself) is `--lag 0`'s, which is not
+  offered, so nothing looks ahead by construction. It reads the session grid only,
+  and refuses a range or `--wide` (the file is the range, the output is wide).
+- **Vendor modes** (`-S fred|bls|bea`) run dismal through `fafnir.sources`' clients,
+  with the loader's contract checks, and serve `macro` only (any other command
+  with them is refused). They store nothing and open no warehouse connection
+  (`duk.datasource.macro_vendor` imports none of the warehouse's modules, and a
+  test makes every connection fail). Every answer says so: on stderr, and in the
+  block (`stored: false`, `fafnir_lineage: null`, `basis`, and the document's
+  contract, version and sha256). What they cannot answer honestly is refused,
+  not approximated: an as-of read (fafnir's session rule needs its availability
+  dates and calendar), a panel, a grid and a transform. FRED's `obs` is the open
+  ALFRED period of each observation (the current value); `vintages` is ALFRED's
+  periods as ALFRED dates them. BLS and BEA answer `obs` in an explicit window.
+- **The API caps a value read at 250,000 rows** after the read (the server's
+  `check`), as the bulk reads are capped before it; a DSN read has no cap.
+- **Licences are applied in one view** (`mart.v_indicator_licence`, ADR 0034 §4,
+  amended 2026-12-08): a derived series and a composite are served as their most
+  restrictive input, computed recursively through `indicator:` inputs and a
+  composite's members (both its declared members and every series ever
+  classified into its panel, the wider set). The registry read is not withheld:
+  it shows a `third_party` series' metadata, licence and `served_as`, never its
+  values.
+- **MCP's tools** are `macro_catalogue` (`duk macro series`), `macro_panel`,
+  `macro_series` (`obs`, or with `vintages=true` the revision history) and
+  `macro_calendar` on the read profile; `macro_registry_status`,
+  `macro_ingestion_runs` and `macro_dq` on the ops profile. None changes the
+  registry (`test/fafnir_mcp/test_profiles.py`).
+

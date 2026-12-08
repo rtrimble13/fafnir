@@ -208,9 +208,36 @@ ADR 0008) only the first group. A tool the profile lacks does not exist on it
 | `factor_exposures` | read | factor exposures per security and session, or a date's cross-section: each style's final and transformed exposure and whether it was imputed; `raw` for the descriptors; with a provenance block naming the model version, runs and notes (`duk factor exposures`) |
 | `factor_returns` | read | factor returns per session with standard errors and t-statistics, optionally compounded (`duk factor returns`) |
 | `factor_covariance` | read | the factor covariance or correlation matrix in force on a date, labelled (`duk factor covariance`) |
+| `macro_catalogue` | read | the indicator registry: each series' title, units, frequency, panel and state now, coverage and licence; `details` adds the classification records with their evidence and the lifecycle records (`duk macro series`) |
+| `macro_panel` | read | a panel's indicators as of a date or latest (one is required), on a grid, transformed; decimal text, with a lineage block (`duk macro panel`; [below](#economic-indicators)) |
+| `macro_series` | read | one indicator the same way (`duk macro obs`), or with `vintages` its revision history (`duk macro vintages`) |
+| `macro_calendar` | read | release dates in an explicit range, with each release's series (`duk macro calendar`) |
 | `dq_queue`, `dq_triage`, `dq_totals` | ops | the DQ queue with detail and history |
+| `macro_registry_status`, `macro_ingestion_runs`, `macro_dq` | ops | the indicators' record: each series' state, last availability and age, and licence as served; the indicator loads; the `indicator_*` flags |
 | `ingestion_runs`, `watermarks`, `landing_payload`, `sharadar_files` | ops | the operational record |
 | `schema_state`, `sql_read` | ops | migrations; free-form read-only SQL |
+
+### Economic indicators
+
+The `macro_*` tools are `duk macro`'s reads ([indicators.md](indicators.md)). Two
+things differ from the command line, both on purpose:
+
+- **No default time.** `macro_panel` and `macro_series` take `as_of` (what was
+  known before that session: a backtest's answer) or `latest=true` (the revised
+  history), and refuse neither and both. The CLI's latest-by-default is for a
+  person at a terminal; an agent states what it means. Read `lineage.as_of` back.
+- **Third-party series are withheld** unless the server was started with
+  `--third-party` (ADR 0034 §4: the owner's own use only). A withheld series is
+  named in `lineage.withheld`; say so in an answer rather than treating it as
+  missing data. No tool takes an argument for it: the server's command line
+  decides. Add `--third-party` to the `args` of `.mcp.json` only for the owner's
+  own agent.
+
+Values are decimal text exactly as stored. A row's `strict_gap` is a gap (nothing
+was known then), never a zero; `dated_by_rule` marks back history dated by the
+series' lag rule; `hindsight` marks a recession label no announced turn decided.
+None of the tools changes the registry: that is `fafnir indicators`, reviewed
+(`test/fafnir_mcp/test_profiles.py` holds the tools to it).
 
 ### Fundamentals
 
