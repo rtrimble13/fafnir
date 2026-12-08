@@ -1374,3 +1374,104 @@ same atoms, and:
 
 fafnir reads both releases' keys, so `DORQ_MIN_VERSION` stays where it is, and the
 host moves to 0.18.0 when the efficacy plan's next cycle installs it.
+
+## Indicators
+
+From fafnir 3.30.0 dorq also judges the economic indicators
+([ADR 0035](adr/0035-indicator-loading-dq-and-operations.md) §4; EI-5, #340), **in
+shadow only**. The gate on indicator data is the SQL checks' (`indicator_*`,
+[operations](operations.md#indicator-data-quality)); dorq's findings are written to
+a file the nightly report sets beside them, and they gate nothing, raise no flag
+and are never queued. dorq itself is unchanged: fafnir sends it point series and a
+profile.
+
+### What it judges
+
+The **latest vintage** of every observation of each fetched series (not a derived
+one) active on the run's date and holding a value, as point series (`kind =
+"point"`): a withdrawn value is left out, so it reads as the gap it is. dorq has no
+notion of a vintage, so the revision chain (`indicator_vintage_chain`,
+`indicator_revision_outlier`) is the SQL checks' alone. The checks are the four ADR
+0035 names, and no others:
+
+| dorq | Flag name in the shadow file | What |
+|---|---|---|
+| DQ108 | `dorq_out_of_bounds` | a value outside the registry's `bound_low`..`bound_high` |
+| DQ201 | `dorq_bad_print` | a print that does not fit the series, on the log or the difference scale |
+| DQ202 | `dorq_scale_shift` | the series at a different scale from a date |
+| DQ305 | `dorq_frequency_gap` | a missing period, monthly and quarterly series only |
+
+### The profile
+
+The committed base is `etc/dorq/indicators/dorq.toml`, reviewed in a pull request
+like any code. It selects the four checks, maps the columns, names the table, and
+holds two profiles:
+
+- `difference`: the series judged on the difference scale (rates, spreads,
+  diffusion and activity indexes that cross or sit near zero). Every other series
+  is dorq's `auto`: log where every value is positive.
+- `labels`: `USREC` and `USRECM`, 0/1 recession labels, left out of DQ201 and DQ202
+  (a turn is a jump by construction). They are ignored as `DQ201` and `DQ202`, not
+  `DQ2`: dorq applies the most specific of `select` and `ignore`, and `DQ2` would
+  lose to the `DQ201` the base selects.
+
+Each run writes the rest beside its input: one profile per series with its
+frequency (`coverage.frequency`) and its bounds (`integrity.bounds`) **read from
+the registry when the run is made**, so the bounds have one home, and a weekly or
+daily series ignores DQ305. The run's config includes the base by its absolute
+path. `[dq] dorq_indicators_config` names another base (empty: the committed one,
+found from the checkout fafnir runs from). `dorq config show --config
+etc/dorq/indicators/dorq.toml` prints the base as dorq reads it.
+
+### Configure and run
+
+```toml
+[dq]
+engine = "both"
+dorq_indicators = true            # off by default
+dorq_indicators_config = ""       # empty: etc/dorq/indicators/dorq.toml
+```
+
+```bash
+fafnir dq run --engine both               # SQL (with indicator_*), bars, then indicators
+fafnir dq run --indicators-only           # dorq on the indicators alone, in shadow
+```
+
+The run is the last of `dq run`'s, after the bars and the statements; with the SQL
+engine alone it says it was not run. `--indicators-only` takes no
+`--statements-only`, `--statements`, `--full`, `--rerun` or `--no-indicators`.
+**`--no-shadow` does not apply to it**: the run prints "(always in shadow:
+--no-shadow is for the bars)" and writes its file as ever. There is no key that
+queues its findings.
+
+How shadow is enforced: `fafnir.dq.dorq_indicators` has no write path to the
+warehouse at all. It writes no `ops.data_quality_flag` row, no `ops.ingestion_run`
+row and no watermark; `dq run` rolls back the read-only transaction it opened. A
+test holds the module to that (`test/fafnir/test_dq_indicators_dorq.py`), and
+another runs it against the warehouse tables' counts.
+
+### Output
+
+`<dorq_shadow_dir>/indicators/<as-of>.jsonl`, dorq's `--format fafnir` rows as it
+emitted them (`security_id` is the series code), and `<as-of>.meta.json` beside it:
+dorq's version and config hash, fafnir's version, the series judged, the rows sent,
+the findings by check, and `"shadow": true`. Both are written whole or not at all.
+A run with no series to judge writes an empty file and says so in its meta, so the
+report can tell "nothing judged" from "not run". The directory is its own, so `dq
+compare` (the bars' comparison) never reads it. The date is the US Eastern date of
+the run.
+
+`fafnir indicators report` reads the newest file and sets it beside the SQL checks
+([nightly report](nightly_report.md)): the findings by check, and dorq's DQ108
+findings against the open `indicator_out_of_range` flags on the latest vintages of
+the series it judged (both, dorq only, SQL only).
+
+### What is not known yet
+
+UNVERIFIED: how dorq's DQ201, DQ202 and DQ305 behave on the real indicators. Its
+priors are a price model's; the shadow period exists to measure that, and nothing
+here claims a calibration. MEASURED: the committed profile parses and runs on dorq
+0.18.0-dev (built from dorq's main) against SYNTHETIC monthly, quarterly and weekly
+series, where DQ108 reports a value past a bound and DQ305 a missing month and no
+missing week (`test_the_profile_runs_on_the_real_dorq`, with `FAFNIR_TEST_DORQ`
+naming the binary). CI has no dorq binary, so that test is skipped there.

@@ -191,6 +191,19 @@ rest, because they are the two vendors disagreeing, not the market moving.
 empty while their venue moved on. The email lists them, new ones first, as the
 evidence for an FMP ticket; their `stale` flags are not for closing.
 
+**It reports the economic indicators.** An `INDICATORS` section (v3.30.0) runs
+`fafnir indicators report` ([operations.md](operations.md#indicator-data-quality)):
+the night's indicator load (the series loaded, failed or skipped, and the new
+vintages), the releases the calendar expected that night and whether each brought
+one, quarantined values, registry drift (the source against the registry, and the
+registry against the inventory), the open `indicator_*` flags with the new ones
+counted, and dorq's newest indicator shadow run beside the SQL checks. Its "!!"
+lines are the problems; dorq's line never is one, because dorq gates nothing on
+the indicators ([dorq.md](dorq.md#indicators)). A release whose lags vary is "none
+yet", not a problem, until `indicator_release_missed` judges it. Before the first
+sync and load it says the registry is empty and no load is on record. The prompt
+gives it its own item, before "Needs a human".
+
 **It reports movement, not totals.** `nightly_report.sh` copies the previous
 run's evidence aside before collecting tonight's, and feeds both in, fenced.
 An open-flag count that is identical every morning is not news; a count that

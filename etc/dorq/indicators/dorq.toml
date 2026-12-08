@@ -1,0 +1,72 @@
+# dorq's base profile for fafnir's economic indicators, in shadow (ADR 0035 §4,
+# milestone EI-5; doc/dorq.md, "Indicators").
+#
+# `fafnir dq run` reads this file for the indicator run (from the repository, or
+# [dq] dorq_indicators_config). It writes the per-series part of each run beside the
+# run's input -- every series' frequency, and its bounds from the registry
+# (core.indicator_series bound_low, bound_high) -- and that file includes this one.
+# So the bounds have one home, the registry, and what is here is reviewed in a pull
+# request. An unknown key is an error in dorq: `dorq config show --config <file>`
+# checks this one.
+#
+# dorq judges the latest vintage of each series as a point series. It has no notion
+# of a vintage, so the revision chain is the SQL checks' alone. Its findings go to a
+# shadow file and gate nothing; they are compared with the SQL checks in the nightly
+# report (fafnir indicators report).
+
+kind = "point"
+
+# The four checks ADR 0035 §4 names, and no others:
+#   DQ108 out of bounds (the registry's hard bounds)
+#   DQ201 bad print, DQ202 scale shift (on the log or the difference scale)
+#   DQ305 frequency gaps (monthly and quarterly series; fafnir ignores it for the
+#         weekly and daily ones, series by series)
+select = ["DQ108", "DQ201", "DQ202", "DQ305"]
+
+[columns]
+date = "obs_date"
+series = "series_code"
+value = "value"
+
+[fafnir]
+table_name = "core.indicator_vintage"
+
+[price]
+# dorq's auto scale: log where every value is positive, else the difference. The
+# profile below names the series whose moves are changes, not ratios, whatever
+# their sign.
+transform = "auto"
+# The price guard ([min_price, max_price]) is for share prices. An indicator's
+# level can be far above 1e6 (consumer credit in millions of dollars), and its
+# plausible range is its bounds (DQ108), set per series. So the guard is set out
+# of the way of every indicator's level.
+max_price = 1e15
+
+[coverage]
+frequency = "auto"   # each series' own is set from the registry, per run
+
+# Rates, spreads, percentages, and indexes that cross zero or sit near it: a move
+# is a change in points, not a ratio. Reviewed with the inventory
+# (doc/indicators/inventory.toml); a code here that is not in it fails
+# test/fafnir/test_dq_indicators_dorq.py.
+[profiles.difference]
+match = { series = [
+    "BAA10Y",               # a spread, percent
+    "BAMLH0A0HYM2",         # a spread, percent
+    "CFNAIMA3",             # an index centred on zero
+    "DFF",                  # a rate, percent; near zero for years
+    "MPRIME",               # a rate, percent
+    "NFCI",                 # an index centred on zero
+    "NOCDFSA066MSFRBPHI",   # a diffusion index, crosses zero
+    "NOCDINA066MNFRBNY",    # a diffusion index, crosses zero
+    "TCU",                  # a percent of capacity
+    "UNRATE",               # a percent
+    "WEI",                  # a growth rate, crosses zero
+] }
+price = { transform = "diff" }
+
+# The recession labels are 0 or 1: no move of theirs is a print to judge. Their
+# bounds (DQ108) and gaps (DQ305) still apply.
+[profiles.labels]
+match = { series = ["USREC", "USRECM"] }
+ignore = ["DQ201", "DQ202"]   # as specific as the select entries, so they win
