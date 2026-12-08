@@ -129,8 +129,9 @@ def test_0060_runs_up_down_and_up_and_restores_0058_exactly(indicator_db):
     ]
 
     # Down with announced rows only: nothing is lost, and 0058's objects are back
-    # exactly as they were.
-    assert m.rollback(db.dsn, steps=len(_since(stated))) == _since(stated)[::-1]
+    # exactly as they were. Only 0060 is applied of the migrations since it: the
+    # migrate above stopped there.
+    assert m.rollback(db.dsn, steps=1) == [stated]
     assert _catalogue(db) == before
     assert db.fetchval(f"SELECT count(*) FROM {TABLE}") == 2
     assert m.migrate(db.dsn) == _since(stated)
