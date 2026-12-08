@@ -16,6 +16,11 @@ Every route but health needs ``Authorization: Bearer <key>``. A key in the query
 string is not accepted: a URL is written to access logs, proxies and shell
 history, and a header is not.
 
+A read that serves indicator values takes ``withhold_third_party``: the server
+sets it from the key (``serves_third_party``, migration 0062), so a key not
+issued with ``--third-party`` is never served a ``third_party`` series, and is
+told which were withheld (ADR 0034 §4). A request that sends it is refused.
+
 What a request can do is fixed in three places, none of them here to be got
 wrong: the reads are ``duk.datasource.db.SERVED_READS`` and nothing else (there
 is no SQL, table or column in a request); the SQL those reads run is
@@ -49,6 +54,10 @@ log = logging.getLogger("fafnir_api")
 #: Largest request body read. A read's arguments are a ticker and some dates; the
 #: largest legitimate one is a constituent list of a few thousand symbols.
 MAX_BODY = 1 << 20
+
+#: The argument a licence-gated read takes (``duk.datasource.macro``): the server
+#: sets it from the key, and refuses it from a request (ADR 0034 §4).
+WITHHOLD = "withhold_third_party"
 
 #: Requests per key per minute, by default. A `duk` command is a handful of
 #: reads; a script walking a few hundred tickers is a few hundred. This bounds a
@@ -144,6 +153,13 @@ def _arguments(environ: dict) -> dict:
         raise _Refusal(400, "bad_request", "'args' must be an object")
     if "dsn" in args:
         raise _Refusal(400, "bad_request", "'dsn' is not an argument of any read")
+    if WITHHOLD in args:
+        raise _Refusal(
+            400,
+            "bad_request",
+            f"'{WITHHOLD}' is decided by the key, not sent: a key issued with "
+            "--third-party is served third_party series (ADR 0034 §4)",
+        )
     return args
 
 
@@ -183,6 +199,11 @@ def make_app(
         if fn is None:
             raise _Refusal(404, "unknown_read", f"this server has no read '{name}'")
         args = _arguments(environ)
+        if WITHHOLD in inspect.signature(fn).parameters:
+            # A third_party series is the owner's alone (ADR 0034 §4): withheld
+            # from every key not issued with --third-party, and reported as
+            # withheld by the read.
+            args[WITHHOLD] = not key.serves_third_party
         try:
             inspect.signature(fn).bind(dsn=dsn, **args)
         except TypeError as exc:
