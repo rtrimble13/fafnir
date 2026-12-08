@@ -38,7 +38,10 @@ SERVED_READS: dict[str, Callable] = {}
 
 
 def _served(
-    fn: Optional[Callable] = None, *, guard: Optional[Callable[[dict], None]] = None
+    fn: Optional[Callable] = None,
+    *,
+    guard: Optional[Callable[[dict], None]] = None,
+    check: Optional[Callable[[Any], None]] = None,
 ) -> Callable:
     """Mark a read as one the warehouse answers over either transport.
 
@@ -54,20 +57,30 @@ def _served(
     behind it, so the API refuses such a call whoever sends it; the client runs it
     too, before anything crosses the network. A DSN call never meets it.
 
+    ``check``, given what the read returned, raises DataSourceError for an answer
+    the API will not send (one too large to build as a JSON body, when its size
+    cannot be told from the arguments). The registry holds it, so it runs on the
+    server only, after the read and before anything is encoded; neither a DSN
+    call nor the client meets it.
+
     Only whole reads are marked. The helpers that take a cursor stay local to
     whichever side is holding the connection.
     """
     if fn is None:
-        return lambda f: _served(f, guard=guard)
+        return lambda f: _served(f, guard=guard, check=check)
 
-    if guard is None:
+    if guard is None and check is None:
         SERVED_READS[fn.__name__] = fn
     else:
 
         @functools.wraps(fn)
         def guarded(**kwargs):
-            guard(kwargs)
-            return fn(**kwargs)
+            if guard is not None:
+                guard(kwargs)
+            result = fn(**kwargs)
+            if check is not None:
+                check(result)
+            return result
 
         SERVED_READS[fn.__name__] = guarded
 
@@ -2719,11 +2732,13 @@ def classification(
     }
 
 
-# The duk factor API (roadmap M7) likewise: its reads register themselves here.
+# The duk factor API (roadmap M7) likewise, and the indicator reads (EI-6): their
+# reads register themselves here.
 # The bulk panel reads (ADR 0025) live in their own module and register themselves
 # in SERVED_READS when it loads. Loaded here, last, so that every importer of this
 # module, the HTTP API's server among them, serves them.
 from duk.datasource import factors as _factors  # noqa: E402
+from duk.datasource import macro as _macro  # noqa: E402
 from duk.datasource import panels as _panels  # noqa: E402
 
 
@@ -2733,8 +2748,7 @@ def __getattr__(name: str):
     name)`` for a name in :data:`SERVED_READS`). Looked up on use: those modules
     may still be loading when this one finishes."""
     if name in SERVED_READS:
-        if name.startswith("panel_"):
-            return getattr(_panels, name)
-        if hasattr(_factors, name):
-            return getattr(_factors, name)
+        for module in (_panels, _factors, _macro):
+            if hasattr(module, name):
+                return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

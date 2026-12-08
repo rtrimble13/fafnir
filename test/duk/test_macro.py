@@ -96,3 +96,80 @@ def test_a_refusal_from_the_warehouse_is_its_message():
     # Anything else is not a refusal: it propagates as the error it is.
     assert macro._refusal(exc("23505")) is None
     assert macro._refusal(ValueError("x")) is None
+
+
+# ---------------------------------------------------------------------------
+# The licence gate (ADR 0034 §4) and the API's row cap (EI-6)
+# ---------------------------------------------------------------------------
+class _LicenceCursor:
+    """Answers the gate's one query from ``mart.v_indicator_licence`` rows."""
+
+    def __init__(self, rows):
+        self.rows, self.queries = rows, []
+
+    def execute(self, sql, params):
+        self.queries.append(params)
+        hits = [r for r in self.rows if r["code"] in params["codes"]]
+        self._answer = sorted(hits, key=lambda r: r["code"])  # ORDER BY code
+
+    def fetchall(self):
+        return self._answer
+
+
+LICENCES = [
+    {"code": "PUB", "licence": "public", "served_as": "public",
+     "third_party_inputs": []},
+    {"code": "TP", "licence": "third_party", "served_as": "third_party",
+     "third_party_inputs": []},
+    {"code": "MIX", "licence": "derived", "served_as": "third_party",
+     "third_party_inputs": ["TP"]},
+]  # fmt: skip
+
+
+def test_the_gate_withholds_third_party_and_what_derives_from_it():
+    cur = _LicenceCursor(LICENCES)
+    kept, withheld = macro._gate(cur, ["MIX", "PUB", "TP"], True, "r")
+    assert kept == ["PUB"]
+    assert withheld == [
+        {"code": "MIX", "licence": "derived", "third_party_inputs": ["TP"]},
+        {"code": "TP", "licence": "third_party", "third_party_inputs": []},
+    ]
+
+
+def test_a_served_reader_is_never_asked_about_licences():
+    cur = _LicenceCursor(LICENCES)
+    assert macro._gate(cur, ["TP"], False, "r") == (["TP"], [])
+    assert cur.queries == []
+
+
+def test_a_read_that_would_serve_nothing_is_refused_naming_what_was_withheld():
+    with pytest.raises(DataSourceError, match="withheld MIX, TP"):
+        macro._gate(_LicenceCursor(LICENCES), ["TP", "MIX"], True, "r")
+
+
+def test_the_gate_takes_only_a_boolean():
+    with pytest.raises(DataSourceError, match="True or False"):
+        macro._gate(_LicenceCursor(LICENCES), ["PUB"], "no", "r")
+
+
+def test_an_answer_over_the_api_cap_is_refused(monkeypatch):
+    monkeypatch.setattr(macro, "API_ROWS", 2)
+    small = types.SimpleNamespace(table=types.SimpleNamespace(num_rows=2))
+    macro._api_rows(small)
+    big = types.SimpleNamespace(table=types.SimpleNamespace(num_rows=3))
+    with pytest.raises(DataSourceError, match="more than the fafnir API answers"):
+        macro._api_rows(big)
+
+
+def test_the_value_reads_are_served_with_the_cap_and_the_registry_reads_without():
+    """The API runs ``_api_rows`` after the two value reads; the registry and
+    calendar reads are bounded by what the registry holds."""
+    import inspect
+
+    from duk.datasource.db import SERVED_READS
+
+    for name in ("panel_indicators", "panel_indicator_vintages"):
+        held = inspect.getclosurevars(SERVED_READS[name]).nonlocals
+        assert held["check"] is macro._api_rows
+    for name in ("indicator_series", "indicator_calendar"):
+        assert SERVED_READS[name] is getattr(macro, name).__wrapped__
