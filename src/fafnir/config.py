@@ -28,7 +28,8 @@ Config sections
     dorq_lookback_sessions, dorq_threads, dorq_backfill_max -- see
     :mod:`fafnir.dq.dorq`; dorq_statements, dorq_statements_config,
     dorq_statements_shadow, dorq_statements_info -- see
-    :mod:`fafnir.dq.dorq_statements`
+    :mod:`fafnir.dq.dorq_statements`; dorq_indicators, dorq_indicators_config --
+    see :mod:`fafnir.dq.dorq_indicators`
 ``[factor]``
     store_dir, artifact_dir, artifact_retention_days -- the factor store and the
     run artifacts ``fu`` writes (ADR 0024, ADR 0026)
@@ -688,6 +689,20 @@ class FafnirConfig:
         instead of the queue. True by default, and apart from ``dorq_shadow``: the
         statements have a shadow period and a cutover of their own (DR-0914)."""
         return bool(self._get("dq", "dorq_statements_shadow", True))
+
+    @property
+    def dorq_indicators(self) -> bool:
+        """Whether `fafnir dq run` also runs dorq on the economic indicators, when
+        its engine includes dorq (ADR 0035 §4). False by default: turned on by an
+        operator once the indicators load. Always in shadow: there is no key that
+        sends its findings to the queue."""
+        return bool(self._get("dq", "dorq_indicators", False))
+
+    @property
+    def dorq_indicators_config(self) -> str:
+        """The base profile for the indicator run. Empty, the default, is the
+        repository's ``etc/dorq/indicators/dorq.toml``."""
+        return str(self._get("dq", "dorq_indicators_config", "") or "")
 
     def is_loaded(self) -> bool:
         return bool(self._data)

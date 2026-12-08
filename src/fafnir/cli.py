@@ -8066,6 +8066,19 @@ def _dq_engine(cfg, engine: Optional[str]) -> str:
     "the nightly runs at warn and above  [default: [dq] dorq_statements_info, "
     "else no]",
 )
+@click.option(
+    "--indicators/--no-indicators",
+    default=None,
+    help="dorq also judges the economic indicators' latest vintages, always in "
+    "shadow, when the engine includes dorq  [default: [dq] dorq_indicators, "
+    "else no]",
+)
+@click.option(
+    "--indicators-only",
+    is_flag=True,
+    help="dorq on the economic indicators alone, in shadow: no SQL checks, no "
+    "bars, no statements.",
+)
 @click.pass_context
 def dq_run(
     ctx,
@@ -8078,6 +8091,8 @@ def dq_run(
     statements,
     statements_only,
     statements_info,
+    indicators,
+    indicators_only,
 ):
     """Run the data-quality checks; write flags to ops.data_quality_flag.
 
@@ -8104,7 +8119,20 @@ def dq_run(
     failed load, a holiday, a second run by hand) it says which run judged the
     night and does nothing; the SQL checks run regardless. --rerun overrides that,
     for the bars and the statements alike.
+
+    With [dq] dorq_indicators (or --indicators), dorq also judges the latest
+    vintage of each active economic indicator series, after the rest, into
+    <dorq_shadow_dir>/indicators/ (ADR 0035 §4). That run is always in shadow,
+    --no-shadow included: its findings gate nothing and never reach the queue.
+    The SQL engine's indicator checks (indicator_*) run with the other SQL checks.
     """
+    if indicators_only and (
+        statements_only or full or rerun or statements or indicators is False
+    ):
+        raise click.UsageError(
+            "--indicators-only runs dorq on the indicators alone; it takes no "
+            "--statements-only, --statements, --full, --rerun or --no-indicators."
+        )
     if rerun and full:
         raise click.UsageError("--rerun is for the nightly window; --full always runs.")
     if statements_only and (full or statements is False):
@@ -8115,13 +8143,17 @@ def dq_run(
     cfg = ctx.obj["config"]
     if statements_only:
         engine, statements = "dorq", True
+    if indicators_only:
+        engine, statements, indicators = "dorq", False, True
     engine = _dq_engine(cfg, engine)
     if shadow is None:
         shadow = cfg.dorq_shadow
     if statements is None:
         statements = cfg.dorq_statements
+    if indicators is None:
+        indicators = cfg.dorq_indicators
     with Database(cfg.dsn) as database:
-        if not statements_only:
+        if not (statements_only or indicators_only):
             _dq_run_bars(
                 database, cfg, exchange, outlier_threshold, engine, shadow, full, rerun
             )
@@ -8131,6 +8163,13 @@ def dq_run(
             click.echo(
                 "dorq statements: not run, the engine is sql (--engine both, or"
                 " --statements-only)"
+            )
+        if indicators and engine in ("dorq", "both"):
+            _dq_run_indicators(database, cfg, shadow)
+        elif indicators:
+            click.echo(
+                "dorq indicators: not run, the engine is sql (--engine both, or"
+                " --indicators-only)"
             )
 
 
@@ -8201,6 +8240,38 @@ def _dq_run_bars(
                     else f"{_plural(b['reports'], 'violation')}, included above"
                 )
             )
+
+
+def _dq_run_indicators(database, cfg, shadow):
+    """dorq's indicator run (:mod:`fafnir.dq.dorq_indicators`), always in shadow,
+    and its line. It writes nothing to the warehouse."""
+    from fafnir.dq import checks
+    from fafnir.dq import dorq as dorq_engine
+    from fafnir.dq import dorq_indicators
+
+    if not checks.indicator_tables_exist(database):
+        click.echo("dorq indicators: not run, no indicator tables (migration 0057)")
+        return
+    settings = dorq_engine.settings_from(cfg)
+    try:
+        out = dorq_indicators.run(
+            database,
+            settings,
+            checks.indicator_today(),
+            base_config=cfg.dorq_indicators_config or None,
+        )
+    except dorq_engine.DorqError as exc:
+        raise click.ClickException(f"dorq indicators: {exc}") from exc
+    finally:
+        database.rollback()  # it only read; end the transaction it opened
+    detected = sum(out.detected.values())
+    note = "" if shadow else " (always in shadow: --no-shadow is for the bars)"
+    click.echo(
+        f"dorq indicators {out.version} (as of {out.as_of},"
+        f" {_plural(len(out.series), 'series', 'series')}):"
+        f" {_plural(detected, 'violation')} written to the shadow file"
+        f" {out.shadow_file}{note}"
+    )
 
 
 def _dq_run_statements(database, cfg, exchange, rerun, show_info=None):
