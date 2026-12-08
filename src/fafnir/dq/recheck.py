@@ -40,6 +40,7 @@ returned the first time.
 
 from __future__ import annotations
 
+import datetime as _dt
 from typing import NamedTuple, Optional, Sequence
 
 from fafnir.db.connection import Database
@@ -51,6 +52,7 @@ from fafnir.dq.checks import (
     FUNDAMENTALS_DETECTORS,
     GAP_MIN_SESSION_DENSITY,
     GAP_MIN_SESSIONS_FOR_DENSITY,
+    INDICATOR_DETECTORS,
     MARKET_LATEST,
     NAV_LAGGING_ASSET_TYPES,
     NAV_PRICED_PREDICATE,
@@ -59,6 +61,7 @@ from fafnir.dq.checks import (
     delivery_lag_ctes,
     delivery_lag_params,
     gap_awaited_sql,
+    indicator_today,
     stale_past_lag_sql,
     stale_sessions_required,
 )
@@ -277,6 +280,7 @@ def _redetect_sql(check: str) -> str:
         **RATE_DETECTORS,
         **CLASSIFICATION_DETECTORS,
         **ATTRIBUTE_DETECTORS,
+        **INDICATOR_DETECTORS,
     }[check]
     return f"""
 WITH detected AS ({detect()})
@@ -502,6 +506,45 @@ RECHECKABLE: dict[str, _Rule] = {
         "the period's current versions chain now: each known_to the next "
         "known_from, only the last open (the repair on the host)",
     ),
+    "indicator_release_missed": _Rule(
+        _redetect_sql("indicator_release_missed"),
+        ("indicator_today",),
+        "the series now holds a vintage current from the release date and before "
+        "the release's next date (a late load: ALFRED dates it by its release), or "
+        "the date is no longer the one expected for it (the calendar changed, or "
+        "the series is not active on it)",
+    ),
+    "indicator_stale": _Rule(
+        _redetect_sql("indicator_stale"),
+        ("indicator_today",),
+        "the series holds a later observation, or is no longer overdue by its lag "
+        "rule (the rule was widened), or is no longer active",
+    ),
+    "indicator_out_of_range": _Rule(
+        _redetect_sql("indicator_out_of_range"),
+        (),
+        "the series' bounds now hold the value (the registry's bounds were synced "
+        "wider): the vintage itself is append-only and never changes",
+    ),
+    "indicator_rebased": _Rule(
+        _redetect_sql("indicator_rebased"),
+        (),
+        "the vintage no longer restates the history by one ratio as the check "
+        "judges it (a recalibration of the check, or a purge)",
+    ),
+    "indicator_vintage_chain": _Rule(
+        _redetect_sql("indicator_vintage_chain"),
+        (),
+        "the vintage is no longer known before its period's end or out of order "
+        "(only a purge and reload changes stored vintages)",
+    ),
+    "indicator_revision_outlier": _Rule(
+        _redetect_sql("indicator_revision_outlier"),
+        (),
+        "the revision is within the series' revision history as it now stands "
+        "(more revisions widened it), or its release date is now marked annual or "
+        "benchmark",
+    ),
     "fundamentals_coverage": _Rule(
         _FUNDAMENTALS_COVERAGE_SQL,
         (),
@@ -541,6 +584,7 @@ def recheck(
     outlier_threshold: float = DEFAULT_OUTLIER_THRESHOLD,
     min_density: float = GAP_MIN_SESSION_DENSITY,
     min_sessions: int = GAP_MIN_SESSIONS_FOR_DENSITY,
+    today: Optional[_dt.date] = None,
 ) -> list[RecheckResult]:
     """Re-evaluate each supported check against its own open flags.
 
@@ -576,6 +620,9 @@ def recheck(
             exchange_code, own_reference=False
         ),
         "stale_past_lag": STALE_PAST_LAG_PARAMS,
+        # The date the dated indicator checks judge on: the check's own default,
+        # US Eastern today (checks.indicator_today).
+        "indicator_today": today or indicator_today(),
     }
     out: list[RecheckResult] = []
     for name in wanted:

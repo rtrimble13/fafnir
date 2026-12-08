@@ -2331,6 +2331,12 @@ A check marked † had written no row by 2026-10-31.
 | `rate_rejected` (0050) | `ingest rates` (no security) | `core.economic_observation` | `series_code`, `obs_date`: a value that was not a rate in percent, quarantined and not stored |
 | `indicator_rejected` (EI-3) | `ingest indicators`, `indicators backfill` (no security; error) | `core.indicator_vintage` | `series_code`, `obs_date`, `realtime_start`: the source sent another value under a key already stored (for a window read from the watermark, the period FRED clipped to start there, compared with the value held current then). Not written; the stored row is unchanged. `detail`: both texts, the stored `vintage_id`, the `landing_id` of the document, `reason` |
 | `indicator_metadata_drift` (EI-3) | `ingest indicators`, `indicators backfill` (no security; error) | `core.indicator_series` | `series_code`, `field` (`units`, `seasonal_adjustment`, `frequency`, `release` or `title`): the source describes the series otherwise than the registry. `detail`: `registry`, `source`, `refused` (true: the series was not loaded; false for `title`, which is flagged and loads) |
+| `indicator_release_missed` (EI-5) | `dq run` (no security; warn) | `core.indicator_vintage` | `series_code`, `release_date`: a date of the series' release the calendar expected it on (the first on or after the next period's end plus its fastest lag of its latest 24 first releases) brought it no vintage, judged once the spread of those lags has passed. `detail`: `release`, `held_period_end`, `expected_from`, `next_release_date`, `lag_min`, `lag_spread`, `latest_realtime_start` |
+| `indicator_stale` (EI-5) | `dq run` (no security; warn) | `core.indicator_vintage` | `series_code`, `last_obs_date`: no value for the period after the last held by its end plus `lag_rule_days` (an active fetched series with a lag rule) |
+| `indicator_out_of_range` (EI-5) | `dq run` (no security; error) | `core.indicator_vintage` | `series_code`, `obs_date`, `realtime_start` (+ `derivation_version` for a derived series): a vintage's value outside the registry's bounds, which are inclusive. `detail`: `value`, `bound_low`, `bound_high`, `vintage_id` |
+| `indicator_rebased` (EI-5) | `dq run` (no security; warn) | `core.indicator_vintage` | `series_code`, `realtime_start`: a vintage restating at least 12 observations, and 90% of those held before it, by nearly one ratio that is not 1. `detail`: `ratio` (the median), `ratio_p10`, `ratio_p90`, `restated`, `held` |
+| `indicator_vintage_chain` (EI-5) | `dq run` (no security; error) | `core.indicator_vintage` | `series_code`, `obs_date`, `realtime_start`, `reason` (`available_before_period_end` or `out_of_order`) (+ `derivation_version`) |
+| `indicator_revision_outlier` (EI-5) | `dq run` (no security; warn) | `core.indicator_vintage` | `series_code`, `obs_date`, `realtime_start`: a revision more than 10 robust deviations from the series' median revision (more than 20 revisions; annual and benchmark release dates excluded). `detail`: `value`, `previous_value`, `revision`, `scale` (`log` or `diff`), `median`, `mad`, `revisions`, `robust_scales` |
 | `classification_missing` (0052) | `dq run` | `core.security_classification_history` | `scheme`: a security trading today with statements and no interval covering today (info) |
 | `classification_coverage_low` (0052) | `dq run` (no security) | `core.security_classification_history` | `scheme`, `universe`: under 90% of those securities classified today |
 | `classification_unmapped` (0052) | `dq run` (no security) | `core.security_classification_history` | `map_version`, `code`: a code the latest published or grouped map does not map |
@@ -2350,7 +2356,9 @@ A check marked † had written no row by 2026-10-31.
 | `dorq_*` (`dorq_bad_print`, `dorq_scale_shift`, `dorq_stale_feed`, `dorq_cohort_gap`, `dorq_cohort_move`, …)† | `dq run --engine dorq --no-shadow` | `core.daily_price` | `trade_date`; a cohort row also `ratio`, with `security_id` NULL |
 
 dorq has run in shadow mode throughout (`[dq] dorq_shadow = true`), so its findings
-are in `<dorq_shadow_dir>/<as-of>.jsonl` and the queue holds no `dorq_*` row.
+are in `<dorq_shadow_dir>/<as-of>.jsonl` and the queue holds no `dorq_*` row. Its
+indicator run (EI-5) is in shadow whatever the setting, in
+`<dorq_shadow_dir>/indicators/` ([dorq.md](dorq.md#indicators)).
 
 ### `ops.load_watermark` — incremental marks. **Grain:** `(source, endpoint, security_id)`.
 `source` (TEXT, default `fmp`), `endpoint`, `security_id` (BIGINT, default 0),

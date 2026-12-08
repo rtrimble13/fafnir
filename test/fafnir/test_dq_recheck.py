@@ -65,6 +65,7 @@ def test_every_rule_binds_the_settings_its_sql_asks_for():
             "delivery_lag",
             "delivery_lag_after_market",
             "stale_past_lag",
+            "indicator_today",
         }
 
 

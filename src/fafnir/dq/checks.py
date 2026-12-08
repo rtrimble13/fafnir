@@ -14,6 +14,10 @@ corrupting research data.
                 staleness, coverage, impossible or suspicious values, the TTM's
                 quarterly series and the knowledge-interval chains. The loader
                 writes the rest (restatements, corrections, estimated dates).
+  * indicators -- the economic indicator vintages (ADR 0035 §4): releases missed,
+                stale series, values outside their bounds, rebased histories,
+                broken vintage chains and outlying revisions. The loader writes
+                indicator_rejected and indicator_metadata_drift.
 
 These are deliberately set-based SQL so they scale across the universe.
 
@@ -39,6 +43,7 @@ partial index (ix_dq_flag_open_condition, ix_dq_flag_accepted_condition).
 
 from __future__ import annotations
 
+import datetime as _dt
 from typing import Optional
 
 from fafnir.db.connection import Database
@@ -2007,6 +2012,611 @@ RATE_CHECKS = {
 
 
 # ---------------------------------------------------------------------------
+# Economic indicators (core.indicator_vintage; ADR 0035 §4, migration 0057)
+#
+# The checks ADR 0035 §4 gives fafnir's SQL framework, scoped to the indicator
+# tables alone: none reads core.economic_series or core.economic_observation, and
+# no rate check reads an indicator table (test_dq_indicators.py holds both).
+# Their flags carry no security_id; the series is in the record_key, by its code.
+#
+# Six are queries over the registry, the calendar and the vintages as they stand,
+# so `dq recheck` closes a flag its query no longer selects. Two more are written
+# by the loader (EI-3), which is the only code that sees what they describe:
+# ``indicator_rejected`` (a value the source sent that was never stored) and
+# ``indicator_metadata_drift`` (the source's description against the registry's).
+# They are listed in INDICATOR_LOADER_CHECKS and are not re-detected here.
+# ``indicator_composite_mismatch`` waits for the composites (EI-13, #347), and
+# ``indicator_mirror_disagreement`` for a series marked for the cross-check, which
+# the inventory has no field for yet (ADR 0034 §3): neither is registered, so
+# neither can report a clean result it did not compute.
+#
+# Two of them depend on the date they are judged on. It is a parameter, the US
+# Eastern date by default (the night runs at 22:30 Eastern, ADR 0035 §3), never the
+# database server's CURRENT_DATE.
+# ---------------------------------------------------------------------------
+#: The flags the loader writes (``fafnir ingest indicators``, EI-3), not ``dq run``.
+INDICATOR_LOADER_CHECKS = ("indicator_rejected", "indicator_metadata_drift")
+#: Fewer revisions than this and a series has no revision history to judge one by.
+INDICATOR_REVISION_MIN_HISTORY = 20
+#: A revision more than this many robust standard deviations (1.4826 x the median
+#: absolute deviation) from the series' median revision is an outlier.
+INDICATOR_REVISION_OUTLIER_SCALES = 10
+#: A vintage that restates at least this many observations ...
+INDICATOR_REBASE_MIN_OBSERVATIONS = 12
+#: ... and at least this share of those the series held just before it ...
+INDICATOR_REBASE_MIN_SHARE = 0.9
+#: ... each by nearly the same ratio (the 10th and 90th percentile ratios within
+#: this share of the median) ...
+INDICATOR_REBASE_RATIO_SPREAD = 0.005
+#: ... that is not 1 (the median at least this far from it) is a rebasing.
+INDICATOR_REBASE_MIN_CHANGE = 0.005
+#: How many of a series' latest first releases (ALFRED's first vintage of an
+#: observation) its usual publication lag is measured over.
+INDICATOR_FIRST_RELEASES = 24
+#: Where the indicator checks' flags point when they name no one vintage.
+_INDICATOR_TABLE = "core.indicator_vintage"
+
+
+def indicator_today() -> _dt.date:
+    """The date the indicator checks judge on by default: today in US Eastern
+    time, the zone the night runs in (ADR 0035 §3)."""
+    from zoneinfo import ZoneInfo
+
+    return _dt.datetime.now(ZoneInfo("America/New_York")).date()
+
+
+def indicator_tables_exist(db: Database) -> bool:
+    """Whether the indicator registry, calendar and vintages exist (migration 0057)."""
+    return bool(
+        db.fetchval(
+            "SELECT to_regclass('core.indicator_vintage') IS NOT NULL "
+            "AND to_regclass('core.indicator_release_date') IS NOT NULL"
+        )
+    )
+
+
+def _indicator_state_on(day: str, alias: str = "s") -> str:
+    """The lifecycle state of series ``alias`` on ``day`` (SQL), NULL before its
+    first record: ADR 0031's reading, as the loader's targets use it."""
+    return f"""(SELECT l.state FROM core.indicator_lifecycle l
+                 WHERE l.indicator_id = {alias}.indicator_id
+                   AND l.effective_from <= {day}
+                 ORDER BY l.effective_from DESC LIMIT 1)"""
+
+
+def _next_period_end(period_end: str, frequency: str) -> str:
+    """The end of the period after the one ending ``period_end`` (SQL), by the
+    registry's frequency: the next day, week, month or quarter."""
+    return f"""(CASE {frequency}
+        WHEN 'D' THEN {period_end} + 1
+        WHEN 'W' THEN {period_end} + 7
+        WHEN 'M' THEN (date_trunc('month', {period_end}) + interval '2 month'
+                       - interval '1 day')::date
+        WHEN 'Q' THEN (date_trunc('quarter', {period_end}) + interval '6 month'
+                       - interval '1 day')::date
+     END)"""
+
+
+#: The latest vintage of every observation of a fetched series.
+_INDICATOR_LATEST = """
+        SELECT DISTINCT ON (v.indicator_id, v.obs_date)
+               v.indicator_id, v.obs_date, v.period_end, v.realtime_start, v.value
+          FROM core.indicator_vintage v
+         WHERE v.vintage_source <> 'derived'
+         ORDER BY v.indicator_id, v.obs_date, v.realtime_start DESC
+"""
+
+#: Every revision of a fetched series: a vintage with a value whose observation
+#: held a value in the vintage before it, on the series' scale (log where every
+#: value it holds is positive, else the difference), with whether it came out on a
+#: release date the calendar marks annual or benchmark.
+_INDICATOR_REVISIONS = """
+        WITH chained AS (
+            SELECT v.indicator_id, v.obs_date, v.realtime_start, v.release_date_id,
+                   v.value,
+                   lag(v.value) OVER (PARTITION BY v.indicator_id, v.obs_date
+                                      ORDER BY v.realtime_start) AS prev_value,
+                   lag(v.realtime_start) OVER (PARTITION BY v.indicator_id, v.obs_date
+                                               ORDER BY v.realtime_start)
+                       AS prev_start
+              FROM core.indicator_vintage v
+             WHERE v.vintage_source <> 'derived'
+        ),
+        scale AS (
+            SELECT indicator_id,
+                   CASE WHEN min(value) > 0 THEN 'log' ELSE 'diff' END AS scale
+              FROM core.indicator_vintage
+             WHERE vintage_source <> 'derived' AND value IS NOT NULL
+             GROUP BY indicator_id
+        )
+        SELECT c.indicator_id, s.code, c.obs_date, c.realtime_start, c.value,
+               c.prev_value, sc.scale,
+               CASE WHEN sc.scale = 'log' THEN ln(c.value / c.prev_value)
+                    ELSE c.value - c.prev_value END AS revision,
+               EXISTS (
+                   SELECT 1 FROM core.indicator_release_date d
+                    WHERE d.kind IN ('annual', 'benchmark')
+                      AND (d.release_date_id = c.release_date_id
+                           OR (d.release_id = s.release_id
+                               AND d.release_date = c.realtime_start))
+               ) AS on_annual
+          FROM chained c
+          JOIN core.indicator_series s USING (indicator_id)
+          JOIN scale sc USING (indicator_id)
+         WHERE c.value IS NOT NULL AND c.prev_value IS NOT NULL
+"""
+
+
+def indicator_expected_releases(judged: bool = True) -> str:
+    """The release dates the calendar expected a fetched series to publish on, and
+    whether each brought it a vintage (``brought``). Takes the date judged on.
+
+    The series' release lags are read from its own history: from a period's end
+    to its first ALFRED vintage, over its latest ``INDICATOR_FIRST_RELEASES``
+    first releases, the shortest (``lag_min``) and the spread to the longest
+    (``lag_spread``); both 0 with none.
+
+    A release date D of the series' release is expected for it when D is the first
+    of the release's dates on or after the end of the period the series was due to
+    publish next (the period after the latest it held before D) plus ``lag_min``.
+    So a monthly series in a daily or weekly release (a monthly average the H.15 or
+    H.8 publishes) is expected on one release date a month, not on every one; and
+    once a period is missed, the dates after the first are not expected again for
+    it. D brought a vintage when the series holds one current from D and before
+    the later of the release's next date and D plus ``lag_spread``: a release that
+    publishes the series a few days later than its fastest on record is still on
+    time (ALFRED dates a late load's vintage by its release, so a load a night
+    late counts too).
+
+    D is judged from the night after D plus ``lag_spread`` (before that the
+    series may still come), and only on or after the series' first load (fafnir's
+    loads are what this judges; a backfill's history is ALFRED's), for a fetched
+    series active on D whose registry names a release. With ``judged`` False,
+    every date before the date judged on is listed, its spread not yet run (the
+    nightly report lists the night's releases this way).
+    """
+    wait = "coalesce(u.lag_spread, 0)" if judged else "0"
+    return f"""
+        WITH p AS (SELECT %s::date AS today),
+        loaded AS (
+            SELECT indicator_id,
+                   (min(loaded_at) AT TIME ZONE 'America/New_York')::date
+                       AS first_load
+              FROM core.indicator_vintage
+             WHERE vintage_source <> 'derived'
+             GROUP BY indicator_id
+        ),
+        first_release AS (
+            SELECT DISTINCT ON (indicator_id, obs_date)
+                   indicator_id, obs_date, realtime_start - period_end AS lag_days,
+                   vintage_source
+              FROM core.indicator_vintage
+             WHERE vintage_source <> 'derived'
+             ORDER BY indicator_id, obs_date, realtime_start
+        ),
+        usual_lag AS (
+            SELECT indicator_id, min(lag_days) AS lag_min,
+                   max(lag_days) - min(lag_days) AS lag_spread
+              FROM (SELECT indicator_id, lag_days,
+                           row_number() OVER (PARTITION BY indicator_id
+                                              ORDER BY obs_date DESC) AS n
+                      FROM first_release
+                     WHERE vintage_source = 'alfred') f
+             WHERE n <= {INDICATOR_FIRST_RELEASES}
+             GROUP BY indicator_id
+        ),
+        candidates AS (
+            SELECT s.indicator_id, s.code, s.frequency, s.release_id,
+                   r.source_release_id, d.release_date,
+                   coalesce(u.lag_min, 0) AS lag_min,
+                   coalesce(u.lag_spread, 0) AS lag_spread,
+                   (SELECT max(v.period_end) FROM core.indicator_vintage v
+                     WHERE v.indicator_id = s.indicator_id
+                       AND v.vintage_source <> 'derived'
+                       AND v.realtime_start < d.release_date) AS held_end
+              FROM core.indicator_series s
+              JOIN loaded lo USING (indicator_id)
+              JOIN core.indicator_release r ON r.release_id = s.release_id
+              JOIN core.indicator_release_date d ON d.release_id = s.release_id
+              LEFT JOIN usual_lag u USING (indicator_id)
+              CROSS JOIN p
+             WHERE s.source <> 'derived'
+               AND d.release_date + {wait} < p.today
+               AND d.release_date >= lo.first_load
+               AND {_indicator_state_on("d.release_date")} = 'active'
+        ),
+        due AS (
+            SELECT c.*,
+                   {_next_period_end("c.held_end", "c.frequency")} + c.lag_min
+                       AS expected_from
+              FROM candidates c
+             WHERE c.held_end IS NOT NULL
+        ),
+        expected AS (
+            SELECT u.*,
+                   (SELECT min(d2.release_date) FROM core.indicator_release_date d2
+                     WHERE d2.release_id = u.release_id
+                       AND d2.release_date > u.release_date) AS next_date
+              FROM due u
+             WHERE u.release_date >= u.expected_from
+               AND NOT EXISTS (
+                    SELECT 1 FROM core.indicator_release_date d3
+                     WHERE d3.release_id = u.release_id
+                       AND d3.release_date >= u.expected_from
+                       AND d3.release_date < u.release_date)
+        )
+        SELECT e.indicator_id, e.code, e.source_release_id, e.release_date,
+               e.held_end, e.expected_from, e.next_date, e.lag_min, e.lag_spread,
+               EXISTS (
+                SELECT 1 FROM core.indicator_vintage v
+                 WHERE v.indicator_id = e.indicator_id
+                   AND v.vintage_source <> 'derived'
+                   AND v.realtime_start >= e.release_date
+                   AND (e.next_date IS NULL OR v.realtime_start < e.next_date
+                        OR v.realtime_start <= e.release_date + e.lag_spread))
+                   AS brought
+          FROM expected e
+        """
+
+
+def detect_indicator_release_missed() -> str:
+    """A release the calendar expected for a series that has brought it no new
+    vintage by the next night (``warn``): :func:`indicator_expected_releases`
+    without ``brought``. One flag per missed period, keyed by its release date.
+    Takes the date judged on; a series whose release lags vary is judged that
+    many nights later (``lag_spread``)."""
+    return f"""
+        WITH e AS ({indicator_expected_releases()})
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_build_object('series_code', e.code,
+                                  'release_date', e.release_date::text) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object(
+                   'release', e.source_release_id,
+                   'held_period_end', e.held_end::text,
+                   'expected_from', e.expected_from::text,
+                   'next_release_date', e.next_date::text,
+                   'lag_min', e.lag_min,
+                   'lag_spread', e.lag_spread,
+                   'latest_realtime_start',
+                   (SELECT max(v.realtime_start)::text FROM core.indicator_vintage v
+                     WHERE v.indicator_id = e.indicator_id
+                       AND v.vintage_source <> 'derived')) AS detail
+          FROM e
+         WHERE NOT e.brought
+        """
+
+
+def detect_indicator_stale() -> str:
+    """A fetched series active on the date judged whose next observation is
+    overdue (``warn``): its latest observation with a value ended a period ago,
+    plus its lag rule, before that date. The lag rule is its longest first-release
+    lag on record plus a week (ADR 0032 §2), so a series is stale only once it is
+    later than it has ever been. Takes the date judged on.
+
+    A series with no lag rule (a derived one: its availability is its inputs') is
+    not judged, nor one that holds nothing yet (a load not run, which its run
+    record says). Keyed by the latest observation, so a series that advances and
+    falls behind again is a new condition.
+    """
+    return f"""
+        WITH p AS (SELECT %s::date AS today),
+        latest AS ({_INDICATOR_LATEST}),
+        last AS (
+            SELECT indicator_id, max(obs_date) AS last_obs,
+                   max(period_end) AS last_end
+              FROM latest WHERE value IS NOT NULL
+             GROUP BY indicator_id
+        ),
+        due AS (
+            SELECT s.code, s.frequency, s.lag_rule_days, l.last_obs, l.last_end,
+                   {_next_period_end("l.last_end", "s.frequency")}
+                       + s.lag_rule_days AS due_on,
+                   p.today
+              FROM core.indicator_series s
+              JOIN last l USING (indicator_id)
+              CROSS JOIN p
+             WHERE s.source <> 'derived' AND s.lag_rule_days IS NOT NULL
+               AND {_indicator_state_on("p.today")} = 'active'
+        )
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_build_object('series_code', d.code,
+                                  'last_obs_date', d.last_obs::text) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('last_period_end', d.last_end::text,
+                                  'frequency', d.frequency,
+                                  'lag_rule_days', d.lag_rule_days,
+                                  'due_on', d.due_on::text,
+                                  'days_overdue', d.today - d.due_on) AS detail
+          FROM due d
+         WHERE d.today > d.due_on
+        """
+
+
+def detect_indicator_out_of_range() -> str:
+    """A vintage whose value is outside its series' hard bounds (``error``):
+    ``bound_low`` and ``bound_high`` in the registry, both allowed values. Every
+    vintage is judged, not only the latest: an as-of read serves the old ones. A
+    series without bounds, and a withdrawn value (NULL), are not judged."""
+    return f"""
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'series_code', s.code,
+                   'obs_date', v.obs_date::text,
+                   'realtime_start', v.realtime_start::text,
+                   'derivation_version', v.derivation_version)) AS record_key,
+               'error' AS severity,
+               jsonb_build_object('value', v.value_text,
+                                  'bound_low', s.bound_low::text,
+                                  'bound_high', s.bound_high::text,
+                                  'vintage_id', v.vintage_id) AS detail
+          FROM core.indicator_vintage v
+          JOIN core.indicator_series s USING (indicator_id)
+         WHERE s.bound_low IS NOT NULL AND v.value IS NOT NULL
+           AND (v.value < s.bound_low OR v.value > s.bound_high)
+        """
+
+
+def detect_indicator_rebased() -> str:
+    """A vintage that restates a fetched series' history by one constant ratio
+    (``warn``): a new base year, or new units. The reviewer confirms it.
+
+    At least ``INDICATOR_REBASE_MIN_OBSERVATIONS`` observations, and at least
+    ``INDICATOR_REBASE_MIN_SHARE`` of those holding a value just before the
+    vintage, are revised by it; the 10th and 90th percentiles of their ratios (the
+    new value to the one before) lie within ``INDICATOR_REBASE_RATIO_SPREAD`` of
+    the median, relative to it; and the median is at least
+    ``INDICATOR_REBASE_MIN_CHANGE`` away from 1. An ordinary revision touches a
+    few observations, or moves them by different ratios; a comprehensive one
+    that scales them all alike is what this is for.
+    """
+    return f"""
+        WITH revisions AS ({_INDICATOR_REVISIONS}),
+        ratios AS (
+            SELECT indicator_id, code, realtime_start, value / prev_value AS ratio
+              FROM revisions WHERE prev_value <> 0
+        ),
+        by_vintage AS (
+            SELECT indicator_id, code, realtime_start, count(*) AS restated,
+                   percentile_disc(0.5) WITHIN GROUP (ORDER BY ratio) AS median,
+                   percentile_disc(0.1) WITHIN GROUP (ORDER BY ratio) AS p10,
+                   percentile_disc(0.9) WITHIN GROUP (ORDER BY ratio) AS p90
+              FROM ratios
+             GROUP BY indicator_id, code, realtime_start
+            HAVING count(*) >= {INDICATOR_REBASE_MIN_OBSERVATIONS}
+        ),
+        held AS (
+            SELECT b.*,
+                   (SELECT count(*) FROM (
+                        SELECT DISTINCT ON (v.obs_date) v.value
+                          FROM core.indicator_vintage v
+                         WHERE v.indicator_id = b.indicator_id
+                           AND v.vintage_source <> 'derived'
+                           AND v.realtime_start < b.realtime_start
+                         ORDER BY v.obs_date, v.realtime_start DESC) h
+                     WHERE h.value IS NOT NULL) AS held
+              FROM by_vintage b
+             WHERE b.median <> 0
+        )
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_build_object('series_code', h.code,
+                                  'realtime_start', h.realtime_start::text)
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('ratio', h.median::text,
+                                  'ratio_p10', h.p10::text,
+                                  'ratio_p90', h.p90::text,
+                                  'restated', h.restated,
+                                  'held', h.held) AS detail
+          FROM held h
+         WHERE h.restated >= {INDICATOR_REBASE_MIN_SHARE} * h.held
+           AND (h.p90 - h.p10) <= {INDICATOR_REBASE_RATIO_SPREAD} * abs(h.median)
+           AND abs(h.median - 1) >= {INDICATOR_REBASE_MIN_CHANGE}
+        """
+
+
+def detect_indicator_vintage_chain() -> str:
+    """A vintage dated as known before its period ended, or out of order with the
+    vintages of its observation (``error``). ``reason`` says which:
+
+    * ``available_before_period_end``: its ``available_on`` is before its
+      ``period_end``, so an as-of read would serve a value before the period it
+      describes was over;
+    * ``out_of_order``: ordered by ``realtime_start``, its ``available_on`` is not
+      after the previous vintage's, so an as-of read (the vintage with the latest
+      ``available_on`` before the date, ADR 0032 §4) would pick the wrong one, or
+      could not choose.
+
+    A derived row is ordered among its own derivation version's.
+    """
+    return f"""
+        WITH chained AS (
+            SELECT v.*, s.code,
+                   lag(v.available_on) OVER w AS prev_available_on,
+                   lag(v.realtime_start) OVER w AS prev_realtime_start
+              FROM core.indicator_vintage v
+              JOIN core.indicator_series s USING (indicator_id)
+            WINDOW w AS (PARTITION BY v.indicator_id, v.obs_date, v.derivation_version
+                         ORDER BY v.realtime_start)
+        ),
+        broken AS (
+            SELECT c.*, 'available_before_period_end' AS reason
+              FROM chained c WHERE c.available_on < c.period_end
+            UNION ALL
+            SELECT c.*, 'out_of_order' AS reason
+              FROM chained c WHERE c.available_on <= c.prev_available_on
+        )
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'series_code', b.code,
+                   'obs_date', b.obs_date::text,
+                   'realtime_start', b.realtime_start::text,
+                   'derivation_version', b.derivation_version,
+                   'reason', b.reason)) AS record_key,
+               'error' AS severity,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'available_on', b.available_on::text,
+                   'period_end', b.period_end::text,
+                   'previous_realtime_start', b.prev_realtime_start::text,
+                   'previous_available_on', b.prev_available_on::text,
+                   'vintage_source', b.vintage_source,
+                   'vintage_id', b.vintage_id)) AS detail
+          FROM broken b
+        """
+
+
+def detect_indicator_revision_outlier() -> str:
+    """A revision far outside its series' own revision history (``warn``): more
+    than ``INDICATOR_REVISION_OUTLIER_SCALES`` robust standard deviations (1.4826
+    x the median absolute deviation) from the median revision, on the series'
+    scale (the log change where every value it holds is positive, else the
+    difference).
+
+    Vintages that came out on a release date the calendar marks ``annual`` or
+    ``benchmark`` are excluded, from the judging and from the history alike: an
+    annual or benchmark revision is expected to be large (ADR 0035 §4). A series
+    with fewer than ``INDICATOR_REVISION_MIN_HISTORY`` other revisions, or whose
+    revisions do not vary (a MAD of 0), is not judged.
+    """
+    k = INDICATOR_REVISION_OUTLIER_SCALES
+    return f"""
+        WITH revisions AS ({_INDICATOR_REVISIONS}),
+        ordinary AS (SELECT * FROM revisions WHERE NOT on_annual),
+        centre AS (
+            SELECT indicator_id, count(*) AS n,
+                   percentile_disc(0.5) WITHIN GROUP (ORDER BY revision) AS median
+              FROM ordinary GROUP BY indicator_id
+        ),
+        spread AS (
+            SELECT o.indicator_id, c.n, c.median,
+                   percentile_disc(0.5) WITHIN GROUP
+                       (ORDER BY abs(o.revision - c.median)) AS mad
+              FROM ordinary o JOIN centre c USING (indicator_id)
+             GROUP BY o.indicator_id, c.n, c.median
+        )
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_build_object('series_code', o.code,
+                                  'obs_date', o.obs_date::text,
+                                  'realtime_start', o.realtime_start::text)
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object(
+                   'value', o.value::text,
+                   'previous_value', o.prev_value::text,
+                   'scale', o.scale,
+                   'revision', round(o.revision, 12)::text,
+                   'median', round(sp.median, 12)::text,
+                   'mad', round(sp.mad, 12)::text,
+                   'revisions', sp.n,
+                   'robust_scales',
+                   round(abs(o.revision - sp.median) / (1.4826 * sp.mad), 2)::text)
+                   AS detail
+          FROM ordinary o
+          JOIN spread sp USING (indicator_id)
+         WHERE sp.n > {INDICATOR_REVISION_MIN_HISTORY} AND sp.mad > 0
+           AND abs(o.revision - sp.median) > {k} * 1.4826 * sp.mad
+        """
+
+
+def check_indicator_release_missed(
+    db: Database, today: Optional[_dt.date] = None
+) -> int:
+    """:func:`detect_indicator_release_missed`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_release_missed",
+        detect_indicator_release_missed(),
+        (today or indicator_today(),),
+        what="expected releases with no new vintage",
+    )
+
+
+def check_indicator_stale(db: Database, today: Optional[_dt.date] = None) -> int:
+    """:func:`detect_indicator_stale`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_stale",
+        detect_indicator_stale(),
+        (today or indicator_today(),),
+        what="series past their cadence and lag rule",
+    )
+
+
+def check_indicator_out_of_range(db: Database, today: Optional[_dt.date] = None) -> int:
+    """:func:`detect_indicator_out_of_range`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_out_of_range",
+        detect_indicator_out_of_range(),
+        what="vintages outside their series' bounds",
+    )
+
+
+def check_indicator_rebased(db: Database, today: Optional[_dt.date] = None) -> int:
+    """:func:`detect_indicator_rebased`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_rebased",
+        detect_indicator_rebased(),
+        what="vintages restating a history by one ratio",
+    )
+
+
+def check_indicator_vintage_chain(
+    db: Database, today: Optional[_dt.date] = None
+) -> int:
+    """:func:`detect_indicator_vintage_chain`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_vintage_chain",
+        detect_indicator_vintage_chain(),
+        what="vintages known too early or out of order",
+    )
+
+
+def check_indicator_revision_outlier(
+    db: Database, today: Optional[_dt.date] = None
+) -> int:
+    """:func:`detect_indicator_revision_outlier`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_revision_outlier",
+        detect_indicator_revision_outlier(),
+        what="revisions far outside their series' history",
+    )
+
+
+#: The indicator checks with the query that detects each, for ``dq recheck``; the
+#: two that take the date judged on are in INDICATOR_DATED.
+INDICATOR_DETECTORS = {
+    "indicator_release_missed": detect_indicator_release_missed,
+    "indicator_stale": detect_indicator_stale,
+    "indicator_out_of_range": detect_indicator_out_of_range,
+    "indicator_rebased": detect_indicator_rebased,
+    "indicator_vintage_chain": detect_indicator_vintage_chain,
+    "indicator_revision_outlier": detect_indicator_revision_outlier,
+}
+#: The indicator detectors whose query takes the date judged on as its parameter.
+INDICATOR_DATED = frozenset({"indicator_release_missed", "indicator_stale"})
+
+#: The indicator checks, in the order ``run_all`` runs them: its last keys.
+INDICATOR_CHECKS = {
+    "indicator_release_missed": check_indicator_release_missed,
+    "indicator_stale": check_indicator_stale,
+    "indicator_out_of_range": check_indicator_out_of_range,
+    "indicator_rebased": check_indicator_rebased,
+    "indicator_vintage_chain": check_indicator_vintage_chain,
+    "indicator_revision_outlier": check_indicator_revision_outlier,
+}
+
+
+# ---------------------------------------------------------------------------
 # Classification history (core.security_classification_history; ADR 0028,
 # migration 0052)
 #
@@ -2435,6 +3045,8 @@ def run_all(
     include_attributes: bool = True,
     include_factors: bool = True,
     factor_store_dir: Optional[str] = None,
+    include_indicators: bool = True,
+    today: Optional[_dt.date] = None,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -2452,7 +3064,9 @@ def run_all(
     (``include_classification``, migration 0052), the attribute snapshot's after
     those (``include_attributes``, migration 0054), and the factor checks' come last
     (``include_factors``, migration 0049; ``factor_store_dir`` is the store the
-    checks that read files use).
+    checks that read files use). The indicator checks' keys follow them, the
+    last (``include_indicators``, migration 0057, ADR 0035 §4; ``today`` is the
+    date they judge on, US Eastern today by default).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -2484,4 +3098,9 @@ def run_all(
     factor = run_factor_checks(db, factor_store_dir) if run_factors else {}
     for key in FACTOR_CHECKS:
         out[key] = factor.get(key, 0)
+    # The indicator checks' keys come after them (0057), on the same terms.
+    run_ind = include_indicators and indicator_tables_exist(db)
+    day = (today or indicator_today()) if run_ind else None
+    for key, check in INDICATOR_CHECKS.items():
+        out[key] = check(db, day) if run_ind else 0
     return out

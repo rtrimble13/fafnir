@@ -651,12 +651,14 @@ def test_run_all_runs_the_rate_checks_and_only_when_asked(db):
     assert [off[k] for k in checks.RATE_CHECKS] == [0, 0, 0]
     out = checks.run_all(db)
     # The rate checks' keys come just before the classification checks' (0052),
-    # which the attribute snapshot's (0054) and the factor checks' follow (M6).
+    # which the attribute snapshot's (0054), the factor checks' (M6) and the
+    # indicator checks' (EI-5) follow.
     keys = list(out)
     tail = (
         len(checks.CLASSIFICATION_CHECKS)
         + len(checks.ATTRIBUTE_CHECKS)
         + len(checks.FACTOR_CHECKS)
+        + len(checks.INDICATOR_CHECKS)
     )
     assert keys[-3 - tail : -tail] == ["rate_gap", "rate_out_of_range", "rate_stale"]
     assert out["rate_out_of_range"] == 1 and out["rate_stale"] == 1
