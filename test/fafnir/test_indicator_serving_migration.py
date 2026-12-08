@@ -1,8 +1,8 @@
-"""Migration 0062 (serving the indicator reads: EI-6; ADR 0033 §6, ADR 0034 §4).
+"""Migration 0061 (serving the indicator reads: EI-6; ADR 0033 §6, ADR 0034 §4).
 
 What could silently go wrong:
 
-* a key issued before 0062 is served third_party series, because the new column
+* a key issued before 0061 is served third_party series, because the new column
   defaulted to true or was left NULL; or a default survives, so a key inserted
   without saying is served or withheld by accident;
 * a derived series or a composite is served as public when an input or a member
@@ -61,7 +61,7 @@ def keys_emptied(indicator_db):
     indicator_db.execute("DELETE FROM ops.api_key WHERE created_by = 'tester'")
 
 
-def test_0062_runs_up_down_and_up_and_withholds_every_existing_key(keys_emptied):
+def test_0061_runs_up_down_and_up_and_withholds_every_existing_key(keys_emptied):
     db = keys_emptied
     serving = _version()
     since = _since(serving)
@@ -88,8 +88,8 @@ def test_0062_runs_up_down_and_up_and_withholds_every_existing_key(keys_emptied)
     for view in VIEWS:
         assert db.fetchval("SELECT to_regclass(%s)", (view,)) == view
 
-    # Only 0062 is applied of the migrations since it: the migrate above stopped
-    # there. The down keeps the key and removes everything 0062 added.
+    # Only 0061 is applied of the migrations since it: the migrate above stopped
+    # there. The down keeps the key and removes everything 0061 added.
     assert m.rollback(db.dsn, steps=1) == [serving]
     assert [r["attname"] for r in db.fetchall(KEY_COLUMNS)] == before
     assert (

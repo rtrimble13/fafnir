@@ -1,6 +1,6 @@
 """
 The indicator reads (fafnir ADR 0032 §3-§5, ADR 0033 §1-§4, §6 and §7; migrations
-0058, 0060 and 0062).
+0058, 0060 and 0061).
 
 Two bulk reads of the economic indicators, each a
 :class:`~duk.datasource.base.Panel` that unpacks as ``(table, lineage)``:
@@ -33,7 +33,7 @@ the HTTP API answers it, and MCP mirrors it. ADR 0034 §4 restricts a
 ``third_party`` series, and a derived one that reaches it, to the owner's own keys:
 ``withhold_third_party=True`` takes such a series out of a value read and reports
 it in the lineage block's ``withheld``, never silently. The API sets it from the
-key (``ops.api_key.serves_third_party``, migration 0062) and refuses it from a
+key (``ops.api_key.serves_third_party``, migration 0061) and refuses it from a
 client; MCP sets it unless its server was started with ``--third-party``. Over a
 DSN it is False: a reader with a database role reads ``mart`` as it is. A value
 read answers at most :data:`API_ROWS` rows over the API, and is refused, never
@@ -69,9 +69,9 @@ _REFUSALS = {"22023", "P0002", "0A000", "22000", "22012"}
 #: body in memory. A larger read is refused there, never truncated.
 API_ROWS = 250_000
 
-#: The relations migration 0062 added (EI-6): a warehouse without them answers
+#: The relations migration 0061 added (EI-6): a warehouse without them answers
 #: with the migration to run.
-_SINCE_0062 = ("v_indicator_licence", "v_indicator_release_calendar")
+_SINCE_0061 = ("v_indicator_licence", "v_indicator_release_calendar")
 
 
 # ---------------------------------------------------------------------------
@@ -117,10 +117,10 @@ def _refusal(exc: Exception) -> Optional[DataSourceError]:
     message a caller acts on."""
     state = getattr(exc, "sqlstate", None)
     said = getattr(getattr(exc, "diag", None), "message_primary", None) or str(exc)
-    if state == "42P01" and any(name in said for name in _SINCE_0062):
+    if state == "42P01" and any(name in said for name in _SINCE_0061):
         return DataSourceError(
             "this warehouse has no indicator licences or release calendar for "
-            "serving: they arrive with fafnir migration 0062 (`fafnir db migrate` "
+            "serving: they arrive with fafnir migration 0061 (`fafnir db migrate` "
             "on the host)"
         )
     if state in ("42P01", "42883"):

@@ -17,7 +17,7 @@ string is not accepted: a URL is written to access logs, proxies and shell
 history, and a header is not.
 
 A read that serves indicator values takes ``withhold_third_party``: the server
-sets it from the key (``serves_third_party``, migration 0062), so a key not
+sets it from the key (``serves_third_party``, migration 0061), so a key not
 issued with ``--third-party`` is never served a ``third_party`` series, and is
 told which were withheld (ADR 0034 §4). A request that sends it is refused.
 

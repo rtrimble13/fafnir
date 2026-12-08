@@ -54,7 +54,7 @@ class KeyRecord:
     revoked_at: Optional[dt.datetime] = None
     #: Whether the key is the owner's own, and so is served ``third_party``
     #: indicator series (ADR 0034 §4; ``ops.api_key.serves_third_party``,
-    #: migration 0062). False withholds them.
+    #: migration 0061). False withholds them.
     serves_third_party: bool = False
 
 

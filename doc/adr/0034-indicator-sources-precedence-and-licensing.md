@@ -83,14 +83,14 @@ it keeps three years of the ICE OAS and ten years of the S&P 500 (MEASURED).
   and caps each request at 12 vintages (MEASURED). It was used only to measure, in
   Phase 0.
 
-## Amendment 2026-12-08: who the owner's keys are (EI-6, migration 0062)
+## Amendment 2026-12-08: who the owner's keys are (EI-6, migration 0061)
 
 §4 serves a `third_party` series "to the owner's own keys only". EI-6 decides how a
 reader is known to be the owner's, and what the others see:
 
 - **An API key says so when it is issued**, and never later:
   `ops.api_key.serves_third_party`, set by `fafnir api key create NAME
-  --third-party` and by nothing else. Every key issued before migration 0062 is
+  --third-party` and by nothing else. Every key issued before migration 0061 is
   `false`, and the column has no default. A change is a new key (revoke and
   reissue), so a key's licence is as auditable as its name.
 - **An MCP server says so when it is started**: `fafnir-mcp --third-party`, on the

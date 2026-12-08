@@ -145,14 +145,14 @@ a transform is the warehouse's, and is refused live. The reference is
 A series' licence is `public`, `third_party` or `derived` (ADR 0034 §4). A derived
 series is served as its most restrictive input: a spread of a `third_party`
 series, or a composite with one among its members, is `third_party` too
-(`mart.v_indicator_licence`, migration 0062, computes `served_as` once for every
+(`mart.v_indicator_licence`, migration 0061, computes `served_as` once for every
 reader).
 
 | Reader | `third_party` series |
 |---|---|
 | a direct connection (`FAFNIR_DSN`, on the host) | served |
 | the HTTP API, a key issued with `fafnir api key create NAME --third-party` | served |
-| the HTTP API, any other key (every key issued before 0062) | withheld |
+| the HTTP API, any other key (every key issued before 0061) | withheld |
 | MCP, a server started with `fafnir-mcp --third-party` | served |
 | MCP, any other server | withheld |
 

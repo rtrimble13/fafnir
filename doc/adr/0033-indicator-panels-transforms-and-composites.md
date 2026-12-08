@@ -5,8 +5,8 @@
 - Date: 2026-12-06
 - Implemented by: milestones EI-4 (mart), EI-6 (`duk macro`, the API and MCP) and
   EI-13 (composites) of the [indicators roadmap](../plans/indicators-roadmap.md).
-  EI-4 built (3.26.0, migration 0058; amendment below), EI-6 built (3.30.0,
-  migration 0062; amendment below); EI-13 not started.
+  EI-4 built (3.26.0, migration 0058; amendment below), EI-6 built (3.31.0,
+  migration 0061; amendment below); EI-13 not started.
 - Related:
   - [ADR 0009](0009-mart-is-the-read-seam.md): mart is the read seam.
   - [ADR 0019](0019-derived-metrics-not-vendor-metrics.md): fafnir derives its metrics.
@@ -311,10 +311,10 @@ chronology for `stated`). The leakage test holds stated turns whose date lands o
 T and after T to the same byte-identical reads as everything else. Moving the
 stated date is the owner's decision and a new amendment.
 
-## Amendment 2026-12-08: what EI-6 built (migration 0062)
+## Amendment 2026-12-08: what EI-6 built (migration 0061)
 
 EI-6 built §6: `duk macro`, its vendor modes, the HTTP API's reads and the MCP
-tools (#341, #342; 3.30.0). The differences from the text above, and the choices
+tools (#341, #342; 3.31.0). The differences from the text above, and the choices
 it left open, each for the owner to confirm or reverse:
 
 - **Formats are duk's flags.** `--json`, `--csv` and `--table` (and `-o FILE`), as
@@ -326,7 +326,7 @@ it left open, each for the owner to confirm or reverse:
   join them: `indicator_series` (the registry, with every classification and
   lifecycle record) and `indicator_calendar` (an explicit range only). The
   calendar needs a mart view, `mart.v_indicator_release_calendar`, because the
-  read tiers have no USAGE on `core` (migration 0062).
+  read tiers have no USAGE on `core` (migration 0061).
 - **The commands.** `series [CODE…]`, `panel NAME`, `obs CODE`, `vintages CODE…`,
   `calendar -s -e`. `panel` also takes `none` (the registry's panel of
   unclassified series) beside the four; `composites` is refused naming EI-13.

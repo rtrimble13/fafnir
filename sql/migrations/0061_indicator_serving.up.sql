@@ -1,4 +1,4 @@
--- 0062_indicator_serving.up.sql
+-- 0061_indicator_serving.up.sql
 -- What serving the indicator reads needs (EI-6: `duk macro`, the HTTP API and MCP;
 -- ADR 0033 §6, ADR 0034 §4; refs #341, #342).
 --
@@ -123,7 +123,7 @@ COMMENT ON COLUMN ops.api_key.serves_third_party IS
     'series and series derived from one (ADR 0034 §4). false: such a series is '
     'withheld from the key''s reads and reported as withheld. Set when the key is '
     'issued (`fafnir api key create --third-party`) and never changed: a key that '
-    'should change is revoked and another issued. Keys issued before migration 0062 '
+    'should change is revoked and another issued. Keys issued before migration 0061 '
     'are false. No default: every insert states it.';
 
 COMMIT;

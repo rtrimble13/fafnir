@@ -1151,7 +1151,7 @@ the bulk reads' are. The MCP read profile has `factor_models`, `factor_exposures
 ## `macro` — economic indicators
 
 The indicator reads of migration 0058 (EI-4) on the command line (EI-6, fafnir
-3.30.0, migration 0062; ADRs
+3.31.0, migration 0061; ADRs
 [0032](adr/0032-indicator-vintages-and-availability.md),
 [0033](adr/0033-indicator-panels-transforms-and-composites.md) and
 [0034](adr/0034-indicator-sources-precedence-and-licensing.md)). How to read them,

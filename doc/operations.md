@@ -870,7 +870,7 @@ fafnir api key revoke rob-laptop
 - **Third-party indicator series are the owner's alone** (ADR 0034 §4). A key is
   served `third_party` series only if it was issued with `--third-party`:
   `fafnir api key create rob-laptop --third-party`. Every other key, and every key
-  issued before migration 0062, is withheld them, and every read it makes names
+  issued before migration 0061, is withheld them, and every read it makes names
   what was withheld. `fafnir api key list` shows which (`3RD PARTY`: served or
   withheld). A key's flag never changes: to give or take it away, revoke the key
   and issue a new one. Never issue it for a key that leaves the owner's hands.
@@ -2008,9 +2008,9 @@ the file's twelve announced turns are already loaded and unchanged, and the stat
 ones are new keys. Its down migration refuses while any turn is `stated`: dropping
 the column would make such a turn read as an announcement.
 
-### Applying migration 0062
+### Applying migration 0061
 
-`0062_indicator_serving` (3.30.0, EI-6) is what serving the indicator reads
+`0061_indicator_serving` (3.31.0, EI-6) is what serving the indicator reads
 needs: `mart.v_indicator_release_calendar` (the release calendar, which the read
 tiers could not reach in `core`), `mart.v_indicator_licence` (each series' licence
 as served, a derived one as its most restrictive input) and
@@ -2019,7 +2019,7 @@ third-party series. It writes no other row and replaces no view or function, so 
 takes seconds. **Migrate, then restart the API**, in that order:
 
 ```bash
-sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0062 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0061 pending
 sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
 sudo systemctl restart fafnir-api                         # serve the new reads
 journalctl -u fafnir-api -n 5 --no-pager                  # started, no fault
@@ -2029,7 +2029,7 @@ The running service holds the reads it imported when it started, so it serves
 `duk macro` only after the restart; until then a `duk macro` command over the API
 answers *this server has no read 'panel_indicators'*. Restarting before the
 migration is the wrong order: the new code looks up each key's
-`serves_third_party`, so every request fails until 0062 is applied. The MCP server
+`serves_third_party`, so every request fails until 0061 is applied. The MCP server
 is started per session by its client and needs nothing.
 
 Then issue the owner's key(s) that should read third-party series

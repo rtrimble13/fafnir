@@ -304,7 +304,7 @@ CLIENT_MART_RELATIONS = (
     # transformed exposure is served.
     "mart.v_factor_model_config",
     # The indicator reads (0058, EI-4) that `duk macro`, the API and MCP serve
-    # (EI-6), and what serving them added (0062): each series' licence as served,
+    # (EI-6), and what serving them added (0061): each series' licence as served,
     # and the release calendar.
     "mart.v_indicator_series",
     "mart.v_indicator_state",
@@ -389,7 +389,7 @@ FORBIDDEN_TO_APP = (
     "core.indicator_event",
     "landing.economic_payload",
     # The release calendar (0057): mart.v_indicator_release_calendar exposes it
-    # (0062).
+    # (0061).
     "core.indicator_release",
     "core.indicator_release_date",
     # The forecast schema: mart.v_forecast_* expose it, and forecast.run's manifest
