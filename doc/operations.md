@@ -2249,6 +2249,76 @@ installing fafnir (`PYTHONPATH=src python3 -m fafnir.indicators.catalogue --chec
 so a change to the inventory carries its regenerated catalogue in the same pull
 request. A malformed inventory fails the check too.
 
+### Indicator data quality
+
+ADR 0035 §4 gives the gate on indicator data to fafnir's SQL checks; dorq runs
+beside them in shadow ([dorq.md](dorq.md#indicators)). The checks run with every
+`fafnir dq run` that runs the SQL engine (the nightly's included), after the rest,
+on a warehouse with migration 0057; each reads only the indicator tables, and no
+rate check reads them (a test holds both ways). Their flags are in the DQ queue
+like any other, keyed by series code (`security_id` is empty).
+
+| Check | Fires when | Severity | Key |
+|---|---|---|---|
+| `indicator_release_missed` | a release date the calendar expected for a series brought it no vintage (below) | warn | `series_code`, `release_date` |
+| `indicator_stale` | the day after the next period's end plus the series' `lag_rule_days` has passed with no value for it | warn | `series_code`, `last_obs_date` |
+| `indicator_out_of_range` | any vintage's value outside the registry's `bound_low`..`bound_high` (a value on a bound is inside) | error | `series_code`, `obs_date`, `realtime_start` |
+| `indicator_rebased` | one vintage restates at least 12 observations, and 90% of those held just before it, by nearly one ratio (10th to 90th percentile within 0.5% of the median) that is not 1 (at least 0.5% from it) | warn | `series_code`, `realtime_start` |
+| `indicator_vintage_chain` | an `available_on` before the period's end (`reason: available_before_period_end`), or a vintage not after the one before it (`out_of_order`) | error | `series_code`, `obs_date`, `realtime_start`, `reason` |
+| `indicator_revision_outlier` | a revision (new value less the previous, or the log ratio where every value is positive) more than 10 robust deviations (1.4826 x MAD) from the series' median revision, over more than 20 revisions, annual and benchmark release dates left out of both | warn | `series_code`, `obs_date`, `realtime_start` |
+| `indicator_rejected` | the loader quarantined a value (EI-3) | error | `series_code`, `obs_date`, `realtime_start` |
+| `indicator_metadata_drift` | the source's title, units, frequency or adjustment differs from the registry's (EI-3) | error | `series_code`, `field` |
+
+**When a release is expected.** A series' usual lag is read from its own latest 24
+first releases (period end to ALFRED's first vintage): the fastest (`lag_min`) and
+the spread to the slowest (`lag_spread`). A release date of the series' release is
+expected when it is the first on or after the end of the period it was due to
+publish next, plus `lag_min`; so a monthly series in a daily release is expected
+once a month. It is judged once `lag_spread` nights have passed after it, and only
+for dates on or after the series' first load. The flag's detail gives the release,
+the period held, the date it was due from, the next release date and both lags.
+
+Not built, and why: `indicator_composite_mismatch` waits for the composites (EI-13,
+#347); `indicator_mirror_disagreement` has no series marked for the agency
+cross-check and no agency path to read (ADR 0034 §3 makes it extended-tier only):
+the owner's decision.
+
+**Triage.**
+
+- `release_missed`: `fafnir indicators status` and the night's load
+  (`fafnir indicators report`). A failed series reloads with the next night; a
+  release the source moved is a calendar question (`fafnir indicators calendar`).
+  A release that came late closes the flag on `fafnir dq recheck`.
+- `stale`: the series stopped. Check the source; a series discontinued at the
+  source is retired (`fafnir indicators retire`), not left to flag.
+- `out_of_range`: the value or the bound is wrong. A bound too tight is widened in
+  the inventory and synced; `dq recheck` then closes the flag. A wrong value is the
+  source's, and its vintage stays (vintages are append-only, and the check judges
+  every vintage, not only the latest): accept the flag with a note. A later
+  revision does not close it.
+- `rebased`: a reviewer confirms it against the source's notes (a new base year or
+  unit). A rebasing is real data: accept the flag with the source's note, and
+  check the registry's bounds and units still hold.
+- `vintage_chain`: a loader or source fault, never a market event: the owner's.
+- `revision_outlier`: compare with the source's release notes; a real revision is
+  accepted.
+
+`fafnir dq recheck` covers the six SQL checks (it closes what no longer holds; the
+two dated ones are judged on the US Eastern date); the loader's two are closed by
+hand.
+
+**dorq.** `[dq] dorq_indicators = true` (off by default) adds dorq's indicator
+run, in shadow only, to `dq run --engine both`; `fafnir dq run --indicators-only`
+runs it alone. `[dq] dorq_indicators_config` names another base profile than the
+committed `etc/dorq/indicators/dorq.toml`. Its file is
+`<dorq_shadow_dir>/indicators/<date>.jsonl`.
+
+**The nightly section.** `fafnir indicators report` (`--night YYYY-MM-DD`,
+`--format json`) prints the indicators section of the morning email
+([nightly_report.md](nightly_report.md)): the night's load, the releases expected
+that night and whether each came, quarantined values, registry drift, the open
+`indicator_*` flags, and dorq's shadow beside the SQL checks. It reads only.
+
 ## Industry classification history
 
 Each security's SIC code over time, from SEC EDGAR filing headers (migration 0052,

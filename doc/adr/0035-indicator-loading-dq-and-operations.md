@@ -5,7 +5,9 @@
 - Date: 2026-12-06
 - Implemented by: milestones EI-3 (the loader), EI-5 (DQ), EI-8 (backfill) and EI-9
   (automation and the skill) of the [indicators roadmap](../plans/indicators-roadmap.md).
-  Not started.
+  EI-3 is built (3.25.0). EI-5 is built (3.30.0), but for two of §4's checks:
+  `indicator_composite_mismatch` waits for the composites (EI-13) and
+  `indicator_mirror_disagreement` for the owner. EI-8 and EI-9 are not started.
 - Related:
   - [ADR 0010](0010-on-host-operations-agent.md): the operator executes production
     mutations.
