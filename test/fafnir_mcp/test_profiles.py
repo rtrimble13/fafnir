@@ -52,6 +52,11 @@ READ_TOOLS = {
     "factor_exposures",
     "factor_returns",
     "factor_covariance",
+    # Economic indicators (EI-6): the reads behind `duk macro`.
+    "macro_catalogue",
+    "macro_panel",
+    "macro_series",
+    "macro_calendar",
 }
 
 # The operational record, and free-form reads. These need fafnir_ops (0021).
@@ -65,6 +70,14 @@ OPS_ONLY_TOOLS = {
     "sharadar_files",
     "schema_state",
     "sql_read",
+    # The indicators' operational record (EI-6).
+    "macro_registry_status",
+    "macro_ingestion_runs",
+    "macro_dq",
+}
+
+MACRO_TOOLS = {
+    name for name in READ_TOOLS | OPS_ONLY_TOOLS if name.startswith("macro_")
 }
 
 
@@ -130,3 +143,54 @@ def test_every_tool_has_a_description():
         if not (tool.description or "").strip()
     ]
     assert not undescribed, undescribed
+
+
+def _tools(profile: str, **kwargs) -> dict:
+    from fafnir_mcp.server import build_server
+
+    server = build_server(dsn=DSN, profile=profile, **kwargs)
+    return {tool.name: tool for tool in asyncio.run(server.list_tools())}
+
+
+@pytest.mark.parametrize("third_party", [False, True])
+def test_no_tool_lets_an_agent_choose_the_licence_gate(third_party):
+    """Whether third-party series are served is the server's decision, made by
+    whoever starts it (``--third-party``), never an argument an agent can pass
+    (fafnir ADR 0034 §4). Both settings expose the same surface."""
+    tools = _tools("ops", third_party=third_party)
+    assert set(tools) == READ_TOOLS | OPS_ONLY_TOOLS
+    for name, tool in tools.items():
+        properties = tool.input_schema.get("properties", {})
+        assert not any("third" in p or "withhold" in p for p in properties), name
+
+
+@pytest.mark.parametrize("tool", sorted(MACRO_TOOLS))
+def test_the_indicator_tools_cannot_change_the_registry(tool):
+    """The registry changes through `fafnir indicators`, reviewed, and nowhere
+    else (ADR 0033 §2). No indicator tool reaches a writing function or a writing
+    statement: checked in the source of the function behind each one."""
+    import ast
+    import inspect
+    import re
+
+    from fafnir_mcp import tools as T
+
+    source = inspect.getsource(getattr(T, tool))
+    tree = ast.parse(source)
+    names = {
+        node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Attribute, ast.Name))
+    }
+    imports = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    } | {
+        node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+    }
+    assert not any(m.startswith("fafnir.indicators") for m in imports), imports
+    for word in ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "fn_indicator_purge"):
+        assert re.search(rf"\b{word}\b", source) is None, (tool, word)
+    assert "commit" not in names, tool

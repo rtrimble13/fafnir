@@ -1826,7 +1826,7 @@ computed.
 
 ### Economic indicators (VIEWS and FUNCTIONS)
 
-Migrations 0058 and 0060, [ADR 0032](adr/0032-indicator-vintages-and-availability.md) §3–§5 and
+Migrations 0058, 0060 and 0061, [ADR 0032](adr/0032-indicator-vintages-and-availability.md) §3–§5 and
 [ADR 0033](adr/0033-indicator-panels-transforms-and-composites.md) §1–§4, §6–§7
 (#339, #383). The read seam over [the indicator tables](#economic-indicators-migration-0057-adrs-00310032):
 the views have definer rights and are never `security_invoker`; the functions are
@@ -1853,6 +1853,8 @@ and is labelled `latest (revised)`.
 | `mart.v_nber_turn_announcement` (VIEW) | turn | `core.nber_turn_announcement`, with `basis` (`announced` or `stated`; migration 0060) as its last column. |
 | `mart.v_indicator_state` (VIEW) | series, including one that holds nothing | `panel` now (`composite:<panel>` for a composite), `state`, `relation` (`core.indicator_vintage`, or `derived on read`), counts, ranges, `last_available_on`, `max_ingestion_run_id`, `latest_loaded_at`, and `last_available_age_days`, the one column read from the clock (US Eastern). What a lineage block reports. |
 | `mart.v_indicator_latest` (VIEW) | `(code, obs_date)` | Every observation at its latest vintage, `read_basis = 'latest (revised)'`. Composites excepted (EI-13). |
+| `mart.v_indicator_licence` (VIEW; migration 0061) | series | `code`, `licence`, `licence_note`, `served_as` (`third_party` when the series is, or reaches one through its derivation's `indicator:` inputs or, for a composite, a member or any series ever classified into its panel; else `public`) and `third_party_inputs` (the restricted series reached, sorted). ADR 0034 §4; computed once for duk, the HTTP API and MCP, which withhold a `third_party` one from every reader not served them (EI-6). |
+| `mart.v_indicator_release_calendar` (VIEW; migration 0061) | `(source, source_release_id, release_date)` | `release_date`, `source`, `source_release_id`, `release_name`, `press_release`, `kind` and `kind_source` (NULL where no reviewed file says), `codes` (the registry's series the release publishes now, sorted), `landing_id`, `ingestion_run_id`, `loaded_at`. A date is a schedule, not a guarantee that data is available on it. `duk macro calendar` reads it in an explicit range. |
 | `mart.fn_indicator_as_of(as_of, codes, real_time)` | `(code, obs_date)` known as of `as_of` | The value, `value_text`, `vintage_source`, `realtime_start`, `realtime_end` (as known then), `available_on`, `available_at`, `dated_by_rule`, `strict_gap`, `hindsight`, `label_basis`, `derivation_version`, and the lineage arrays `vintage_ids`, `landing_ids`, `ingestion_run_ids`, `treasury_inputs`, `nber_turns`. |
 | `mart.fn_indicator_vintages(codes, as_of, latest, start, end)` | vintage known as of `as_of` (or every one) | The revision history, with `realtime_end` as known then and `dated_by_rule`. A derived series stores none and is refused. |
 | `mart.fn_indicator_transform(codes, as_of, latest, real_time, grid, transform, start, end)` | `(code, grid_date)` | `session_date`, `obs_date`, `period_end`, `value`, `level`, `base_obs_date`, `base_value`, `age_days` and `as_of`'s columns. |
@@ -2542,6 +2544,7 @@ other role reads it: the migration revokes it from `fafnir_ops`.
 | `revoked_at` | TIMESTAMPTZ | NULL: live. Set by `fafnir api key revoke`, with `revoked_by`. |
 | `revoked_by` | TEXT | |
 | `note` | TEXT | Free text from `--note`. |
+| `serves_third_party` | BOOLEAN | Migration 0061 (EI-6). True only for a key issued with `fafnir api key create --third-party`: the owner's own, served indicator series under a `third_party` licence (ADR 0034 §4). Every key issued before 0061 is false, and there is no default: each insert states it. Never updated: a change is a new key. |
 
 ## Schema: `landing`
 

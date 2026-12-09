@@ -16,6 +16,7 @@ import datetime as dt
 import os
 from datetime import date, timedelta
 from test.duk.test_db_fundamentals import _history, _price, _security, _year
+from test.fafnir.indicator_reads_fixture import Rows
 
 import pandas as pd
 import psycopg
@@ -153,6 +154,42 @@ def warehouse(db):
     repo.write_attribute_snapshot(db, today - timedelta(days=500), None)
     maintenance.refresh_marts(db)
     return {"sid": sid, "secondary": secondary, "today": today}
+
+
+@pytest.fixture()
+def indicators(indicator_db):
+    """SYNTHETIC indicator rows (EI-6): a public series in the leading panel, a
+    third_party one in the coincident, and a release with two dates."""
+    rows = Rows(indicator_db)
+    rows.series("SYNA")
+    rows.series("SYNTP", panel="coincident")
+    rows.vintage("SYNA", "2024-01-01", "2024-02-02", "100.0")
+    rows.vintage("SYNA", "2024-01-01", "2024-03-08", "101.25")
+    rows.vintage("SYNA", "2024-02-01", "2024-03-08", "102.5")
+    rows.vintage("SYNTP", "2024-01-01", "2024-02-02", "7.5")
+    indicator_db.execute(
+        "UPDATE core.indicator_series SET licence = 'third_party' "
+        "WHERE code = 'SYNTP'"
+    )
+    release = indicator_db.fetchval(
+        "INSERT INTO core.indicator_release (source, source_release_id, name) "
+        "VALUES ('fred', '9003', 'Synthetic') RETURNING release_id"
+    )
+    indicator_db.execute(
+        "UPDATE core.indicator_series SET release_id = %s WHERE code = 'SYNA'",
+        (release,),
+    )
+    indicator_db.execute(
+        "INSERT INTO core.indicator_release_date (release_id, release_date) "
+        "VALUES (%s, '2024-02-02'), (%s, '2024-03-08')",
+        (release, release),
+    )
+    return rows
+
+
+#: The reads a key's licence decides (ADR 0034 §4): over a DSN the comparison
+#: asks for what a key not issued with --third-party is served.
+GATED = ("panel_indicators", "panel_indicator_vintages")
 
 
 def _same(over_dsn, over_api, where="result"):
@@ -306,11 +343,31 @@ def _cases(w) -> list[tuple[str, dict]]:
         ("factor_indices", {"start_date": "2020-05-15", "end_date": "2020-06-16"}),
         ("factor_runs", {}),
         ("factor_diagnostics", {"date": "2020-06-10"}),
+        # The indicator reads (EI-6): a third_party series is asked for, and
+        # withheld on both sides.
+        (
+            "panel_indicators",
+            {
+                "panel": "leading",
+                "codes": ["SYNTP"],
+                "as_of": "2024-03-15",
+                "grid": "session",
+                "start_date": "2024-03-01",
+                "end_date": "2024-03-15",
+                "transform": "diff",
+            },
+        ),
+        ("panel_indicator_vintages", {"codes": ["SYNA", "SYNTP"], "latest": True}),
+        ("indicator_series", {}),
+        (
+            "indicator_calendar",
+            {"start_date": "2024-01-01", "end_date": "2024-12-31"},
+        ),
     ]
 
 
 def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(
-    warehouse, factor_loaded, address
+    warehouse, factor_loaded, indicators, address
 ):
     cases = _cases(warehouse)
     assert {name for name, _ in cases} == set(ds_db.SERVED_READS), (
@@ -320,8 +377,11 @@ def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(
     empty = []
     for name, kwargs in cases:
         read = getattr(ds_db, name)
-        over_dsn = read(dsn=DSN, **kwargs)
+        gate = {"withhold_third_party": True} if name in GATED else {}
+        over_dsn = read(dsn=DSN, **kwargs, **gate)
         over_api = read(dsn=address, **kwargs)
+        if gate:
+            assert [w["code"] for w in over_api.lineage["withheld"]] == ["SYNTP"]
         if name in ("rates", "classification") or isinstance(over_dsn, Panel):
             # A lineage or provenance block is stamped with the time of its own
             # read: the two reads differ there by construction, and nowhere else.
@@ -402,6 +462,69 @@ def test_a_duk_command_prints_the_same_over_both(
     over_api = run({"FAFNIR_API_URL": str(address), "FAFNIR_API_KEY": address.api_key})
     assert over_api == over_dsn
     assert over_dsn[1].strip(), "the command printed nothing: it compared nothing"
+
+
+# -- the licence gate: by the key (ADR 0034 §4; EI-6) ----------------------------
+
+
+def test_a_key_is_withheld_third_party_series_unless_issued_for_them(
+    indicators, address, api_role_dsn, serve_wsgi
+):
+    from duk.datasource import macro
+
+    withheld = macro.panel_indicators(dsn=address, latest=True, codes=["SYNA", "SYNTP"])
+    assert set(withheld.table.column("code").to_pylist()) == {"SYNA"}
+    assert withheld.lineage["third_party"] == "withheld"
+    with pytest.raises(DataSourceError, match="withheld SYNTP"):
+        macro.panel_indicator_vintages(dsn=address, latest=True, codes=["SYNTP"])
+    with pytest.raises(DataSourceError, match="decided by the key"):
+        macro.panel_indicators(
+            dsn=address, latest=True, codes=["SYNA"], withhold_third_party=False
+        )
+
+    token = _fafnir("api", "key", "create", "owner", "--third-party").strip()
+    assert "served" in _fafnir("api", "key", "list")
+    app = make_app(
+        dsn=api_role_dsn, lookup=DatabaseKeyStore(api_role_dsn, ttl=0).lookup
+    )
+    owner = ApiAddress(serve_wsgi(app), token)
+    served = macro.panel_indicators(dsn=owner, latest=True, codes=["SYNA", "SYNTP"])
+    assert set(served.table.column("code").to_pylist()) == {"SYNA", "SYNTP"}
+    assert served.lineage["third_party"] == "served"
+    assert served.lineage["withheld"] == []
+
+
+def test_a_duk_macro_command_over_the_api_says_what_was_withheld(
+    indicators, address, tmp_path, monkeypatch
+):
+    for name in ("FAFNIR_DSN", "FAFNIR_API_URL", "FAFNIR_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    cfg = tmp_path / "dukrc"
+    cfg.write_text(f'[general]\nlog_dir = "{tmp_path}/log"\n')
+    result = CliRunner().invoke(
+        duk_main,
+        ["-c", str(cfg), "macro", "panel", "coincident", "--codes", "SYNA",
+         "--latest", "--csv"],
+        env={"FAFNIR_API_URL": str(address), "FAFNIR_API_KEY": address.api_key},
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "withheld, third_party" in result.stderr and "SYNTP" in result.stderr
+    assert "SYNTP" not in result.stdout
+
+
+def test_an_answer_over_the_apis_row_cap_is_refused(indicators, address, monkeypatch):
+    from duk.datasource import macro
+
+    monkeypatch.setattr(macro, "API_ROWS", 2)
+    with pytest.raises(DataSourceError, match="more than the fafnir API answers"):
+        macro.panel_indicator_vintages(dsn=address, latest=True, codes=["SYNA"])
+    # Over a DSN there is no cap.
+    assert (
+        macro.panel_indicator_vintages(
+            dsn=DSN, latest=True, codes=["SYNA"]
+        ).table.num_rows
+        == 3
+    )
 
 
 # -- keys, end to end ------------------------------------------------------------

@@ -52,6 +52,10 @@ class KeyRecord:
     key_sha256: str
     expires_at: Optional[dt.datetime] = None
     revoked_at: Optional[dt.datetime] = None
+    #: Whether the key is the owner's own, and so is served ``third_party``
+    #: indicator series (ADR 0034 §4; ``ops.api_key.serves_third_party``,
+    #: migration 0061). False withholds them.
+    serves_third_party: bool = False
 
 
 def generate() -> tuple[str, str]:
@@ -100,7 +104,7 @@ def authenticate(
 
 
 _LOOKUP_SQL = (
-    "SELECT key_id, name, key_sha256, expires_at, revoked_at "
+    "SELECT key_id, name, key_sha256, expires_at, revoked_at, serves_third_party "
     "FROM ops.api_key WHERE key_id = %s"
 )
 

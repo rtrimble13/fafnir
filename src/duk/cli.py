@@ -55,6 +55,10 @@ fmp_api = lazy_import("duk.fmp_api")
 ds_live = lazy_import("duk.datasource.live")
 ds_sharadar = lazy_import("duk.datasource.sharadar")
 
+# The indicator vendors `duk -S ... macro` reads through dismal (fafnir ADR 0033 §6):
+# `duk macro`'s alone (duk.datasource.macro_vendor.VENDORS).
+MACRO_VENDORS = ("fred", "bls", "bea")
+
 # Key rate tenors for yield curve analysis
 KEY_RATE_TENORS = ["year1", "year5", "year10", "year20", "year30"]
 
@@ -387,10 +391,14 @@ def hint_reused_ticker(ctx, identifier):
 @click.option(
     "--source",
     "-S",
-    type=click.Choice(["db", "fmp", "sharadar", "live"], case_sensitive=False),
+    type=click.Choice(
+        ["db", "fmp", "sharadar", "live", *MACRO_VENDORS], case_sensitive=False
+    ),
     default=None,
     help="Data source: 'db' (the fafnir warehouse, the default), or a vendor's API "
     "directly: 'fmp' or 'sharadar' ('live' is the older name for fmp). "
+    "'fred', 'bls' and 'bea' are `duk macro`'s alone: indicators read live "
+    "through dismal, nothing stored. "
     "Defaults to [general].default_source, else db.",
 )
 @click.pass_context
@@ -420,7 +428,22 @@ def main(ctx, config, source):
     ctx.obj["logger"] = logger
 
     # Resolve the active data source (per-invocation override or configured default).
-    ctx.obj["source"] = ds_base.resolve_source(source, cfg.default_source)
+    # The indicator vendors are `duk macro`'s alone, and only when named: every
+    # other command would otherwise fall through to its warehouse branch and
+    # answer from the warehouse under a vendor's name.
+    if source and source.lower() in MACRO_VENDORS:
+        if ctx.invoked_subcommand != "macro":
+            click.echo(
+                f"Error: -S {source.lower()} reads economic indicators live through "
+                f"dismal, and only `duk -S {source.lower()} macro ...` does. "
+                f"{ctx.invoked_subcommand or 'This command'} reads the warehouse "
+                "(-S db) or -S fmp / -S sharadar.",
+                err=True,
+            )
+            sys.exit(1)
+        ctx.obj["source"] = source.lower()
+    else:
+        ctx.obj["source"] = ds_base.resolve_source(source, cfg.default_source)
 
     logger.debug("duk initialized")
     logger.debug(f"Configuration loaded from: {cfg.config_path}")
@@ -5359,6 +5382,12 @@ def macd(
         precision=precision,
         output=output,
     )
+
+
+# `duk macro`: the economic indicators (fafnir ADR 0033 §6), in their own module.
+from duk.macro_cli import macro as _macro_group  # noqa: E402
+
+main.add_command(_macro_group)
 
 
 if __name__ == "__main__":

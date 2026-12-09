@@ -113,6 +113,7 @@ duk fa AAPL                               # the security's factor row
 duk sc --as-of 2015-06-30 --where "fcf_yield > 0.05" -n 25   # screen the universe, point in time
 duk mc AAPL TSM -s 2024-01-01             # daily market cap, and the shares behind it
 duk ph AAPL --adj --close --mcap -f month # an index's inputs: returns and weights
+duk macro obs PAYEMS --as-of 2024-03-15   # an indicator as known on a date (doc/indicators.md)
 duk -S fmp ph AAPL                        # the same series straight from a vendor
 duk -S sharadar ph AAPL
 duk ti sma -i prices.csv -c close -w 20   # pure compute, source-agnostic

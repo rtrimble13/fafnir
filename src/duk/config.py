@@ -18,6 +18,11 @@ Config file: ``~/.dukrc`` (TOML). Reuses the original keys and adds:
   [database].dsn
   [general].default_source
   [general].console_format   ("auto" | "table" | "csv" | "json")
+  [dismal].path              (the dismal command `-S fred|bls|bea macro` runs)
+
+``-S fred``, ``-S bls`` and ``-S bea`` are not sources of the warehouse's commands:
+they are the indicator vendor modes of ``duk macro`` alone, run through dismal,
+and are never a default.
 """
 
 from __future__ import annotations
@@ -112,6 +117,17 @@ class DukConfig:
         if file_url:
             return ApiAddress(file_url, self.fafnir_api_key)
         return ""
+
+    # -- dismal (-S fred|bls|bea macro) ----------------------------------------
+    @property
+    def dismal_path(self) -> str:
+        """The ``dismal`` command the indicator vendor modes run:
+        ``FAFNIR_DISMAL_PATH`` (the name the host's loader reads), else
+        ``[dismal].path``, else ``dismal`` on PATH."""
+        env_path = os.environ.get("FAFNIR_DISMAL_PATH", "").strip()
+        if env_path:
+            return env_path
+        return (self._get("dismal", "path", "") or "").strip() or "dismal"
 
     @property
     def default_source(self) -> str:

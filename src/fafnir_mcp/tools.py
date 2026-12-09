@@ -1190,6 +1190,206 @@ def factor_covariance(
 
 
 # ---------------------------------------------------------------------------
+# Economic indicators (EI-6; fafnir ADR 0033 §6, ADR 0034 §4): `duk macro`'s reads
+# ---------------------------------------------------------------------------
+_MACRO_NOTE = (
+    "Every value is decimal text exactly as stored, never a float. lineage.as_of is "
+    "the date the read was made as of, or 'latest' (the revised history: today's "
+    "knowledge, never a backtest's); check it against what you asked. Flags: "
+    "strict_gap (nothing known then: a gap, not a zero), dated_by_rule (back "
+    "history dated by the series' lag rule), hindsight (a recession label no "
+    "announced turn decided). lineage.withheld lists third_party series this "
+    "server is not served (ADR 0034): say so, never treat them as missing data."
+)
+
+
+def _macro_when(as_of, latest) -> dict:
+    """An indicator read states its time: as_of or latest, not neither and not
+    both. No default here: an agent that does not say is refused."""
+    if latest not in (True, False):
+        raise ToolError("latest is true or false")
+    if bool(as_of) == bool(latest):
+        raise ToolError(
+            "say when: give as_of (YYYY-MM-DD: what was known before that "
+            "session) or latest=true (the revised history), not both and not "
+            "neither (fafnir ADR 0032 §4)"
+        )
+    if latest:
+        return {"latest": True}
+    return {"as_of": _parse_date(as_of, "as_of")}
+
+
+def _macro_envelope(panel, cap: int, **extra) -> dict:
+    from duk.macro_rows import exact_rows
+
+    return envelope(
+        exact_rows(panel.table),
+        max_rows=cap,
+        lineage=jsonable(panel.lineage),
+        note=_MACRO_NOTE,
+        **extra,
+    )
+
+
+def macro_catalogue(
+    *, dsn: str, codes: Optional[list[str]] = None, details: bool = False
+) -> dict:
+    """The indicator registry, as ``duk macro series``: each series' title, units,
+    frequency, classification and lifecycle now, coverage and licence. details
+    adds every classification record (with the empirical evidence: leads and
+    lags measured on revised data) and lifecycle record."""
+    from duk.datasource.macro import indicator_series as read
+    from duk.macro_rows import exact_rows
+
+    try:
+        panel = read(dsn=dsn, codes=codes or None)
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    extra = {}
+    if details:
+        extra = {
+            "classification": exact_rows(panel.extras["classification"]),
+            "lifecycle": exact_rows(panel.extras["lifecycle"]),
+        }
+    return _macro_envelope(panel, DEFAULT_MAX_ROWS, **extra)
+
+
+def macro_panel(
+    *,
+    dsn: str,
+    panel: Optional[str] = None,
+    codes: Optional[list[str]] = None,
+    as_of: Optional[str] = None,
+    latest: bool = False,
+    real_time: Optional[str] = None,
+    grid: str = "native",
+    transform: str = "level",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    limit: Optional[int] = None,
+    withhold_third_party: bool = True,
+) -> dict:
+    """A panel's members (and any codes) as of a date or latest, on a grid,
+    transformed, as ``duk macro panel``."""
+    from duk.datasource.macro import panel_indicators as read
+
+    if panel == "composites":
+        raise ToolError(
+            "the composites are built in milestone EI-13 (rtrimble13/fafnir#347); "
+            "nothing serves them yet"
+        )
+    cap = clamp_limit(limit, DEFAULT_MAX_ROWS)
+    try:
+        answer = read(
+            dsn=dsn,
+            panel=panel,
+            codes=codes or None,
+            real_time=real_time,
+            grid=grid,
+            transform=transform,
+            start_date=_parse_date(start_date, "start_date"),
+            end_date=_parse_date(end_date, "end_date"),
+            withhold_third_party=withhold_third_party,
+            **_macro_when(as_of, latest),
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    return _macro_envelope(answer, cap)
+
+
+def macro_series(
+    *,
+    dsn: str,
+    code: str,
+    as_of: Optional[str] = None,
+    latest: bool = False,
+    real_time: Optional[str] = None,
+    grid: str = "native",
+    transform: str = "level",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    vintages: bool = False,
+    limit: Optional[int] = None,
+    withhold_third_party: bool = True,
+) -> dict:
+    """One series as of a date or latest (``duk macro obs``), or with vintages=true
+    its revision history (``duk macro vintages``): every vintage known as of the
+    date, or every vintage."""
+    from duk.datasource import macro as ds_macro
+
+    if not code or not str(code).strip():
+        raise ToolError("code is required")
+    when = _macro_when(as_of, latest)
+    cap = clamp_limit(limit, DEFAULT_MAX_ROWS)
+    start = _parse_date(start_date, "start_date")
+    end = _parse_date(end_date, "end_date")
+    try:
+        if vintages:
+            if real_time is not None or grid != "native" or transform != "level":
+                raise ToolError(
+                    "vintages=true reads stored vintages: no real_time, grid or "
+                    "transform"
+                )
+            answer = ds_macro.panel_indicator_vintages(
+                dsn=dsn,
+                codes=[str(code).strip()],
+                start_date=start,
+                end_date=end,
+                withhold_third_party=withhold_third_party,
+                **when,
+            )
+        else:
+            answer = ds_macro.panel_indicators(
+                dsn=dsn,
+                codes=[str(code).strip()],
+                real_time=real_time,
+                grid=grid,
+                transform=transform,
+                start_date=start,
+                end_date=end,
+                withhold_third_party=withhold_third_party,
+                **when,
+            )
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    return _macro_envelope(answer, cap)
+
+
+def macro_calendar(
+    *,
+    dsn: str,
+    start_date: str,
+    end_date: str,
+    codes: Optional[list[str]] = None,
+    limit: Optional[int] = None,
+) -> dict:
+    """Release dates in an explicit range, as ``duk macro calendar``."""
+    from duk.datasource.macro import indicator_calendar as read
+
+    cap = clamp_limit(limit, DEFAULT_MAX_ROWS)
+    start = _parse_date(start_date, "start_date")
+    end = _parse_date(end_date, "end_date")
+    if start is None or end is None:
+        raise ToolError("start_date and end_date are both required")
+    try:
+        answer = read(dsn=dsn, start_date=start, end_date=end, codes=codes or None)
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    from duk.macro_rows import exact_rows
+
+    return envelope(
+        exact_rows(answer.table),
+        max_rows=cap,
+        lineage=jsonable(answer.lineage),
+        note=(
+            "A date is the source's schedule, not a guarantee that data is "
+            "available on it. kind (regular, annual, benchmark) is set only where a "
+            "reviewed file says so; null means nobody has."
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
 # ops profile -- the operational record (migration 0021, ADR 0010)
 # ---------------------------------------------------------------------------
 
@@ -1741,6 +1941,111 @@ def _sql_failure(exc: Exception) -> str:
             f"more time.\n  postgres said: {text}"
         )
     return f"the query failed.\n  postgres said: {text}"
+
+
+# ---------------------------------------------------------------------------
+# ops profile -- the indicators' operational record (EI-6)
+# ---------------------------------------------------------------------------
+def macro_registry_status(*, dsn: str, code: Optional[str] = None) -> dict:
+    """Per indicator series: its panel and lifecycle state now, what it holds, the
+    last availability and its age in days, the highest ingestion run and latest
+    load (``mart.v_indicator_state``), and its licence as served
+    (``mart.v_indicator_licence``)."""
+    clauses, params = ["1=1"], []
+    if code:
+        clauses.append("s.code = %s")
+        params.append(str(code).strip())
+    state = _query(
+        dsn,
+        "SELECT s.code, s.panel, s.state, s.source, s.frequency, s.relation, "
+        "       l.licence, l.served_as, s.vintages, s.observations, "
+        "       s.first_obs_date, s.last_obs_date, s.last_available_on, "
+        "       s.last_available_age_days, s.max_ingestion_run_id, s.latest_loaded_at "
+        "  FROM mart.v_indicator_state s "
+        "  JOIN mart.v_indicator_licence l USING (code) "
+        f" WHERE {' AND '.join(clauses)} ORDER BY s.code COLLATE \"C\"",
+        tuple(params),
+    )
+    if code and not state:
+        raise ToolError(f"unknown indicator code: {code}")
+    return envelope(
+        state,
+        max_rows=DEFAULT_MAX_ROWS,
+        note=(
+            "last_available_age_days is read from today's clock; everything else "
+            "is what the tables hold. A derived series holds nothing: its relation "
+            "is 'derived on read' and its state is its inputs'. The registry's "
+            "audit (syncs, adds, retirements, purges) is `fafnir indicators "
+            "status` on the host, or sql_read."
+        ),
+    )
+
+
+def macro_ingestion_runs(
+    *,
+    dsn: str,
+    status: Optional[str] = None,
+    since: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> dict:
+    """The indicator loads in the lineage log: the nightly upkeep, the backfill
+    and the release calendar (``fafnir indicators``), as ``ingestion_runs``
+    gives them."""
+    from fafnir.ingest import indicators as loader
+
+    endpoints = (loader.ENDPOINT, loader.BACKFILL_ENDPOINT, loader.CALENDAR_ENDPOINT)
+    clauses = ["endpoint = ANY(%s)"]
+    params: list[Any] = [list(endpoints)]
+    if status:
+        if status not in ("started", "success", "partial", "failed"):
+            raise ToolError("status must be one of: started, success, partial, failed")
+        clauses.append("status = %s")
+        params.append(status)
+    since_date = _parse_date(since, "since")
+    if since_date:
+        clauses.append("started_at >= %s")
+        params.append(since_date)
+    cap = clamp_limit(limit, DEFAULT_MAX_ROWS)
+    params.append(cap + 1)
+    sql = (
+        "SELECT ingestion_run_id, source, endpoint, params, window_from, window_to, "
+        "       rows_inserted, rows_updated, rows_quarantined, status, "
+        "       error_message, started_at, finished_at, "
+        "       (finished_at - started_at) AS duration "
+        "  FROM ops.ingestion_run "
+        f" WHERE {' AND '.join(clauses)} "
+        " ORDER BY started_at DESC LIMIT %s"
+    )
+    return envelope(
+        _query(dsn, sql, tuple(params)), max_rows=cap, endpoints=list(endpoints)
+    )
+
+
+def macro_dq(
+    *,
+    dsn: str,
+    check_name: Optional[str] = None,
+    severity: Optional[str] = None,
+    state: str = "open",
+    since: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> dict:
+    """The indicator checks' flags (``indicator_*``), as ``dq_queue`` gives them:
+    with detail and resolution history."""
+    pattern = str(check_name).strip() if check_name else "indicator_*"
+    if not pattern.startswith("indicator_"):
+        raise ToolError(
+            "macro_dq reads the indicator checks (indicator_*); dq_queue reads the "
+            "rest"
+        )
+    return dq_queue(
+        dsn=dsn,
+        check_name=pattern,
+        severity=severity,
+        state=state,
+        since=since,
+        limit=limit,
+    )
 
 
 # ---------------------------------------------------------------------------

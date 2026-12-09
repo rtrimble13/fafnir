@@ -281,3 +281,54 @@ def test_the_bucket_refills_and_keys_do_not_share_one():
 def test_a_rate_of_zero_is_no_limit():
     limiter = RateLimiter(0)
     assert all(limiter.wait_for("a") == 0 for _ in range(1000))
+
+
+# -- the licence gate: decided by the key (ADR 0034 §4; EI-6) -------------------
+
+
+def gated(*, dsn, codes, withhold_third_party=False):
+    return {"codes": codes, "withhold": withhold_third_party}
+
+
+def _gated_app(serves_third_party: bool):
+    record = keys.KeyRecord(
+        KEY_ID, "owner", keys.digest(TOKEN), serves_third_party=serves_third_party
+    )
+    return make_app(
+        dsn="dbname=fafnir user=fafnir_api",
+        lookup=lambda key_id: record if key_id == KEY_ID else None,
+        reads={"gated": gated, "echo": echo},
+    )
+
+
+@pytest.mark.parametrize("serves, withhold", [(False, True), (True, False)])
+def test_the_key_decides_whether_third_party_series_are_served(serves, withhold):
+    status, payload, _ = call(
+        _gated_app(serves), "POST", "/v1/reads/gated", args={"codes": ["A"]}
+    )
+    assert status == 200
+    assert wire.decode(payload["result"]) == {"codes": ["A"], "withhold": withhold}
+
+
+def test_a_key_issued_before_the_flag_existed_is_withheld():
+    assert keys.KeyRecord(KEY_ID, "old", keys.digest(TOKEN)).serves_third_party is False
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_request_cannot_choose_the_licence_gate(asked):
+    status, payload, _ = call(
+        _gated_app(False),
+        "POST",
+        "/v1/reads/gated",
+        args={"codes": ["A"], "withhold_third_party": asked},
+    )
+    assert status == 400
+    assert "decided by the key" in payload["error"]["message"]
+
+
+def test_a_read_without_the_gate_is_not_given_it():
+    status, payload, _ = call(
+        _gated_app(True), "POST", "/v1/reads/echo", args={"symbol": "A"}
+    )
+    assert status == 200
+    assert "withhold" not in wire.decode(payload["result"])

@@ -1,6 +1,6 @@
 """
-The indicator reads (fafnir ADR 0032 §3-§5, ADR 0033 §1-§4 and §7; migrations 0058
-and 0060).
+The indicator reads (fafnir ADR 0032 §3-§5, ADR 0033 §1-§4, §6 and §7; migrations
+0058, 0060 and 0061).
 
 Two bulk reads of the economic indicators, each a
 :class:`~duk.datasource.base.Panel` that unpacks as ``(table, lineage)``:
@@ -20,10 +20,24 @@ real-time mode and its lineage block says ``latest (revised)``.
 ``base_exact`` (and ``value_text`` in the vintages) are the exact NUMERIC as decimal
 text, for a consumer that does not use binary floats (portable's invariant 1).
 
-These reads are not served over the HTTP API (``duk.datasource.db.SERVED_READS``):
-ADR 0034 restricts a ``third_party`` series to the owner's own keys, and that gate,
-``duk macro``, the API and MCP are EI-6's (rtrimble13/fafnir#341, #342). Over a DSN
-they read only ``mart``.
+Two more reads describe what there is to read:
+
+- ``indicator_series``: the registry, each series' classification, lifecycle,
+  coverage and licence, with the classification records (evidence included) and
+  lifecycle records beside it (``duk macro series``).
+- ``indicator_calendar``: the release calendar in an explicit range
+  (``duk macro calendar``).
+
+Every read here is served (``duk.datasource.db.SERVED_READS``; EI-6, #341, #342):
+the HTTP API answers it, and MCP mirrors it. ADR 0034 §4 restricts a
+``third_party`` series, and a derived one that reaches it, to the owner's own keys:
+``withhold_third_party=True`` takes such a series out of a value read and reports
+it in the lineage block's ``withheld``, never silently. The API sets it from the
+key (``ops.api_key.serves_third_party``, migration 0061) and refuses it from a
+client; MCP sets it unless its server was started with ``--third-party``. Over a
+DSN it is False: a reader with a database role reads ``mart`` as it is. A value
+read answers at most :data:`API_ROWS` rows over the API, and is refused, never
+truncated, past it. Over a DSN they read only ``mart``.
 """
 
 from __future__ import annotations
@@ -32,7 +46,13 @@ from datetime import date
 from typing import Any, Optional
 
 from duk.datasource.base import DataSourceError, Panel
-from duk.datasource.db import _connect, _lineage, _lineage_source, _parse_date
+from duk.datasource.db import (
+    _connect,
+    _lineage,
+    _lineage_source,
+    _parse_date,
+    _served,
+)
 
 #: Rows fetched per round trip from a server-side cursor.
 _FETCH = 50_000
@@ -43,6 +63,15 @@ REAL_TIME = ("strict", "dated")
 
 #: The SQLSTATEs the mart functions refuse a read with: their message is the answer.
 _REFUSALS = {"22023", "P0002", "0A000", "22000", "22012"}
+
+#: The most rows a value read answers over the HTTP API, as the bulk panel reads
+#: (``duk.datasource.panels.API_PANEL_ROWS``, ADR 0025 §4): the API builds one JSON
+#: body in memory. A larger read is refused there, never truncated.
+API_ROWS = 250_000
+
+#: The relations migration 0061 added (EI-6): a warehouse without them answers
+#: with the migration to run.
+_SINCE_0061 = ("v_indicator_licence", "v_indicator_release_calendar")
 
 
 # ---------------------------------------------------------------------------
@@ -87,6 +116,13 @@ def _refusal(exc: Exception) -> Optional[DataSourceError]:
     """A mart function's refusal, or a warehouse without these reads, as the
     message a caller acts on."""
     state = getattr(exc, "sqlstate", None)
+    said = getattr(getattr(exc, "diag", None), "message_primary", None) or str(exc)
+    if state == "42P01" and any(name in said for name in _SINCE_0061):
+        return DataSourceError(
+            "this warehouse has no indicator licences or release calendar for "
+            "serving: they arrive with fafnir migration 0061 (`fafnir db migrate` "
+            "on the host)"
+        )
     if state in ("42P01", "42883"):
         return DataSourceError(
             "this warehouse has no indicator reads: they arrive with fafnir migration "
@@ -354,6 +390,68 @@ def _inputs(cur, table, codes: list[str]) -> tuple[dict, list[dict], dict]:
 
 
 # ---------------------------------------------------------------------------
+# The licence gate (ADR 0034 §4) and the API's size cap
+# ---------------------------------------------------------------------------
+_LICENCE_SQL = """
+    SELECT code, licence, served_as, third_party_inputs
+      FROM mart.v_indicator_licence
+     WHERE code = ANY(%(codes)s)
+     ORDER BY code COLLATE "C"
+"""
+
+
+def _gate(cur, codes: list[str], withhold: bool, read: str):
+    """``(kept, withheld)``: the codes a read serves, and a record of each it
+    withholds. Without ``withhold`` every code is kept and nothing is queried.
+
+    A series is withheld when it is served as ``third_party``
+    (``mart.v_indicator_licence``): it is one, or it reaches one through a
+    derivation's inputs or a composite's members. A read that would serve nothing
+    is refused, naming what was withheld, rather than answered empty."""
+    if withhold not in (True, False):
+        raise DataSourceError(
+            f"withhold_third_party is True or False, not {withhold!r}"
+        )
+    if not withhold or not codes:
+        return list(codes), []
+    cur.execute(_LICENCE_SQL, {"codes": list(codes)})
+    withheld = [
+        {
+            "code": r["code"],
+            "licence": r["licence"],
+            "third_party_inputs": list(r["third_party_inputs"] or []),
+        }
+        for r in cur.fetchall()
+        if r["served_as"] == "third_party"
+    ]
+    gone = {w["code"] for w in withheld}
+    kept = [c for c in codes if c not in gone]
+    if withheld and not kept:
+        raise DataSourceError(
+            f"{read}: every series asked for is third_party, and this reader is not "
+            "served third_party series (ADR 0034 §4): withheld "
+            + ", ".join(sorted(gone))
+        )
+    return kept, withheld
+
+
+def _third_party(withhold: bool) -> str:
+    return "withheld" if withhold else "served"
+
+
+def _api_rows(result) -> None:
+    """The served value reads' check: an answer over :data:`API_ROWS` rows is
+    refused over the API, with what to do instead."""
+    rows = result.table.num_rows
+    if rows > API_ROWS:
+        raise DataSourceError(
+            f"the read returned {rows:,} rows, more than the fafnir API answers "
+            f"({API_ROWS:,}). Read it over a database connection on the host "
+            "(FAFNIR_DSN), or narrow the series, the range or the grid"
+        )
+
+
+# ---------------------------------------------------------------------------
 # panel_indicators
 # ---------------------------------------------------------------------------
 _MEMBERS_SQL = """
@@ -432,6 +530,7 @@ def _count_equal(table, name: str, value: str) -> int:
     )
 
 
+@_served(check=_api_rows)
 def panel_indicators(
     *,
     dsn: str,
@@ -444,6 +543,7 @@ def panel_indicators(
     transform: str = "level",
     start_date: Optional[str | date] = None,
     end_date: Optional[str | date] = None,
+    withhold_third_party: bool = False,
 ) -> Panel:
     """Indicator values as of a date or latest, on a grid, transformed.
 
@@ -479,6 +579,13 @@ def panel_indicators(
     apart from those a stated turn decided (``nber_stated``). ``sources`` and ``state`` describe
     the tables as they are now, which a later load changes; ``inputs`` depends only
     on what the rows read.
+
+    ``withhold_third_party`` (set by the server that serves the read, never by
+    its client: the HTTP API from the key, MCP from its start) leaves out every
+    series served as ``third_party`` (ADR 0034 §4). The block's ``third_party`` is
+    ``served`` or ``withheld``, and ``withheld`` lists each series left out with
+    its licence and the third-party series it reaches; a read left with nothing
+    is refused.
     """
     when, mode = _when(as_of, latest, real_time, "panel_indicators")
     if grid not in GRIDS:
@@ -507,7 +614,12 @@ def panel_indicators(
                             f"the {panel} panel has no active member "
                             + ("now" if latest else f"as of {when}")
                         )
-            wanted = sorted(set(named) | set(members))
+                wanted, withheld = _gate(
+                    cur,
+                    sorted(set(named) | set(members)),
+                    withhold_third_party,
+                    "panel_indicators",
+                )
             table = _read(
                 conn,
                 _TRANSFORM_SQL,
@@ -557,7 +669,8 @@ def panel_indicators(
                 "mart.v_treasury_rate_vintage",
                 "mart.v_treasury_rate_state",
                 "ref.trading_calendar",
-            ],
+            ]
+            + (["mart.v_indicator_licence"] if withhold_third_party else []),
             sources,
             {
                 "as_of": "latest" if latest else when.isoformat(),
@@ -573,6 +686,8 @@ def panel_indicators(
             read_basis="latest (revised)" if latest else "as of",
             real_time=mode,
             series=wanted,
+            third_party=_third_party(withhold_third_party),
+            withheld=withheld,
             inputs=inputs,
             flags=flags,
             state=state,
@@ -585,7 +700,8 @@ def panel_indicators(
 # ---------------------------------------------------------------------------
 _VINTAGES_SQL = """
     SELECT code, obs_date, period_end, realtime_start, realtime_end, value::float8,
-           value_text, vintage_source, available_on, available_at, dated_by_rule,
+           value::text, value_text, vintage_source, available_on, available_at,
+           dated_by_rule,
            vintage_id, ARRAY[landing_id], ARRAY[ingestion_run_id]
       FROM mart.fn_indicator_vintages(%(codes)s, %(as_of)s, %(latest)s,
                                       %(start)s, %(end)s)
@@ -602,6 +718,7 @@ def _vintage_columns():
         ("realtime_start", pa.date32()),
         ("realtime_end", pa.date32()),
         ("value", pa.float64()),
+        ("value_exact", pa.string()),
         ("value_text", pa.string()),
         ("vintage_source", pa.string()),
         ("available_on", pa.date32()),
@@ -613,6 +730,7 @@ def _vintage_columns():
     ]
 
 
+@_served(check=_api_rows)
 def panel_indicator_vintages(
     *,
     dsn: str,
@@ -621,6 +739,7 @@ def panel_indicator_vintages(
     latest: bool = False,
     start_date: Optional[str | date] = None,
     end_date: Optional[str | date] = None,
+    withhold_third_party: bool = False,
 ) -> Panel:
     """The revision history of stored series: every vintage of the observations in
     the range known as of ``as_of`` (``available_on`` before it), or every vintage
@@ -628,22 +747,28 @@ def panel_indicator_vintages(
 
     One row per vintage: ``code``, ``obs_date``, ``period_end``,
     ``realtime_start`` and ``realtime_end`` (the next vintage known then; NULL while
-    current), ``value`` (float64; NULL for a withdrawn value) and ``value_text``
-    (the source's text, ``.`` kept), ``vintage_source``, ``available_on``,
+    current), ``value`` (float64; NULL for a withdrawn value), ``value_exact``
+    (the stored NUMERIC as decimal text) and ``value_text`` (the source's text,
+    ``.`` kept), ``vintage_source``, ``available_on``,
     ``available_at``, ``dated_by_rule`` (a ``lag_rule`` row read before its
     ``realtime_start``) and ``vintage_id``. A derived series stores no vintages and
-    is refused. The lineage block is ``panel_indicators``'.
+    is refused. The lineage block is ``panel_indicators``', and
+    ``withhold_third_party`` is too.
     """
     when, _ = _when(
         as_of, latest, None if latest else "dated", "panel_indicator_vintages"
     )
-    named = _codes(codes)
-    if not named:
+    asked = _codes(codes)
+    if not asked:
         raise DataSourceError("panel_indicator_vintages needs codes")
     start = _parse_date(start_date, "start date")
     end = _parse_date(end_date, "end date")
     with _connect(dsn) as conn:
         try:
+            with conn.cursor() as cur:
+                named, withheld = _gate(
+                    cur, asked, withhold_third_party, "panel_indicator_vintages"
+                )
             table = _read(
                 conn,
                 _VINTAGES_SQL,
@@ -683,19 +808,297 @@ def panel_indicator_vintages(
                 "mart.v_indicator_series",
                 "mart.v_indicator_landing",
                 "mart.v_indicator_state",
-            ],
+            ]
+            + (["mart.v_indicator_licence"] if withhold_third_party else []),
             sources,
             {
                 "as_of": "latest" if latest else when.isoformat(),
-                "codes": named,
+                "codes": asked,
                 "start_date": _iso(start),
                 "end_date": _iso(end),
             },
             as_of="latest" if latest else when.isoformat(),
             read_basis="latest (revised)" if latest else "as of",
             series=named,
+            third_party=_third_party(withhold_third_party),
+            withheld=withheld,
             inputs=inputs,
             flags=flags,
             state=state,
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# indicator_series: the registry and the catalogue (`duk macro series`)
+# ---------------------------------------------------------------------------
+_REGISTRY_SQL = """
+    SELECT s.code, s.title, s.source, s.source_code, s.units, s.frequency,
+           s.seasonal_adjustment, s.geography, s.tier, l.licence, l.licence_note,
+           l.served_as, l.third_party_inputs, st.panel, st.state, s.derivation,
+           s.derivation_version, s.inputs, s.composite_of, s.release_time_et::text,
+           s.lag_rule_days, st.relation, st.vintages, st.observations,
+           st.first_obs_date, st.last_obs_date, st.last_available_on,
+           st.max_ingestion_run_id, st.latest_loaded_at
+      FROM mart.v_indicator_series s
+      JOIN mart.v_indicator_licence l USING (code)
+      JOIN mart.v_indicator_state st USING (code)
+     WHERE %(all)s OR s.code = ANY(%(codes)s)
+     ORDER BY s.code COLLATE "C"
+"""
+
+_CLASSIFICATION_SQL = """
+    SELECT code, basis, panel, source, method, evidence::text, is_record_of_use,
+           effective_from::text, effective_to::text
+      FROM mart.v_indicator_classification
+     WHERE code = ANY(%(codes)s)
+     ORDER BY code COLLATE "C", basis COLLATE "C", effective_from
+"""
+
+_LIFECYCLE_SQL = """
+    SELECT code, state, effective_from::text, effective_to::text
+      FROM mart.v_indicator_lifecycle
+     WHERE code = ANY(%(codes)s)
+     ORDER BY code COLLATE "C", effective_from
+"""
+
+
+def _registry_columns():
+    import pyarrow as pa
+
+    return [
+        ("code", pa.string()),
+        ("title", pa.string()),
+        ("source", pa.string()),
+        ("source_code", pa.string()),
+        ("units", pa.string()),
+        ("frequency", pa.string()),
+        ("seasonal_adjustment", pa.string()),
+        ("geography", pa.string()),
+        ("tier", pa.string()),
+        ("licence", pa.string()),
+        ("licence_note", pa.string()),
+        ("served_as", pa.string()),
+        ("third_party_inputs", pa.list_(pa.string())),
+        ("panel", pa.string()),
+        ("state", pa.string()),
+        ("derivation", pa.string()),
+        ("derivation_version", pa.int32()),
+        ("inputs", pa.list_(pa.string())),
+        ("composite_of", pa.string()),
+        ("release_time_et", pa.string()),
+        ("lag_rule_days", pa.int32()),
+        ("relation", pa.string()),
+        ("vintages", pa.int64()),
+        ("observations", pa.int64()),
+        ("first_obs_date", pa.date32()),
+        ("last_obs_date", pa.date32()),
+        ("last_available_on", pa.date32()),
+        ("max_ingestion_run_id", pa.int64()),
+        ("latest_loaded_at", pa.timestamp("us", tz="UTC")),
+    ]
+
+
+def _classification_columns():
+    import pyarrow as pa
+
+    return [
+        ("code", pa.string()),
+        ("basis", pa.string()),
+        ("panel", pa.string()),
+        ("source", pa.string()),
+        ("method", pa.string()),
+        ("evidence", pa.string()),
+        ("is_record_of_use", pa.bool_()),
+        ("effective_from", pa.string()),
+        ("effective_to", pa.string()),
+    ]
+
+
+def _lifecycle_columns():
+    import pyarrow as pa
+
+    return [
+        ("code", pa.string()),
+        ("state", pa.string()),
+        ("effective_from", pa.string()),
+        ("effective_to", pa.string()),
+    ]
+
+
+@_served
+def indicator_series(*, dsn: str, codes: Optional[list[str]] = None) -> Panel:
+    """The registry: every series, or the named ``codes``, as it is now.
+
+    One row per series: what it is (``title``, ``source`` and ``source_code``,
+    ``units``, ``frequency``, ``seasonal_adjustment``, ``geography``, ``tier``),
+    its licence (``licence``, ``licence_note``, and ``served_as``: ``third_party``
+    where it is one or reaches one, ADR 0034 §4, naming ``third_party_inputs``),
+    its classification and lifecycle now (``panel`` of record, ``state``), how it
+    is made (``derivation`` and its version, ``inputs``, ``composite_of``,
+    ``release_time_et``, ``lag_rule_days``) and its coverage (``relation``,
+    ``vintages``, ``observations``, the first and last observation, the last
+    ``available_on``, the highest ingestion run and the latest load).
+
+    ``extras["classification"]`` holds every classification record (canonical,
+    empirical, owner), the empirical ``evidence`` as the stored JSON text: leads
+    and lags measured on revised data, which is evidence for a classification and
+    never a dating rule. ``extras["lifecycle"]`` holds every lifecycle record.
+    Dates there are text, ``-infinity`` included. An unknown code is refused.
+
+    The registry describes series and holds no values, so nothing is withheld.
+    The lineage block's ``as_of`` is ``now``: the registry as it is, which a
+    later sync changes.
+    """
+    named = _codes(codes)
+    with _connect(dsn) as conn:
+        try:
+            table = _read(
+                conn,
+                _REGISTRY_SQL,
+                {"all": not named, "codes": named},
+                _registry_columns(),
+            )
+            found = table.column("code").to_pylist()
+            unknown = sorted(set(named) - set(found))
+            if unknown:
+                raise DataSourceError(
+                    f"unknown indicator code(s): {', '.join(unknown)}"
+                )
+            classification = _read(
+                conn, _CLASSIFICATION_SQL, {"codes": found}, _classification_columns()
+            )
+            lifecycle = _read(
+                conn, _LIFECYCLE_SQL, {"codes": found}, _lifecycle_columns()
+            )
+        except DataSourceError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- refusals are translated
+            refusal = _refusal(exc)
+            if refusal is not None:
+                raise refusal from exc
+            raise
+    loaded = [v for v in table.column("latest_loaded_at").to_pylist() if v]
+    runs = [v for v in table.column("max_ingestion_run_id").to_pylist() if v]
+    return Panel(
+        table,
+        _lineage(
+            "indicator_series",
+            [
+                "mart.v_indicator_series",
+                "mart.v_indicator_licence",
+                "mart.v_indicator_state",
+                "mart.v_indicator_classification",
+                "mart.v_indicator_lifecycle",
+            ],
+            [
+                _lineage_source(
+                    "core.indicator_vintage",
+                    max(runs, default=None),
+                    max(loaded, default=None),
+                    rows=sum(v or 0 for v in table.column("vintages").to_pylist()),
+                )
+            ],
+            {"codes": named},
+            as_of="now",
+            read_basis="the registry as it is now",
+            series=found,
+        ),
+        extras={"classification": classification, "lifecycle": lifecycle},
+    )
+
+
+# ---------------------------------------------------------------------------
+# indicator_calendar: release dates in an explicit range (`duk macro calendar`)
+# ---------------------------------------------------------------------------
+_CALENDAR_SQL = """
+    SELECT release_date, source, source_release_id, release_name, press_release,
+           kind, kind_source, codes, landing_id, ingestion_run_id
+      FROM mart.v_indicator_release_calendar
+     WHERE release_date BETWEEN %(start)s AND %(end)s
+       AND (%(all)s OR codes && %(codes)s::text[])
+     ORDER BY release_date, source COLLATE "C", source_release_id COLLATE "C"
+"""
+
+
+def _calendar_columns():
+    import pyarrow as pa
+
+    return [
+        ("release_date", pa.date32()),
+        ("source", pa.string()),
+        ("source_release_id", pa.string()),
+        ("release_name", pa.string()),
+        ("press_release", pa.bool_()),
+        ("kind", pa.string()),
+        ("kind_source", pa.string()),
+        ("codes", pa.list_(pa.string())),
+        ("landing_id", pa.int64()),
+        ("ingestion_run_id", pa.int64()),
+    ]
+
+
+@_served
+def indicator_calendar(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+    codes: Optional[list[str]] = None,
+) -> Panel:
+    """Release dates from ``start_date`` to ``end_date``, both required (nothing is
+    counted from today), of every release or of those publishing ``codes``.
+
+    One row per release and date: ``release_date``, the release (``source``,
+    ``source_release_id``, ``release_name``, ``press_release``), its ``kind``
+    (regular, annual or benchmark, where a reviewed file says so; NULL where
+    nobody has) and ``kind_source``, the registry's series it publishes now
+    (``codes``), and the calendar document and load it came from. FRED lists
+    scheduled future dates too: a date is a schedule, not a guarantee that data is
+    available on it.
+    """
+    start = _parse_date(start_date, "start date")
+    end = _parse_date(end_date, "end date")
+    if start is None or end is None:
+        raise DataSourceError(
+            "indicator_calendar reads an explicit range: give start_date and end_date"
+        )
+    if end < start:
+        raise DataSourceError(f"end date {end} precedes start date {start}")
+    named = _codes(codes)
+    with _connect(dsn) as conn:
+        try:
+            table = _read(
+                conn,
+                _CALENDAR_SQL,
+                {"start": start, "end": end, "all": not named, "codes": named},
+                _calendar_columns(),
+            )
+        except Exception as exc:  # noqa: BLE001 -- refusals are translated
+            refusal = _refusal(exc)
+            if refusal is not None:
+                raise refusal from exc
+            raise
+    runs = [v for v in table.column("ingestion_run_id").to_pylist() if v]
+    return Panel(
+        table,
+        _lineage(
+            "indicator_calendar",
+            ["mart.v_indicator_release_calendar"],
+            [
+                _lineage_source(
+                    "core.indicator_release_date",
+                    max(runs, default=None),
+                    None,
+                    rows=table.num_rows,
+                )
+            ],
+            {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "codes": named,
+            },
+            as_of="now",
+            read_basis="the release calendar as it is now",
         ),
     )

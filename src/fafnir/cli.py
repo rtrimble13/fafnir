@@ -10990,8 +10990,16 @@ def api_key():
 )
 @click.option("--note", help="Who or what holds the key, and why")
 @click.option("--by", help="Who is issuing it [default: the OS user]")
+@click.option(
+    "--third-party",
+    "third_party",
+    is_flag=True,
+    help="The key is the owner's own: serve it third_party indicator series "
+    "(ADR 0034 §4). Without it they are withheld from the key's reads, and "
+    "reported as withheld",
+)
 @click.pass_context
-def api_key_create(ctx, name, expires_days, note, by):
+def api_key_create(ctx, name, expires_days, note, by, third_party):
     """Issue a key called NAME and print it, once.
 
     NAME says who or what holds the key (`rob-laptop`, `portable-ci`): it is what
@@ -11001,6 +11009,11 @@ def api_key_create(ctx, name, expires_days, note, by):
     The key is printed alone on standard output, so it can be piped to a secrets
     manager, and is not stored: only its SHA-256 is. A lost key is replaced, not
     recovered.
+
+    --third-party marks the key as the owner's own, which is served the
+    third_party indicator series (UMCSENT, BAA10Y and any series derived from
+    one; ADR 0034 §4). It is set here and never changed: a key that should
+    change is revoked and another issued.
     """
     from fafnir_api import keys
 
@@ -11021,16 +11034,29 @@ def api_key_create(ctx, name, expires_days, note, by):
             )
         row = database.fetchone(
             "INSERT INTO ops.api_key (key_id, name, key_sha256, created_by, "
-            "expires_at, note) VALUES (%s, %s, %s, %s, "
-            "now() + make_interval(days => %s), %s) RETURNING expires_at",
-            (key_id, name, keys.digest(token), by or _os_user(), expires_days, note),
+            "expires_at, note, serves_third_party) VALUES (%s, %s, %s, %s, "
+            "now() + make_interval(days => %s), %s, %s) RETURNING expires_at",
+            (
+                key_id,
+                name,
+                keys.digest(token),
+                by or _os_user(),
+                expires_days,
+                note,
+                third_party,
+            ),
         )
     expiry = (
         f"expires {row['expires_at']:%Y-%m-%d}" if row["expires_at"] else "no expiry"
     )
+    licence = (
+        "served third_party indicator series"
+        if third_party
+        else "third_party indicator series withheld"
+    )
     click.echo(
-        f"Key '{name}' ({key_id}) issued, {expiry}. It is shown once and not "
-        "stored: put it where duk reads it (FAFNIR_API_KEY, or [api].fafnir_key "
+        f"Key '{name}' ({key_id}) issued, {expiry}, {licence}. It is shown once "
+        "and not stored: put it where duk reads it (FAFNIR_API_KEY, or [api].fafnir_key "
         "in ~/.dukrc).",
         err=True,
     )
@@ -11045,7 +11071,8 @@ def api_key_list(ctx, show_all):
     with Database(ctx.obj["config"].dsn) as database:
         rows = database.fetchall(
             "SELECT key_id, name, created_at, created_by, expires_at, revoked_at, "
-            "note, (expires_at IS NOT NULL AND expires_at <= now()) AS expired "
+            "note, serves_third_party, "
+            "(expires_at IS NOT NULL AND expires_at <= now()) AS expired "
             "FROM ops.api_key WHERE %s OR revoked_at IS NULL "
             "ORDER BY created_at, key_id",
             (show_all,),
@@ -11053,7 +11080,10 @@ def api_key_list(ctx, show_all):
     if not rows:
         click.echo("No keys." if show_all else "No live keys.")
         return
-    click.echo(f"{'NAME':<24} {'KEY ID':<12} {'STATE':<18} {'ISSUED':<10} BY / NOTE")
+    click.echo(
+        f"{'NAME':<24} {'KEY ID':<12} {'STATE':<18} {'ISSUED':<10} "
+        f"{'3RD PARTY':<9} BY / NOTE"
+    )
     for r in rows:
         if r["revoked_at"]:
             state = f"revoked {r['revoked_at']:%Y-%m-%d}"
@@ -11064,9 +11094,10 @@ def api_key_list(ctx, show_all):
         else:
             state = "live"
         tail = r["created_by"] + (f": {r['note']}" if r["note"] else "")
+        third = "served" if r["serves_third_party"] else "withheld"
         click.echo(
             f"{r['name']:<24} {r['key_id']:<12} {state:<18} "
-            f"{r['created_at']:%Y-%m-%d} {tail}"
+            f"{r['created_at']:%Y-%m-%d} {third:<9} {tail}"
         )
 
 

@@ -303,6 +303,15 @@ CLIENT_MART_RELATIONS = (
     # The model configuration (0055, M7): config.artifact declares how each style's
     # transformed exposure is served.
     "mart.v_factor_model_config",
+    # The indicator reads (0058, EI-4) that `duk macro`, the API and MCP serve
+    # (EI-6), and what serving them added (0061): each series' licence as served,
+    # and the release calendar.
+    "mart.v_indicator_series",
+    "mart.v_indicator_state",
+    "mart.v_indicator_classification",
+    "mart.v_indicator_lifecycle",
+    "mart.v_indicator_licence",
+    "mart.v_indicator_release_calendar",
     # The forecast platform's seam (the forecast_schema migration, ADR 0038): norn
     # reads as norn_app, a fafnir_app member. `forecast` itself is in
     # FORBIDDEN_TO_APP.
@@ -379,6 +388,10 @@ FORBIDDEN_TO_APP = (
     "core.indicator_vintage",
     "core.indicator_event",
     "landing.economic_payload",
+    # The release calendar (0057): mart.v_indicator_release_calendar exposes it
+    # (0061).
+    "core.indicator_release",
+    "core.indicator_release_date",
     # The forecast schema: mart.v_forecast_* expose it, and forecast.run's manifest
     # and input lineage are the operations tier's alone.
     *(f"forecast.{t}" for t in FORECAST_TABLES),
