@@ -323,9 +323,12 @@ only), which is the owner's decision. The exit criteria wait for EI-8's pilot.
 
 **Scope.** ADR 0035 §2. The operator runs every production step.
 
-1. **Pilot**: PAYEMS, GDPC1, ICSA, INDPRO, UMCSENT and BAA10Y. UMCSENT and BAA10Y need
-   their licence reading first. If the reading is not done, the pilot substitutes
-   AWHMAN and T10Y3M and states the substitution.
+1. **Pilot**: PAYEMS, GDPC1, ICSA, INDPRO, UMCSENT and T10Y3M. The licence reading was
+   done on 2026-12-09 ([ADR 0034](../adr/0034-indicator-sources-precedence-and-licensing.md),
+   amendment): UMCSENT is loaded as `third_party`, and the owner left BAA10Y out of the
+   pilot, with T10Y3M in its place. T10Y3M is derived from Treasury data, so the pilot
+   fetches five series. Whether the full core load stores BAA10Y is the owner's decision
+   before #344.
 2. **Pilot review** (owner): see the master roadmap's [gates](operation-fafnir-indicators-master-roadmap.md#gates).
    Measured rows, size and time are compared with the [sizing report](indicators-sizing.md).
    `fafnir indicators pilot-review` gathers the evidence, read-only, for the issue

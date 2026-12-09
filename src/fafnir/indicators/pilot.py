@@ -48,8 +48,10 @@ from fafnir.ingest.indicators import RUN_SOURCE as BACKFILL_SOURCE
 from fafnir.sources.dismal import FRED_VINTAGES as VINTAGES_CONTRACT
 from fafnir.sources.fred import REALTIME_MIN
 
-#: The pilot's six series (the roadmap's EI-8, step 1).
-PILOT_SERIES = ("PAYEMS", "GDPC1", "ICSA", "INDPRO", "UMCSENT", "BAA10Y")
+#: The pilot's six series (the roadmap's EI-8, step 1). T10Y3M stands in for BAA10Y,
+#: whose licence reading the owner decided on 2026-12-09 (ADR 0034, amendment): it is
+#: derived, so the pilot fetches the other five and computes it.
+PILOT_SERIES = ("PAYEMS", "GDPC1", "ICSA", "INDPRO", "UMCSENT", "T10Y3M")
 #: The sizing report's core tier: 28 fetched series (doc/plans/indicators-sizing.md,
 #: "Estimate: vintage storage").
 CORE_FETCHED_SERIES = 28

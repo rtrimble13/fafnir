@@ -11011,8 +11011,8 @@ def api_key_create(ctx, name, expires_days, note, by, third_party):
     recovered.
 
     --third-party marks the key as the owner's own, which is served the
-    third_party indicator series (UMCSENT, BAA10Y and any series derived from
-    one; ADR 0034 §4). It is set here and never changed: a key that should
+    third_party indicator series (UMCSENT, the Reserve Banks' series and any
+    series derived from one; ADR 0034 §4). It is set here and never changed: a key that should
     change is revoked and another issued.
     """
     from fafnir_api import keys
@@ -12515,7 +12515,7 @@ def indicators_report(ctx, night, path, fmt):
     "--series",
     "series",
     help="These series, comma-separated (default: the pilot six, "
-    "PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y).",
+    "PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,T10Y3M).",
 )
 @click.option(
     "--inventory",
@@ -12893,7 +12893,7 @@ def indicators_backfill(ctx, series, tier, dry_run, pause, fmt):
 
     \b
       fafnir indicators backfill --series PAYEMS,GDPC1 --dry-run
-      fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y
+      fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT
       fafnir indicators backfill --tier core
 
     The same loader as `fafnir ingest indicators`, one series at a time, paced,
