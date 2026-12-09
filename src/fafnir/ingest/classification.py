@@ -20,7 +20,16 @@ Three steps, each runnable alone:
 
 The backfill's watermark, ``ops.load_watermark('edgar', 'filing-headers', 0)``,
 is the last day of the last quarter completed; the nightly's,
-``('edgar', 'daily-index', 0)``, the last day whose index was read.
+``('edgar', 'daily-index', 0)``, the last day whose index was read. Both only
+move forward: a run over an earlier quarter (``--from``/``--to``) or an earlier
+day (``--date``) reads it and leaves the watermark where it was.
+
+EDGAR serves an EMPTY quarterly index for some quarters: 2012 Q2, Q3 and Q4
+(``form.gz``, ``form.idx``, ``master`` and ``company`` hold only their header,
+checked 2026-12-09), while every daily index of those quarters is there. A
+quarter whose index lists no filing is read from its daily indexes instead
+(:func:`_quarter_from_days`); one with neither is an error, never a quarter
+passed over.
 
 POINT IN TIME. An interval starts on the filing date at which a code first
 appears, and a later filing only closes the interval before it on the day before
@@ -204,6 +213,8 @@ class ClassificationResult:
     mode: str
     dry_run: bool
     quarters: list[str] = field(default_factory=list)
+    #: Quarters whose quarterly index was empty, read from their daily indexes.
+    quarters_from_days: list[str] = field(default_factory=list)
     days: list[str] = field(default_factory=list)
     index_filings: int = 0
     chosen: int = 0
@@ -232,6 +243,7 @@ class ClassificationResult:
             "mode": self.mode,
             "dry_run": self.dry_run,
             "quarters": self.quarters,
+            "quarters_from_days": self.quarters_from_days,
             "days": self.days,
             "index_filings": self.index_filings,
             "chosen": self.chosen,
@@ -475,7 +487,9 @@ def load_classification(
         Quarters from ``from_quarter`` (default: the quarter after the watermark,
         else 1993Q1) to ``to_quarter`` (default: the last complete quarter before
         ``today``). The watermark advances only over a quarter read whole: not
-        with ``ciks`` or a ``limit`` that stopped the run.
+        with ``ciks`` or a ``limit`` that stopped the run, and never backwards. A
+        quarter whose quarterly index is empty is read from its daily indexes
+        (``result.quarters_from_days``).
     ``nightly``
         The daily indexes from the day after the watermark (or ``days``) to
         ``today``; with no watermark yet, from the first day of ``today``'s
@@ -588,6 +602,9 @@ def _backfill(
             entries = client.quarterly_index(*q)
         except EdgarNotFound as exc:
             raise SourceError(f"EDGAR has no index for {quarter_label(q)}") from exc
+        if not entries:
+            entries = _quarter_from_days(client, q)
+            result.quarters_from_days.append(quarter_label(q))
         chosen = list(choose_per_cik(entries, known).values())
         result.quarters.append(quarter_label(q))
         result.index_filings += len(entries)
@@ -596,11 +613,47 @@ def _backfill(
         touched |= _fetch(db, client, run, chosen, result, limit=limit)
         complete = not result.limited and not partial and q <= last_complete
         if complete and not dry_run:
-            repo.set_watermark(db, SOURCE, ENDPOINT_BACKFILL, quarter_end(q))
-            result.watermark = quarter_end(q)
+            if _advance(db, ENDPOINT_BACKFILL, quarter_end(q)):
+                result.watermark = quarter_end(q)
         run.checkpoint()
         q = next_quarter(q)
     return touched
+
+
+def _quarter_from_days(client: EdgarClient, q: tuple[int, int]) -> list[IndexEntry]:
+    """Every filing of quarter ``q`` from its daily indexes: the stand-in for a
+    quarterly index EDGAR serves empty (2012 Q2-Q4). A weekday with no index is a
+    holiday. A quarter with no daily index either raises SourceError: the backfill
+    stops there rather than pass the quarter over and move its watermark."""
+    entries: list[IndexEntry] = []
+    day, end = quarter_start(q), quarter_end(q)
+    while day <= end:
+        if day.weekday() < 5:
+            entries.extend(client.daily_index(day) or [])
+        day += timedelta(days=1)
+    if not entries:
+        raise SourceError(
+            f"EDGAR's index for {quarter_label(q)} lists no filing, "
+            "and neither do its daily indexes"
+        )
+    logger.warning(
+        "EDGAR's quarterly index for %s is empty: read %d filings from its "
+        "daily indexes",
+        quarter_label(q),
+        len(entries),
+    )
+    return entries
+
+
+def _advance(db: Database, endpoint: str, day: date) -> bool:
+    """Move a watermark to ``day`` if that is forward; never back. A run over an
+    earlier quarter or day reads it without unwinding the watermark (a nightly
+    that started again from 2012 would read fourteen years of daily indexes)."""
+    mark = repo.get_watermark(db, SOURCE, endpoint)
+    if mark is not None and day <= mark:
+        return False
+    repo.set_watermark(db, SOURCE, endpoint, day)
+    return True
 
 
 def _nightly(
@@ -624,7 +677,7 @@ def _nightly(
                 break  # not published yet: a later run reads it
             result.days.append(f"{day} (no index)")
             if not partial and not dry_run:
-                repo.set_watermark(db, SOURCE, ENDPOINT_NIGHTLY, day)
+                _advance(db, ENDPOINT_NIGHTLY, day)
             continue
         result.days.append(day.isoformat())
         result.index_filings += len(entries)
@@ -643,8 +696,8 @@ def _nightly(
         run.symbols_requested += len(chosen)
         touched |= _fetch(db, client, run, chosen, result, limit=limit)
         if not result.limited and not partial and not dry_run:
-            repo.set_watermark(db, SOURCE, ENDPOINT_NIGHTLY, day)
-            result.watermark = day
+            if _advance(db, ENDPOINT_NIGHTLY, day):
+                result.watermark = day
         run.checkpoint()
     return touched
 

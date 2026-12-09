@@ -1508,6 +1508,11 @@ def ingest_classification(
     click.echo(("Dry run: nothing written. " if dry_run else "") + f"Mode {mode}.")
     if out["quarters"]:
         click.echo(f"  quarters      {out['quarters'][0]} .. {out['quarters'][-1]}")
+    if out["quarters_from_days"]:
+        click.echo(
+            f"  from days     {', '.join(out['quarters_from_days'])}: EDGAR's "
+            "quarterly index was empty; read from the daily indexes"
+        )
     if out["days"]:
         click.echo(f"  days          {', '.join(out['days'])}")
     if mode != "rebuild":

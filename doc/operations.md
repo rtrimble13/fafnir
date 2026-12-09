@@ -2491,6 +2491,26 @@ quarter at a time.
   watermark never moves back. List them with
   `SELECT ingestion_run_id, params->'result'->'unanswered_filings' FROM
   ops.ingestion_run WHERE source = 'edgar' AND (params->'result'->>'unanswered')::int > 0`.
+- **Empty quarterly indexes.** EDGAR serves the quarterly indexes of 2012 Q2, Q3
+  and Q4 with their header and no filing (`form.gz`, `form.idx`, `master` and
+  `company`, 214 to 462 bytes against 5 MB for 2012 Q1; checked 2026-12-09), while
+  every daily index of those quarters is whole. Since 3.32.1 a quarter whose index
+  lists no filing is read from its daily indexes, and the run says so (`from days`,
+  `quarters_from_days` in `--json`); a quarter with neither stops the backfill
+  there. A backfill run on an older version passed those three quarters in seconds
+  with no header and moved its watermark past them. Read them again, after the
+  backfill has finished (two loaders together pass the SEC's 10 requests a second):
+
+  ```bash
+  sudo -u fafnir $F ingest classification --backfill --from 2012Q2 --to 2012Q4
+  ```
+
+  It reads about 190 daily indexes and the headers they choose, builds the CIKs it
+  landed, and leaves the watermark where it is. Since 3.32.1 neither watermark
+  moves back: a `--from`/`--to` over an earlier quarter, or `--nightly --date` on
+  an earlier day, reads it and leaves the watermark alone (before, a `--date` on a
+  past day set the nightly's watermark to it, and the next nightly read every
+  daily index since).
 - **The estimate is a floor.** `status` prices every quarter left at the size of
   the last finished one. EDGAR grew for years after 1993, so the true figure is
   higher until the late quarters.
