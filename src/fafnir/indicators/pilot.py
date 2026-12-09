@@ -22,7 +22,7 @@ What it reads, per series and in total:
 * **size**: rows and bytes in ``core.indicator_vintage`` and
   ``landing.economic_payload``, per series (``pg_column_size``) and per table
   (``pg_total_relation_size``), the landing bytes per realtime period, and a
-  linear scale-up to the core tier's 28 fetched series, labelled an estimate;
+  linear scale-up to the core tier's 27 fetched series, labelled an estimate;
 * **time**: each backfill run (``ops.ingestion_run``, endpoint
   ``indicators-backfill``) that named the series;
 * **DQ**: the open ``indicator_*`` flags of the series, and dorq's newest shadow
@@ -49,12 +49,12 @@ from fafnir.sources.dismal import FRED_VINTAGES as VINTAGES_CONTRACT
 from fafnir.sources.fred import REALTIME_MIN
 
 #: The pilot's six series (the roadmap's EI-8, step 1). T10Y3M stands in for BAA10Y,
-#: whose licence reading the owner decided on 2026-12-09 (ADR 0034, amendment): it is
-#: derived, so the pilot fetches the other five and computes it.
+#: which the owner dropped on its licence reading on 2026-12-09 (ADR 0034, amendment):
+#: T10Y3M is derived, so the pilot fetches the other five and computes it.
 PILOT_SERIES = ("PAYEMS", "GDPC1", "ICSA", "INDPRO", "UMCSENT", "T10Y3M")
-#: The sizing report's core tier: 28 fetched series (doc/plans/indicators-sizing.md,
-#: "Estimate: vintage storage").
-CORE_FETCHED_SERIES = 28
+#: The sizing report's core tier: 27 fetched series (doc/plans/indicators-sizing.md,
+#: "Estimate: vintage storage"), 28 until the owner dropped BAA10Y on 2026-12-09.
+CORE_FETCHED_SERIES = 27
 #: The sizing report's estimates for the core tier, which the pilot measures:
 #: about 0.3 million vintage rows and 0.06 GB of table and indexes, 0.03 GB of
 #: landed JSON, about 103 bytes of JSON per realtime period as received.
@@ -73,9 +73,9 @@ LANDING_TABLE = "landing.economic_payload"
 LIST_LIMIT = 6
 
 SCALING_RULE = (
-    "ESTIMATE: each table's measured rows and bytes x 28 / the number of series it "
-    "holds (linear in the series count; the core tier's 28 fetched series, "
-    "doc/plans/indicators-sizing.md)"
+    f"ESTIMATE: each table's measured rows and bytes x {CORE_FETCHED_SERIES} / the "
+    "number of series it holds (linear in the series count; the core tier's "
+    f"{CORE_FETCHED_SERIES} fetched series, doc/plans/indicators-sizing.md)"
 )
 SAMPLE_RULE = (
     "the 25th, 50th and 75th percentile of the series' distinct realtime_start "
@@ -100,7 +100,7 @@ def _ratio(num: int, den: int, places: str = "0.1") -> Optional[Decimal]:
 
 
 def _scaled(measured: int, held: int) -> Optional[int]:
-    """``measured`` x 28 / ``held``, to the nearest whole unit."""
+    """``measured`` x ``CORE_FETCHED_SERIES`` / ``held``, to the nearest whole unit."""
     if not held:
         return None
     return int(
@@ -345,7 +345,7 @@ def series_size(db: Database, indicator_id: int) -> dict:
 
 def table_size(db: Database, table: str) -> dict:
     """A whole table: rows, the series it holds, and ``pg_total_relation_size``
-    (heap, TOAST and indexes), with the linear scale-up to 28 series."""
+    (heap, TOAST and indexes), with the linear scale-up to the core tier."""
     row = db.fetchone(f"""
         SELECT count(*) AS rows, count(DISTINCT indicator_id) AS series,
                pg_total_relation_size('{table}') AS bytes
@@ -357,8 +357,8 @@ def table_size(db: Database, table: str) -> dict:
         "rows": rows,
         "series": held,
         "total_relation_bytes": size,
-        "estimate_28_rows": _scaled(rows, held),
-        "estimate_28_bytes": _scaled(size, held),
+        "estimate_core_rows": _scaled(rows, held),
+        "estimate_core_bytes": _scaled(size, held),
     }
 
 
@@ -870,8 +870,8 @@ def _tables(section: dict) -> list[tuple[str, list[str], list[list[str]], tuple]
                     _show(vt["rows"]),
                     _show(vt["series"]),
                     _size(vt["total_relation_bytes"]),
-                    _show(vt["estimate_28_rows"]),
-                    _size(vt["estimate_28_bytes"]),
+                    _show(vt["estimate_core_rows"]),
+                    _size(vt["estimate_core_bytes"]),
                     f"{est['vintage_rows']:,} rows, {_size(est['vintage_table_bytes'])}",
                 ],
                 [
@@ -879,8 +879,8 @@ def _tables(section: dict) -> list[tuple[str, list[str], list[list[str]], tuple]
                     _show(lt["rows"]),
                     _show(lt["series"]),
                     _size(lt["total_relation_bytes"]),
-                    _show(lt["estimate_28_rows"]),
-                    _size(lt["estimate_28_bytes"]),
+                    _show(lt["estimate_core_rows"]),
+                    _size(lt["estimate_core_bytes"]),
                     f"{_size(est['landing_bytes'])}; "
                     f"{est['landing_bytes_per_period_received']} bytes a period "
                     "as received",

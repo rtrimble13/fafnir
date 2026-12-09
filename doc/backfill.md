@@ -848,7 +848,7 @@ fafnir indicators backfill --tier core          # after the pilot review and a d
   ([#344](https://github.com/rtrimble13/fafnir/issues/344)).
   `fafnir indicators pilot-review` gathers the review's evidence from the
   warehouse: vintage counts against ALFRED's, the lag rules and bounds, rows and
-  bytes scaled to the core tier's 28 series, each series' backfill time, the DQ
+  bytes scaled to the core tier's 27 series, each series' backfill time, the DQ
   flags with dorq's shadow, and three as-of reads per series to check by hand
   ([operations.md](operations.md#fafnir-indicators-pilot-review)).
 - **Restartable by series.** Each series commits on its own. A backfill stopped

@@ -53,7 +53,7 @@ modelling, capital market assumptions and portfolio optimization.
 
 At the end:
 
-- fafnir holds the 27 core series, 2 recession labels and 3 inputs, with every ALFRED
+- fafnir holds the 26 core series, 2 recession labels and 3 inputs, with every ALFRED
   vintage. A registry lets series be added, retired and reclassified at any time with
   no schema change.
 - Three panels, three composites and a business-cycle regime probability are read as
@@ -85,7 +85,7 @@ The owner's Gate A answers, in summary. They are dated in the
 | Question | Decision | ADR |
 |---|---|---|
 | Capabilities (Q1) | The four uses, plus real-time versus revised research, macro betas, a real-time recession reading with a skill, and regime-conditional premia | fu 0011; alpha-tango 0003 |
-| Inventory (Q2) | 27 core series (4 derived by fafnir), 2 labels, 3 inputs; 12 extended later; no paid data | fafnir 0034; the [inventory](../indicators/inventory.toml) |
+| Inventory (Q2) | 26 core series (4 derived by fafnir; BAA10Y dropped 2026-12-09), 2 labels, 3 inputs; 12 extended later; no paid data | fafnir 0034; the [inventory](../indicators/inventory.toml) |
 | Loading (Q3) | ADR 0027's path generalised: dismal's full-vintage mode, a landing table, append-only realtime periods, a restartable backfill, a nightly upkeep step, production loads by the operator | fafnir 0035; dismal 0022 |
 | Diagnostics and dorq (Q4) | fafnir's SQL checks own the gate; dorq runs in shadow with no change; fu gains a generic time-series layer and a macro layer | fafnir 0035; fu 0011 |
 | Space (Q5) | No volume grows; the pilot measures | [sizing report](indicators-sizing.md) |
@@ -174,7 +174,7 @@ Work stops at each gate until the owner approves.
 | Pilot review | the full core load | the six pilot series: vintage counts against ALFRED, the lag rules and bounds set, DQ results, dorq shadow results, measured rows, size and time against the [sizing report](indicators-sizing.md), and a sample of as-of reads checked by hand against ALFRED |
 | Production load | the full core backfill in production | the owner's explicit confirmation, after a logical dump |
 | Destructive SQL | any `DROP`, `TRUNCATE`, unscoped `DELETE` or `UPDATE`, and any purge, at any time | the owner's explicit confirmation |
-| Licence reading (**done 2026-12-09**, ADR 0034's amendment) | loading `UMCSENT`, `BAA10Y` and the regional Fed series | the owner's reading of each series' terms, recorded in the inventory (ADR 0034) |
+| Licence reading (**done 2026-12-09**, ADR 0034's amendment) | loading `UMCSENT` and the regional Fed series; `BAA10Y` dropped | the owner's reading of each series' terms, recorded in the inventory (ADR 0034) |
 | Regime model review | publishing the first regime model version | its evaluation against NBER dates (filtered and smoothed paths, each labelled), parameter stability across the expanding window, and convergence across the backfill (fu ADR 0012) |
 | Phase 3 sign-off | handover | the traceability evidence, the leakage tests, a backfill reproduced from landing, real-time versus revised results on the core panel |
 
@@ -188,7 +188,7 @@ Work stops at each gate until the owner approves.
 | Apply the EI-2 migration in production; upgrade the host after each release | EI-2 on |
 | `fafnir indicators sync` in production after each reviewed inventory change | EI-3 on |
 | Run the pilot and the full backfill, after a logical dump | EI-8 |
-| Read and record the licence terms of `UMCSENT`, `BAA10Y` and the regional Fed series (done 2026-12-09; BAA10Y's full load open) | EI-8 |
+| Read and record the licence terms of `UMCSENT`, `BAA10Y` and the regional Fed series (done 2026-12-09; BAA10Y dropped from the core tier the same day) | EI-8 |
 | Install fu's regime model on the host and enable its nightly step | EI-14 |
 | Publish the first regime model version (after review) | EI-14 |
 
@@ -270,7 +270,7 @@ The evidence column is filled in as milestones close. EI-12 completes it.
 ## Definition of done
 
 - Every decision is an Accepted ADR, and every roadmap is current.
-- The 27 core series, 2 labels and 3 inputs are loaded in production with every ALFRED
+- The 26 core series, 2 labels and 3 inputs are loaded in production with every ALFRED
   vintage. The nightly step adds new vintages and passes its DQ checks. dorq's shadow
   results are reported.
 - The three panels and three composites read as of any date and as latest, through
@@ -312,6 +312,7 @@ The evidence column is filled in as milestones close. EI-12 completes it.
 | 2026-12-06 | Q13: nightly after rates; `fafnir-indicators` skill; operator actions; dismal adopts release-on-merge | owner | ADR 0035; dismal 0021 |
 | 2026-12-06 | Phase 1 proposals: ADR and milestone numbering; the registry tables; `cb_style_v1`; the open items | lead engineer | this planning set |
 | 2026-12-06 | **Gate B: the planning set approved; the recession probit dropped (EI-R15 stands)**; agent `sync` only with per-change authorisation; `area:indicators` created; fit and arima-garch notes applied; statsmodels test-only in fu; composite base year 2016 and half-member rule | owner | [Decided at Gate B](#decided-at-gate-b); ADRs accepted in every repository |
+| 2026-12-09 | Licence reading: FRED data stored for the owner's own use; UMCSENT loaded `third_party`; the Reserve Banks' series `third_party`; **BAA10Y dropped from the core tier** on Moody's terms (NFCI stays the credit signal), so the core is 26 panel series and 27 fetched | owner | ADR 0034, amendment of 2026-12-09; inventory |
 
 ## Appendix A: labels
 

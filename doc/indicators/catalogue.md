@@ -34,7 +34,6 @@
 | `UMCSENT` | University of Michigan: Consumer Sentiment | fred | M | leading | +1 | leading (sym_pct) | -13 (n=5) | -4 (n=5) | 1998-07-31 | 339 | third_party | substitute for CB consumer expectations | University of Michigan copyright: check terms; Read 2026-12-09, accepted by the owner: FRED marks it "Copyrighted: Citation Required"; its notes say "Copyright, 2016, Surveys of Consumers, University of Michigan. Reprinted with permission." and that the data is delayed by 1 month at the source's request. Cite as "Surveys of Consumers, University of Michigan, University of Michigan: Consumer Sentiment [UMCSENT], retrieved from FRED, Federal Reserve Bank of St. Louis" (https://fred.stlouisfed.org/series/UMCSENT). |
 | `NOCDFSA066MSFRBPHI` | Current New Orders; Diffusion Index for Federal Reserve District 3: Philadelphia | fred | M | leading | +1 | leading (diff) | -16 (n=5) | -4 (n=8) | 2015-04-16 | 148 | third_party | substitute for ISM new orders | Philadelphia Fed survey; Read 2026-12-09, reclassified by the owner from public: FRED marks it "Copyrighted: Citation Required" with no terms in its notes, and a Reserve Bank is not a U.S. government agency. Cite the Federal Reserve Bank of Philadelphia, retrieved from FRED (https://fred.stlouisfed.org/series/NOCDFSA066MSFRBPHI). |
 | `NFCI` | Chicago Fed National Financial Conditions Index | fred | W | leading | −1 | leading (diff) | -11 (n=5) | -5 (n=6) | 2011-05-25 | 807 | third_party | substitute for CB Leading Credit Index | weekly; Read 2026-12-09, reclassified by the owner from public: FRED marks it "Copyrighted: Citation Required" with no terms in its notes, and a Reserve Bank is not a U.S. government agency. Cite the Federal Reserve Bank of Chicago, retrieved from FRED (https://fred.stlouisfed.org/series/NFCI). |
-| `BAA10Y` | Moody's Seasoned Baa Corporate Bond Yield Relative to Yield on 10-Year Treasury Constant Maturity | fred | D | leading | −1 |  | -15 (n=4) | -1.5 (n=4) | 2014-01-27 | 3013 | third_party | substitute for CB LCI; credit spread | Moody's data: check terms; Read 2026-12-09: FRED marks it "Copyrighted: Citation Required"; its notes carry Moody's terms, that the information may not be redistributed or resold "or stored for subsequent use for any such purpose" without Moody's prior written consent (https://fred.stlouisfed.org/series/BAA10Y). Left out of the EI-8 pilot by the owner, with T10Y3M in its place; whether the full core load stores it is the owner's decision before #344 (ADR 0034, amendment of 2026-12-09). |
 | `PAYEMS` | All Employees, Total Nonfarm | fred | M | coincident | +1 | coincident (sym_pct) | -1 (n=11) | +1.5 (n=10) | 1955-05-06 | 862 | public | CB CEI |  |
 | `W875RX1` | Real personal income excluding current transfer receipts | fred | M | coincident | +1 | coincident (sym_pct) | +0 (n=5) | -0.5 (n=6) | 2010-05-28 | 198 | public | CB CEI |  |
 | `CMRMTSPL` | Real Manufacturing and Trade Industries Sales | fred | M | coincident | +1 | coincident (sym_pct) | +0 (n=7) | -1 (n=7) | 2013-06-14 | 160 | public | CB CEI |  |
@@ -96,9 +95,9 @@ lagging composite. These are composites in the Conference Board's style, never i
 
 | | Series |
 |---|---|
-| Core panel series | 27 (4 derived by fafnir) |
+| Core panel series | 26 (4 derived by fafnir) |
 | Core labels | 2 |
 | Core inputs (panel `none`) | 3 |
-| Fetched from FRED in v1 | 28 |
+| Fetched from FRED in v1 | 27 |
 | Composites | 3 |
 | Extended | 12 |

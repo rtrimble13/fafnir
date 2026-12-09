@@ -284,16 +284,16 @@ def test_every_section_reports_what_the_tables_hold(piloted):
     assert total["vintage_rows"] == 8 and total["landing_periods"] == 8
     assert total["landing_documents"] == 4
 
-    # the tables, scaled linearly to 28 series
+    # the tables, scaled linearly to the core tier's 27 series
     vt, lt = s["size"]["tables"]
     assert (vt["table"], vt["rows"], vt["series"]) == ("core.indicator_vintage", 8, 2)
-    assert vt["estimate_28_rows"] == 112
+    assert vt["estimate_core_rows"] == 108  # 8 x 27 / 2
     assert vt["total_relation_bytes"] == db.fetchval(
         "SELECT pg_total_relation_size('core.indicator_vintage')"
     )
-    assert vt["estimate_28_bytes"] == vt["total_relation_bytes"] * 14
-    assert (lt["rows"], lt["series"], lt["estimate_28_rows"]) == (4, 2, 56)
-    assert s["size"]["scale_to"] == 28 and "ESTIMATE" in s["size"]["scaling_rule"]
+    assert vt["estimate_core_bytes"] == round(vt["total_relation_bytes"] * 27 / 2)
+    assert (lt["rows"], lt["series"], lt["estimate_core_rows"]) == (4, 2, 54)
+    assert s["size"]["scale_to"] == 27 and "ESTIMATE" in s["size"]["scaling_rule"]
 
     # time: one backfill run, its wall time, and each series' share by its stamp
     run = db.fetchone(
@@ -525,8 +525,10 @@ def test_the_sample_is_the_nearest_rank_percentiles():
 
 
 def test_the_scale_up_is_linear_in_the_series():
-    assert pilot._scaled(6_000, 6) == 28_000
-    assert pilot._scaled(100, 3) == 933
+    assert pilot._scaled(6_000, 6) == 27_000
+    assert pilot._scaled(100, 7) == 386  # 385.71...
+    # halves round to even: 13.5 and 40.5
+    assert (pilot._scaled(1, 2), pilot._scaled(3, 2)) == (14, 40)
     assert pilot._scaled(5, 0) is None
 
 
