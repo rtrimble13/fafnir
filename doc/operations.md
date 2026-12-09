@@ -2183,8 +2183,12 @@ The first load on a host, each step the operator's:
 7. **Pilot**: `fafnir indicators backfill --series <the pilot six> --dry-run`, then
    for real, then `fafnir indicators replay` and a second `fafnir ingest indicators
    --series <the six>` that must add nothing
-   ([backfill.md](backfill.md#economic-indicators-ei-3-ei-8)). The pilot review
-   (EI-8) decides the full core load.
+   ([backfill.md](backfill.md#economic-indicators-ei-3-ei-8)). Then gather the
+   pilot review's evidence: `fafnir indicators pilot-review --format markdown`
+   ([below](#fafnir-indicators-pilot-review)), with `df -h`, `free -h` and dismal's
+   installed size beside it, posted to
+   [#343](https://github.com/rtrimble13/fafnir/issues/343). The pilot review
+   (EI-8) decides the full core load: the owner approves it there.
 
 `fafnir ingest indicators` is the nightly's command once EI-9 adds it to
 `daily_update.sh`; until then it is run by hand. A failed series is in its table
@@ -2193,6 +2197,49 @@ The first load on a host, each step the operator's:
 drift is resolved by checking FRED's change and, if it is the same series, putting
 the new units or adjustment in the inventory and syncing; a different series is a
 new code.
+
+### `fafnir indicators pilot-review`
+
+The evidence the owner's pilot review gate reads (EI-8,
+[#343](https://github.com/rtrimble13/fafnir/issues/343); the master roadmap's
+[gates](plans/operation-fafnir-indicators-master-roadmap.md#gates)). It **writes
+nothing**: one read-only transaction (`SET TRANSACTION READ ONLY`), rolled back,
+and no network call. It refuses a warehouse without migration 0057's tables or
+0058's reads.
+
+```bash
+F=/opt/fafnir/.venv/bin/fafnir
+sudo -u fafnir $F indicators pilot-review                     # the pilot six
+sudo -u fafnir $F indicators pilot-review --format markdown > /tmp/pilot-review.md
+sudo -u fafnir $F indicators pilot-review --series PAYEMS,GDPC1,ICSA,INDPRO,AWHMAN,T10Y3M \
+    --format json                                             # a substituted pilot
+df -h; free -h; du -sh /opt/dismal                            # the shell's facts, beside it
+```
+
+`--series` defaults to the pilot six (PAYEMS, GDPC1, ICSA, INDPRO, UMCSENT,
+BAA10Y); name the substitutes when the licence reading moved UMCSENT and BAA10Y
+out. `--inventory` names the file `vintages_measured` is read from (default the
+repository's). `--format markdown` is what goes into the issue: a header with the
+fafnir version, the series and the time it ran (the database's `now()`, labelled
+as such: it is not evidence), then one table per section. `--format json` is one
+object with sorted keys; every decimal is text, never a float.
+
+What it reports, per series and in total:
+
+| Section | What | A problem (`!!`) when |
+|---|---|---|
+| Registry | the latest lifecycle record, the lag rule, the bounds | the series is not registered or not active, or a fetched series has no lag rule, or any series no bounds |
+| Vintages | distinct `realtime_start` dates stored, against the `vintage_dates` of the series' latest landed full-vintage document (ALFRED's own list as of that load; only stored dates up to its last one are compared, so a later nightly load is no difference), with the inventory's `vintages_measured` (Phase 0) beside | the counts differ, or a date is in one list and not the other (named), or no full-vintage document is landed |
+| Size | per series: vintage rows and their bytes (`pg_column_size`), landed documents and their bytes as stored (after JSONB and TOAST compression) and as received, and the bytes per realtime period both ways; per table: rows, series held and `pg_total_relation_size`; beside the [sizing report](plans/indicators-sizing.md)'s estimates | never: the owner compares |
+| Scale-up | each table's rows and bytes × 28 ÷ the series it holds: linear in the series count, to the core tier's 28 fetched series, and labelled ESTIMATE | never |
+| Time | each `indicators-backfill` run that named the series: status, the run's wall time, the series' new and rejected rows, and its own seconds: from its landed documents' stamp (its transaction's start) to the next series' stamp, or the run's end | no backfill run names the series, a run did not end `success`, or it failed the series |
+| DQ | the open `indicator_*` flags of the series, by check and severity, and dorq's newest shadow run beside them (shadow: gates nothing) | any open flag (the exit criterion is "DQ clean or explained"), no shadow run on file, or a series the shadow run did not judge |
+| Hand checks | three as-of reads per FRED series: the 25th, 50th and 75th percentile of its distinct `realtime_start` dates (nearest rank, no randomness); for each vintage date V, the latest observation that vintage stored, read as of V + 1 day, strict, through `mart.fn_indicator_transform` (the read `duk macro` makes); the ALFRED page to open (choose vintage V) and the FRED API request that answers the same (add `&api_key=`) | fafnir serves no value, or a value or vintage other than the stored row's |
+
+A person opens each hand check's ALFRED page and compares the value; the command
+fetches nothing. A withdrawn value is served as no value, as ALFRED shows `.`.
+`df -h`, `free -h` and dismal's installed size are the shell's, recorded beside the
+output. Exits 0 whatever it finds, like `fafnir indicators report`.
 
 ### `fafnir indicators purge`
 

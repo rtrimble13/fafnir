@@ -12510,6 +12510,88 @@ def indicators_report(ctx, night, path, fmt):
         click.echo(line)
 
 
+@indicators.command("pilot-review")
+@click.option(
+    "--series",
+    "series",
+    help="These series, comma-separated (default: the pilot six, "
+    "PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y).",
+)
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="For vintages_measured. Default: the repository's "
+    "doc/indicators/inventory.toml.",
+)
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["table", "json", "markdown"]),
+    default="table",
+    show_default=True,
+    help="json: one object on stdout; markdown: the gate's evidence, to paste "
+    "into the issue.",
+)
+@click.pass_context
+def indicators_pilot_review(ctx, series, path, fmt):
+    """The pilot review's evidence (EI-8, #343). Read-only; writes nothing.
+
+    \b
+      fafnir indicators pilot-review
+      fafnir indicators pilot-review --series PAYEMS,GDPC1 --format json
+      fafnir indicators pilot-review --format markdown > pilot-review.md
+
+    Per series and in total: the registry (lifecycle, lag rule, bounds); the
+    realtime periods stored against ALFRED's vintage dates in the latest landed
+    full-vintage document; rows and bytes in the vintage and landing tables, and
+    their linear scale-up to the core tier's 28 series (an estimate); each
+    backfill run's wall time; the open indicator_* flags and dorq's shadow
+    beside them; and three as-of reads per series, chosen by a fixed rule, with
+    the ALFRED page to check each by hand. It fetches nothing. One read-only
+    transaction, rolled back. Lines starting "!!" are problems; it exits 0
+    whatever it finds.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.dq import dorq as dorq_engine
+    from fafnir.dq import dorq_indicators
+    from fafnir.indicators import inventory as inv
+    from fafnir.indicators import pilot
+
+    cfg = ctx.obj["config"]
+    codes = _split_symbols(series) or list(pilot.PILOT_SERIES)
+    measured = None
+    try:
+        target = Path(path) if path else inv.find_inventory()
+        measured = {
+            str(e.get("code")): e.get("vintages_measured")
+            for e in inv.read_toml(target).get("series") or []
+            if isinstance(e, dict)
+        }
+    except (OSError, inv.InventoryRefused) as exc:
+        # The review still runs; it says what it could not set beside ALFRED's.
+        click.echo(f"!! the inventory was not read: {exc}", err=True)
+    with Database(cfg.dsn) as database:
+        database.execute("SET TRANSACTION READ ONLY")
+        missing = pilot.tables_ready(database)
+        if missing:
+            database.rollback()
+            raise click.ClickException(missing)
+        shadow = dorq_indicators.newest_shadow(dorq_engine.settings_from(cfg))
+        section = pilot.build(database, codes, measured=measured, shadow_file=shadow)
+        database.rollback()
+    if fmt == "json":
+        click.echo(json.dumps(pilot.jsonable(section), indent=2, sort_keys=True))
+        return
+    lines = (
+        pilot.render_markdown(section) if fmt == "markdown" else pilot.render(section)
+    )
+    for line in lines:
+        click.echo(line)
+
+
 @indicators.command("purge")
 @click.argument("code")
 @click.option(
