@@ -263,6 +263,40 @@ where verifiers read the brief two ways. They follow its wording.
   for a stored bar's volume); the issuer's split ratio between the stored and the
   sources' prices, with the split stored nowhere, is `scale_error`.
 
+The rules below were decided on Phase 1 cycle `2026-12-08-bars` (2026-12-09, #267).
+Every batch that met each case read it the same way, so no unit was re-judged; they
+are written down so later cycles read them alike. They follow the brief's wording.
+
+- **A missing bar anywhere in the listed life.** `missing_bar` covers any session in
+  the security's listed life on which a source shows a trade and no bar is stored,
+  whether or not stored bars sit nearby on either side (a stretch whose bars were
+  deleted, the weeks before a series' first stored bar). Give `first`/`last` only when a
+  source shows a stop running to the night. A trade is proven by a FINRA venue or
+  consolidated row under a former ticker of the same registrant (same EDGAR CIK), or by
+  a source row whose open, high, low and close differ (2026-12-03 rule); either is
+  enough.
+- **A null unit after the shares ceased to exist.** When an issuer or venue record
+  shows the shares were exchanged, cancelled or delisted before the item's date (a
+  merger's exchange, a Form 25 effective with no later OTC trading), and the sources'
+  series ends before it, the unit is `correct` / `no_trading`.
+- **A source under a successor ticker.** A source series under a later ticker of the
+  same registrant (same CIK, after an EDGAR rename or a SPAC's completion) is evidence
+  for this security once its overlap with the stored bars matches. Name both tickers in
+  the note.
+- **A real move from a carried quote.** When a source's prior close is a carried
+  zero-volume quote, the move is measured from the last traded close. Where that quote
+  equals the last traded close, `real_move` and `matches_source` are both `correct`;
+  prefer `real_move` when the move is 20% or more.
+- **Settled by the wording** (2026-12-08-bars): a FINRA row proves a trade even when its
+  share count is fractional or repeats from day to day; an adjusted source volume that
+  rounds to a nonzero count disagrees with a stored 0, and one source cannot settle a
+  volume, so the unit is `unverifiable` (the 2026-12-04 rule on a stored 0 covers only a
+  source that states no volume); two filings that give different ranges for the same
+  period settle nothing, so the unit is `unverifiable`; a split held on another date
+  whose real ex-date is the item's date is `split_misdated` even when its ratio is also
+  wrong, with the ratio in the note; a high or low outside tolerance is `bad_price` on a
+  day whose close moved 20% or more.
+
 ## Verdicts
 
 One JSON object per item, one per line, written to your output file:
