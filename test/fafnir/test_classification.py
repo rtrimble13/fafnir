@@ -20,7 +20,7 @@ from fafnir.dq import checks
 from fafnir.dq import recheck as dq_recheck
 from fafnir.ingest import classification as cls
 from fafnir.ingest.classification import Interval, build_intervals, for_security
-from fafnir.sources.base import TransientSourceError
+from fafnir.sources.base import SourceError, TransientSourceError
 from fafnir.sources.edgar import EdgarClient, IndexEntry, ParsedHeader
 
 D = date
@@ -173,6 +173,9 @@ class FakeEdgar:
         # Accession -> how many more requests for it answer 502 (the client makes
         # four a read): 4 fails one read, a large number every read (#322).
         self.failing: dict[str, int] = {}
+        # Quarters whose quarterly index EDGAR serves with its header and no line,
+        # as it serves 2012 Q2-Q4 (2026-12-09); their daily indexes are whole.
+        self.empty_quarters: set[tuple[int, int]] = set()
 
     def _missing(self):
         if self.missing == 403:
@@ -193,6 +196,8 @@ class FakeEdgar:
             year, q = url.split("/full-index/")[1].split("/")[:2]
             year, q = int(year), int(q[3])
             rows = [f for f in self.filings if cls.quarter_of(f[2]) == (year, q)]
+            if (year, q) in self.empty_quarters:
+                rows = []
             return _Resp(200, gzip.compress(self._index(rows)))
         if "/daily-index/" in url:
             day = D(*map(int, (url[-12:-8], url[-8:-6], url[-6:-4])))
@@ -530,6 +535,88 @@ def test_the_as_of_read_has_no_look_ahead(amzn):
     assert _as_of(db, D(2023, 1, 31)) == {}
 
 
+# -- an empty quarterly index, and watermarks that only move forward ----------
+
+_WHOLE = dict(
+    mode="backfill", from_quarter=(2023, 2), to_quarter=(2024, 1), today=D(2024, 6, 1)
+)
+
+
+@pytest.mark.integration
+def test_an_empty_quarterly_index_is_read_from_the_daily_indexes(amzn):
+    # 2026-12-09: EDGAR's quarterly indexes for 2012 Q2-Q4 list no filing. The
+    # backfill took each as a quarter with nothing to read, landed no header and
+    # moved its watermark past all three in four seconds.
+    db, sid, _, fake = amzn
+    fake.empty_quarters = {(2023, 3), (2023, 4)}
+    result = cls.load_classification(db, _client(fake), **_WHOLE)
+    assert result.quarters_from_days == ["2023Q3", "2023Q4"]
+    assert result.as_dict()["quarters_from_days"] == ["2023Q3", "2023Q4"]
+    assert any("/daily-index/2023/QTR3/" in u for u in fake.requests)
+    assert not any("/daily-index/2023/QTR2/" in u for u in fake.requests)
+    landed = db.fetchall(
+        "SELECT form_type, filing_date FROM landing.edgar_filing_header "
+        "ORDER BY filing_date"
+    )
+    assert [(r["form_type"], r["filing_date"]) for r in landed] == [
+        ("10-Q", D(2023, 5, 10)),
+        ("10-Q", D(2023, 8, 9)),
+        ("10-Q", D(2023, 11, 8)),
+        ("10-K", D(2024, 2, 7)),
+    ]
+    assert _history(db, sid)[-1] == ("5961", D(2023, 11, 8), None, "filed")
+    assert repo.get_watermark(db, "edgar", "filing-headers") == D(2024, 3, 31)
+
+
+@pytest.mark.integration
+def test_a_quarter_with_no_index_of_any_kind_stops_the_backfill_at_it(amzn):
+    db, _, _, fake = amzn
+    fake.empty_quarters = {(2023, 3)}
+    fake.filings = [f for f in fake.filings if cls.quarter_of(f[2]) != (2023, 3)]
+    with pytest.raises(SourceError, match="2023Q3"):
+        cls.load_classification(db, _client(fake), **_WHOLE)
+    # Q2 is read and stands; the watermark stops before the quarter it could not read.
+    assert repo.get_watermark(db, "edgar", "filing-headers") == D(2023, 6, 30)
+    assert db.fetchval("SELECT count(*) FROM landing.edgar_filing_header") == 1
+
+
+@pytest.mark.integration
+def test_a_backfill_over_an_earlier_quarter_leaves_the_watermark(amzn):
+    db, _, _, fake = amzn
+    fake.empty_quarters = {(2023, 3)}
+    cls.load_classification(db, _client(fake), **_WHOLE)
+    fake.empty_quarters = set()
+    again = cls.load_classification(
+        db,
+        _client(fake),
+        mode="backfill",
+        from_quarter=(2023, 3),
+        to_quarter=(2023, 3),
+        today=D(2024, 6, 1),
+    )
+    assert again.quarters == ["2023Q3"] and again.watermark is None
+    assert repo.get_watermark(db, "edgar", "filing-headers") == D(2024, 3, 31)
+
+
+@pytest.mark.integration
+def test_a_nightly_over_an_earlier_day_leaves_the_watermark(amzn):
+    # ``--date`` on a day long past once set the nightly's watermark to it: the
+    # next nightly would have read every daily index since.
+    db, sid, _, fake = amzn
+    repo.set_watermark(db, "edgar", "daily-index", D(2024, 5, 6))
+    result = cls.load_classification(
+        db,
+        _client(fake),
+        mode="nightly",
+        days=[D(2023, 8, 9), D(2023, 8, 12)],
+        today=D(2024, 5, 7),
+    )
+    assert result.days == ["2023-08-09"] and result.fetched == 1
+    assert result.watermark is None
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 6)
+    assert _history(db, sid)[-1][:2] == ("2731", D(2023, 8, 9))
+
+
 # -- a header EDGAR will not serve (#322) ---------------------------------------
 
 
@@ -701,6 +788,50 @@ def test_scattered_failures_end_the_run_past_their_share(no_db):
     fail = {e.cik: 99 for e in entries[::50]}
     result = _fetch(_Client(fail), entries)
     assert len(result.unanswered) == 20 and len(no_db) == 980
+
+
+class _DailyOnly:
+    """A client that holds daily indexes for some days and none for the rest."""
+
+    def __init__(self, days):
+        self.days = dict(days)
+        self.asked = []
+
+    def daily_index(self, day):
+        self.asked.append(day)
+        return self.days.get(day)
+
+
+def _entry(cik, day):
+    return IndexEntry("10-Q", "SYNTHETIC CO", cik, day, f"edgar/data/{cik}/x.txt")
+
+
+def test_an_empty_quarter_is_gathered_from_its_weekdays_daily_indexes():
+    a, b = _entry("0000000001", D(2012, 4, 2)), _entry("0000000002", D(2012, 6, 29))
+    client = _DailyOnly({D(2012, 4, 2): [a], D(2012, 6, 29): [b]})
+    assert cls._quarter_from_days(client, (2012, 2)) == [a, b]
+    # Every weekday of the quarter is asked for, and no weekend day.
+    assert client.asked[0] == D(2012, 4, 2) and client.asked[-1] == D(2012, 6, 29)
+    assert len(client.asked) == 65
+    assert all(d.weekday() < 5 for d in client.asked)
+
+
+def test_a_quarter_with_no_daily_index_either_is_an_error():
+    with pytest.raises(SourceError, match="2012Q3"):
+        cls._quarter_from_days(_DailyOnly({}), (2012, 3))
+
+
+def test_a_watermark_only_moves_forward(monkeypatch):
+    marks = {}
+    monkeypatch.setattr(repo, "get_watermark", lambda db, s, e: marks.get(e))
+    monkeypatch.setattr(
+        repo, "set_watermark", lambda db, s, e, day: marks.__setitem__(e, day)
+    )
+    assert cls._advance(None, "filing-headers", D(2016, 6, 30))
+    assert not cls._advance(None, "filing-headers", D(2012, 6, 30))
+    assert not cls._advance(None, "filing-headers", D(2016, 6, 30))
+    assert cls._advance(None, "filing-headers", D(2016, 9, 30))
+    assert marks == {"filing-headers": D(2016, 9, 30)}
 
 
 @pytest.mark.integration
