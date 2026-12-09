@@ -328,6 +328,8 @@ only), which is the owner's decision. The exit criteria wait for EI-8's pilot.
    AWHMAN and T10Y3M and states the substitution.
 2. **Pilot review** (owner): see the master roadmap's [gates](operation-fafnir-indicators-master-roadmap.md#gates).
    Measured rows, size and time are compared with the [sizing report](indicators-sizing.md).
+   `fafnir indicators pilot-review` gathers the evidence, read-only, for the issue
+   ([operations.md](../operations.md#fafnir-indicators-pilot-review)).
 3. **Full core load**: a logical dump, then the owner's explicit confirmation, then the
    backfill of the remaining core series and inputs.
 

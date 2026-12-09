@@ -101,5 +101,11 @@ At the EI-8 pilot review, the operator records:
 - the landing bytes per realtime period after JSONB compression;
 - dismal's installed size.
 
+`fafnir indicators pilot-review` reports the middle three from the warehouse, and
+this report's estimates beside them
+([operations.md](../operations.md#fafnir-indicators-pilot-review)). The scale-up is
+linear: each table's rows and bytes × 28 ÷ the series it holds. The first and the
+last are the shell's, recorded beside its output.
+
 At EI-13 and EI-14 the operator measures the composite and regime rows actually stored.
 Each measurement replaces its estimate in this report, labelled MEASURED.

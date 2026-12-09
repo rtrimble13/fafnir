@@ -837,6 +837,7 @@ adjustment in the inventory and synced, and the release calendar loaded.
 fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y --dry-run
 fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y
 fafnir indicators replay --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y
+fafnir indicators pilot-review --format markdown    # the review's evidence; read-only
 fafnir indicators backfill --tier core          # after the pilot review and a dump
 ```
 
@@ -845,6 +846,11 @@ fafnir indicators backfill --tier core          # after the pilot review and a d
   [sizing report](plans/indicators-sizing.md#what-the-pilot-measures), then the full
   core tier after a logical dump and the owner's confirmation
   ([#344](https://github.com/rtrimble13/fafnir/issues/344)).
+  `fafnir indicators pilot-review` gathers the review's evidence from the
+  warehouse: vintage counts against ALFRED's, the lag rules and bounds, rows and
+  bytes scaled to the core tier's 28 series, each series' backfill time, the DQ
+  flags with dorq's shadow, and three as-of reads per series to check by hand
+  ([operations.md](operations.md#fafnir-indicators-pilot-review)).
 - **Restartable by series.** Each series commits on its own. A backfill stopped
   midway (killed, or a source unreachable) and run again continues each series from
   its watermark: a series already loaded adds nothing, and the rest load as an
