@@ -12545,7 +12545,7 @@ def indicators_pilot_review(ctx, series, path, fmt):
     Per series and in total: the registry (lifecycle, lag rule, bounds); the
     realtime periods stored against ALFRED's vintage dates in the latest landed
     full-vintage document; rows and bytes in the vintage and landing tables, and
-    their linear scale-up to the core tier's 28 series (an estimate); each
+    their linear scale-up to the core tier's 27 series (an estimate); each
     backfill run's wall time; the open indicator_* flags and dorq's shadow
     beside them; and three as-of reads per series, chosen by a fixed rule, with
     the ALFRED page to check each by hand. It fetches nothing. One read-only

@@ -96,10 +96,11 @@ def test_the_gate_runs_from_the_checkout_on_the_standard_library_alone():
 def test_the_real_inventory_parses_to_the_approved_counts():
     inventory = inv.load(INVENTORY)
     entries = list(inventory.series.values())
-    assert len(entries) == 47
+    # 47 until the owner dropped BAA10Y from the core tier on 2026-12-09 (ADR 0034)
+    assert len(entries) == 46
     assert inventory.composites == ("EI_LEADING", "EI_COINCIDENT", "EI_LAGGING")
     core = [s for s in entries if s.tier == "core" and not s.is_composite]
-    assert len(core) == 32
+    assert len(core) == 31  # 26 panel series, 2 labels, 3 inputs
     assert len([s for s in entries if s.tier == "extended"]) == 12
     assert len([s for s in entries if s.is_derived and not s.is_composite]) == 4
     # Nothing the inventory leaves unset is filled in by the parser.

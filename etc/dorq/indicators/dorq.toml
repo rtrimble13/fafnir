@@ -51,7 +51,6 @@ frequency = "auto"   # each series' own is set from the registry, per run
 # test/fafnir/test_dq_indicators_dorq.py.
 [profiles.difference]
 match = { series = [
-    "BAA10Y",               # a spread, percent
     "BAMLH0A0HYM2",         # a spread, percent
     "CFNAIMA3",             # an index centred on zero
     "DFF",                  # a rate, percent; near zero for years

@@ -3,6 +3,8 @@
 # Status: approved at Gate B, 2026-12-06 (Operation Fafnir: Economic Indicators). Not yet synced.
 # Decided at Gate A (doc/plans/indicators-decision-brief.md#gate-a-decisions):
 # 27 core panel series (4 derived by fafnir), 2 labels, 3 inputs, 3 composites; 12 extended.
+# Since 2026-12-09, 26 core panel series: the owner dropped BAA10Y on its licence reading
+# (Moody's terms; ADR 0034, amendment of 2026-12-09). NFCI stays the credit signal.
 #
 # ADR 0031: this file is reviewed in a pull request; `fafnir indicators sync`
 # applies it to the registry (operator); doc/indicators/catalogue.md is generated from it
@@ -284,24 +286,6 @@ first_obs = "1971-01-08"
 alfred_from = "2011-05-25"
 vintages_measured = 807
 note = "weekly"
-
-[[series]]
-code = "BAA10Y"
-source = "fred"
-source_code = "BAA10Y"
-title = "Moody's Seasoned Baa Corporate Bond Yield Relative to Yield on 10-Year Treasury Constant Maturity"
-frequency = "D"
-tier = "core"
-panel = "leading"
-sign = -1
-licence = "third_party"
-licence_note = "Read 2026-12-09: FRED marks it \"Copyrighted: Citation Required\"; its notes carry Moody's terms, that the information may not be redistributed or resold \"or stored for subsequent use for any such purpose\" without Moody's prior written consent (https://fred.stlouisfed.org/series/BAA10Y). Left out of the EI-8 pilot by the owner, with T10Y3M in its place; whether the full core load stores it is the owner's decision before #344 (ADR 0034, amendment of 2026-12-09)."
-canonical = "substitute for CB LCI; credit spread"
-empirical = { method = "tp-phase0", peaks_median = -15.0, peaks_n = 4, troughs_median = -1.5, troughs_n = 4 }
-first_obs = "1986-01-02"
-alfred_from = "2014-01-27"
-vintages_measured = 3013
-note = "Moody's data: check terms"
 
 [[series]]
 code = "BAMLH0A0HYM2"

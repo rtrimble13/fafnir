@@ -2086,7 +2086,7 @@ It exits 0 when the registry matches the file afterwards, 1 when anything was
 refused or is registered but not in the file, and 2 on a usage error. Running it
 twice changes nothing the second time.
 
-**What the first sync will do.** Refuse all 47 entries of the approved inventory:
+**What the first sync will do.** Refuse all 46 entries of the approved inventory (47 before BAA10Y was dropped, 2026-12-09):
 no fetched series has a lag rule or bounds yet, and no derived series or composite
 has bounds. `measure-lags` proposes them for the FRED series from the vintages (the
 inventory's header says so), and the sync applies nothing until a reviewed change
@@ -2232,7 +2232,7 @@ What it reports, per series and in total:
 | Registry | the latest lifecycle record, the lag rule, the bounds | the series is not registered or not active, or a fetched series has no lag rule, or any series no bounds |
 | Vintages | distinct `realtime_start` dates stored, against the `vintage_dates` of the series' latest landed full-vintage document (ALFRED's own list as of that load; only stored dates up to its last one are compared, so a later nightly load is no difference), with the inventory's `vintages_measured` (Phase 0) beside | the counts differ, or a date is in one list and not the other (named), or no full-vintage document is landed |
 | Size | per series: vintage rows and their bytes (`pg_column_size`), landed documents and their bytes as stored (after JSONB and TOAST compression) and as received, and the bytes per realtime period both ways; per table: rows, series held and `pg_total_relation_size`; beside the [sizing report](plans/indicators-sizing.md)'s estimates | never: the owner compares |
-| Scale-up | each table's rows and bytes × 28 ÷ the series it holds: linear in the series count, to the core tier's 28 fetched series, and labelled ESTIMATE | never |
+| Scale-up | each table's rows and bytes × 27 ÷ the series it holds: linear in the series count, to the core tier's 27 fetched series (28 before BAA10Y was dropped, 2026-12-09), and labelled ESTIMATE | never |
 | Time | each `indicators-backfill` run that named the series: status, the run's wall time, the series' new and rejected rows, and its own seconds: from its landed documents' stamp (its transaction's start) to the next series' stamp, or the run's end | no backfill run names the series, a run did not end `success`, or it failed the series |
 | DQ | the open `indicator_*` flags of the series, by check and severity, and dorq's newest shadow run beside them (shadow: gates nothing) | any open flag (the exit criterion is "DQ clean or explained"), no shadow run on file, or a series the shadow run did not judge |
 | Hand checks | three as-of reads per FRED series: the 25th, 50th and 75th percentile of its distinct `realtime_start` dates (nearest rank, no randomness); for each vintage date V, the latest observation that vintage stored, read as of V + 1 day, strict, through `mart.fn_indicator_transform` (the read `duk macro` makes); the ALFRED page to open (choose vintage V) and the FRED API request that answers the same (add `&api_key=`) | fafnir serves no value, or a value or vintage other than the stored row's |

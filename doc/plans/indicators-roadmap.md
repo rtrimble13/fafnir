@@ -152,7 +152,7 @@ Grants follow the existing roles. Every column gets a comment.
 - The migration runs on development and on a copy of production; the owner's operator
   applies it in production.
 - `sync --dry-run` against the committed inventory lists 34 rows to add: 28 fetched,
-  4 derived, and the 2 labels counted among the fetched (see the catalogue). It also
+  4 derived (33 and 27 since BAA10Y was dropped on 2026-12-09), and the 2 labels counted among the fetched (see the catalogue). It also
   lists 3 composites, and refuses every series whose lag rule is not yet set. That
   refusal is expected until EI-3.
 
@@ -327,8 +327,8 @@ only), which is the owner's decision. The exit criteria wait for EI-8's pilot.
    done on 2026-12-09 ([ADR 0034](../adr/0034-indicator-sources-precedence-and-licensing.md),
    amendment): UMCSENT is loaded as `third_party`, and the owner left BAA10Y out of the
    pilot, with T10Y3M in its place. T10Y3M is derived from Treasury data, so the pilot
-   fetches five series. Whether the full core load stores BAA10Y is the owner's decision
-   before #344.
+   fetches five series. The owner dropped BAA10Y from the core tier the same day, so the
+   full core load (#344) does not store it.
 2. **Pilot review** (owner): see the master roadmap's [gates](operation-fafnir-indicators-master-roadmap.md#gates).
    Measured rows, size and time are compared with the [sizing report](indicators-sizing.md).
    `fafnir indicators pilot-review` gathers the evidence, read-only, for the issue

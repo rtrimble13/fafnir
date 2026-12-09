@@ -30,9 +30,9 @@ The host held 165,983 Treasury observations in `core.economic_observation` on
 T10Y3M, T10Y2Y and T10YFF are derived on read and store no rows (ADR 0033 §4).
 `TOTALSL_PI` is also derived on read.
 
-| Item | Core: 28 fetched series | With the 12 extended series | Basis |
+| Item | Core: 27 fetched series | With the 12 extended series | Basis |
 |---|---|---|---|
-| Vintage rows | about 0.3 million | about 0.5 million | 13 rows per monthly or quarterly observation (PAYEMS, an upper bound for most series), 2.5 per weekly observation, about 1 per daily observation (DFF, BAA10Y) |
+| Vintage rows | about 0.3 million | about 0.5 million | 13 rows per monthly or quarterly observation (PAYEMS, an upper bound for most series), 2.5 per weekly observation, about 1 per daily observation (DFF) |
 | Table and indexes | about 0.06 GB | about 0.1 GB | 171 bytes a row measured on fafnir's narrow facts (factor sizing), plus about 40 bytes for availability, release and landing references, plus `value_text` |
 | Landing, backfill | about 0.03 GB | about 0.05 GB | about 103 bytes of JSON per realtime period, before JSONB and TOAST compression |
 | Landing, nightly | under 0.1 GB a year | under 0.15 GB a year | incremental reads from each series' watermark |
@@ -76,7 +76,7 @@ probability of the reference month: 2 rows per run.
 |---|---|---|
 | Loader, per series | well under 0.2 GB of memory | one series' response at a time |
 | Nightly load | about 30 dismal calls, minutes | under FRED's 120 requests a minute (DOCUMENTED in dismal; live UNVERIFIED) |
-| Backfill, core | under an hour of requests | 28 series, each a few chunked requests (dismal ADR 0022) |
+| Backfill, core | under an hour of requests | 27 series, each a few chunked requests (dismal ADR 0022) |
 | Composite update, nightly | seconds | three composites, 800 months, only on release days |
 | Composite backfill | minutes | about 2,000 as-of dates × 3 composites |
 | Regime run (fu), nightly | seconds to a minute | one Markov-switching fit on about 800 monthly observations; UNVERIFIED until fu's EI-14 times it |
@@ -96,7 +96,7 @@ At the EI-8 pilot review, the operator records:
 
 - `df -h` and `free -h` on the host;
 - rows and bytes (`pg_total_relation_size`) of the vintage and landing tables after
-  six series, scaled to 28;
+  six series, scaled to 27;
 - the backfill's wall time per series;
 - the landing bytes per realtime period after JSONB compression;
 - dismal's installed size.
@@ -104,7 +104,7 @@ At the EI-8 pilot review, the operator records:
 `fafnir indicators pilot-review` reports the middle three from the warehouse, and
 this report's estimates beside them
 ([operations.md](../operations.md#fafnir-indicators-pilot-review)). The scale-up is
-linear: each table's rows and bytes × 28 ÷ the series it holds. The first and the
+linear: each table's rows and bytes × 27 ÷ the series it holds. The first and the
 last are the shell's, recorded beside its output.
 
 At EI-13 and EI-14 the operator measures the composite and regime rows actually stored.

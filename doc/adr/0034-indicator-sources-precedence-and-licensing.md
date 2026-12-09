@@ -131,7 +131,10 @@ follows. Each series' `licence_note` in the inventory quotes what FRED says.
    Moody's consent. §4 says a series whose terms forbid storage is not loaded; whether
    these terms forbid storage for the owner's own use, and so whether the full core
    load (#344) stores it, is the owner's decision before that load. Until then it stays
-   in the inventory, `third_party`, and is not backfilled.
+   in the inventory, `third_party`, and is not backfilled. *Decided the same day: the
+   owner dropped `BAA10Y` from the core tier, and it is removed from the inventory and
+   from dorq's difference profile. NFCI stays the credit signal. It was never synced,
+   so no registry row is retired.*
 4. **The Reserve Banks' series** are reclassified from `public` to `third_party`:
    `NOCDFSA066MSFRBPHI`, `USPHCI` (Philadelphia), `NFCI`, `CFNAIMA3` (Chicago) and
    `NOCDINA066MNFRBNY` (New York). FRED marks each "Copyrighted: Citation Required",
