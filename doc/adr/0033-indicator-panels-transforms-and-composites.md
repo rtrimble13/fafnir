@@ -371,3 +371,15 @@ it left open, each for the owner to confirm or reverse:
   `macro_ingestion_runs` and `macro_dq` on the ops profile. None changes the
   registry (`test/fafnir_mcp/test_profiles.py`).
 
+
+## Amendment 2026-12-09: the owner accepts EI-6's choices
+
+The owner accepted, on 2026-12-09, every choice the EI-6 amendment above records: who
+is served `third_party` series (keys made with `--third-party`, `fafnir-mcp
+--third-party`, and every DSN reader, `sql_read` included, all of them the owner's
+own; if anyone else is ever given MCP, `sql_read` is removed from what they are
+served), `--lag 1` one session stricter, no point-in-time vendor reads, the CLI's
+departures from this record's wording (`--json`, `lineage`, a bare read labelled as
+the latest), and MCP's read-only operations tools writing no audit events. Since
+2026-12-09 the leading composite is `third_party` through its Reserve Bank inputs
+([ADR 0034](0034-indicator-sources-precedence-and-licensing.md), amendment of that date).

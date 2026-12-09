@@ -108,3 +108,37 @@ reader is known to be the owner's, and what the others see:
 - **One computation of "most restrictive input"**, `mart.v_indicator_licence`, for
   every reader.
 
+
+## Amendment 2026-12-09: the licence reading (EI-8)
+
+§4 asked the owner to read each restricted series' terms as FRED states them before
+EI-8 loads it. The reading was made on 2026-12-09 from FRED's pages (DOCUMENTED: each
+series page and <https://fred.stlouisfed.org/legal/>), and the owner decided as
+follows. Each series' `licence_note` in the inventory quotes what FRED says.
+
+1. **Storing FRED's data.** FRED's general licence is for "personal, non-commercial
+   use", and its prohibitions include storing, caching or archiving FRED content and
+   providing a stored portion to a third party. The owner's reading: storing FRED and
+   ALFRED data in fafnir, for the owner's own use, is allowed. Nothing in this
+   operation provides it to a third party: §4's rule that a `third_party` series
+   reaches only the owner's keys, and never an export, fixture or document, stands.
+2. **`UMCSENT`** stays `third_party` and is loaded. FRED marks it "Copyrighted:
+   Citation Required", reprinted with the University of Michigan's permission, and
+   delayed by a month at the source's request. Its note carries the citation.
+3. **`BAA10Y`** is left out of the EI-8 pilot, with T10Y3M in its place, as the
+   roadmap allows. Its notes carry Moody's terms: the information may not be
+   redistributed or resold "or stored for subsequent use for any such purpose" without
+   Moody's consent. §4 says a series whose terms forbid storage is not loaded; whether
+   these terms forbid storage for the owner's own use, and so whether the full core
+   load (#344) stores it, is the owner's decision before that load. Until then it stays
+   in the inventory, `third_party`, and is not backfilled.
+4. **The Reserve Banks' series** are reclassified from `public` to `third_party`:
+   `NOCDFSA066MSFRBPHI`, `USPHCI` (Philadelphia), `NFCI`, `CFNAIMA3` (Chicago) and
+   `NOCDINA066MNFRBNY` (New York). FRED marks each "Copyrighted: Citation Required",
+   where it marks a U.S. government series such as `PAYEMS` "Public Domain: Citation
+   Requested", and a Reserve Bank is not a U.S. government agency, so none meets
+   `public`'s definition. A composite or derived series with one of them among its
+   inputs is now `third_party` too, through `mart.v_indicator_licence`, so the leading
+   composite reaches only the owner's `--third-party` keys.
+5. **`BAMLH0A0HYM2`** (extended) stays `third_party`. FRED marks it "Copyrighted:
+   Pre-Approval Required", and ICE's terms give the data "for your internal use only".

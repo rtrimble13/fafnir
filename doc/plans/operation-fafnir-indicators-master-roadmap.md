@@ -174,7 +174,7 @@ Work stops at each gate until the owner approves.
 | Pilot review | the full core load | the six pilot series: vintage counts against ALFRED, the lag rules and bounds set, DQ results, dorq shadow results, measured rows, size and time against the [sizing report](indicators-sizing.md), and a sample of as-of reads checked by hand against ALFRED |
 | Production load | the full core backfill in production | the owner's explicit confirmation, after a logical dump |
 | Destructive SQL | any `DROP`, `TRUNCATE`, unscoped `DELETE` or `UPDATE`, and any purge, at any time | the owner's explicit confirmation |
-| Licence reading | loading `UMCSENT`, `BAA10Y` and the regional Fed series | the owner's reading of each series' terms, recorded in the inventory (ADR 0034) |
+| Licence reading (**done 2026-12-09**, ADR 0034's amendment) | loading `UMCSENT`, `BAA10Y` and the regional Fed series | the owner's reading of each series' terms, recorded in the inventory (ADR 0034) |
 | Regime model review | publishing the first regime model version | its evaluation against NBER dates (filtered and smoothed paths, each labelled), parameter stability across the expanding window, and convergence across the backfill (fu ADR 0012) |
 | Phase 3 sign-off | handover | the traceability evidence, the leakage tests, a backfill reproduced from landing, real-time versus revised results on the core panel |
 
@@ -188,7 +188,7 @@ Work stops at each gate until the owner approves.
 | Apply the EI-2 migration in production; upgrade the host after each release | EI-2 on |
 | `fafnir indicators sync` in production after each reviewed inventory change | EI-3 on |
 | Run the pilot and the full backfill, after a logical dump | EI-8 |
-| Read and record the licence terms of `UMCSENT`, `BAA10Y` and the regional Fed series | EI-8 |
+| Read and record the licence terms of `UMCSENT`, `BAA10Y` and the regional Fed series (done 2026-12-09; BAA10Y's full load open) | EI-8 |
 | Install fu's regime model on the host and enable its nightly step | EI-14 |
 | Publish the first regime model version (after review) | EI-14 |
 

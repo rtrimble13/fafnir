@@ -2129,7 +2129,7 @@ from its whole ALFRED history, and prints the inventory lines to add. It **write
 nothing**: not the inventory, not the registry, not the database (it needs none).
 
 ```bash
-fafnir indicators measure-lags --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y
+fafnir indicators measure-lags --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT
 fafnir indicators measure-lags --tier core --format json > /tmp/proposals.json
 fafnir indicators measure-lags --series PAYEMS --document PAYEMS=payems.json --offline
 ```
@@ -2217,8 +2217,9 @@ df -h; free -h; du -sh /opt/dismal                            # the shell's fact
 ```
 
 `--series` defaults to the pilot six (PAYEMS, GDPC1, ICSA, INDPRO, UMCSENT,
-BAA10Y); name the substitutes when the licence reading moved UMCSENT and BAA10Y
-out. `--inventory` names the file `vintages_measured` is read from (default the
+T10Y3M). T10Y3M stands in for BAA10Y, which the owner left out of the pilot on its
+licence reading (2026-12-09, [ADR 0034](adr/0034-indicator-sources-precedence-and-licensing.md));
+it is derived, so the pilot backfills the other five and the review computes it. `--inventory` names the file `vintages_measured` is read from (default the
 repository's). `--format markdown` is what goes into the issue: a header with the
 fafnir version, the series and the time it ran (the database's `now()`, labelled
 as such: it is not evidence), then one table per section. `--format json` is one

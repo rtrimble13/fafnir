@@ -834,10 +834,10 @@ dismal v0.2.1 installed, migration 0057, the lag rules, bounds, units and season
 adjustment in the inventory and synced, and the release calendar loaded.
 
 ```bash
-fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y --dry-run
-fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y
-fafnir indicators replay --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,BAA10Y
-fafnir indicators pilot-review --format markdown    # the review's evidence; read-only
+fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT --dry-run   # the pilot's five fetched
+fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT
+fafnir indicators replay --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT
+fafnir indicators pilot-review --format markdown    # the six, T10Y3M computed; read-only
 fafnir indicators backfill --tier core          # after the pilot review and a dump
 ```
 

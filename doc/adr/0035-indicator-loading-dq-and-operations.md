@@ -152,3 +152,29 @@ Runbooks live in `doc/operations.md`. `fafnir-dba` gains a pointer to it.
 - **dorq as the gate.** It has no vintage concept, so it cannot check a revision chain.
 - **Extend `fafnir-dba`.** It is already long, and the add, retire and reclassify
   workflow is a runbook of its own, as the factor platform's was.
+
+## Amendment 2026-12-09: the owner's decisions on what EI-5 left open
+
+EI-5 (3.30.0, #398) built §4's checks and left six questions to the owner, who decided
+them on 2026-12-09:
+
+1. **Thresholds.** The checks' numeric thresholds are estimates until the EI-8 pilot
+   measures them. They are calibrated from the pilot's data, using `fafnir indicators
+   pilot-review`'s evidence, before the full core load.
+2. **History is judged**, not only new vintages: the full load needs it, and the pilot
+   shows how much it raises.
+3. **`available_before_period_end` on `UMCSENT`.** Michigan publishes a preliminary
+   reading before the month ends. If the pilot flags it, the series is exempted by a
+   rule declared in the inventory, never by loosening the check. FRED states that it
+   publishes `UMCSENT` a month late at the source's request, so FRED's vintages may
+   never trip the check: the pilot decides whether the rule is needed.
+4. **dorq's profile** stays on the latest vintages, in shadow, until the pilot shows
+   how its findings compare with the SQL checks.
+5. **`indicator_mirror_disagreement`** is built once the BLS and BEA keys are on the
+   host (EI-P1).
+6. **CI has no dorq binary.** Accepted: the shadow tests use a fake, and dorq itself is
+   checked on the host.
+
+The EI-8 pilot's series changed on the same date: T10Y3M stands in for BAA10Y (§2's
+pilot; [ADR 0034](0034-indicator-sources-precedence-and-licensing.md), amendment of
+2026-12-09).
