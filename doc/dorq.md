@@ -570,7 +570,8 @@ The verifier answers each unit with one JSON line:
   `value`, what was read there. No label is judged from either engine's output, and
   no outside request carries personal data (a generic contact in the EDGAR
   User-Agent).
-- `kind`, on bars: an error is `bad_price`, `scale_error`, `wrong_history`,
+- `kind`, on bars: an error is `bad_price`, `bad_range` (only the high or low is
+  wrong), `scale_error`, `wrong_history`,
   `date_shift`, `phantom_bar`, `missing_bar`, `stale_feed`, `bad_volume`,
   `unreported_split`, `split_misdated`, `split_wrong` or `dividend_wrong`; correct is
   `matches_source`, `no_trading` or `real_move`. On statements: an error is
@@ -651,6 +652,16 @@ the scoped units.
   a report or flag at warn and above covers the unit within the slack (3 days) with a
   code the fault names (`any`: with any code). dorq's are as written. The SQL
   checks' are detected by dorq's start, open or closed.
+- **Faults no engine reads** (`bad_range`: a wrong high or low under a right open,
+  close and volume; decided 2026-12-09,
+  [#267](https://github.com/rtrimble13/fafnir/issues/267)). The price table's checks
+  keep every stored high and low around the bar's open and close, so only another
+  source shows such a range wrong, and neither engine reads one. Counted, each adds
+  the same miss to both engines' recall, and one drawn at random (a weight near
+  1,400) decides a pooled line alone. So the recall line, the paired test and the
+  `not enough errors yet` count leave them out; the unit line counts them, and both
+  engines' recall on them is printed apart (`unread` in `--json`). Precision judges
+  a report on one like any fault (`bad_range` names `bad_price`'s codes).
 - **The paired test.** The weighted difference, dorq's recall minus SQL's, with its
   one-sided 95% lower bound by Newcombe's hybrid score method (method 10, on the
   effective n), and the exact one-sided McNemar p on the unweighted discordant units.
