@@ -115,6 +115,23 @@ def test_the_pooled_estimate_is_the_weighted_recall_of_the_stacked_units():
     assert a.recall["dorq"].value == pytest.approx(55 / 60)
 
 
+def test_the_pool_keeps_range_faults_out_of_the_line_and_reports_them_apart():
+    a = _cycle("a-bars", N1, errors=60, p=0.5, dorq_finds=55, sql_finds=20)
+    b = _cycle("b-bars", N2, errors=50, p=0.25, dorq_finds=45, sql_finds=10)
+    before = audit.pool([a, b])
+    # a range fault drawn at random in the first cycle, neither engine keyed
+    unit = audit.RecallUnit(1400.0, False, False, False, False)
+    a.unread_errors, a.unread_units = 1, [unit]
+    a.confirmed_errors += 1
+    pooled = audit.pool([a, b])
+    assert pooled.confirmed_errors == 110
+    assert pooled.paired == before.paired and pooled.line == before.line
+    assert pooled.unread_errors == 1
+    assert pooled.unread["dorq"].value == 0.0 and pooled.unread["sql"].value == 0.0
+    assert pooled.as_dict()["unread"]["confirmed_errors"] == 1
+    assert "not in the recall line: 1 confirmed error(s)" in audit.format_pool(pooled)
+
+
 def test_mixed_domains_or_dorq_versions_are_refused():
     a = _cycle("a-bars", N1, errors=5, p=1.0, dorq_finds=1, sql_finds=1)
     st = _cycle(

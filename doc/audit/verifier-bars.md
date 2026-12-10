@@ -297,6 +297,15 @@ are written down so later cycles read them alike. They follow the brief's wordin
   wrong, with the ratio in the note; a high or low outside tolerance is `bad_price` on a
   day whose close moved 20% or more.
 
+The rule below was decided on 2026-12-09 (#267), for the gate rather than for a cycle.
+
+- **A wrong high or low under a right close.** When the stored high or low, or both,
+  is outside tolerance and the stored open, close and volume all match (each by the
+  rules above), the kind is `bad_range`, not `bad_price`. If the open or the close is
+  also wrong, it is `bad_price`, and the note names every field. A `bad_range` is an
+  error like any other; the gate counts it apart from the recall line, because no
+  engine reads a bar's range against another source.
+
 ## Verdicts
 
 One JSON object per item, one per line, written to your output file:
@@ -310,6 +319,7 @@ One JSON object per item, one per line, written to your output file:
 - `verdict`: `error`, `correct` or `unverifiable`.
 - `kind` for an **error** (exactly one):
   - `bad_price`: the stored OHLC (usually the close) disagrees with the sources beyond tolerance, not explained by a split or scale;
+  - `bad_range`: only the stored high or low (or both) disagrees with the sources beyond tolerance, while the stored open, close and volume match (see "A wrong high or low under a right close" above);
   - `scale_error`: off by a power of ten or a split ratio, i.e. on another scale;
   - `wrong_history`: the bar or series belongs to another instrument;
   - `date_shift`: the stored bar is the source's bar for a neighbouring date;

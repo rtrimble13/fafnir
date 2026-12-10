@@ -121,18 +121,13 @@ ACTION_REACH_DAYS = 30
 #: its successor codes is, :data:`fafnir.dq.compare.SUCCESSORS`). A diagnosis that
 #: names the wrong fault is *other*: a bad print reported on a split nobody
 #: recorded would delete correct bars.
+_PRICE_CODES = ("DQ101", "DQ102", "DQ104", "DQ106", "DQ108", "DQ201", "DQ204", "DQ209")
 BAR_FAULTS: dict[str, tuple[str, ...]] = {
     # a bar's prices differ from the outside source
-    "bad_price": (
-        "DQ101",
-        "DQ102",
-        "DQ104",
-        "DQ106",
-        "DQ108",
-        "DQ201",
-        "DQ204",
-        "DQ209",
-    ),
+    "bad_price": _PRICE_CODES,
+    # the high or low differs from the outside source; the open, close and volume
+    # match (a fault no engine reads: :data:`UNREAD_FAULTS`)
+    "bad_range": _PRICE_CODES,
     # a stretch at the wrong scale (x100, a precision shift)
     "scale_error": ("DQ106", "DQ202", "DQ205"),
     # a stretch of another instrument's or a stale vendor's prices
@@ -157,6 +152,16 @@ BAR_FAULTS: dict[str, tuple[str, ...]] = {
     # a recorded distribution that is wrong
     "dividend_wrong": ("DQ705",),
 }
+#: Faults no engine reads (decided 2026-12-09, #267). The recall line and its error
+#: count leave them out, and the gate reports both engines' recall on them on a line
+#: of their own; precision is judged as on any fault. ``bad_range``: the price
+#: table's checks keep every stored high and low around the bar's open and close, so
+#: nothing read from the stored series alone can show a range that is too narrow or
+#: too wide; only another source can. Counted, each would add the same miss to both
+#: engines' recall and say nothing about which finds more, and one drawn at random
+#: (a weight near 1,400) decides the pooled line on its own.
+UNREAD_FAULTS: tuple[str, ...] = ("bad_range",)
+
 #: What a verifier may find on a bar that is right: it matches the source; no bar,
 #: and the security did not trade; a move the source confirms.
 BAR_FACTS = ("matches_source", "no_trading", "real_move")
@@ -2021,6 +2026,12 @@ class Gate:
     lines: list[tuple[str, Optional[bool], str]] = field(default_factory=list)
     verdict: str = ""
     recall_units: list[RecallUnit] = field(default_factory=list)
+    # The confirmed errors of faults no engine reads (:data:`UNREAD_FAULTS`): counted
+    # in ``confirmed_errors``, left out of the recall line and its count, and both
+    # engines' recall on them reported apart.
+    unread_errors: int = 0
+    unread_units: list[RecallUnit] = field(default_factory=list)
+    unread: dict[str, Estimate] = field(default_factory=dict)
     # With --pool: the pool of this cycle and those before it in the window, and
     # the verdict with its recall line and error count taken from it.
     pooled: Optional["PooledRecall"] = None
@@ -2060,6 +2071,7 @@ class Gate:
                 "unverifiable": self.unverifiable,
                 "pending": self.pending,
                 "confirmed_errors": self.confirmed_errors,
+                "unread_errors": self.unread_errors,
             },
             "precision": {
                 engine_name: {sev: p.as_dict() for sev, p in by_sev.items()}
@@ -2072,6 +2084,10 @@ class Gate:
             "recall": {k: v.as_dict() for k, v in self.recall.items()},
             "recall_any": {k: v.as_dict() for k, v in self.recall_any.items()},
             "paired": self.paired,
+            "unread": {
+                "faults": list(UNREAD_FAULTS),
+                "recall": {k: v.as_dict() for k, v in self.unread.items()},
+            },
             "ece": self.ece,
             "ece_points": self.ece_points,
             "volume": self.volume,
@@ -2313,16 +2329,20 @@ def gate(
                     )
                 found_any["sql"] = found_any["sql"] or near
                 found["sql"] = found["sql"] or strict
-        out.recall_units.append(
-            RecallUnit(
-                weight=w,
-                dorq=found["dorq"],
-                sql=found["sql"],
-                dorq_any=found_any["dorq"],
-                sql_any=found_any["sql"],
-            )
+        unit = RecallUnit(
+            weight=w,
+            dorq=found["dorq"],
+            sql=found["sql"],
+            dorq_any=found_any["dorq"],
+            sql_any=found_any["sql"],
         )
+        if all(lab.kind in UNREAD_FAULTS for lab in faults):
+            out.unread_errors += 1
+            out.unread_units.append(unit)
+        else:
+            out.recall_units.append(unit)
     out.recall, out.recall_any, out.paired = recall_of(out.recall_units)
+    out.unread = recall_of(out.unread_units)[0]
     out.ece = ece(points)
     out.ece_points = len(points)
     out.volume = (cycle.get("design") or {}).get("volume") or {}
@@ -2383,7 +2403,7 @@ def _verdict(g: Gate) -> None:
             f"{_fmt(g.ece)} (bar {ECE_BAR})",
         ),
     ]
-    g.verdict = _usable(g) or _judged(g.lines, g.confirmed_errors)
+    g.verdict = _usable(g) or _judged(g.lines, g.confirmed_errors - g.unread_errors)
 
 
 def _usable(g: Gate) -> Optional[str]:
@@ -2436,6 +2456,10 @@ class PooledRecall:
     recall: dict[str, Estimate] = field(default_factory=dict)
     recall_any: dict[str, Estimate] = field(default_factory=dict)
     paired: dict = field(default_factory=dict)
+    # Faults no engine reads (:data:`UNREAD_FAULTS`): not in ``confirmed_errors``
+    # nor the line; both engines' recall on them, apart.
+    unread_errors: int = 0
+    unread: dict[str, Estimate] = field(default_factory=dict)
     line: tuple[str, Optional[bool], str] = (RECALL_LINE, None, "")
     warnings: list[str] = field(default_factory=list)
     verdict: str = ""
@@ -2453,6 +2477,11 @@ class PooledRecall:
             "recall": {k: v.as_dict() for k, v in self.recall.items()},
             "recall_any": {k: v.as_dict() for k, v in self.recall_any.items()},
             "paired": self.paired,
+            "unread": {
+                "faults": list(UNREAD_FAULTS),
+                "confirmed_errors": self.unread_errors,
+                "recall": {k: v.as_dict() for k, v in self.unread.items()},
+            },
             "line": {
                 "measure": self.line[0],
                 "met": self.line[1],
@@ -2541,6 +2570,9 @@ def pool(gates: Sequence[Gate], stored: Sequence[dict] = ()) -> PooledRecall:
     units = [u for g in ordered for u in g.recall_units]
     out.confirmed_errors = len(units)
     out.recall, out.recall_any, out.paired = recall_of(units)
+    unread = [u for g in ordered for u in g.unread_units]
+    out.unread_errors = len(unread)
+    out.unread = recall_of(unread)[0]
     out.line = _recall_line(out.paired)
     fafnirs = {g.fafnir_version for g in ordered}
     unknown = [g.cycle_id for g in ordered if not g.fafnir_version]
@@ -2612,6 +2644,7 @@ def format_pool(p: PooledRecall) -> str:
         f"bound {_fmt(d.get('lower_one_sided_95'))} (Newcombe); discordant "
         f"{d['discordant']['dorq_only']} dorq only, {d['discordant']['sql_only']} "
         f"sql only, exact McNemar p {d['mcnemar_p']:.4f}",
+        *_unread_lines(p.unread_errors, p.unread),
         "",
     ]
     measure, ok, detail = p.line
@@ -2620,6 +2653,17 @@ def format_pool(p: PooledRecall) -> str:
     lines += [f"  warning: {w}" for w in p.warnings]
     lines += ["", f"  pooled verdict: {p.verdict}"]
     return "\n".join(lines)
+
+
+def _unread_lines(count: int, unread: dict[str, Estimate]) -> list[str]:
+    """Both engines' recall on the faults no engine reads, apart from the line."""
+    if not count:
+        return []
+    return [
+        f"  not in the recall line: {count} confirmed error(s) of a fault no engine "
+        f"reads ({', '.join(UNREAD_FAULTS)}), weighted:",
+        *(_estimate_line(name, unread[name]) for name in ("dorq", "sql")),
+    ]
 
 
 def _estimate_line(name: str, e: Estimate) -> str:
@@ -2646,7 +2690,12 @@ def format_gate(g: Gate) -> str:
             else []
         ),
         f"  units: {g.drawn} drawn, {g.judged} judged, {g.unverifiable} unverifiable, "
-        f"{g.pending} pending; {g.confirmed_errors} confirmed errors",
+        f"{g.pending} pending; {g.confirmed_errors} confirmed errors"
+        + (
+            f" ({g.unread_errors} of a fault no engine reads, not in the recall line)"
+            if g.unread_errors
+            else ""
+        ),
         *_scope_lines(g),
         "",
         "  precision, strict (right / judged), weighted, 95% Wilson on Kish's n:",
@@ -2674,6 +2723,7 @@ def format_gate(g: Gate) -> str:
         f"bound {_fmt(p.get('lower_one_sided_95'))} (Newcombe); discordant "
         f"{p['discordant']['dorq_only']} dorq only, {p['discordant']['sql_only']} "
         f"sql only, exact McNemar p {p['mcnemar_p']:.4f}",
+        *_unread_lines(g.unread_errors, g.unread),
         "",
         f"  calibration: ECE {_fmt(g.ece)} on {g.ece_points} reports",
     ]

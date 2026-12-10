@@ -326,6 +326,47 @@ def test_a_second_verification_below_the_bar_makes_the_cycle_unusable():
     assert "re-verify items 1" in g.verdict
 
 
+def test_a_range_fault_is_judged_for_precision_but_kept_out_of_the_recall_line():
+    """A wrong high or low under a matching open, close and volume (``bad_range``):
+    no engine reads it, so the recall line and its error count leave it out and the
+    gate reports both engines' recall on it apart (decided 2026-12-09, #267). A
+    report on it is still judged for precision like any fault."""
+    cycle, items, labels = _fixture(pending=False)
+    expect = "|".join(audit.BAR_FAULTS["bad_range"])
+    # one drawn at random (weight 1,000) neither engine keyed; one SQL's outlier keyed
+    items += [_item(9, 9, 0.001), _item(10, 10, 1.0, sql=[_sql("outlier")])]
+    labels[9] = [_lab(9, 9, "data_error", "bad_range", expect=expect)]
+    labels[10] = [_lab(10, 10, "data_error", "bad_range", expect=expect)]
+    g = audit.gate(cycle, items, labels)
+
+    assert audit.BAR_FAULTS["bad_range"] == audit.BAR_FAULTS["bad_price"]
+    assert (g.confirmed_errors, g.unread_errors) == (6, 2)
+    # the recall line is the fixture's, untouched by the two
+    assert g.recall["dorq"].value == pytest.approx(12 / 15)
+    assert g.recall["sql"].value == pytest.approx(5 / 15)
+    assert g.paired["cells_weighted"] == {"a": 2.0, "b": 10.0, "c": 3.0, "d": 0.0}
+    assert g.paired["lower_one_sided_95"] == pytest.approx(-0.437228, abs=1e-6)
+    # reported apart: SQL found the one of weight 1 of 1,001
+    assert g.unread["dorq"].value == 0.0
+    assert g.unread["sql"].value == pytest.approx(1 / 1001)
+    # precision: SQL's outlier on the range fault is right
+    assert g.precision["sql"]["warn"].strict.value == 1.0
+    assert g.verdict == "not enough errors yet: 4 confirmed of about 100"
+    text = audit.format_gate(g)
+    assert "6 confirmed errors (2 of a fault no engine reads" in text
+    assert "not in the recall line: 2 confirmed error(s)" in text
+    d = g.as_dict()
+    assert d["units"]["unread_errors"] == 2
+    assert d["unread"]["faults"] == ["bad_range"]
+
+
+def test_a_cycle_without_range_faults_prints_no_unread_line():
+    cycle, items, labels = _fixture(pending=False)
+    g = audit.gate(cycle, items, labels)
+    assert g.unread_errors == 0
+    assert "not in the recall line" not in audit.format_gate(g)
+
+
 def _scoped_fixture():
     """The fixture, plus two old units the SQL checks keyed: one on a security the
     night's backfill pass took (in scope), one on a security it did not (out)."""
@@ -610,6 +651,20 @@ def test_a_bars_verdict_states_the_codes_its_fault_names():
         and row["expect"] == "DQ301|DQ302|DQ303|DQ304|DQ305"
     )
     assert row["weight"] == pytest.approx(5.0)
+    (v,) = _verdicts(
+        "bars",
+        {3: item},
+        {
+            "item": 3,
+            "verdict": "error",
+            "kind": "bad_range",
+            "source": "https://example.org/quote",
+            "value": "high 18.35",
+        },
+    )
+    (row,) = audit.verdict_labels(cycle, item, v, by="claude")
+    assert row["kind"] == "bad_range"
+    assert row["expect"] == "|".join(audit.BAR_FAULTS["bad_price"])
     (v,) = _verdicts(
         "bars",
         {3: item},
