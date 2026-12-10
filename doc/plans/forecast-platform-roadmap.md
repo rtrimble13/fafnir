@@ -575,6 +575,12 @@ datasets as Parquet, one file per run, dataset and calendar year, registered in
 In norn's artifact a model-dependent dataset sits under `model=<name>.<version>/`
 (norn ADR 0006 §4, as fu's token is); the loader resolves the model version from
 the manifest and stores the file under `model=<model_id>/`, fafnir's own id.
+A series is named by its code in every file, never by `series_id`: the state's
+column groups (`<code>__…`), `series_code` in `security_monthend` and
+`security_param`, and the small tables' `series_code`, `entity_code` and
+`asset_class_code` (norn ADR 0006, amendment of 2026-12-10; the owner's decision of
+the same day). norn does not know fafnir's ids. The loader resolves a code within the
+manifest's model version (VM-A7), and `duk` reads a file through that mapping (VM-A9).
 
 Every file: zstd level 3; **dictionary encoding off and `BYTE_STREAM_SPLIT` on
 float columns** (S4: dictionary encoding cost about 40% on floats); sorted by
@@ -586,8 +592,8 @@ parameters float64 (memo Q5). The loader refuses a file that departs from this.
 | `security_realized` (realized set; daily) | `security_id` int64, `origin_date` date32; one float32 column per realized series named by its `code`; `flags` int32; `run_id` string | Trailing returns as log total returns; volatility estimates as per-session variance. A refused value (`no_range` for a NAV bar, short history) is null and counted in the manifest |
 | `security_target` (realized set; long) | `security_id`, `origin_date`, `horizon_sessions` int32, `matured_on` date32, `realized_log_return` float32, `realized_variance` float32, `pending` bool, `pending_reason` string (`delisting_return_not_loaded`, `member_pending`), `delisting_return_source` string (`fu_imputed`, `fund_liquidation_zero`, null), `run_id` | Daily origins for 1, 5, 21; month-end for 63, 126, 252. Refused rows are not written; they are counted. A rescoring run's row replaces the pending one (the reader keeps the latest-loaded run per key) |
 | `security_state` (per model; daily) | `security_id`, `origin_date`; per series in `position` order: `<code>__var_h1` float64 (the next-session variance), `<code>__var_h5` and `<code>__var_h21` float32 (HAR's own horizons, HAR series only), `<code>__refit` date32, `<code>__fallback` bool, `<code>__fallback_reason` string, `<code>__flags` int32; `input_dq` bool; `run_id` | The state every derived horizon, VaR and ES comes from. Precision per ADR 0038 §3 |
-| `security_monthend` (per model; long) | `security_id`, `origin_date`, `series_id` int64, `horizon_sessions` int32, `variance` float32, `exp_log_return` float32, `pred_sd` float32, `beta` float32, `rf_component` float32, `erp` float32, `flags` int32, `input_dq` bool, `run_id` | Stored month-end horizons: HAR above 21, the security-return benchmarks with their predictive standard deviation and CAPM components |
-| `security_param` (per model; long) | `security_id`, `series_id`, `refit_date` date32, `training_start`, `training_end`, `n_obs` int32, the float64 parameters named as in `forecast.param.params`, `loglik` float64, `converged` bool, `fallback_reason` string, `run_id` | One row per security, series and refit |
+| `security_monthend` (per model; long) | `security_id`, `origin_date`, `series_code` string, `horizon_sessions` int32, `variance` float32, `exp_log_return` float32, `pred_sd` float32, `beta` float32, `rf_component` float32, `erp` float32, `flags` int32, `input_dq` bool, `run_id` | Stored month-end horizons: HAR above 21, the security-return benchmarks with their predictive standard deviation and CAPM components |
+| `security_param` (per model; long) | `security_id`, `series_code` string, `refit_date` date32, `horizon_sessions` int32 (HAR's regression horizon; null for the GARCH families), `training_start`, `training_end`, `n_obs` int32, the float64 parameters named as in `forecast.param.params`, `loglik` float64, `converged` bool (null for HAR, which has no optimizer), `fallback_reason` string, `run_id` | One row per security, series, refit and (HAR) horizon, accepted or not: a refused refit has null parameters and its code in `fallback_reason` |
 
 ### Other deliverables
 
