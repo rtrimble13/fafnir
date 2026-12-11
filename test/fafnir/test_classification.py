@@ -527,7 +527,9 @@ def test_the_nightly_reads_a_days_company_index_when_its_form_index_stops(amzn):
     result = cls.load_classification(
         db, _client(fake), mode="nightly", today=D(2024, 5, 6)
     )
-    assert result.days == ["2024-05-02"] and result.fetched == 1
+    # 05-03 has no filing here, so no index of either kind.
+    assert result.days == ["2024-05-02", "2024-05-03 (no index)"]
+    assert result.fetched == 1
     assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 2)
     assert _history(db, sid)[-1] == ("6199", D(2024, 5, 2), None, "filed")
 
