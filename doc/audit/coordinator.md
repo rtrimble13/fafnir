@@ -53,7 +53,10 @@ The night must be **ordinary**:
      AND started_at < :run_start AND status <> 'success';
   ```
 
-  `Result=success` and no rows, or the night is not ordinary;
+  `Result=success` and no rows, or the night is not ordinary. **For a bars draw, a
+  failed Sharadar `fundamentals:*` run does not count** (operator, 2026-12-11): the
+  bars shadow reads no statements, and its bars loaded whole (night 2026-12-10, run
+  1992, a duplicate key fixed in #408). A statements draw still needs it to succeed;
 - the bars cycles you will pool are consecutive nights of one dorq version.
 
 ```sql

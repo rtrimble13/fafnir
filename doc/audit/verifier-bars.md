@@ -297,6 +297,36 @@ are written down so later cycles read them alike. They follow the brief's wordin
   wrong, with the ratio in the note; a high or low outside tolerance is `bad_price` on a
   day whose close moved 20% or more.
 
+The rules below were decided on Phase 1 cycle `2026-12-09-bars` (2026-12-10, #267). The
+first two sent two units to a fresh re-judge; cycle `2026-12-10-bars` read every case
+by them, and by the rules above, alike. They follow the brief's wording.
+
+- **A security's own history under another registrant's ticker.** A source series that
+  now sits under a ticker of another registrant (after a merger, a source may keep the
+  predecessor's history under the successor's ticker) is evidence for this security
+  when it is shown to be this security's own history: the issuer's splits reproduce it,
+  and it matches the stored bars around the item's date or an issuer record. Otherwise
+  the ticker-reuse rule holds and it is no evidence. Name both in the note.
+- **A source row that breaks its own bounds, and a first print with no volume.** A
+  daily row whose low is above its own open or close, or whose high is below one of
+  them, contradicts itself: it shows neither the stored value of the field it
+  contradicts nor its counterpart wrong, and with no other source for that field the
+  unit is `unverifiable` (unless another field is shown wrong). A one-minute bar with
+  volume 0 is a quote, not the first trade: the open is judged against the first print
+  with volume.
+- **Every filing that states a range.** Before judging a price against a range a
+  filing gives, look for every filing that covers the period (10-K, 10-Q, S-4, proxy,
+  of the issuer and of any party to a merger with it). A range bounds the stored prices
+  only when every filing that states it agrees; filings that disagree settle nothing,
+  and the unit is `unverifiable`.
+- **Settled by the wording** (2026-12-09-bars): a night's missing bar with volume in two
+  sources, however small, is a traded session and `stale_feed`; a stored close against
+  one source's carried quote is `unverifiable`, and a source volume of 0 or N/A against
+  a FINRA-proven trade is no evidence of the day's volume or price; a move measured from
+  the last close a volume proves is `real_move`, from a close that may hide a trade
+  `matches_source` (both `correct`); a volume off by a constant factor against the only
+  source is `unverifiable`.
+
 The rule below was decided on 2026-12-09 (#267), for the gate rather than for a cycle.
 
 - **A wrong high or low under a right close.** When the stored high or low, or both,
