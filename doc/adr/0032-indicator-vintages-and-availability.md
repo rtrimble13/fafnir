@@ -209,3 +209,24 @@ revisit.
   the panel members, and duk's table and lineage `inputs`. Composites and the
   regime read join it when they are built.
 
+## Amendment 2026-12-11: history added later is not a release (3.36.0)
+
+§2 measures the lag rule "over ALFRED's coverage". Run on the core tier on
+2026-12-11, `measure-lags` proposed rules of decades: PAYEMS 8,323 days, GDPC1 16,716,
+NFCI 17,052, BUSLOANS 20,055, USREC 57,295. FRED had extended these series' history
+backwards after ALFRED's first vintage (PAYEMS to 1939 in 1961, GDPC1 to 1947 in
+1992, NFCI to 1971 in 2017). The first vintage of those old observations dates the
+extension, not a release.
+
+A first-release lag is now measured only for an observation that extended the series
+at its newest end. An observation first valued after a newer one was is history
+added later, and is left out and counted. Several observations first valued in the
+same vintage are all releases, as when a release catches up after a delay. With
+this, the same documents give PAYEMS 63 days, GDPC1 91, NFCI 28 and BUSLOANS 28.
+
+The fall 2025 shutdown's delayed releases remain the longest lag of most monthly
+series, as §2 intends: the rule is the slowest release on record. USREC and USRECM
+keep about 870 and 930 days. FRED extended them in 2017 for the first time since
+2014, so that gap is at the series' newest end and counts as a release. The two
+labels' rules are the owner's call when they are added; they are not in the pilot.
+

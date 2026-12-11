@@ -2140,12 +2140,22 @@ ID`). The proposal, each line with its evidence as a comment:
 
 - **`lag_rule_days`** (ADR 0032 §2): the longest first-release lag, plus 7 days,
   rounded up to a whole week, at least 7. A lag is the first vintage in which an
-  observation has a value, less its period's end; observations first valued in
-  ALFRED's **first vintage** are left out, because that vintage republished the back
-  history and its date says when ALFRED began. The median, the 90th percentile and
-  the five longest lags are reported. A longest lag more than twice the 90th
-  percentile is marked `REVIEW` (a delayed release, or an observation added years
-  later): the rule is still the measured one, and a person decides.
+  observation has a value, less its period's end. Two kinds are left out, since
+  their first vintage dates when history was filled in, not a release:
+  - observations first valued in ALFRED's **first vintage**, which republished the
+    back history and so dates when ALFRED began;
+  - history **added later**: an observation first valued after a newer one was.
+    Releases extend a series at its newest end, so a value appearing behind it was
+    added to the history. Examples: PAYEMS back to 1939 in 1961, NFCI to 1971 in
+    2017, USREC to 1854 in 2011. Observations first valued together in one
+    vintage, as when a release catches up after a delay, all count. The count left
+    out is in the comment and in `history_added_left_out` (3.36.0; before it, these
+    made lag rules of decades).
+
+  The median, the 90th percentile and the five longest lags are reported. A longest
+  lag more than twice the 90th percentile is marked `REVIEW`, for example a delayed
+  release such as the fall 2025 shutdown's. The rule is still the measured one, and
+  a person decides.
 - **`bounds`**: every value in every vintage, minimum to maximum, widened by half the
   range on each side and rounded outward to the power of ten below the half-range; a
   series never below zero keeps zero as its floor. This is fafnir's rule: ADR 0035 §4
