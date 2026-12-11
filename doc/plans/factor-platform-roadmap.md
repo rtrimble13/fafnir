@@ -1,8 +1,11 @@
 # Factor platform: fafnir's roadmap
 
-- Status: **approved in outline 2026-12-02; not started.** Each milestone is built
-  only after the planning set is approved, and ends with a reviewed pull request
-  and an update to the status column here.
+- Status (2026-12-11): **built through M10's fafnir side; the backfill (M9) waits
+  for the M0b review.** Every milestone before M9 is built and released (3.13.0 to
+  3.23.0). Treasury rates and the classification history are loaded and kept
+  current nightly. The industry map `ff49-v1` is loaded. The `factor` schema holds
+  no model and no run yet. Each milestone ends with a reviewed pull request and an
+  update to the status column here.
 - Project: Operation Fafnir, the factor expansion. The whole project, across four
   repositories, is in the [master roadmap](operation-fafnir-master-roadmap.md).
   This document is fafnir's part.
@@ -77,16 +80,17 @@ The project's requirements, cited by ID in every milestone:
 
 | ID | Milestone | Depends on | R-IDs | Status |
 |---|---|---|---|---|
-| P1 | Host readiness (operator) | — | R11 | not started |
-| M0a | Treasury rates in fafnir | P1 | R1, R6, R10 | not started |
-| M0b | Point-in-time classification history | P1 | R1, R2, R6, R10 | not started |
-| M2 | Factor schema foundations | — | R2, R3, R4, R6, R9 | not started |
-| M3 | Bulk point-in-time panel reads | M0a, M0b | R5, R6, R7 | not started |
-| M6 | Loader, store and DQ checks | M2; the artifact contract from `fu` M5 | R2, R3, R4, R6, R11, R12 | not started |
-| M7 | The duk factor API | M6 | R7, R10 | not started |
-| M8 | Diagnostics storage (fafnir's part) | M6; `fu` M8 | R8 | not started |
-| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started |
-| M10 | Daily automation and the operations skill | M9 | R11, R15 | not started |
+| P1 | Host readiness (operator) | — | R11 | mostly done: 4 vCPU / 7.6 GiB, FRED and EDGAR reached from the host; the API/MCP service lags the installed release (restart); backup volume and root-disk headroom open |
+| M0a | Treasury rates in fafnir | P1 | R1, R6, R10 | built 3.14.0; loaded, nightly (FRED through `dismal`) |
+| M0b | Point-in-time classification history | P1 | R1, R2, R6, R10 | built 3.17.0 (fixes to 3.33.1); backfill complete 2026-12-11; map `ff49-v1` loaded; review in progress |
+| M2 | Factor schema foundations | — | R2, R3, R4, R6, R9 | built 3.13.0 (0049); applied; no model registered |
+| M3 | Bulk point-in-time panel reads | M0a, M0b | R5, R6, R7 | built 3.18.0 (`panel_bars` 3.23.0) |
+| M4b | The estimation universe's attributes (fafnir's half) | M0b, M3 | R1, R2, R6, R7, R11 | built 3.20.0 |
+| M6 | Loader, store and DQ checks | M2; the artifact contract from `fu` M5 | R2, R3, R4, R6, R11, R12 | built 3.19.0; not run on the host |
+| M7 | The duk factor API | M6 | R7, R10 | built 3.21.0; not run on the host |
+| M8 | Diagnostics storage (fafnir's part) | M6; `fu` M8 | R8 | built with M6 (`factor.diagnostic`, 3.19.0) |
+| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started: waits for the M0b sign-off, `fu` on the host and the store |
+| M10 | Daily automation and the operations skill | M9 | R11, R15 | fafnir's side built 3.22.0; timer not installed |
 | M12 | Documentation and handover (fafnir's part) | all | R10, R13 | not started |
 
 M1, M4, M5 and most of M8 are `fu`'s; M11 is alpha-tango's. They are in the
@@ -94,7 +98,7 @@ master roadmap.
 
 Every milestone that adds a migration is at least a minor release
 ([releasing.md](../releasing.md)). Migration numbers are taken when the pull
-request is opened; the next free one today is 0049.
+request is opened; the next free one today is 0062.
 
 ---
 
@@ -269,6 +273,17 @@ from the warehouse); `ingestion.md`; `operations.md` (first load, a missing key)
 ---
 
 ## M0b — Point-in-time classification history
+
+**Status (2026-12-11): loaded; the review is in progress.** The backfill read 1993 Q1
+to 2026 Q3 (run 1999, 2026-12-11). EDGAR's quarterly indexes for 2012 Q2 to Q4 are
+empty, and those quarters were read from the daily indexes (#402, run 2001). From
+2026-12-07 EDGAR publishes only the daily `company` index (#407, run 2003 re-read
+12-07 to 12-10). The history holds 31,636 intervals for 20,397 securities (4,603
+carried back). The industry map `ff49-v1` is French's published `Siccodes49.txt`
+(5,054 codes, 49 industries). Four codes in the history are outside it (6189, 9995,
+3990, 0900; 226 intervals), for `fu`'s grouping to place. The exit criteria
+still open are five nightly sessions on the company index (from 2026-12-11), the
+review and its sign-off.
 
 **Status (2026-12-03): built in v3.17.0, not yet loaded.** Migration 0052, the EDGAR
 client, the loader, `fafnir classification show` and `map load`, the

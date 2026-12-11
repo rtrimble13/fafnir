@@ -1,7 +1,11 @@
 # Operation Fafnir: master roadmap for the factor expansion
 
-- Status: **decisions approved 2026-12-02; planning set awaiting approval; build not
-  started.**
+- Status (2026-12-11): **decisions approved 2026-12-02; every milestone before the
+  backfill is built.** fafnir is at 3.34.0 and `fu` at 0.12.0. Treasury rates and the
+  classification history are loaded, and the industry map `ff49-v1` is loaded. The
+  M0b review is the next gate. Then `fu` goes on the host, `us_equity_v1` is
+  registered, and the one-year pilot runs (M9). The status of each milestone is in
+  the table below and in each repository's roadmap.
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
 
@@ -82,24 +86,24 @@ skills one at a time and does not fit a Python package.
 
 ## Milestones
 
-| ID | Milestone | Repository | Depends on | R-IDs |
-|---|---|---|---|---|
-| P1 | Host readiness: rescale to 4 vCPU / 8 GB; restart the HTTP API service; FRED API key; outbound access to `api.stlouisfed.org` and `www.sec.gov`; `dismal` installed; grow the backup volume to about 120 GB within a year | operator | — | R11 |
-| M0a | Treasury rates in fafnir: tables, `fafnir ingest rates`, `duk yc -S db`, DQ, docs | fafnir | P1 | R1, R6, R10 |
-| M0b | Point-in-time classification history from SEC EDGAR: tables, `fafnir ingest classification`, the SIC-to-industry map, an as-of read, DQ, docs; reviewed before any backfill | fafnir | P1 | R1, R2, R6, R10 |
-| M1 | `fu` scaffold: package, CI, release automation, docs skeleton, build and install scripts, agent instructions | fu | — | R5, R13, R14 |
-| M2 | Factor schema foundations: the `factor` schema, the Parquet store's layout and register, roles and grants, the manifest schema; development first | fafnir | — | R2, R3, R4, R6, R9 |
-| M3 | Bulk point-in-time panel reads in `duk`, each with a lineage block | fafnir | M0a, M0b | R5, R6, R7 |
-| M4 | `fu` exposure engine: data layer on `duk`, universe, descriptor framework, v1 descriptors, winsorize, standardize, impute, orthogonalize | fu | M1, M3 | R1, R2, R5, R9 |
-| M4b | The estimation universe's attributes ([ADR 0030](../adr/0030-estimation-universe-attributes-point-in-time.md); fu ADR 0003 amendment): SEC filer status on the date from landed EDGAR forms (`panel_filings`), a nightly snapshot of the exchange, vendor category, fund flags and trading currency, and the measurement for the pilot review | fafnir, fu | M0b, M3, M4 | R1, R2, R6, R7, R11 |
-| M5 | `fu` estimation engine: constrained weighted least squares, factor and specific returns, regression statistics, pure-factor portfolios, index levels, the EWMA risk model, the run-artifact writer | fu | M4 | R1, R3, R4, R5, R6 |
-| M6 | Loader and store: `fafnir factor load`, store management, factor DQ checks | fafnir | M2, M5 (the artifact contract) | R2, R3, R4, R6, R11, R12 |
-| M7 | The `duk` factor read API and its usage docs | fafnir | M6 | R7, R10 |
-| M8 | Diagnostics in two layers and the analysis library (attribution, risk decomposition, candidate evaluation) in `fu`; diagnostic summaries loaded to fafnir | fu, fafnir | M5, M6 | R8 |
-| M9 | Backfill: a one-year pilot, a review, an independent audit of the estimation code, then the full history from 1999 | all | M0b reviewed, M6, M8 | R2, R3, R4, R6 |
-| M10 | Daily automation (`fafnir-factors` unit), alerting, runbooks; the `fafnir-factors` operations skill in fafnir; the add-factor and retire-factor skills in `fu` | fafnir, fu | M9 | R9, R11, R15 |
-| M11 | alpha-tango's `factor-analysis` domain: six analysis skills, released through its automation | alpha-tango | M7, M8 | R15 |
-| M12 | Documentation complete, the data dictionary gate, the traceability matrix, handover; Phase 4 validation | all | all | R10, R13 |
+| ID | Milestone | Repository | Depends on | R-IDs | Status (2026-12-11) |
+|---|---|---|---|---|---|
+| P1 | Host readiness: rescale to 4 vCPU / 8 GB; restart the HTTP API service; FRED API key; outbound access to `api.stlouisfed.org` and `www.sec.gov`; `dismal` installed; grow the backup volume to about 120 GB within a year | operator | — | R11 | mostly done (restart of the API service, backup volume open) |
+| M0a | Treasury rates in fafnir: tables, `fafnir ingest rates`, `duk yc -S db`, DQ, docs | fafnir | P1 | R1, R6, R10 | built 3.14.0; loaded, nightly |
+| M0b | Point-in-time classification history from SEC EDGAR: tables, `fafnir ingest classification`, the SIC-to-industry map, an as-of read, DQ, docs; reviewed before any backfill | fafnir | P1 | R1, R2, R6, R10 | loaded; review in progress |
+| M1 | `fu` scaffold: package, CI, release automation, docs skeleton, build and install scripts, agent instructions | fu | — | R5, R13, R14 | built, fu 0.1.0 |
+| M2 | Factor schema foundations: the `factor` schema, the Parquet store's layout and register, roles and grants, the manifest schema; development first | fafnir | — | R2, R3, R4, R6, R9 | built 3.13.0 |
+| M3 | Bulk point-in-time panel reads in `duk`, each with a lineage block | fafnir | M0a, M0b | R5, R6, R7 | built 3.18.0 |
+| M4 | `fu` exposure engine: data layer on `duk`, universe, descriptor framework, v1 descriptors, winsorize, standardize, impute, orthogonalize | fu | M1, M3 | R1, R2, R5, R9 | built, fu 0.2.0; host checks open |
+| M4b | The estimation universe's attributes ([ADR 0030](../adr/0030-estimation-universe-attributes-point-in-time.md); fu ADR 0003 amendment): SEC filer status on the date from landed EDGAR forms (`panel_filings`), a nightly snapshot of the exchange, vendor category, fund flags and trading currency, and the measurement for the pilot review | fafnir, fu | M0b, M3, M4 | R1, R2, R6, R7, R11 | built (fafnir 3.20.0, fu 0.4.0) |
+| M5 | `fu` estimation engine: constrained weighted least squares, factor and specific returns, regression statistics, pure-factor portfolios, index levels, the EWMA risk model, the run-artifact writer | fu | M4 | R1, R3, R4, R5, R6 | built, fu 0.3.0 (audit fixes 0.7.0); host checks open |
+| M6 | Loader and store: `fafnir factor load`, store management, factor DQ checks | fafnir | M2, M5 (the artifact contract) | R2, R3, R4, R6, R11, R12 | built 3.19.0 |
+| M7 | The `duk` factor read API and its usage docs | fafnir | M6 | R7, R10 | built 3.21.0 |
+| M8 | Diagnostics in two layers and the analysis library (attribution, risk decomposition, candidate evaluation) in `fu`; diagnostic summaries loaded to fafnir | fu, fafnir | M5, M6 | R8 | built (fu 0.5.0; fafnir 3.19.0) |
+| M9 | Backfill: a one-year pilot, a review, an independent audit of the estimation code, then the full history from 1999 | all | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started (waits for the M0b sign-off) |
+| M10 | Daily automation (`fafnir-factors` unit), alerting, runbooks; the `fafnir-factors` operations skill in fafnir; the add-factor and retire-factor skills in `fu` | fafnir, fu | M9 | R9, R11, R15 | built (fafnir 3.22.0, fu 0.8.0); not installed |
+| M11 | alpha-tango's `factor-analysis` domain: six analysis skills, released through its automation | alpha-tango | M7, M8 | R15 | not started |
+| M12 | Documentation complete, the data dictionary gate, the traceability matrix, handover; Phase 4 validation | all | all | R10, R13 | not started |
 
 portable has no milestone. Its roadmap and ADR 0058 record how it will read factor
 data (through `duk`, after M7) when its own attribution and risk work begins.
