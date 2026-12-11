@@ -360,6 +360,61 @@ def test_a_range_fault_is_judged_for_precision_but_kept_out_of_the_recall_line()
     assert d["unread"]["faults"] == ["bad_range"]
 
 
+def test_errors_among_bars_no_engine_reported_are_the_blind_spot_not_the_line():
+    """A unit drawn only from the unflagged strata (``none:random``, ``none:near``)
+    is an error both engines missed by construction: it cannot tell them apart, so
+    the recall line leaves it out and the gate reports the blind spot's rate apart
+    (decided 2026-12-11, #267)."""
+    cycle, items, labels = _fixture(pending=False)
+    before = audit.gate(cycle, items, labels)
+    expect = "|".join(audit.BAR_FAULTS["missing_bar"])
+    # drawn at random (weight 1,000): one an error, one correct; near (weight 10)
+    for no, p, strata in (
+        (9, 0.001, ["none:random"]),
+        (10, 0.001, ["none:random"]),
+        (11, 0.1, ["none:random", "none:near"]),
+    ):
+        it = _item(no, no, p)
+        it["strata"] = strata
+        items.append(it)
+    labels[9] = [_lab(9, 9, "data_error", "missing_bar", expect=expect)]
+    labels[10] = [_lab(10, 10, "market_fact", "matches_source", codes="DQ")]
+    labels[11] = [_lab(11, 11, "data_error", "stale_feed", expect="DQ304")]
+    g = audit.gate(cycle, items, labels)
+
+    assert audit.is_unflagged(["none:random", "none:near"])
+    assert not audit.is_unflagged(["none:random", "sql:gap:standing"])
+    assert not audit.is_unflagged([])
+    assert (g.confirmed_errors, g.blind_errors) == (6, 2)
+    assert g.line_errors == before.line_errors == 4
+    assert g.paired == before.paired and g.recall["dorq"].value == pytest.approx(
+        before.recall["dorq"].value
+    )
+    # the rate: 1,010 of 2,010 weighted
+    assert len(g.blind_units) == 3
+    assert audit.blind_of(g.blind_units).value == pytest.approx(1010 / 2010)
+    assert audit.blind_total(g.blind_units) == pytest.approx(1010)
+    assert g.verdict == "not enough errors yet: 4 confirmed of about 100"
+    text = audit.format_gate(g)
+    assert "(2 among bars no engine reported, not in the recall line)" in text
+    assert "blind spot, not in the recall line: 2 confirmed error(s) among 3" in text
+    assert "recall on flagged bars, dorq above SQL" in text
+    d = g.as_dict()
+    assert d["units"]["blind_errors"] == 2 and d["units"]["in_the_line"] == 4
+    assert d["blind"]["units"] == 3 and d["blind"]["confirmed_errors"] == 2
+
+
+def test_a_range_fault_among_unflagged_bars_stays_on_the_unread_line():
+    cycle, items, labels = _fixture(pending=False)
+    it = _item(9, 9, 0.001)
+    it["strata"] = ["none:random"]
+    items.append(it)
+    expect = "|".join(audit.BAR_FAULTS["bad_range"])
+    labels[9] = [_lab(9, 9, "data_error", "bad_range", expect=expect)]
+    g = audit.gate(cycle, items, labels)
+    assert (g.unread_errors, g.blind_errors, g.blind_units) == (1, 0, [])
+
+
 def test_a_cycle_without_range_faults_prints_no_unread_line():
     cycle, items, labels = _fixture(pending=False)
     g = audit.gate(cycle, items, labels)

@@ -132,6 +132,26 @@ def test_the_pool_keeps_range_faults_out_of_the_line_and_reports_them_apart():
     assert "not in the recall line: 1 confirmed error(s)" in audit.format_pool(pooled)
 
 
+def test_the_pool_keeps_the_blind_spot_out_of_the_line_and_reports_its_rate():
+    a = _cycle("a-bars", N1, errors=60, p=0.5, dorq_finds=55, sql_finds=20)
+    b = _cycle("b-bars", N2, errors=50, p=0.25, dorq_finds=45, sql_finds=10)
+    before = audit.pool([a, b])
+    # each cycle drew 60 unflagged bars at weight 1,400; one error in the first
+    a.blind_units = [(1400.0, True)] + [(1400.0, False)] * 59
+    a.blind_errors, a.confirmed_errors = 1, a.confirmed_errors + 1
+    b.blind_units = [(1400.0, False)] * 60
+    pooled = audit.pool([a, b])
+    assert pooled.confirmed_errors == 110
+    assert pooled.paired == before.paired and pooled.line == before.line
+    assert audit.blind_of(pooled.blind_units).value == pytest.approx(1 / 120)
+    d = pooled.as_dict()["blind"]
+    assert (d["units"], d["confirmed_errors"]) == (120, 1)
+    assert d["estimated_bars_a_night"] == pytest.approx(700)
+    text = audit.format_pool(pooled)
+    assert "blind spot, not in the recall line: 1 confirmed error(s) among 120" in text
+    assert "about 700 such bar(s) a night" in text
+
+
 def test_mixed_domains_or_dorq_versions_are_refused():
     a = _cycle("a-bars", N1, errors=5, p=1.0, dorq_finds=1, sql_finds=1)
     st = _cycle(

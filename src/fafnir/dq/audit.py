@@ -1987,7 +1987,36 @@ def recall_of(units: Sequence[RecallUnit]) -> tuple[dict, dict, dict]:
     return recall, recall_any, paired
 
 
-RECALL_LINE = "recall, dorq above SQL at one-sided 95%"
+RECALL_LINE = "recall on flagged bars, dorq above SQL"
+
+#: A unit drawn only from the strata of bars no engine reported (``none:random``,
+#: ``none:near``). Every confirmed error there is one both engines missed, by
+#: construction: it cannot tell the engines apart, and at a weight in the thousands it
+#: held the recall line's interval open whatever the cycles added (Phase 1, 2026-12-11,
+#: #267). The recall line is on the flagged units; these are reported as the shared
+#: blind spot, a rate and not a comparison (:func:`blind_of`).
+UNFLAGGED_PREFIX = "none:"
+
+
+def is_unflagged(strata: Iterable[str]) -> bool:
+    """Whether a unit was drawn only from the strata no engine reported."""
+    strata = list(strata or ())
+    return bool(strata) and all(s.startswith(UNFLAGGED_PREFIX) for s in strata)
+
+
+def blind_of(units: Sequence[tuple[float, bool]]) -> Estimate:
+    """The weighted share of judged unflagged units that are confirmed errors:
+    errors neither engine reported, out of the bars neither engine reported."""
+    e = Estimate()
+    for weight, error in units:
+        e.add(error, weight)
+    return e
+
+
+def blind_total(units: Sequence[tuple[float, bool]]) -> float:
+    """The errors among the frame's unflagged bars, estimated (each error's weight
+    is how many bars it stands for)."""
+    return sum(w for w, error in units if error)
 
 
 def _recall_line(paired: dict) -> tuple[str, Optional[bool], str]:
@@ -2032,6 +2061,11 @@ class Gate:
     unread_errors: int = 0
     unread_units: list[RecallUnit] = field(default_factory=list)
     unread: dict[str, Estimate] = field(default_factory=dict)
+    # The judged units drawn only from the unflagged strata (:func:`is_unflagged`):
+    # (weight, a confirmed error) each, out of the recall line; the errors among
+    # them are counted in ``confirmed_errors`` and ``blind_errors``.
+    blind_errors: int = 0
+    blind_units: list[tuple[float, bool]] = field(default_factory=list)
     # With --pool: the pool of this cycle and those before it in the window, and
     # the verdict with its recall line and error count taken from it.
     pooled: Optional["PooledRecall"] = None
@@ -2072,6 +2106,8 @@ class Gate:
                 "pending": self.pending,
                 "confirmed_errors": self.confirmed_errors,
                 "unread_errors": self.unread_errors,
+                "blind_errors": self.blind_errors,
+                "in_the_line": self.line_errors,
             },
             "precision": {
                 engine_name: {sev: p.as_dict() for sev, p in by_sev.items()}
@@ -2088,6 +2124,7 @@ class Gate:
                 "faults": list(UNREAD_FAULTS),
                 "recall": {k: v.as_dict() for k, v in self.unread.items()},
             },
+            "blind": _blind_dict(self.blind_units),
             "ece": self.ece,
             "ece_points": self.ece_points,
             "volume": self.volume,
@@ -2109,6 +2146,21 @@ class Gate:
             ),
             **({"whole": self.whole.as_dict()} if self.whole is not None else {}),
         }
+
+    @property
+    def line_errors(self) -> int:
+        """The confirmed errors in the recall line: among flagged units, of faults
+        an engine reads."""
+        return len(self.recall_units)
+
+
+def _blind_dict(units: Sequence[tuple[float, bool]]) -> dict:
+    return {
+        "units": len(units),
+        "confirmed_errors": sum(1 for _, error in units if error),
+        "rate": blind_of(units).as_dict(),
+        "estimated_bars": blind_total(units),
+    }
 
 
 @dataclass(frozen=True)
@@ -2285,6 +2337,10 @@ def gate(
             if f["severity"] == "error":
                 out.precision["sql"]["error"].add(outcome, w)
         # recall: a confirmed error, found by an engine covering it
+        unflagged = is_unflagged(it.get("strata") or ())
+        read = [lab for lab in faults if lab.kind not in UNREAD_FAULTS]
+        if unflagged and (read or not faults):
+            out.blind_units.append((w, bool(read)))
         if not faults:
             continue
         out.confirmed_errors += 1
@@ -2336,9 +2392,11 @@ def gate(
             dorq_any=found_any["dorq"],
             sql_any=found_any["sql"],
         )
-        if all(lab.kind in UNREAD_FAULTS for lab in faults):
+        if not read:
             out.unread_errors += 1
             out.unread_units.append(unit)
+        elif unflagged:
+            out.blind_errors += 1
         else:
             out.recall_units.append(unit)
     out.recall, out.recall_any, out.paired = recall_of(out.recall_units)
@@ -2403,7 +2461,7 @@ def _verdict(g: Gate) -> None:
             f"{_fmt(g.ece)} (bar {ECE_BAR})",
         ),
     ]
-    g.verdict = _usable(g) or _judged(g.lines, g.confirmed_errors - g.unread_errors)
+    g.verdict = _usable(g) or _judged(g.lines, g.line_errors)
 
 
 def _usable(g: Gate) -> Optional[str]:
@@ -2460,6 +2518,9 @@ class PooledRecall:
     # nor the line; both engines' recall on them, apart.
     unread_errors: int = 0
     unread: dict[str, Estimate] = field(default_factory=dict)
+    # The unflagged units of every cycle (:func:`is_unflagged`): the shared blind
+    # spot, a rate, not in ``confirmed_errors`` nor the line.
+    blind_units: list[tuple[float, bool]] = field(default_factory=list)
     line: tuple[str, Optional[bool], str] = (RECALL_LINE, None, "")
     warnings: list[str] = field(default_factory=list)
     verdict: str = ""
@@ -2481,6 +2542,14 @@ class PooledRecall:
                 "faults": list(UNREAD_FAULTS),
                 "confirmed_errors": self.unread_errors,
                 "recall": {k: v.as_dict() for k, v in self.unread.items()},
+            },
+            "blind": {
+                **_blind_dict(self.blind_units),
+                "estimated_bars_a_night": (
+                    blind_total(self.blind_units) / len(self.cycles)
+                    if self.cycles
+                    else None
+                ),
             },
             "line": {
                 "measure": self.line[0],
@@ -2573,6 +2642,7 @@ def pool(gates: Sequence[Gate], stored: Sequence[dict] = ()) -> PooledRecall:
     unread = [u for g in ordered for u in g.unread_units]
     out.unread_errors = len(unread)
     out.unread = recall_of(unread)[0]
+    out.blind_units = [u for g in ordered for u in g.blind_units]
     out.line = _recall_line(out.paired)
     fafnirs = {g.fafnir_version for g in ordered}
     unknown = [g.cycle_id for g in ordered if not g.fafnir_version]
@@ -2628,13 +2698,15 @@ def format_pool(p: PooledRecall) -> str:
         f"pooled recall: {p.domain}, dorq {p.dorq_version or '?'}, "
         f"{len(p.cycles)} cycle(s): {', '.join(p.cycles)}",
         f"  nights {', '.join(str(n) for n in p.nights)}; {p.confirmed_errors} "
-        f"confirmed errors in the nights' scope (n_eff {p.recall['dorq'].n_eff:.1f})",
+        f"confirmed errors among flagged bars in the nights' scope (n_eff "
+        f"{p.recall['dorq'].n_eff:.1f})",
         *(
             f"  stepped over, withdrawn from the gate: {c} ({why})"
             for c, why in p.withdrawn
         ),
         "",
-        "  recall on confirmed errors (a code the fault names), weighted:",
+        "  recall on confirmed errors among flagged bars (a code the fault names), "
+        "weighted:",
     ]
     for name in ("dorq", "sql"):
         lines.append(_estimate_line(name, p.recall[name]))
@@ -2645,6 +2717,7 @@ def format_pool(p: PooledRecall) -> str:
         f"{d['discordant']['dorq_only']} dorq only, {d['discordant']['sql_only']} "
         f"sql only, exact McNemar p {d['mcnemar_p']:.4f}",
         *_unread_lines(p.unread_errors, p.unread),
+        *_blind_lines(p.blind_units, len(p.cycles)),
         "",
     ]
     measure, ok, detail = p.line
@@ -2663,6 +2736,26 @@ def _unread_lines(count: int, unread: dict[str, Estimate]) -> list[str]:
         f"  not in the recall line: {count} confirmed error(s) of a fault no engine "
         f"reads ({', '.join(UNREAD_FAULTS)}), weighted:",
         *(_estimate_line(name, unread[name]) for name in ("dorq", "sql")),
+    ]
+
+
+def _blind_lines(units: Sequence[tuple[float, bool]], nights: int = 1) -> list[str]:
+    """The shared blind spot: the errors among bars no engine reported. Both engines
+    miss every one by construction, so it is a rate, never a comparison."""
+    if not units:
+        return []
+    e = blind_of(units)
+    iv = e.interval
+    errors = sum(1 for _, error in units if error)
+    total = blind_total(units) / max(nights, 1)
+    return [
+        f"  blind spot, not in the recall line: {errors} confirmed error(s) among "
+        f"{len(units)} judged bars no engine reported (missed by both, by "
+        "construction), weighted:",
+        f"    rate   {_fmt(e.value)}"
+        + (f"  [{iv[0]:.3f}, {iv[1]:.3f}]" if iv else "")
+        + f"  on {e.count} (n_eff {e.n_eff:.1f}); about {total:,.0f} such bar(s) "
+        + ("a night" if nights > 1 else "in the night's frame"),
     ]
 
 
@@ -2691,10 +2784,13 @@ def format_gate(g: Gate) -> str:
         ),
         f"  units: {g.drawn} drawn, {g.judged} judged, {g.unverifiable} unverifiable, "
         f"{g.pending} pending; {g.confirmed_errors} confirmed errors"
-        + (
-            f" ({g.unread_errors} of a fault no engine reads, not in the recall line)"
-            if g.unread_errors
-            else ""
+        + "".join(
+            f" ({n} {what}, not in the recall line)"
+            for n, what in (
+                (g.unread_errors, "of a fault no engine reads"),
+                (g.blind_errors, "among bars no engine reported"),
+            )
+            if n
         ),
         *_scope_lines(g),
         "",
@@ -2714,7 +2810,11 @@ def format_gate(g: Gate) -> str:
         lines.append("   dorq by code (warn and above):")
         for code, p in g.precision_by_code.items():
             lines.append(_estimate_line(code, p.strict))
-    lines += ["", "  recall on confirmed errors (a code the fault names), weighted:"]
+    lines += [
+        "",
+        "  recall on confirmed errors among flagged bars (a code the fault names), "
+        "weighted:",
+    ]
     for name in ("dorq", "sql"):
         lines.append(_estimate_line(name, g.recall[name]))
     p = g.paired
@@ -2724,6 +2824,7 @@ def format_gate(g: Gate) -> str:
         f"{p['discordant']['dorq_only']} dorq only, {p['discordant']['sql_only']} "
         f"sql only, exact McNemar p {p['mcnemar_p']:.4f}",
         *_unread_lines(g.unread_errors, g.unread),
+        *_blind_lines(g.blind_units),
         "",
         f"  calibration: ECE {_fmt(g.ece)} on {g.ece_points} reports",
     ]

@@ -29,7 +29,7 @@ Per domain, on the audit sample (DE-03, DE-04):
 |---|---|
 | Precision at warn and above | ≥ 0.85 (the plan's §8) |
 | Precision at error | ≥ 0.95 |
-| Recall on confirmed errors | ≥ SQL's, one-sided 95% paired test, on at least about 100 confirmed errors |
+| Recall on confirmed errors among flagged bars (decision 11) | ≥ SQL's, one-sided 95% paired test, on at least about 100 confirmed errors |
 | Queue volume, as written, new per night and standing | ≤ 30% of SQL's, both after the queue's guards and withholding |
 | Calibration (expected calibration error of `p_error`) | ≤ 0.05 |
 
@@ -107,6 +107,32 @@ real errors, because verifiers named a stopped feed `missing_bar` on one night a
 
     dorq's own share of the gap is DE-17 (dorq#66): `p_error` is overconfident
     (ECE 0.52-0.57) and five codes were mostly wrong on the judged units.
+
+## Decisions (operator, 2026-12-11)
+
+Taken after seven Phase 1 bars cycles (`2026-11-30-bars` to `2026-12-10-bars`, with
+`2026-12-02-bars` withdrawn). Pooled, the recall line held 79 confirmed errors. Twelve
+of them were among the bars neither engine reported, each drawn at random with a
+weight near 1,400. That was 98% of the line's weight, so n_eff stayed near 3 and the
+interval near ±0.45 however many cycles were added.
+
+11. **The recall line is on the flagged bars.** A confirmed error among the units
+    drawn only from the unflagged strata (`none:random`, `none:near`) was missed by
+    both engines by construction, so it cannot tell them apart.
+    - The gate's recall line, its paired test and its error count are on the units
+      at least one engine reported (`dq compare`, 3.34.0). On the seven cycles that
+      gives 67 errors, n_eff 44.7, dorq 0.684 against SQL 0.545, a difference of
+      +0.140 with a lower bound of −0.048: not met, but now narrowing with each
+      cycle.
+    - The blind spot, errors neither engine reports, is printed every cycle as a
+      rate with its interval and the bars a night it stands for. It is a recall
+      target for Phase 2, chiefly the thin-ETF sessions missing when the shadow runs
+      (#285), never a test between the engines.
+    - Phase 1 closes when the pooled line is decided (lower bound above 0, or upper
+      bound below 0), with one dorq version, ordinary nights and second agreement
+      of 90% or more. The ~100-error floor stays on the cutover gate.
+    - Considered and not taken: keeping the single weighted line, which cannot
+      narrow; and drawing more unflagged bars, which adds only more ties.
 
 ## What the review found
 
@@ -213,6 +239,7 @@ Detail and file:line evidence are in the dorq plan.
 | 2026-12-09 | Sixth Phase 1 bars cycle `2026-12-08-bars` (128 drawn, below the aim of 150 because dorq wrote 9 standing reports that night; 119 judged, 22 confirmed errors, second agreement 1.000; no unit re-judged, four brief clarifications), dorq 0.18.0, fafnir 3.29.0, no backfill pass. Night 12-07 was skipped: its backfill pass took 60 securities after two repair days. 11 of the errors are HIND sessions of 2017-18 whose underflowed FMP bars were deleted on 12-06, outside the night's scope. In scope (102 judged, 9 errors): dorq precision 0.444 at warn and above (0.571 at error) against SQL's 0.106; recall 0.003 against 0.003; **both volume lines met for the first time** (standing 0.019, new 0.143); ECE 0.484. Pooled over 11-30, 12-01, 12-03, 12-04 and 12-08 (12-02 withdrawn): 69 confirmed errors, n_eff 3.2, recall not met (0.011 against 0.010, lower bound -0.450); unweighted, 25 errors only dorq named against 9 only SQL did (exact McNemar p 0.0045). Posted on #267 |
 | 2026-12-10 | Seventh Phase 1 bars cycle `2026-12-09-bars` (142 drawn, 132 judged, 21 confirmed errors, second agreement 1.000; three brief rules decided, two units re-judged), dorq 0.18.0, fafnir 3.32.2, no backfill pass. 15 of the errors are outside the night's scope (13 HIND sessions of 2017-18 deleted on 12-06, JXJT 2025, UOKA 2026-03). In scope (111 judged, 6 errors): dorq precision 0.200 at warn and above (0.333 at error) against SQL's 0.000; recall 0 against 0; both volume lines met (standing 0.010, new 0.000); ECE 0.700. Pooled over 11-30, 12-01, 12-03, 12-04, 12-08 and 12-09 (12-02 withdrawn): 75 confirmed errors, n_eff 5.3, recall not met (lower bound -0.337); unweighted, 25 errors only dorq named against 9 only SQL did (exact McNemar p 0.0045). High/low-only faults decided (option C, #405): `bad_range`, kept out of the recall line. Posted on #267 |
 | 2026-12-11 | Eighth Phase 1 bars cycle `2026-12-10-bars` (126 drawn, 122 judged, 21 confirmed errors, second agreement 1.000; no new rule), dorq 0.18.0, fafnir 3.32.2, no backfill pass. Night 12-10's Sharadar fundamentals load failed (run 1992, fixed in #408); a failed fundamentals run does not make a night non-ordinary for a bars draw (operator). 11 errors are outside scope (10 HIND, JXJT 2025). In scope (107 judged, 10 errors): dorq precision 0.600 at warn and above (0.400 at error; DQ304 6 of 8) against SQL's 0.097; recall 0.223 against 0.285; standing volume met (0.020), new not (0.375); ECE 0.276. Pooled over seven cycles: 85 errors, n_eff 5.3, lower bound -0.336; unweighted 29 against 10 (p 0.0017). With 3.33.2 deployed, six high/low-only labels were re-imported as `bad_range` (labels 3905-3910): the recall line holds 79 errors, n_eff 3.3, lower bound -0.445, not met. More cycles add flag-stratum errors without narrowing the interval; a split recall line is proposed on #267, for decision |
+| 2026-12-11 | Decision 11 (#267): the recall line is on the flagged bars, and the blind spot (errors among bars neither engine reported) is printed as a rate, out of the line (`dq compare`, 3.34.0). On the seven cycles the pooled line holds 67 errors, n_eff 44.7 (from 3.3), dorq 0.684 against SQL 0.545, lower bound −0.048: not met. Phase 1 closes when the pooled line is decided |
 
 ## For agents working an item
 
