@@ -420,7 +420,11 @@ fafnir ingest fundamentals                         # the SF1 deltas since the la
   not also carry, and that was last loaded no later than their file was fetched. With
   nothing held under the new date, the held period's versions move to it: copied with
   their values and knowledge intervals, the originals superseded, so a `load_as_of`
-  read before the run still finds them. With the new date already held, the old one
+  read before the run still finds them. When the same file also corrects or restates
+  the moved period, the copy it corrects is discarded, not superseded (it was written
+  in that load's transaction and seen by no one), and the corrected version takes its
+  place: before 3.33.2 the two collided on the statement table's key and failed the
+  night's load (BKE's 1996 Q1, 2026-12-11). With the new date already held, the old one
   is superseded. Both are corrections in `fundamentals_vendor_correction`, moving
   `fiscal_date`. Distinct periods SF1 files under one label (a fiscal-year change, a
   transition year) differ in filing or lie further apart, and none matched on

@@ -19,6 +19,7 @@ from click.testing import CliRunner
 
 from fafnir import cli
 from fafnir.db import repository as repo
+from fafnir.db.connection import Database
 from fafnir.ingest import fundamentals as fu
 from fafnir.ingest import sharadar_bulk as bulk
 from fafnir.sources.sharadar import SharadarClient
@@ -844,6 +845,61 @@ def test_the_nightly_redates_a_period_sf1_moved(db, tmp_path):
     assert stale.counts["statements:stale_date"] == 2
     assert stale.written == 0
     assert {t: _current(db, sid, t) for t in repo.STATEMENT_TABLES} == before
+
+
+def test_a_period_sf1_moved_and_corrected_in_one_file_is_redated_then_corrected(
+    db, tmp_path, migrated_dsn
+):
+    # SF1 moved BKE's 1996 Q1 and changed its cash flow in one delta (2026-12-11):
+    # the re-dating's copies, loaded at now(), met their corrections, loaded at
+    # now() under the same key, and the night's load failed.
+    sid = _security(db, "ZZA", KEY)
+    _record(db, tmp_path, "fundamentals", _sf1(*_year(OLD_END)))
+    _record(db, tmp_path, "actions", ACTIONS)
+    fu.load(db, tmp_path, backfill=True, as_of=BACKFILL_DAY)
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(*_year(NEW_END, stamp="2026-10-24", ncfo=777)),
+        kind="delta",
+        since="2026-10-24",
+    )
+    # As production runs it: one transaction per vendor key, so every row the key
+    # writes is loaded at the same now() (the test's ``db`` commits each statement).
+    with Database(migrated_dsn) as loader:
+        result = fu.load(loader, tmp_path, backfill=False, as_of=NIGHT)
+
+    cash = _current(db, sid, "core.cash_flow_statement")
+    assert {d for _, d, _ in cash} == {Y(2013, 2, 2)}
+    # The corrected first reports keep their filing (the restatement only moved
+    # revenue, so cash flow holds no second version).
+    for period_type in ("annual", "quarter"):
+        v1 = cash[(period_type, Y(2013, 2, 2), 1)]
+        assert (v1["knowledge_source"], v1["known_from"]) == ("filed", Y(2013, 3, 26))
+        assert v1["net_cash_operating"] == D("777.00")
+    # The copies corrected were discarded: one row per version under the new date,
+    # and the old date's rows superseded, still on the load timeline.
+    rows = _rows(db, "core.cash_flow_statement", sid)
+    new = [r for r in rows if r["fiscal_date"] == Y(2013, 2, 2)]
+    assert sorted((r["period_type"], r["version_no"]) for r in new) == [
+        ("annual", 1),
+        ("quarter", 1),
+    ]
+    old = [r for r in rows if r["fiscal_date"] == Y(2013, 1, 29)]
+    assert old and all(r["superseded_at"] is not None for r in old)
+    # Income moved unchanged: re-dated, not corrected.
+    assert {d for _, d, _ in _current(db, sid)} == {Y(2013, 2, 2)}
+    assert result.counts["cash_flow:redated"] == 2
+    assert result.counts["income:redated"] == 2
+    assert result.written == sum(
+        db.fetchval(
+            f"SELECT count(*) FROM {t} WHERE security_id = %s AND ingestion_run_id = %s",
+            (sid, result.run_id),
+        )
+        for t in repo.STATEMENT_TABLES
+    )
+    _invariants(db)
 
 
 def test_periods_sf1_files_apart_are_not_redated(db, tmp_path):

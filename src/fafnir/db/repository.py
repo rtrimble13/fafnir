@@ -8494,6 +8494,32 @@ def supersede_statement_row(
     )
 
 
+def discard_statement_copy(
+    db: Database,
+    table: str,
+    *,
+    security_id: int,
+    period_type: str,
+    fiscal_date: date,
+    version_no: int,
+) -> int:
+    """Delete a version's current row when this transaction wrote it (``loaded_at``
+    is the transaction's ``now()``): a re-dating's copy that the same load then
+    corrects. Superseding it would leave it beside its correction under one key, both
+    loaded at ``now()``. No reader ever saw it, so the load timeline loses nothing.
+    Returns rows deleted (0 for a row an earlier load wrote)."""
+    if table not in STATEMENT_TABLES:
+        raise ValueError(f"not a statement table: {table}")
+    return db.execute(
+        f"""
+        DELETE FROM {table}
+         WHERE security_id = %s AND period_type = %s AND fiscal_date = %s
+           AND version_no = %s AND superseded_at IS NULL AND loaded_at = now()
+        """,
+        (security_id, period_type, fiscal_date, version_no),
+    )
+
+
 #: The columns a re-dating sets rather than copies.
 _REDATE_SET = (
     "fiscal_date",

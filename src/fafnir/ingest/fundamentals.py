@@ -51,10 +51,13 @@ no later than the file was fetched (an older file never undoes a newer load). Wi
 nothing held under the new date, the held period's versions are re-dated: copied to
 it, intervals and values unchanged, and the originals superseded. With the new date
 already held, a load before this rule kept both, and the old one is superseded
-(retired). Both are vendor corrections (``fundamentals_vendor_correction``, moving
-``fiscal_date``). SF1 also holds distinct periods under one label (a fiscal-year
-change, a transition year): their filings differ, or they lie further apart, or one
-file holds both, and none of them matches. :func:`retire_redated` retires the pairs
+(retired). When the same file also corrects or restates the moved period, the copy it
+corrects is discarded rather than superseded (it was written in this transaction and
+seen by no one), and the corrected version takes its place. Both are vendor
+corrections (``fundamentals_vendor_correction``, moving ``fiscal_date``). SF1 also
+holds distinct periods under one label (a fiscal-year change, a transition year):
+their filings differ, or they lie further apart, or one file holds both, and none of
+them matches. :func:`retire_redated` retires the pairs
 the loader kept before this rule, from the database alone.
 
 **Share terms** (§4.7). A version is stored in the terms of its ``known_from``. SF1's
@@ -848,6 +851,10 @@ def _write(db: Database, security_id: int, ops: Sequence[Op], run_id: int) -> in
                 fiscal_date=v.fiscal_date,
             )
         elif op.kind == "supersede":
+            # A re-dating's copy that this load also corrects (SF1 moved the period
+            # and changed it in one file: BKE's 1996 Q1, 2026-12-11) is discarded,
+            # not superseded: both rows would be loaded at now() under one key.
+            copied -= repo.discard_statement_copy(db, table, **where)
             repo.supersede_statement_row(db, table, **where)
         elif op.kind == "close":
             repo.close_statement_version(db, table, known_to=op.known_to, **where)
