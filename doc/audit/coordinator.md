@@ -209,8 +209,14 @@ $F dq compare --audit <bars-1> --audit <bars-2> --audit <bars-3> --pool   # bars
 - Read **strict** precision (the code names the fault) as the bar. Give **fault**
   precision beside it (`--json`): the gap between them is how often a report found a
   real error under another code.
-- Watch `n_eff`. A confirmed error among the random units carries a weight in the
-  thousands and can dominate a pooled recall; say so when it does.
+- The recall line is on the **flagged** units (decided 2026-12-11, #267). An error
+  among the units drawn only from `none:random` or `none:near` is missed by both
+  engines by construction: the gate counts it in the unit line and prints it in the
+  blind-spot rate, out of the line. Report the blind spot each cycle, with its
+  biggest class, as a measure, never as a comparison.
+- **Phase 1 closes** when the pooled recall line is decided: its lower bound above 0
+  (met) or its upper bound below 0 (failed), with every cycle on one dorq version,
+  ordinary nights, and second agreement of 90% or more. Tell the operator when it is.
 
 **Report**: draft the #267 comment (cycles, units, verdicts, the gate lines, the
 scope, what was ruled, the side findings) and **ask the operator before posting**.

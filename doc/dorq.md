@@ -662,6 +662,18 @@ the scoped units.
   `not enough errors yet` count leave them out; the unit line counts them, and both
   engines' recall on them is printed apart (`unread` in `--json`). Precision judges
   a report on one like any fault (`bad_range` names `bad_price`'s codes).
+- **The blind spot: errors among bars no engine reported** (decided 2026-12-11,
+  [#267](https://github.com/rtrimble13/fafnir/issues/267)). A unit drawn only from
+  the unflagged strata (`none:random`, `none:near`) that is a confirmed error was
+  missed by both engines by construction, so it cannot tell them apart. Drawn at
+  random it weighs about 1,400, and twelve such errors held the pooled line's n_eff
+  near 3 over seven cycles, so more cycles could not narrow it. The recall line, the
+  paired test and the `not enough errors yet` count are on the flagged units. The
+  unit line counts the blind-spot errors, and the gate prints the blind spot as a
+  rate: the weighted share of the judged unflagged units that are errors, with its
+  interval, and the bars a night it stands for (`blind` in `--json`; in the pool,
+  `estimated_bars_a_night`). It is a measure for recall work, never a comparison. A
+  `bad_range` fault among them stays on the unread line.
 - **The paired test.** The weighted difference, dorq's recall minus SQL's, with its
   one-sided 95% lower bound by Newcombe's hybrid score method (method 10, on the
   effective n), and the exact one-sided McNemar p on the unweighted discordant units.
@@ -695,7 +707,7 @@ the named cycles' confirmed errors together.
   the recall over the union of the nights' frames: Hájek's ratio, Wilson on Kish's
   n_eff over the pooled weights, Newcombe's paired bound on that n_eff, and the exact
   McNemar test on the pooled discordant units. `not enough errors yet` is judged on
-  the pooled count.
+  the pooled count. The blind spot is pooled the same way and printed apart.
 - **Who may pool.** One domain and one dorq version; anything else is refused, naming
   the cycles. It warns, without refusing, when the nights were run by different
   fafnir releases, or by one not recorded: the SQL checks may have changed between
