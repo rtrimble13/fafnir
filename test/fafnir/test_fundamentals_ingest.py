@@ -19,6 +19,7 @@ from click.testing import CliRunner
 
 from fafnir import cli
 from fafnir.db import repository as repo
+from fafnir.db.connection import Database
 from fafnir.ingest import fundamentals as fu
 from fafnir.ingest import sharadar_bulk as bulk
 from fafnir.sources.sharadar import SharadarClient
@@ -847,7 +848,7 @@ def test_the_nightly_redates_a_period_sf1_moved(db, tmp_path):
 
 
 def test_a_period_sf1_moved_and_corrected_in_one_file_is_redated_then_corrected(
-    db, tmp_path
+    db, tmp_path, migrated_dsn
 ):
     # SF1 moved BKE's 1996 Q1 and changed its cash flow in one delta (2026-12-11):
     # the re-dating's copies, loaded at now(), met their corrections, loaded at
@@ -864,7 +865,10 @@ def test_a_period_sf1_moved_and_corrected_in_one_file_is_redated_then_corrected(
         kind="delta",
         since="2026-10-24",
     )
-    result = fu.load(db, tmp_path, backfill=False, as_of=NIGHT)
+    # As production runs it: one transaction per vendor key, so every row the key
+    # writes is loaded at the same now() (the test's ``db`` commits each statement).
+    with Database(migrated_dsn) as loader:
+        result = fu.load(loader, tmp_path, backfill=False, as_of=NIGHT)
 
     cash = _current(db, sid, "core.cash_flow_statement")
     assert {d for _, d, _ in cash} == {Y(2013, 2, 2)}
