@@ -152,6 +152,17 @@ INDEX_HEAD = (
 )
 
 
+#: The head of a ``company`` index: the company first, the form type at the column
+#: of its heading (as EDGAR publishes the daily indexes from 2026-12-07).
+COMPANY_HEAD = (
+    "Description:           Daily Index of EDGAR Dissemination Feed by Company Name\n"
+    "Last Data Received:    synthetic\n\n"
+    + f"{'Company Name':<62}Form Type   CIK\n      Date Filed  File Name\n"
+    + "-" * 140
+    + "\n"
+)
+
+
 #: EDGAR's answer for a file it does not hold (the body of a real 403, 2026-12-04).
 S3_ACCESS_DENIED = (
     b'<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code>'
@@ -176,6 +187,9 @@ class FakeEdgar:
         # Quarters whose quarterly index EDGAR serves with its header and no line,
         # as it serves 2012 Q2-Q4 (2026-12-09); their daily indexes are whole.
         self.empty_quarters: set[tuple[int, int]] = set()
+        # The kinds of daily index EDGAR publishes: from 2026-12-07, ``company``
+        # alone.
+        self.daily_kinds = {"form"}
 
     def _missing(self):
         if self.missing == 403:
@@ -201,9 +215,17 @@ class FakeEdgar:
             return _Resp(200, gzip.compress(self._index(rows)))
         if "/daily-index/" in url:
             day = D(*map(int, (url[-12:-8], url[-8:-6], url[-6:-4])))
+            kind = url.rsplit("/", 1)[1].split(".")[0]
             rows = [f for f in self.filings if f[2] == day]
-            if not rows:
+            if not rows or kind not in self.daily_kinds:
                 return self._missing()
+            if kind == "company":
+                lines = [
+                    f"{'SYNTHETIC CO ' + cik:<62}{form:<17}{cik:<12}{day:%Y%m%d}    "
+                    f"edgar/data/{cik}/{acc}.txt"
+                    for cik, form, day, acc, _ in rows
+                ]
+                return _Resp(200, (COMPANY_HEAD + "\n".join(lines) + "\n").encode())
             text = (
                 self._index(rows).decode().replace(f"{day:%Y-%m-%d}", f"{day:%Y%m%d}")
             )
@@ -483,7 +505,52 @@ def test_a_recent_day_with_no_index_is_waited_for_not_passed_over(amzn):
     )
     # 05-03 is past: a holiday. 05-06, the day before today, is not published yet.
     assert result.days == ["2024-05-02", "2024-05-03 (no index)"]
-    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 3)
+    # The watermark passes a day with no index only with a later day that has one:
+    # an index EDGAR stops publishing is waited for, not passed over day by day.
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 2)
+    fake.filings.append(("1018724", "8-K", D(2024, 5, 6), acc(1018724), "5961"))
+    result = cls.load_classification(
+        db, _client(fake), mode="nightly", today=D(2024, 5, 8)
+    )
+    assert result.days == ["2024-05-03 (no index)", "2024-05-06"]
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 6)
+
+
+@pytest.mark.integration
+def test_the_nightly_reads_a_days_company_index_when_its_form_index_stops(amzn):
+    # From 2026-12-07 EDGAR publishes a day's ``company`` index alone.
+    db, sid, _, fake = amzn
+    fake.missing = 403
+    fake.daily_kinds = {"company"}
+    repo.set_watermark(db, "edgar", "daily-index", D(2024, 5, 1))
+    fake.filings.append(("1018724", "10-Q", D(2024, 5, 2), acc(1018724), "6199"))
+    result = cls.load_classification(
+        db, _client(fake), mode="nightly", today=D(2024, 5, 6)
+    )
+    assert result.days == ["2024-05-02"] and result.fetched == 1
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 2)
+    assert _history(db, sid)[-1] == ("6199", D(2024, 5, 2), None, "filed")
+
+
+@pytest.mark.integration
+def test_weekdays_in_a_row_with_no_index_fail_the_nightly_after_its_build(amzn):
+    db, sid, _, fake = amzn
+    fake.missing = 403
+    repo.set_watermark(db, "edgar", "daily-index", D(2024, 4, 30))
+    fake.filings.append(("1018724", "10-Q", D(2024, 5, 1), acc(1018724), "6199"))
+    # 05-02, 05-03, 05-06, 05-07: four weekdays in a row with no index of any kind.
+    with pytest.raises(SourceError, match="4 weekdays in a row, 2024-05-02 to"):
+        cls.load_classification(db, _client(fake), mode="nightly", today=D(2024, 5, 10))
+    # What was read before them is landed and built; the watermark waits at them.
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 1)
+    assert _history(db, sid)[-1] == ("6199", D(2024, 5, 1), None, "filed")
+    run = db.fetchone(
+        "SELECT status, params->'result'->'index_missing' AS missing "
+        "FROM ops.ingestion_run WHERE source = 'edgar' ORDER BY ingestion_run_id DESC "
+        "LIMIT 1"
+    )
+    assert run["status"] == "failed"
+    assert run["missing"] == ["2024-05-02", "2024-05-03", "2024-05-06", "2024-05-07"]
 
 
 @pytest.mark.integration
@@ -506,7 +573,8 @@ def test_the_first_nightly_starts_at_the_quarters_first_day(amzn):
         "2024-04-03 (no index)",
     ]
     assert result.fetched == 1
-    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 4, 3)
+    # 04-03 has no index: the watermark waits before it for a later day's.
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 4, 2)
     assert _history(db, sid)[-1][:2] == ("6199", D(2024, 4, 2))
 
 
@@ -687,10 +755,10 @@ def test_the_nightly_passes_over_a_header_never_answered_too(amzn):
         db, _client(fake), mode="nightly", today=D(2024, 5, 7)
     )
     assert result.unanswered == [f"0001018724/{bad}"]
-    # The day counts as read; 05-03 has no index (a holiday here) and 05-06's is
-    # not out yet, so the watermark stops at 05-03.
+    # The day counts as read; 05-03 has no index (a holiday here, passed only with
+    # a later day's) and 05-06's is not out yet, so the watermark stops at 05-02.
     assert result.days[0] == "2024-05-02"
-    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 3)
+    assert repo.get_watermark(db, "edgar", "daily-index") == D(2024, 5, 2)
 
 
 # The reading rules, without a database: a fake client and repository.

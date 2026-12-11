@@ -3273,7 +3273,7 @@ indicators nber-sync`.
 
 | EDGAR file | Command | Target | Grain |
 |---|---|---|---|
-| `full-index/YYYY/QTRn/form.gz`, `daily-index/YYYY/QTRn/form.YYYYMMDD.idx` | `ingest classification` | which filings to read (not stored) | — |
+| `full-index/YYYY/QTRn/form.gz`, `daily-index/YYYY/QTRn/form.YYYYMMDD.idx` (else `company.gz`, `company.YYYYMMDD.idx`) | `ingest classification` | which filings to read (not stored) | — |
 | `data/<cik>/<accession>.txt` (its header) | `ingest classification` | `landing.edgar_filing_header`, then `core.security_classification_history` (`source = 'edgar'`) | (cik, accession_no); (security_id, scheme, valid_from) |
 
 **FMP** (`stable/` endpoints; payloads in `landing.fmp_raw`):

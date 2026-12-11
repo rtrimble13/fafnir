@@ -44,6 +44,33 @@ def test_a_daily_index_reads_its_own_date_format():
     assert sifco.form_type == "10-K"
 
 
+def test_a_company_index_reads_as_the_form_index_of_the_same_day():
+    # From 2026-12-07 EDGAR publishes a day's ``company`` index alone: the company
+    # first, then the form type from its heading's column. Read, it is the same
+    # list of filings as the ``form`` index, line for line.
+    by_form = edgar.parse_form_index(_text("form-20261204.idx"))
+    by_company = edgar.parse_form_index(_text("company-20261204.idx"))
+    assert len(by_company) == 10
+    key = lambda e: (e.path, e.form_type, e.company, e.cik, e.filing_date)  # noqa: E731
+    assert sorted(map(key, by_company)) == sorted(map(key, by_form))
+    akam = next(e for e in by_company if e.cik == "0001086222")
+    assert akam.form_type == "SCHEDULE 13G/A"
+    assert akam.company == "AKAMAI TECHNOLOGIES INC"
+    assert {"DEF 14A", "S-8 POS", "D/A", "4"} <= {e.form_type for e in by_company}
+    # A company whose name starts with digits is not read as a CIK or a form.
+    assert any(e.company == "10,000 DAYS FUND LP" for e in by_company)
+
+
+def test_a_company_index_line_off_its_columns_is_refused():
+    text = _text("company-20261204.idx")
+    # The form type moved one column left, into the company's: not read partly.
+    right = "CO /DE/" + " " * 35 + "10-Q "
+    bad = text.replace(right, "CO /DE/" + " " * 34 + "10-Q  ")
+    assert bad != text
+    with pytest.raises(SourceError, match="company index line"):
+        edgar.parse_form_index(bad)
+
+
 def test_an_index_that_does_not_read_is_refused_whole():
     with pytest.raises(SourceError, match="no dashed rule"):
         edgar.parse_form_index("Description: nothing\n")
@@ -252,7 +279,8 @@ def test_retries_run_out_as_a_transient_error_and_a_404_is_absence():
     client, _ = _client(_Session(*[_Response(503)] * 4))
     with pytest.raises(TransientSourceError):
         client.quarterly_index(2024, 1)
-    client, _ = _client(_Session(_Response(404)))
+    # Absence of a day's index is the absence of each kind (``form``, ``company``).
+    client, _ = _client(_Session(_Response(404), _Response(404)))
     assert client.daily_index(date(2024, 1, 1)) is None
     client, _ = _client(_Session(_Response(403)))
     with pytest.raises(SourceError, match="HTTP 403"):
@@ -266,7 +294,7 @@ def test_the_archives_403_for_a_file_it_does_not_hold_is_absence():
         b'<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code>'
         b"<Message>Access Denied</Message></Error>"
     )
-    client, _ = _client(_Session(_Response(403, denied)))
+    client, _ = _client(_Session(_Response(403, denied), _Response(403, denied)))
     assert client.daily_index(date(2026, 12, 4)) is None
     # The SEC's own refusal page stays an error: it is not absence.
     refused = b"<html><body>Your Request Originates from an Undeclared Automated Tool"
@@ -274,6 +302,35 @@ def test_the_archives_403_for_a_file_it_does_not_hold_is_absence():
     with pytest.raises(SourceError, match="HTTP 403") as info:
         client.daily_index(date(2026, 12, 3))
     assert not isinstance(info.value, edgar.EdgarNotFound)
+
+
+def test_a_day_without_a_form_index_is_read_from_its_company_index():
+    denied = b"<Error><Code>AccessDenied</Code></Error>"
+    company = _text("company-20261204.idx").encode("latin-1")
+    session = _Session(_Response(403, denied), _Response(200, company))
+    client, _ = _client(session)
+    entries = client.daily_index(date(2026, 12, 4))
+    assert len(entries) == 10
+    assert session.calls[0][0].endswith("/daily-index/2026/QTR4/form.20261204.idx")
+    assert session.calls[1][0].endswith("/daily-index/2026/QTR4/company.20261204.idx")
+    # A day with a form index is not asked for its company index.
+    form = _text("form-20261204.idx").encode("latin-1")
+    session = _Session(_Response(200, form))
+    client, _ = _client(session)
+    assert len(client.daily_index(date(2026, 12, 4))) == 10
+    assert len(session.calls) == 1
+
+
+def test_a_quarter_without_a_form_index_is_read_from_its_company_index():
+    gz = gzip.compress(_text("company-20261204.idx").encode("latin-1"))
+    session = _Session(_Response(404), _Response(200, gz))
+    client, _ = _client(session)
+    assert len(client.quarterly_index(2026, 4)) == 10
+    assert session.calls[1][0].endswith("/full-index/2026/QTR4/company.gz")
+    # Neither: the quarter has no index.
+    client, _ = _client(_Session(_Response(404), _Response(404)))
+    with pytest.raises(edgar.EdgarNotFound):
+        client.quarterly_index(2026, 4)
 
 
 def test_the_client_throttles_to_its_rate(monkeypatch):

@@ -74,6 +74,13 @@ _HEADER_END = re.compile(rb"</(?:SEC|IMS)-HEADER>", re.IGNORECASE)
 REPORT_FORMS = re.compile(r"^(10-?[KQ]|20-F|40-F|6-K)")
 
 
+#: The index files a day or quarter is read from, in order. Each lists the same
+#: filings, sorted another way. From 2026-12-07 EDGAR's daily indexes are
+#: published as ``company`` only (``form``, ``master`` and ``crawler`` stop at
+#: 2026-12-04; ``company.20261204.idx`` and ``form.20261204.idx`` list the same
+#: 3,637 filings), and a missing ``form`` read as a holiday passed three days.
+INDEX_NAMES = ("form", "company")
+
 #: How EDGAR's archive answers for a file it does not hold: a 403 carrying its
 #: storage's own "AccessDenied" error document, not a 404 (seen 2026-12-04 for a
 #: holiday's daily index and for one not yet published). A client the SEC refuses
@@ -141,12 +148,15 @@ def _index_date(text: str) -> date:
 
 
 def parse_form_index(text: str) -> list[IndexEntry]:
-    """Read a quarterly or daily ``form.idx``.
+    """Read a quarterly or daily ``form.idx``, or a ``company.idx``.
 
     Lines after the dashed rule are fixed-width, but the columns move between
     the quarterly and daily files and a form type can hold a space (``SC 13D``),
     so a line is read from the right: path, date, CIK; what is left is the form
-    type and the company, which two or more spaces separate.
+    type and the company. In a ``form.idx`` two or more spaces separate them. A
+    ``company.idx`` (its column line starts with ``Company Name``) puts the company
+    first, padded to the column its ``Form Type`` heading starts at: the form type
+    is read from that column, since a company name may hold any spacing.
 
     Raises :class:`SourceError` when the text has no dashed rule, or a line does
     not read: an index that does not parse is not read partly.
@@ -156,6 +166,7 @@ def parse_form_index(text: str) -> list[IndexEntry]:
         start = next(i for i, line in enumerate(lines) if line.startswith("-----"))
     except StopIteration:
         raise SourceError("not an EDGAR form index: no dashed rule") from None
+    form_column = _company_form_column(lines[:start])
     entries: list[IndexEntry] = []
     for number, line in enumerate(lines[start + 1 :], start=start + 2):
         if not line.strip():
@@ -166,10 +177,17 @@ def parse_form_index(text: str) -> list[IndexEntry]:
         path, when, cik = tokens[-1], tokens[-2], tokens[-3]
         head = line[: line.rindex(path)]
         head = head[: head.rstrip().rindex(when)]
-        head = head[: head.rstrip().rindex(cik)].strip()
-        parts = re.split(r"\s{2,}", head, maxsplit=1)
-        form = parts[0].strip()
-        company = parts[1].strip() if len(parts) > 1 else ""
+        head = head[: head.rstrip().rindex(cik)].rstrip()
+        if form_column is not None:
+            company, form = head[:form_column].strip(), head[form_column:].strip()
+            if not form or not company or head[form_column - 1] != " ":
+                raise SourceError(
+                    f"company index line {number} does not read: {line!r}"
+                )
+        else:
+            parts = re.split(r"\s{2,}", head.strip(), maxsplit=1)
+            form = parts[0].strip()
+            company = parts[1].strip() if len(parts) > 1 else ""
         try:
             entries.append(
                 IndexEntry(
@@ -183,6 +201,16 @@ def parse_form_index(text: str) -> list[IndexEntry]:
         except ValueError as exc:
             raise SourceError(f"form index line {number}: {exc}") from None
     return entries
+
+
+def _company_form_column(head: list[str]) -> Optional[int]:
+    """In a ``company.idx``, the column its form types start at (that of the
+    ``Form Type`` heading on the line starting ``Company Name``); None in a
+    ``form.idx``."""
+    for line in head:
+        if line.startswith("Company Name") and "Form Type" in line:
+            return line.index("Form Type")
+    return None
 
 
 def choose_per_cik(
@@ -306,26 +334,38 @@ class EdgarClient:
 
     # -- the three reads ------------------------------------------------------
     def quarterly_index(self, year: int, quarter: int) -> list[IndexEntry]:
-        """Every filing of a quarter (``form.gz``). Raises EdgarNotFound for a
-        quarter EDGAR has no index for."""
-        url = f"{self.base_url}/full-index/{year}/QTR{quarter}/form.gz"
-        raw = self._get(url)
+        """Every filing of a quarter (``form.gz``, else ``company.gz``: see
+        :data:`INDEX_NAMES`). Raises EdgarNotFound for a quarter EDGAR has no
+        index of either kind for."""
+        base = f"{self.base_url}/full-index/{year}/QTR{quarter}"
+        url, raw = self._first_index([f"{base}/{name}.gz" for name in INDEX_NAMES])
         try:
             text = gzip.decompress(raw).decode("latin-1")
         except (OSError, EOFError) as exc:
             raise SourceError(f"{url}: not a gzip file ({exc})") from None
         return parse_form_index(text)
 
+    def _first_index(self, urls: list[str]) -> tuple[str, bytes]:
+        """The first of ``urls`` EDGAR holds, and its bytes. Raises EdgarNotFound
+        when it holds none."""
+        for url in urls:
+            try:
+                return url, self._get(url)
+            except EdgarNotFound:
+                if url == urls[-1]:
+                    raise
+        raise AssertionError("no index URL given")
+
     def daily_index(self, day: date) -> Optional[list[IndexEntry]]:
-        """Every filing of one day, or None when EDGAR has no index for it (a
-        weekend, a holiday, or a day not yet published)."""
+        """Every filing of one day (``form.idx``, else ``company.idx``: see
+        :data:`INDEX_NAMES`), or None when EDGAR has no index of either kind for it
+        (a weekend, a holiday, or a day not yet published)."""
         quarter = (day.month - 1) // 3 + 1
-        url = (
-            f"{self.base_url}/daily-index/{day.year}/QTR{quarter}/"
-            f"form.{day:%Y%m%d}.idx"
-        )
+        base = f"{self.base_url}/daily-index/{day.year}/QTR{quarter}"
         try:
-            raw = self._get(url)
+            _, raw = self._first_index(
+                [f"{base}/{name}.{day:%Y%m%d}.idx" for name in INDEX_NAMES]
+            )
         except EdgarNotFound:
             return None
         return parse_form_index(raw.decode("latin-1"))
