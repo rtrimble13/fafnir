@@ -1068,8 +1068,8 @@ about a filing and is never rewritten; the history is rebuilt from these rows
 | `form_type` | TEXT NOT NULL | As the EDGAR index lists the filing: `10-K`, `10-Q`, `8-K`. |
 | `filing_date` | DATE NOT NULL | From the index: the day the filing became public. |
 | `sic_code` | TEXT, CHECK four digits | The code the header gives this CIK. NULL when it gives none (an individual's block, no field), or gives `0000`. |
-| `sic_description` | TEXT | The field as written, less the bracketed code. NULL in the 1994 layout. |
-| `header_layout` | TEXT NOT NULL, CHECK | `bracketed`: `ELECTRONIC COMPUTERS [3571]`. `legacy`: the code alone (`3571`), as in 1994 headers. `none`: no field for this CIK, or no code in it. |
+| `sic_description` | TEXT | The field as written, less the bracketed code. NULL in the 1994 layout. Where no code was read, the whole field: 16,118 headers of 2000 landed before 3.35.0 hold `[nnnn` here (the `]` on the next line), and the build reads their code from it. |
+| `header_layout` | TEXT NOT NULL, CHECK | `bracketed`: `ELECTRONIC COMPUTERS [3571]`. `legacy`: the code alone (`3571`), as in 1994 headers. `none`: no field for this CIK, or no code in it (as landed: the 2000 headers above say `none`). |
 | `fetched_at` | TIMESTAMPTZ | Process time. |
 | `ingestion_run_id` | BIGINT FK | The load that read it. |
 

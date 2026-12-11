@@ -26,6 +26,12 @@ individual who has none. Two layouts, both seen on 2026-12-03:
 ``bracketed``   ``STANDARD INDUSTRIAL CLASSIFICATION:  ELECTRONIC COMPUTERS [3571]``
 ``legacy``      ``STANDARD INDUSTRIAL CLASSIFICATION:  3571`` (1994 headers)
 
+Headers of mid-2000 write the bracketed code with its ``]`` on the next line
+(``STANDARD INDUSTRIAL CLASSIFICATION:\t [6022`` then ``]\t\tIRS NUMBER:``): an
+open bracket ending the field reads as bracketed too (16,118 headers of 2000 were
+landed with no code before 3.35.0; the build reads their code from the stored
+description, :func:`code_of_landed`).
+
 FAIR ACCESS. The SEC asks automated clients to declare who they are in the
 User-Agent (a name and a contact address) and to stay under ten requests a second.
 The client refuses to start without a User-Agent and throttles to ``rate_per_sec``
@@ -73,6 +79,21 @@ _HEADER_END = re.compile(rb"</(?:SEC|IMS)-HEADER>", re.IGNORECASE)
 #: status fu reads from the landed forms is dated by a filing that states it.
 REPORT_FORMS = re.compile(r"^(10-?[KQ]|20-F|40-F|6-K)")
 
+#: Forms whose filing date is not the day they became public, so they never date a
+#: code (M0b review, 2026-12-11). SEC correspondence (``UPLOAD``, ``CORRESP``) is
+#: released months later, and its header gives the company's details as of the
+#: release: Petra Acquisition's UPLOAD dated 2021-10-25 already names it Revelation
+#: Biosciences, a name taken 2022-01-11. A draft registration statement (``DRS``,
+#: ``DRS/A``) and the letters about one (``DRSLTR``) are confidential when filed and
+#: made public later. They are never chosen to read, and the build passes over any
+#: landed before 3.35.0.
+NOT_PUBLIC_FORMS = re.compile(r"^(UPLOAD|CORRESP|DRS(/A)?|DRSLTR)$")
+
+
+def is_public_form(form_type: str) -> bool:
+    """Whether a filing of ``form_type`` was public on its filing date."""
+    return not NOT_PUBLIC_FORMS.match(form_type.strip().upper())
+
 
 #: The index files a day or quarter is read from, in order. Each lists the same
 #: filings, sorted another way. From 2026-12-07 EDGAR's daily indexes are
@@ -110,6 +131,10 @@ class IndexEntry:
     @property
     def is_report(self) -> bool:
         return bool(REPORT_FORMS.match(self.form_type))
+
+    @property
+    def is_public(self) -> bool:
+        return is_public_form(self.form_type)
 
 
 @dataclass(frozen=True)
@@ -220,10 +245,14 @@ def choose_per_cik(
     the quarter (:data:`REPORT_FORMS`: the 10-K and 10-Q family, 20-F, 40-F, 6-K),
     else the first filing of any form. "First" is the
     earliest filing date, then the lowest accession number, so the choice does
-    not depend on the order of the index. ``ciks`` limits the CIKs considered."""
+    not depend on the order of the index. ``ciks`` limits the CIKs considered.
+    A form not public on its filing date (:data:`NOT_PUBLIC_FORMS`) is never
+    chosen: a quarter with only those has no choice."""
     best: dict[str, IndexEntry] = {}
     for entry in entries:
         if ciks is not None and entry.cik not in ciks:
+            continue
+        if not entry.is_public:
             continue
         held = best.get(entry.cik)
         if held is None or _rank(entry) < _rank(held):
@@ -239,17 +268,20 @@ _BLOCK = re.compile(r"COMPANY DATA:", re.IGNORECASE)
 _CIK_LINE = re.compile(r"CENTRAL INDEX KEY:\s*(\d{1,10})", re.IGNORECASE)
 _SIC_LINE = re.compile(r"STANDARD INDUSTRIAL CLASSIFICATION:[ \t]*([^\r\n]*)", re.I)
 _BRACKETED = re.compile(r"\[\s*(\d{1,4})\s*\]")
+#: The bracket left open at the field's end: its ``]`` is on the next line (2000).
+_OPEN_BRACKET = re.compile(r"\[\s*(\d{1,4})\s*$")
 
 
 def parse_sic_value(value: str) -> tuple[Optional[str], Optional[str], str]:
     """``(code, description, layout)`` from the classification field's text.
 
-    ``DESCRIPTION [nnnn]`` is bracketed; a field of the code alone is legacy. A
-    code of fewer than four digits is zero-padded (``[100]`` is 0100). 0000 is
-    not a classification and reads as none, as does a field with no code.
+    ``DESCRIPTION [nnnn]`` is bracketed, and so is a field ending in an open
+    bracket (``[nnnn``, its ``]`` on the next line); a field of the code alone is
+    legacy. A code of fewer than four digits is zero-padded (``[100]`` is 0100).
+    0000 is not a classification and reads as none, as does a field with no code.
     """
     text = value.strip()
-    match = _BRACKETED.search(text)
+    match = _BRACKETED.search(text) or _OPEN_BRACKET.search(text)
     if match:
         code = match.group(1).zfill(4)
         description = text[: match.start()].strip() or None
@@ -261,6 +293,18 @@ def parse_sic_value(value: str) -> tuple[Optional[str], Optional[str], str]:
     if code == "0000":
         return None, description, "none"
     return code, description, layout
+
+
+def code_of_landed(
+    sic_code: Optional[str], sic_description: Optional[str]
+) -> Optional[str]:
+    """The code of a landed header: its ``sic_code``, else the code the field's
+    text stored as ``sic_description`` reads as now. A header landed with no code
+    keeps the field's text, so one the parser of its day missed (the open bracket
+    of 2000) is read again without fetching it."""
+    if sic_code:
+        return sic_code
+    return parse_sic_value(sic_description or "")[0]
 
 
 def parse_header(text: str, cik: str) -> ParsedHeader:

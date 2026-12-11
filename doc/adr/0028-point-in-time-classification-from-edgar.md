@@ -244,3 +244,41 @@ later, and the next build dates the change correctly.
 Many headers unanswered still end the run as before (`TransientSourceError`, the
 CLI's exit 75): ten in a row, or more than 2% of a quarter's reads after the second
 read. That is EDGAR out of reach, not one file.
+
+## Amendment (2026-12-11): a code is dated only by a filing public on that date; the 2000 layout
+
+The M0b review (2026-12-11) checked twenty code changes against EDGAR. It found two
+faults in the history, both fixed in 3.35.0.
+
+**Filings dated before they were public.** EDGAR lists some filings under a date
+on which nobody outside the SEC could read them:
+- SEC correspondence (`UPLOAD`, `CORRESP`) is released months later, and its header
+  gives the company's details as of the release. Petra Acquisition's UPLOAD dated
+  2021-10-25 already names it Revelation Biosciences, a name it took on 2022-01-11.
+- A draft registration statement (`DRS`, `DRS/A`) and the letters about one
+  (`DRSLTR`) are confidential when filed and made public later.
+
+Before 3.35.0 these could be a quarter's choice and date a change: 1,153 intervals
+came from `UPLOAD` headers and 3,878 from `DRS`, including 148 code changes. That is
+look-ahead, which decision 2 rules out. They are now never chosen
+(`NOT_PUBLIC_FORMS`), and the build passes over any landed before. A quarter whose
+only header was one of them now has no header. Its change is seen at the CIK's next
+public filing: later, never earlier.
+
+**The 2000 layout.** From June to November 2000, EDGAR's headers write the
+bracketed code with its `]` on the next line (`STANDARD INDUSTRIAL
+CLASSIFICATION:\t [6022`). The parser read no code from 16,118 such headers. A
+change made then was dated at the next readable header, up to about six months
+late. The field ending in an open bracket now reads as `bracketed`. The headers
+already landed keep the field's text in `sic_description`, so the build reads
+their code from it (`code_of_landed`) without fetching them again.
+
+**What stays late, by design.** The loader reads one header per CIK and quarter,
+preferring a report (decision 1). A change shown first by an 8-K, a merger's 425,
+an 8-A or an insider's Form 4 is dated at the next header read. In the review's
+sample, 15 of 20 changes were 6 to 91 days late on that account. A blank-check
+company recodes when its merger is announced, often months before it closes.
+Being late never looks ahead. Reading every filing's header instead would multiply
+the requests many times over, so this is recorded as a known limitation, not
+changed.
+

@@ -7,11 +7,13 @@ Three steps, each runnable alone:
    of CIKs fafnir knows: a security's, through its Sharadar row or the master,
    or a Sharadar common-stock or fundamentals row's. Per CIK and quarter, the
    first report (a 10-K or 10-Q or a variant, or a 20-F, 40-F or 6-K; ADR 0030),
-   else the first filing of any form.
+   else the first filing of any form public on its filing date (never SEC
+   correspondence or a draft registration statement: ``NOT_PUBLIC_FORMS``).
 2. **Fetch.** Read each chosen filing's header and land the SIC code it gives
    that CIK in ``landing.edgar_filing_header``. A header already landed is not
    read again, so a run that stops resumes where it stopped.
-3. **Build.** Per CIK, from every header landed for it, the intervals of each
+3. **Build.** Per CIK, from every header landed for it of a form public on its
+   filing date (:func:`dating_header`), the intervals of each
    code (:func:`build_intervals`), copied to every security with that CIK and,
    where a security traded before its first matched filing, the earliest code
    carried back to its first trade date and marked ``carried_back``. A
@@ -60,6 +62,8 @@ from fafnir.sources.edgar import (
     EdgarNotFound,
     IndexEntry,
     choose_per_cik,
+    code_of_landed,
+    is_public_form,
 )
 
 logger = get_logger("ingest.classification")
@@ -433,6 +437,21 @@ def _fetch(
     return touched
 
 
+def dating_header(row: dict) -> Optional[tuple[date, str, Optional[str]]]:
+    """A landed header as :func:`build_intervals` takes it, ``(filing_date,
+    accession_no, sic_code)``, or None for a form not public on its filing date
+    (:data:`~fafnir.sources.edgar.NOT_PUBLIC_FORMS`), which never dates a code.
+    The code is read again from the stored field's text when none was landed
+    (:func:`~fafnir.sources.edgar.code_of_landed`)."""
+    if not is_public_form(row["form_type"]):
+        return None
+    return (
+        row["filing_date"],
+        row["accession_no"],
+        code_of_landed(row["sic_code"], row.get("sic_description")),
+    )
+
+
 def build(
     db: Database,
     run,
@@ -454,9 +473,9 @@ def build(
         by_cik.setdefault(s["cik"], []).append(s["security_id"])
     headers: dict[str, list[tuple]] = {}
     for h in repo.edgar_headers(db, sorted(by_cik)):
-        headers.setdefault(h["cik"], []).append(
-            (h["filing_date"], h["accession_no"], h["sic_code"])
-        )
+        dated = dating_header(h)
+        if dated is not None:
+            headers.setdefault(h["cik"], []).append(dated)
     ids = [sid for group in by_cik.values() for sid in group]
     firsts = repo.first_trade_dates(db, ids)
     stored = repo.classification_rows(db, ids)
@@ -714,7 +733,8 @@ def _nightly(
         )
         chosen = []
         for entry in choose_per_cik(mine).values():
-            forms = held.get(entry.cik)
+            # A quarter holding only headers that never date a code holds none.
+            forms = [f for f in held.get(entry.cik, []) if is_public_form(f)] or None
             has_report = any(REPORT_FORMS.match(f) for f in forms or [])
             if forms is None or (entry.is_report and not has_report):
                 chosen.append(entry)
