@@ -1327,11 +1327,11 @@ the marts.
 
 | | |
 |---|---|
-| Source | SEC EDGAR's public files (`fafnir.sources.edgar`): `full-index/YYYY/QTRn/form.gz` (every filing of a quarter), `daily-index/YYYY/QTRn/form.YYYYMMDD.idx` (one day's), and the header of each chosen submission, `data/<cik>/<accession>.txt`, read by range request and cut at the header's end tag. |
+| Source | SEC EDGAR's public files (`fafnir.sources.edgar`): `full-index/YYYY/QTRn/form.gz` (every filing of a quarter), `daily-index/YYYY/QTRn/form.YYYYMMDD.idx` (one day's), else the `company` index of the same quarter or day (the same filings, sorted by company: since 2026-12-07 EDGAR publishes the daily `company` index alone), and the header of each chosen submission, `data/<cik>/<accession>.txt`, read by range request and cut at the header's end tag. |
 | Which filings | Of CIKs fafnir knows: a security's (its Sharadar row's CIK, else `core.security.cik`) and every Sharadar common-stock or fundamentals row's. Per CIK and quarter, the first 10-K or 10-Q (or a variant: 10-K405, 10-KSB, 10-QSB, 10-KT, /A), else the first filing of any form. The nightly reads a filing when its CIK has no header for the quarter yet, or it is a report and the quarter has none. |
 | Target | `landing.edgar_filing_header` (one row per header read), then `core.security_classification_history` |
 | Idempotent | A header already landed is not read again, so a stopped run resumes. A security's intervals are replaced only when they differ from what is built. `--rebuild` builds from the landed headers alone. |
-| Lineage | `ops.ingestion_run` (`source = 'edgar'`, `endpoint = 'filing-headers'` for a backfill or rebuild, `'daily-index'` for the nightly); `params.result` holds the counts. `ops.load_watermark('edgar', 'filing-headers', 0)` is the last day of the last quarter read whole; `('edgar', 'daily-index', 0)` the last day whose index was read. Every interval names the filing that established it (`source_ref`). |
+| Lineage | `ops.ingestion_run` (`source = 'edgar'`, `endpoint = 'filing-headers'` for a backfill or rebuild, `'daily-index'` for the nightly); `params.result` holds the counts. `ops.load_watermark('edgar', 'filing-headers', 0)` is the last day of the last quarter read whole; `('edgar', 'daily-index', 0)` the last day whose index was read (a weekday with no index is passed only with a later day that has one). Every interval names the filing that established it (`source_ref`). |
 | Validation | An index that does not parse is refused whole. A header is read at the block of the CIK the index listed the filing under, never the first block: a Form 144 names the issuer and an individual. A header with no code for that CIK (or `0000`) is landed with `sic_code` NULL and counted. |
 
 **Fair access.** The SEC requires automated clients to declare who they are: set
@@ -1356,6 +1356,17 @@ absence. Any other 403 (the SEC's HTML page for a refused client) is an error. T
 nightly runs around 03:30 UTC, the evening before in New York, so the index of the
 day before may not be out yet: a day that recent with no index is waited for, and the
 watermark stops before it.
+
+**A day with no index.** A day's `form` index is read, else its `company` index:
+from 2026-12-07 EDGAR publishes the daily `company` index alone (`form`, `master`
+and `crawler` stop at 2026-12-04; the two list the same filings, and the `company`
+index gives the form type at the column of its `Form Type` heading). A weekday with
+neither is a holiday, most likely, but the watermark passes it only with a later day
+that has an index, so an index EDGAR stops publishing is waited for rather than
+passed over a night at a time (3.32.2 and earlier passed 2026-12-07 to 12-09 so).
+More than three weekdays in a row with neither (EDGAR closes for two at most) fail
+the nightly, after it has built what it read before them: `index_missing` in the
+run's `params.result` lists them, and the watermark stays before the first.
 
 **Points in time.** A code takes effect on the filing date at which it first
 appears, and never earlier. Before a security's first matched filing the earliest

@@ -76,6 +76,12 @@ BATCH = 200
 #: with no index is waited for (the watermark stops before it), never taken for a
 #: holiday and passed over.
 UNPUBLISHED_DAYS = 1
+#: EDGAR is closed on federal holidays, two weekdays in a row at most (Christmas
+#: Eve and Day when a holiday is declared). More published weekdays than this with
+#: no index of any kind is EDGAR no longer publishing the index the nightly reads,
+#: as on 2026-12-07 when the daily ``form`` index stopped: the nightly fails there
+#: instead of waiting quietly. The watermark has stayed before the first of them.
+MISSING_WEEKDAYS = 3
 #: A header EDGAR will not serve after the client's retries (a 502 or 504, say)
 #: is passed over and read once more at the end of its quarter or day, after this
 #: pause. One that still goes unanswered is recorded in the run, not fatal (#322):
@@ -216,6 +222,9 @@ class ClassificationResult:
     #: Quarters whose quarterly index was empty, read from their daily indexes.
     quarters_from_days: list[str] = field(default_factory=list)
     days: list[str] = field(default_factory=list)
+    #: Nightly: the published weekdays in a row with no index that stopped it
+    #: (more than MISSING_WEEKDAYS). The run fails, after building what it read.
+    index_missing: list[str] = field(default_factory=list)
     index_filings: int = 0
     chosen: int = 0
     already_landed: int = 0
@@ -245,6 +254,7 @@ class ClassificationResult:
             "quarters": self.quarters,
             "quarters_from_days": self.quarters_from_days,
             "days": self.days,
+            "index_missing": self.index_missing,
             "index_filings": self.index_filings,
             "chosen": self.chosen,
             "already_landed": self.already_landed,
@@ -570,6 +580,14 @@ def load_classification(
             result.securities_without_cik = _securities_without_cik(db, securities)
             params["result"] = result.as_dict()
             run.params = params
+            if result.index_missing:
+                run.checkpoint()  # keep the build: a failing RunLog rolls back
+                first, last = result.index_missing[0], result.index_missing[-1]
+                raise SourceError(
+                    f"EDGAR has no daily index for {len(result.index_missing)} "
+                    f"weekdays in a row, {first} to {last}: no longer published as "
+                    f"the nightly reads it? The watermark stays before {first}."
+                )
             if dry_run:
                 raise _DryRun()
     except _DryRun:
@@ -666,6 +684,7 @@ def _nightly(
         start = mark + timedelta(days=1) if mark else quarter_start(quarter_of(today))
         days = [start + timedelta(days=n) for n in range((today - start).days + 1)]
     touched: set[str] = set()
+    missing: list[date] = []
     for day in days:
         if result.limited:
             break
@@ -675,10 +694,17 @@ def _nightly(
         if entries is None:
             if day >= today - timedelta(days=UNPUBLISHED_DAYS):
                 break  # not published yet: a later run reads it
+            # A holiday, most likely, but the watermark passes it only with a later
+            # day that has an index: if EDGAR stops publishing an index the nightly
+            # reads, it waits at the first day missing instead of passing each in
+            # turn (2026-12-07 to 12-09, when ``form`` stopped).
             result.days.append(f"{day} (no index)")
-            if not partial and not dry_run:
-                _advance(db, ENDPOINT_NIGHTLY, day)
+            missing.append(day)
+            if len(missing) > MISSING_WEEKDAYS:
+                result.index_missing = [d.isoformat() for d in missing]
+                break  # load_classification fails the run, after its build
             continue
+        missing = []
         result.days.append(day.isoformat())
         result.index_filings += len(entries)
         q = quarter_of(day)

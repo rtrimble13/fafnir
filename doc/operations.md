@@ -2511,6 +2511,22 @@ quarter at a time.
   an earlier day, reads it and leaves the watermark alone (before, a `--date` on a
   past day set the nightly's watermark to it, and the next nightly read every
   daily index since).
+- **Days passed with no index (2026-12-07 on).** From 2026-12-07 EDGAR publishes
+  a day's `company` index alone. Up to 3.33.0 the nightly read only `form`, took each
+  such day for a holiday and moved its watermark past it, landing no header after
+  2026-12-04. Since 3.33.1 it reads the `company` index, and a weekday with no index
+  of either kind no longer moves the watermark. The days already passed are read
+  again by date, after the deploy; the watermark does not move back:
+
+  ```bash
+  sudo -u fafnir $F ingest classification --nightly \
+      --date 2026-12-07 --date 2026-12-08 --date 2026-12-09 --date 2026-12-10
+  ```
+
+  Add each later weekday the runs on 3.33.0 or earlier list as `(no index)`
+  (`SELECT ingestion_run_id, params->'result'->'days' FROM ops.ingestion_run WHERE
+  source = 'edgar' AND endpoint = 'daily-index' ORDER BY 1 DESC LIMIT 5`). Each day
+  should print its index's filings and land headers.
 - **The estimate is a floor.** `status` prices every quarter left at the size of
   the last finished one. EDGAR grew for years after 1993, so the true figure is
   higher until the late quarters.
@@ -2576,6 +2592,7 @@ rates and before `db refresh-marts`, as upkeep.
 | `EDGAR needs a declared User-Agent` | `[edgar] user_agent` unset | Set it (above) |
 | Exit 75, `left N filings ... unanswered` | An outage, or the SEC throttling: ten headers in a row, or over 2% of a day's, unanswered on two reads (one or a few are passed over and recorded instead, since 3.22.1) | Nothing: the next night catches up from the daily-index watermark |
 | `unanswered N ... passed over` in the nightly's output | A few headers EDGAR did not serve on two reads; the day still counts as read | Nothing, usually; to fetch them, re-read the quarter with `--backfill --from Q --to Q` (above) |
+| `EDGAR has no daily index for N weekdays in a row` | EDGAR published neither a `form` nor a `company` index for more than three weekdays: it has stopped publishing what the nightly reads, or moved it. The nightly built what it read before them; `index_missing` in the run's `params.result` lists the days, and the watermark stays before the first (since 3.33.1) | Look at `https://www.sec.gov/Archives/edgar/daily-index/YYYY/QTRn/` for what it publishes now; the nightly reads the days once they are readable |
 | `HTTP 403` | The SEC refused the client, usually for its User-Agent or its rate. (A missing file's 403, EDGAR's `AccessDenied` XML, is read as absence since 3.18.1, not reported) | Check the user agent; lower `rate_per_sec` |
 | `classification_stale` on a security | Its latest header is over six quarters old | A company that stopped filing, or a CIK the nightly does not reach: `fafnir classification show` |
 | `classification_flip` | A code changed and changed back within four quarters | Read both headers on EDGAR; a header error is accepted with the evidence |
