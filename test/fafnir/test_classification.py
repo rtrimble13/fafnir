@@ -919,6 +919,66 @@ def test_overlapping_intervals_are_refused_at_commit(db):
     assert _history(db, sid) == []
 
 
+def test_a_landed_header_dates_a_code_only_if_public_on_its_filing_date():
+    def row(form, code=None, text=None):
+        return {
+            "filing_date": D(2021, 10, 25),
+            "accession_no": "0000000000-21-000001",
+            "form_type": form,
+            "sic_code": code,
+            "sic_description": text,
+        }
+
+    assert cls.dating_header(row("UPLOAD", "2834")) is None
+    assert cls.dating_header(row("DRS", "2834")) is None
+    assert cls.dating_header(row("10-Q", "2834")) == (
+        D(2021, 10, 25),
+        "0000000000-21-000001",
+        "2834",
+    )
+    # landed by 3.34.0 with the code left in the field's text (the 2000 layout)
+    assert cls.dating_header(row("10-Q", None, "[6022"))[2] == "6022"
+    assert cls.dating_header(row("10-Q", None, "UNKNOWN SIC - 0000"))[2] is None
+
+
+@pytest.mark.integration
+def test_a_rebuild_passes_over_letters_and_reads_codes_left_in_the_text(db):
+    """An SEC letter landed before 3.35.0 that shows a new code early no longer
+    dates it; a 2000 header landed with its code in the description now gives it."""
+    sid = _security(db, "ZZPA", "1810560", first_trade=D(2000, 1, 3))
+    cik = "0001810560"
+    rows = [
+        ("10-Q", D(2000, 5, 15), "6770", "BLANK CHECKS", "bracketed"),
+        # the 2000 layout, landed with no code
+        ("10-Q", D(2000, 8, 14), None, "[6022", "none"),
+        # released later, carrying a code the company took after its date
+        ("UPLOAD", D(2000, 9, 1), "2834", "PHARMACEUTICAL PREPARATIONS", "bracketed"),
+        ("10-K", D(2001, 3, 30), "6022", "STATE COMMERCIAL BANKS", "bracketed"),
+    ]
+    repo.land_edgar_headers(
+        db,
+        [
+            {
+                "cik": cik,
+                "accession_no": acc(1810560),
+                "form_type": form,
+                "filing_date": day,
+                "sic_code": code,
+                "sic_description": text,
+                "header_layout": layout,
+            }
+            for form, day, code, text, layout in rows
+        ],
+        ingestion_run_id=None,
+    )
+    cls.load_classification(db, None, mode="rebuild")
+    assert _history(db, sid) == [
+        ("6770", D(2000, 1, 3), D(2000, 5, 14), "carried_back"),
+        ("6770", D(2000, 5, 15), D(2000, 8, 13), "filed"),
+        ("6022", D(2000, 8, 14), None, "filed"),
+    ]
+
+
 @pytest.mark.integration
 def test_a_rebuild_reads_only_the_landing_table(amzn):
     db, sid, _, fake = amzn

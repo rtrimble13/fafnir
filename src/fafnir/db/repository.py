@@ -9947,7 +9947,8 @@ def edgar_headers(db: Database, ciks: Optional[Sequence[str]] = None) -> list[di
     filing date and accession number."""
     return db.fetchall(
         """
-        SELECT cik, accession_no, form_type, filing_date, sic_code, header_layout
+        SELECT cik, accession_no, form_type, filing_date, sic_code,
+               sic_description, header_layout
           FROM landing.edgar_filing_header
          WHERE %s::text[] IS NULL OR cik = ANY(%s::text[])
          ORDER BY cik, filing_date, accession_no

@@ -189,10 +189,80 @@ def test_a_multi_party_header_is_read_at_the_block_of_the_cik_asked_about():
             (None, "SERVICES-PREPACKAGED SOFTWARE", "none"),
         ),
         ("", (None, None, "none")),
+        # mid-2000 headers: the bracket's ``]`` is on the next line
+        ("[6022", ("6022", None, "bracketed")),
+        (
+            "STATE COMMERCIAL BANKS [6022 ",
+            ("6022", "STATE COMMERCIAL BANKS", "bracketed"),
+        ),
+        ("[0000", (None, None, "none")),
     ],
 )
 def test_the_classification_field_in_each_form_it_takes(value, expected):
     assert edgar.parse_sic_value(value) == expected
+
+
+# The header of MutualFirst Financial's 10-Q of 2000-11-14 (0000927089-00-000277),
+# as EDGAR serves it: the code's closing bracket starts the next line.
+_HEADER_2000 = (
+    "<SEC-HEADER>0000927089-00-000277.hdr.sgml : 20001114\n"
+    "FILER:\n\n\tCOMPANY DATA:\t\n"
+    "\t\tCOMPANY CONFORMED NAME:\t\t\tMUTUALFIRST FINANCIAL INC\n"
+    "\t\tCENTRAL INDEX KEY:\t\t\t0001094810\n"
+    "\t\tSTANDARD INDUSTRIAL CLASSIFICATION:\t [6022\n"
+    "]\t\tIRS NUMBER:\t\t\t\t371392810\n"
+    "\t\tSTATE OF INCORPORATION:\t\t\tMD\n"
+    "</SEC-HEADER>\n"
+)
+
+
+def test_a_header_of_2000_with_the_bracket_closed_on_the_next_line():
+    parsed = edgar.parse_header(_HEADER_2000, "1094810")
+    assert parsed == edgar.ParsedHeader("6022", None, "bracketed", True)
+
+
+def test_a_header_landed_with_no_code_is_read_again_from_its_stored_text():
+    # as 3.34.0 landed the header above: no code, the field's text kept
+    assert edgar.code_of_landed(None, "[6022") == "6022"
+    assert edgar.code_of_landed("3571", None) == "3571"
+    assert edgar.code_of_landed(None, "UNKNOWN SIC - 0000") is None
+    assert edgar.code_of_landed(None, "SERVICES-PREPACKAGED SOFTWARE") is None
+    assert edgar.code_of_landed(None, None) is None
+
+
+@pytest.mark.parametrize(
+    "form, public",
+    [
+        ("UPLOAD", False),
+        ("CORRESP", False),
+        ("DRS", False),
+        ("DRS/A", False),
+        ("DRSLTR", False),
+        ("10-Q", True),
+        ("8-K", True),
+        ("S-1", True),
+        ("425", True),
+        ("SC 13G", True),
+    ],
+)
+def test_forms_not_public_on_their_filing_date(form, public):
+    assert edgar.is_public_form(form) is public
+
+
+def test_a_form_not_public_on_its_filing_date_is_never_the_quarters_choice():
+    cik = "0001810560"
+    entries = [
+        _entry(cik, "UPLOAD", date(2024, 1, 3), 1),
+        _entry(cik, "DRS", date(2024, 1, 4), 2),
+        _entry(cik, "425", date(2024, 2, 1), 3),
+        _entry("0000000002", "CORRESP", date(2024, 1, 5), 4),
+        _entry("0000000003", "DRS/A", date(2024, 1, 5), 5),
+    ]
+    chosen = edgar.choose_per_cik(entries)
+    # the first public filing, though two came before it
+    assert chosen[cik].form_type == "425"
+    # a CIK with only correspondence or a draft has no choice
+    assert set(chosen) == {cik}
 
 
 # -- the client ---------------------------------------------------------------
