@@ -336,6 +336,22 @@ The rule below was decided on 2026-12-09 (#267), for the gate rather than for a 
   error like any other; the gate counts it apart from the recall line, because no
   engine reads a bar's range against another source.
 
+The rules below were decided on Phase 1 cycle `2026-12-11-bars` (2026-12-12, #267).
+The first sent one unit to a fresh re-judge. They follow the brief's wording.
+
+- **A figure read only through a search tool's summary is not a source.** A source is a
+  page or file you fetched and read yourself. A web-search result's summary of a page
+  that refused your fetch (403, a bot-check page) shows what the summary says, not what
+  the page says. A value confirmed only that way is unconfirmed: the field it bears on
+  is `unverifiable` unless another fetched source settles it. Do not get around the
+  refusal by fetching the page through another tool.
+- **`date_shift` needs the whole bar to be the neighbour's.** The kind reads "the
+  stored bar is the source's bar for a neighbouring date". When the stored prices are a
+  neighbouring date's but the volume is the item day's own, the bar is not the
+  neighbour's bar: the prices are wrong for the day, so the kind is `bad_price` (or
+  `bad_range` by the rule above when only the high or low is), and the note names the
+  neighbouring date.
+
 ## Verdicts
 
 One JSON object per item, one per line, written to your output file:
