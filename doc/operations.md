@@ -2191,8 +2191,9 @@ The first load on a host, each step the operator's:
    --dry-run`, then without `--dry-run`. Loaded before the vintages, so the loader
    can name each vintage's release date. On the first load its NAME column shows
    `-`: a release's name is filled by the backfill's release lookup (step 7), and
-   later runs print it. FRED lists no future release dates (dismal#4), so the
-   calendar ends at the latest past release.
+   later runs print it. FRED lists a release's dates to the end of the current year
+   (the first load, 2026-12-12, held dates to 2026-12-31), not a year ahead; the
+   nightly step re-reads the calendar so it keeps moving (below).
 7. **Pilot**: `fafnir indicators backfill --series <the pilot six> --dry-run`, then
    for real, then `fafnir indicators replay` and a second `fafnir ingest indicators
    --series <the six>` that must add nothing
@@ -2203,8 +2204,24 @@ The first load on a host, each step the operator's:
    [#343](https://github.com/rtrimble13/fafnir/issues/343). The pilot review
    (EI-8) decides the full core load: the owner approves it there.
 
-`fafnir ingest indicators` is the nightly's command once EI-9 adds it to
-`daily_update.sh`; until then it is run by hand. A failed series is in its table
+**The nightly step** (EI-9, 3.37.0). `scripts/daily_update.sh` runs, after `ingest
+rates` and as upkeep:
+
+```bash
+fafnir indicators calendar --start <35 days ago> --end <400 days ahead>   # UTC dates
+fafnir ingest indicators                                                  # every active series
+```
+
+The calendar is re-read every night because FRED lists a release's dates only to the
+end of the current year, and `indicator_release_missed` and the report's expected
+releases read it; a date already held stays, nothing is deleted. The load takes each
+series' vintages from its watermark. Neither step can stop the night: a FRED outage,
+a missing key or a dismal failure is reported (`!! ... failed` in the journal, a
+failed run row, the INDICATORS section of the nightly report) and the next night
+resumes. The daily unit reads `FRED_API_KEY` from `/etc/fafnir/fafnir.env` like the
+rates step. To re-run one night by hand, the operator runs the same two commands with
+the key in the environment (the one-line `sudo bash -c 'set -a; .
+/etc/fafnir/fafnir.env; ...'` form of the backfill). A failed series is in its table
 (`FAILED: ...`) and in `params.failed_series` of its run; the flags it raised
 (`indicator_rejected`, `indicator_metadata_drift`) are in the DQ queue. A metadata
 drift is resolved by checking FRED's change and, if it is the same series, putting

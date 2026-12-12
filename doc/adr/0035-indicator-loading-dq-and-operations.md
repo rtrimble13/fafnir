@@ -178,3 +178,16 @@ them on 2026-12-09:
 The EI-8 pilot's series changed on the same date: T10Y3M stands in for BAA10Y (§2's
 pilot; [ADR 0034](0034-indicator-sources-precedence-and-licensing.md), amendment of
 2026-12-09).
+
+## Amendment 2026-12-12: the nightly step re-reads the calendar (EI-9, 3.37.0)
+
+§3's step is built as two upkeep commands after `ingest rates`: `fafnir indicators
+calendar` over a window from 35 days back to 400 days ahead (UTC), then `fafnir ingest
+indicators`. The calendar re-read is added because the first load (2026-12-12) showed
+that FRED lists a release's dates only to the end of the current year: loaded once,
+the calendar would leave `indicator_release_missed` and the report's expected
+releases with nothing to expect from January. It is cheap (one dismal call per
+release, about twenty) and change-only: a held date stays, nothing is deleted. The
+composite step (EI-13) and the regime step (EI-14) follow `ingest indicators` when
+they are built.
+
