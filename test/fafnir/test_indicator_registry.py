@@ -139,21 +139,27 @@ def test_a_derived_series_needs_bounds_but_no_lag_rule():
     )
 
 
-def test_the_real_inventory_is_refused_whole_until_lag_rules_and_bounds_are_set():
-    """What the first real sync will do (#335): refuse all 46 entries. The 39
-    fetched series lack a lag rule and bounds; the 4 derived series and 3
-    composites lack bounds. The inventory leaves them unset on purpose (EI-1 and
-    EI-3 measure them), and nothing is defaulted."""
+def test_the_real_inventory_adds_the_pilot_and_refuses_the_rest():
+    """What the first real sync will do (#335, #343): add the six EI-8 pilot
+    series, which carry their measured lag rules and bounds, and refuse the other
+    40 entries. The 34 other fetched series lack a lag rule and bounds; the 3 other
+    derived series and 3 composites lack bounds. The inventory leaves them unset
+    until the pilot review, and nothing is defaulted."""
     inventory = inv.load(inv.find_inventory())
     plan = reg.plan_sync(inventory, reg.State(series={}))
-    assert plan.changes == []
-    assert len(plan.refusals) == 46
+    pilot = {"PAYEMS", "GDPC1", "ICSA", "INDPRO", "UMCSENT", "T10Y3M"}
+    assert {c.code for c in plan.changes} == pilot
+    assert all(c.action == "add" for c in plan.changes)
+    assert len(plan.refusals) == 40
     reasons = {r.code: r.reasons[0] for r in plan.refusals}
+    assert not pilot & set(reasons)
     fetched = [c for c, s in inventory.series.items() if not s.is_derived]
     derived = [c for c, s in inventory.series.items() if s.is_derived]
     assert len(fetched) == 39 and len(derived) == 7
-    assert all("no lag_rule_days, no bounds" in reasons[c] for c in fetched)
-    assert all(": no bounds (" in reasons[c] for c in derived)
+    assert all(
+        "no lag_rule_days, no bounds" in reasons[c] for c in fetched if c not in pilot
+    )
+    assert all(": no bounds (" in reasons[c] for c in derived if c not in pilot)
 
 
 # -- idempotence and updates ----------------------------------------------
