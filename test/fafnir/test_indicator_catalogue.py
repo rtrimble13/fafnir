@@ -103,20 +103,20 @@ def test_the_real_inventory_parses_to_the_approved_counts():
     assert len(core) == 31  # 26 panel series, 2 labels, 3 inputs
     assert len([s for s in entries if s.tier == "extended"]) == 12
     assert len([s for s in entries if s.is_derived and not s.is_composite]) == 4
-    # Since 2026-12-12 the six EI-8 pilot series carry their measured lines
-    # (#343); nothing else the inventory leaves unset is filled in by the parser.
-    pilot = {"PAYEMS", "GDPC1", "ICSA", "INDPRO", "UMCSENT", "T10Y3M"}
-    fetched_pilot = pilot - {"T10Y3M"}
-    rest = [s for s in entries if s.code not in pilot]
+    # Since 2026-12-12 every core series carries its measured lines (#414 for the
+    # EI-8 pilot, then the full core load, #344); the composites (EI-13) and the
+    # extended tier do not, and nothing they leave unset is filled in by the parser.
+    rest = [s for s in entries if s.tier != "core" or s.is_composite]
+    assert len(rest) == 15
     assert all(s.lag_rule_days is None and s.bound_low is None for s in rest)
     assert all(s.release is None for s in rest)
     # Units are the source's to state (the loader records them): the file states
-    # them for the series fafnir derives and, as measure-lags read them, the pilot.
+    # them for the series fafnir derives and, as measure-lags read them, the core.
     assert all(s.units is None for s in rest if not s.is_derived)
-    for s in entries:
-        if s.code in fetched_pilot:
-            assert s.lag_rule_days and s.bound_low is not None and s.release
-            assert s.units and s.seasonal_adjustment
+    for s in core:
+        assert s.bound_low is not None
+        if not s.is_derived:
+            assert s.lag_rule_days and s.release and s.units and s.seasonal_adjustment
     assert inventory.series["T10Y3M"].lag_rule_days is None  # derived: none needed
 
 

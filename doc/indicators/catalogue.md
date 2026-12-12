@@ -57,8 +57,8 @@
 | `USREC` | NBER based Recession Indicators for the United States from the Period following the Peak through the Trough | fred | M | label |  |  | — | — | 2014-09-18 | 122 | public | evaluation label | an evaluation label; never a feature. Panel reads exclude it unless asked for by name |
 | `USRECM` | NBER based Recession Indicators for the United States from the Peak through the Trough | fred | M | label |  |  | — | — | 2014-07-14 | 122 | public | evaluation label | an evaluation label; never a feature. Panel reads exclude it unless asked for by name |
 | `TOTALSL` | Total Consumer Credit Owned and Securitized | fred | M | none | +1 |  | -9.5 (n=10) | +7 (n=11) | 1996-12-06 | 360 | public | CB LAG (as a ratio to `PI`) | fetched as an input; the lagging panel carries its ratio to PI (TOTALSL_PI), as the Conference Board's lagging index does |
-| `PI` | Personal Income | fred | M | none |  |  | — | — | — | — | public | input to a derived series | input only: TOTALSL_PI; first obs, ALFRED coverage and vintages to be measured in EI-3 |
-| `DFF` | Federal Funds Effective Rate | fred | D | none |  |  | — | — | — | — | public | input to a derived series | input only: T10YFF; first obs, ALFRED coverage and vintages to be measured in EI-3 |
+| `PI` | Personal Income | fred | M | none |  |  | — | — | — | — | public | input to a derived series | input only: TOTALSL_PI; lag rule and bounds measured 2026-12-11 (measure-lags) |
+| `DFF` | Federal Funds Effective Rate | fred | D | none |  |  | — | — | — | — | public | input to a derived series | input only: T10YFF; lag rule and bounds measured 2026-12-11 (measure-lags) |
 
 ## Composites (v1)
 
