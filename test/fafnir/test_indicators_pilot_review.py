@@ -328,9 +328,9 @@ def test_every_section_reports_what_the_tables_hold(piloted):
         for f in s["dq"]["open_flags"]
     ] == [("TESTA", "indicator_out_of_range", "error", 1)]
     d = s["dq"]["dorq"]
+    # TESTD is derived: dorq never judges a derived series, so it is not missed
     assert d["judged"] == ["TESTA"] and d["not_judged"] == [
         "TESTB",
-        "TESTD",
         "TESTN",
         "TESTX",
     ]

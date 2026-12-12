@@ -698,7 +698,11 @@ def build(
             f"{f['code']}: {f['open']} open {f['check_name']} flag(s) at "
             f"{f['severity']}: clean or explained before the full load"
         )
-    dorq = dorq_beside(db, shadow_file, codes)
+    # dorq judges stored, fetched series only (fafnir.dq.dorq_indicators): a
+    # derived series is computed on read from inputs checked where they are held,
+    # so it is not expected among the judged (nor is it a problem that it is not).
+    fetched = [c for c in codes if (regs.get(c) or {}).get("source") != "derived"]
+    dorq = dorq_beside(db, shadow_file, fetched)
     if dorq is None:
         problems.append(
             "no dorq shadow run on file: dorq's results are part of the review "

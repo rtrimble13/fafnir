@@ -2189,7 +2189,10 @@ The first load on a host, each step the operator's:
    The series become active.
 6. **Calendar**: `fafnir indicators calendar --start 1990-01-01 --end <a year ahead>
    --dry-run`, then without `--dry-run`. Loaded before the vintages, so the loader
-   can name each vintage's release date.
+   can name each vintage's release date. On the first load its NAME column shows
+   `-`: a release's name is filled by the backfill's release lookup (step 7), and
+   later runs print it. FRED lists no future release dates (dismal#4), so the
+   calendar ends at the latest past release.
 7. **Pilot**: `fafnir indicators backfill --series <the pilot six> --dry-run`, then
    for real, then `fafnir indicators replay` and a second `fafnir ingest indicators
    --series <the six>` that must add nothing
@@ -2406,6 +2409,13 @@ run, in shadow only, to `dq run --engine both`; `fafnir dq run --indicators-only
 runs it alone. `[dq] dorq_indicators_config` names another base profile than the
 committed `etc/dorq/indicators/dorq.toml`. Its file is
 `<dorq_shadow_dir>/indicators/<date>.jsonl`.
+
+**Derived series are not judged.** dorq and the SQL indicator checks judge stored,
+fetched series only. A derived series (T10Y3M, T10Y2Y, T10YFF, TOTALSL_PI) is
+computed on read from inputs that are checked where they are held: the Treasury
+rates by the rate checks, indicator inputs by these. Its registry bounds are
+required (ADR 0031) but no check reads them today. `pilot-review` does not count a
+derived series as one dorq missed (3.36.1).
 
 **The nightly section.** `fafnir indicators report` (`--night YYYY-MM-DD`,
 `--format json`) prints the indicators section of the morning email
