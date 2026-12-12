@@ -379,7 +379,7 @@ def test_every_section_reports_what_the_tables_hold(piloted):
         "TESTX is not registered: nothing was loaded for it",
         "TESTA: 1 open indicator_out_of_range flag(s) at error: clean or "
         "explained before the full load",
-        "dorq's newest shadow run did not judge TESTB, TESTD, TESTN, TESTX",
+        "dorq's newest shadow run did not judge TESTB, TESTN, TESTX",
     ]
 
 
