@@ -328,9 +328,9 @@ def test_every_section_reports_what_the_tables_hold(piloted):
         for f in s["dq"]["open_flags"]
     ] == [("TESTA", "indicator_out_of_range", "error", 1)]
     d = s["dq"]["dorq"]
+    # TESTD is derived: dorq never judges a derived series, so it is not missed
     assert d["judged"] == ["TESTA"] and d["not_judged"] == [
         "TESTB",
-        "TESTD",
         "TESTN",
         "TESTX",
     ]
@@ -379,7 +379,7 @@ def test_every_section_reports_what_the_tables_hold(piloted):
         "TESTX is not registered: nothing was loaded for it",
         "TESTA: 1 open indicator_out_of_range flag(s) at error: clean or "
         "explained before the full load",
-        "dorq's newest shadow run did not judge TESTB, TESTD, TESTN, TESTX",
+        "dorq's newest shadow run did not judge TESTB, TESTN, TESTX",
     ]
 
 

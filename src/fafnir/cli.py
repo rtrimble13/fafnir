@@ -1178,10 +1178,11 @@ def _run_indicator_load(
         click.echo(_json.dumps(result.as_dict(), default=str, indent=2, sort_keys=True))
     else:
         head = "Dry run: nothing written." if dry_run else f"Run {result.run_id}."
-        click.echo(
-            f"{head} Load date {result.seen_on} (US Eastern); dismal "
-            f"{result.dismal_version or '-'}."
-        )
+        # ``dismal --version`` prints "dismal 0.2.1"; say the name once
+        version = (result.dismal_version or "-").strip()
+        if version.lower().startswith("dismal "):
+            version = version[len("dismal ") :]
+        click.echo(f"{head} Load date {result.seen_on} (US Eastern); dismal {version}.")
         if not result.series:
             click.echo("No series to load: none is active in the registry.")
         rows = []

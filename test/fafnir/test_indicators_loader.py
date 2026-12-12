@@ -694,6 +694,9 @@ def test_the_commands_load_report_and_replay(run, registry):
     result = run(cli.indicators, "backfill", "--series", "TESTA,TESTL", "--pause", "0")
     assert result.exit_code == 0, result.output
     assert "TESTA" in result.output and "TESTL" in result.output
+    # dismal --version says "dismal 0.2.1": the header names dismal once
+    assert f"; dismal {docs.DISMAL_VERSION}." in result.output
+    assert "dismal dismal" not in result.output
 
     result = run(cli.indicators, "replay", "--format", "json")
     assert result.exit_code == 0, result.output
