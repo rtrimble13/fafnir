@@ -241,6 +241,20 @@ fi
 echo "==> Treasury rates (FRED)"
 upkeep fafnir ingest rates
 
+# Economic indicators from FRED, through dismal (ADR 0035 §3): the new vintages of
+# every active registered series, from each one's watermark. The release calendar
+# is re-read first, over a window from five weeks back to about a year ahead: FRED
+# lists a release's dates only to the end of the current year, and the checks that
+# expect a release (indicator_release_missed, the report's "expected" column) read
+# the calendar, so it must keep moving with the nights. A date already held stays;
+# nothing is deleted. Upkeep: a FRED outage or a missing key must not cost the night
+# its marts; the runs they leave, indicator_stale and the report's INDICATORS
+# section say so, and the next night resumes from the watermarks.
+echo "==> Economic indicators (FRED)"
+upkeep fafnir indicators calendar --start "$(date -u -d '35 days ago' +%F)" \
+    --end "$(date -u -d '400 days' +%F)"
+upkeep fafnir ingest indicators
+
 # Industry classification from SEC EDGAR filing headers (ADR 0028): the day's
 # index, and the header of each new filing by a known CIK that its quarter does
 # not have yet. Upkeep: an EDGAR outage or a missing [edgar] user_agent must not

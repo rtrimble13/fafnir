@@ -12,9 +12,10 @@ upsert the FMP loader calls (the integration test needs FAFNIR_TEST_DSN).
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -23,6 +24,10 @@ from click.testing import CliRunner
 
 from fafnir import cli
 from fafnir.db import repository as repo
+
+#: A date in a recorded call: the calendar's window moves with the night.
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+CALENDAR = "indicators calendar --start DATE --end DATE"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "daily_update.sh"
@@ -61,6 +66,9 @@ FMP_NIGHT = [
     "adjust --changed",
     # Treasury rates are neither vendor's: every night loads them (ADR 0027).
     "ingest rates",
+    # Economic indicators, the calendar first (ADR 0035 §3).
+    CALENDAR,
+    "ingest indicators",
     # Nor is the SEC's classification (ADR 0028).
     "ingest classification --nightly",
     # The attributes held only as of today, recorded as they change (ADR 0030).
@@ -83,6 +91,9 @@ SHARADAR_NIGHT = [
     "adjust --changed",
     # Treasury rates are neither vendor's: every night loads them (ADR 0027).
     "ingest rates",
+    # Economic indicators, the calendar first (ADR 0035 §3).
+    CALENDAR,
+    "ingest indicators",
     # Nor is the SEC's classification (ADR 0028).
     "ingest classification --nightly",
     # The attributes held only as of today, recorded as they change (ADR 0030).
@@ -133,7 +144,7 @@ def _night(
     done = subprocess.run(
         ["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60
     )
-    return done, log.read_text().splitlines()
+    return done, [_DATE.sub("DATE", c) for c in log.read_text().splitlines()]
 
 
 def test_fmp_mode_is_the_night_it_always_was(tmp_path):
@@ -165,6 +176,9 @@ def test_sharadar_mode_without_fmp(tmp_path):
         # What FMP alone fed is frozen, not stale (ADR 0020); FMP's loaders do not run.
         "security freeze --unfed --yes",
         "ingest rates",
+        # Economic indicators, the calendar first (ADR 0035 §3).
+        CALENDAR,
+        "ingest indicators",
         "ingest classification --nightly",
         "ingest attribute-snapshot",
         "factor verify --prune-superseded --quick",
@@ -458,8 +472,11 @@ def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
     for code in (1, 75):
         done, calls = _night(tmp_path, "sharadar", fail="ingest rates", fail_code=code)
         assert done.returncode == 0, done.stderr
-        assert calls[-6:] == [
+        assert calls[-8:] == [
             "ingest rates",
+            # Economic indicators, the calendar first (ADR 0035 §3).
+            CALENDAR,
+            "ingest indicators",
             "ingest classification --nightly",
             "ingest attribute-snapshot",
             "factor verify --prune-superseded --quick",
@@ -467,6 +484,50 @@ def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
             "status",
         ]
         assert "'fafnir ingest rates' failed" in done.stdout
+
+
+@pytest.mark.parametrize("step", [CALENDAR, "ingest indicators"])
+def test_a_failed_indicator_step_does_not_cost_the_night_its_marts(tmp_path, step):
+    """FRED down or no key: the indicators are a night older and the marts are still
+    refreshed over the night's bars (ADR 0035 §3); a failed calendar read does not
+    stop the vintages' load, and the next night resumes from the watermarks."""
+    for code in (1, 75):
+        fail = step
+        if step == CALENDAR:
+            # the stub matches the call as made, dates included
+            fail = _calendar_call()
+        done, calls = _night(tmp_path, "sharadar", fail=fail, fail_code=code)
+        assert done.returncode == 0, done.stderr
+        assert calls[-8:] == [
+            "ingest rates",
+            CALENDAR,
+            "ingest indicators",
+            "ingest classification --nightly",
+            "ingest attribute-snapshot",
+            "factor verify --prune-superseded --quick",
+            "db refresh-marts",
+            "status",
+        ]
+        assert f"'fafnir {fail}' failed" in done.stdout
+
+
+def _calendar_call() -> str:
+    """The calendar call as the script makes it tonight (UTC): five weeks back to
+    400 days ahead."""
+    today = datetime.now(timezone.utc).date()
+    return (
+        f"indicators calendar --start {today - timedelta(days=35)} "
+        f"--end {today + timedelta(days=400)}"
+    )
+
+
+def test_the_calendar_window_moves_with_the_night(tmp_path):
+    """FRED lists a release's dates only to the end of the current year: the
+    nightly re-read keeps the expected releases ahead of the nights."""
+    done, _ = _night(tmp_path, "sharadar")
+    assert done.returncode == 0, done.stderr
+    raw = (tmp_path / "calls.log").read_text().splitlines()
+    assert _calendar_call() in raw
 
 
 def test_a_failed_classification_load_does_not_cost_the_night_its_marts(tmp_path):
