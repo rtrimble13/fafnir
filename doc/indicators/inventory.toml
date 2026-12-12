@@ -1,6 +1,9 @@
 # fafnir economic indicator inventory: the desired state of the indicator registry.
 #
 # Status: approved at Gate B, 2026-12-06 (Operation Fafnir: Economic Indicators). Not yet synced.
+# 2026-12-12: the six EI-8 pilot series (PAYEMS, GDPC1, ICSA, INDPRO, UMCSENT, T10Y3M)
+# carry their measured lines (measure-lags on the host, 2026-12-11, with #413's rule);
+# the rest wait for the pilot review (#343), so `sync` refuses them and exits 1.
 # Decided at Gate A (doc/plans/indicators-decision-brief.md#gate-a-decisions):
 # 27 core panel series (4 derived by fafnir), 2 labels, 3 inputs, 3 composites; 12 extended.
 # Since 2026-12-09, 26 core panel series: the owner dropped BAA10Y on its licence reading
@@ -84,6 +87,11 @@ composite_basis = "level"
 composite_change = "sym_pct"
 licence = "public"
 canonical = "CB LEI (4-wk avg)"
+units = "Number"  # as FRED states them (measure-lags, 2026-12-11)
+seasonal_adjustment = "SA"  # as FRED states it
+release_id = 180  # Unemployment Insurance Weekly Claims Report (FRED)
+lag_rule_days = 63  # longest first-release lag 54 d (2025-09-27, first valued 2025-11-20) + 7, rounded up to a week; n = 915, median 5 d, p90 5 d
+bounds = ["0", "11000000"]  # every vintage's values 162000 .. 6867000, widened by half the range
 empirical = { method = "tp-phase0", peaks_median = -18.0, peaks_n = 7, troughs_median = -1.0, troughs_n = 7 }
 first_obs = "1967-01-07"
 alfred_from = "2009-05-28"
@@ -184,6 +192,7 @@ panel = "leading"
 sign = 1
 licence = "derived"
 canonical = "literature (Estrella–Mishkin)"
+bounds = ["-6", "9"]  # DGS10 - DGS3MO over fafnir's Treasury vintages 1981-09-01 .. 2026-12-10: -1.89 .. 5.18, widened by half the range (measure-lags' rule, set by hand: a derived series has no ALFRED vintages)
 empirical = { method = "tp-phase0", peaks_median = -8.0, peaks_n = 4, troughs_median = 9.0, troughs_n = 3 }
 first_obs = "1982-01-04"
 note = "derive from DGS10, DGS3MO, already in fafnir"
@@ -221,6 +230,11 @@ composite_change = "sym_pct"
 licence = "third_party"
 licence_note = "Read 2026-12-09, accepted by the owner: FRED marks it \"Copyrighted: Citation Required\"; its notes say \"Copyright, 2016, Surveys of Consumers, University of Michigan. Reprinted with permission.\" and that the data is delayed by 1 month at the source's request. Cite as \"Surveys of Consumers, University of Michigan, University of Michigan: Consumer Sentiment [UMCSENT], retrieved from FRED, Federal Reserve Bank of St. Louis\" (https://fred.stlouisfed.org/series/UMCSENT)."
 canonical = "substitute for CB consumer expectations"
+units = "Index 1966:Q1=100"  # as FRED states them (measure-lags, 2026-12-11)
+seasonal_adjustment = "NSA"  # as FRED states it
+release_id = 91  # Surveys of Consumers (FRED)
+lag_rule_days = 35  # longest first-release lag 27 d (2018-03-01, first valued 2018-04-27) + 7, rounded up to a week; n = 339, median -3 d, p90 1 d
+bounds = ["10", "150"]  # every vintage's values 44.8 .. 112.0, widened by half the range
 empirical = { method = "tp-phase0", peaks_median = -13.0, peaks_n = 5, troughs_median = -4.0, troughs_n = 5 }
 first_obs = "1952-11-01"
 alfred_from = "1998-07-31"
@@ -368,6 +382,11 @@ composite_basis = "level"
 composite_change = "sym_pct"
 licence = "public"
 canonical = "CB CEI"
+units = "Thousands of Persons"  # as FRED states them (measure-lags, 2026-12-11)
+seasonal_adjustment = "SA"  # as FRED states it
+release_id = 50  # Employment Situation (FRED)
+lag_rule_days = 63  # longest first-release lag 51 d (2025-09-01, first valued 2025-11-20) + 7, rounded up to a week; n = 859, median 5 d, p90 9 d; 144 added to the history later, left out
+bounds = ["0", "230000"]  # every vintage's values 29750 .. 159724, widened by half the range
 empirical = { method = "tp-phase0", peaks_median = -1.0, peaks_n = 11, troughs_median = 1.5, troughs_n = 10 }
 first_obs = "1939-01-01"
 alfred_from = "1955-05-06"
@@ -425,6 +444,11 @@ composite_basis = "level"
 composite_change = "sym_pct"
 licence = "public"
 canonical = "CB CEI"
+units = "Index 2017=100"  # as FRED states them (measure-lags, 2026-12-11)
+seasonal_adjustment = "SA"  # as FRED states it
+release_id = 13  # G.17 Industrial Production and Capacity Utilization (FRED)
+lag_rule_days = 77  # longest first-release lag 64 d (2025-09-01, first valued 2025-12-03) + 7, rounded up to a week; n = 1198, median 16 d, p90 27 d
+bounds = ["0", "400"]  # every vintage's values 3.6418 .. 247, widened by half the range
 empirical = { method = "tp-phase0", peaks_median = 0.0, peaks_n = 9, troughs_median = 0.0, troughs_n = 11 }
 first_obs = "1919-01-01"
 alfred_from = "1927-01-26"
@@ -441,6 +465,11 @@ panel = "coincident"
 sign = 1
 licence = "public"
 canonical = "NBER dating input"
+units = "Billions of Chained 2017 Dollars"  # as FRED states them (measure-lags, 2026-12-11)
+seasonal_adjustment = "SAAR"  # as FRED states it
+release_id = 53  # Gross Domestic Product (FRED)
+lag_rule_days = 91  # longest first-release lag 84 d (2025-07-01, first valued 2025-12-23) + 7, rounded up to a week; n = 140, median 29 d, p90 31 d; 48 added to the history later, left out
+bounds = ["0", "40000"]  # every vintage's values 1239.5 .. 24665.201, widened by half the range
 empirical = { method = "tp-phase0", peaks_median = 1.0, peaks_n = 3, troughs_median = -1.0, troughs_n = 7 }
 first_obs = "1947-01-01"
 alfred_from = "1991-12-04"
