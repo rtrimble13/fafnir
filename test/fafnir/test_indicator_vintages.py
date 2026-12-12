@@ -279,6 +279,45 @@ def test_first_releases_leave_out_alfreds_first_vintage():
     ]
 
 
+def test_history_added_after_alfreds_first_vintage_is_not_a_release():
+    # ALFRED starts 2009-11-06 holding 2009-10; releases follow at the newest end;
+    # in 2012 FRED extends the history back to 1990 (as PAYEMS to 1939 in 1961)
+    rows = [
+        ("2009-10-01", "2009-11-06", END, "100"),
+        ("2009-11-01", "2009-12-04", END, "101"),
+        ("2009-12-01", "2010-01-08", END, "102"),
+        ("1990-01-01", "2012-06-01", END, "50"),
+        ("1990-02-01", "2012-06-01", END, "51"),
+    ]
+    vintages = parse_vintages(docs.vintages("TESTA", rows))
+    m = lags.measure("TESTA", "M", vintages)
+    assert [(str(f.obs_date), f.lag_days) for f in m.longest] == [
+        ("2009-12-01", 8),
+        ("2009-11-01", 4),
+    ]
+    assert (m.measured, m.history_added, m.max_lag, m.lag_rule_days) == (2, 2, 8, 21)
+    assert "2 added to the history later, left out" in lags.inventory_edit(m)
+
+
+def test_a_release_catching_up_after_a_delay_counts_every_observation():
+    # a shutdown: September and October released together on 2025-12-16
+    rows = [
+        ("2025-07-01", "2025-08-01", END, "100"),
+        ("2025-08-01", "2025-09-05", END, "101"),
+        ("2025-09-01", "2025-12-16", END, "102"),
+        ("2025-10-01", "2025-12-16", END, "103"),
+    ]
+    vintages = parse_vintages(docs.vintages("TESTA", rows))
+    m = lags.measure("TESTA", "M", vintages)
+    assert m.history_added == 0
+    assert [(str(f.obs_date), f.lag_days) for f in m.longest] == [
+        ("2025-09-01", 77),
+        ("2025-10-01", 46),
+        ("2025-08-01", 5),
+    ]
+    assert m.lag_rule_days == 84
+
+
 def test_measure_proposes_a_lag_rule_bounds_and_what_fred_states():
     vintages = _monthly(
         "2010-01-15",

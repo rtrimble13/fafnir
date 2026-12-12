@@ -10,10 +10,23 @@ value: a series whose history gives nothing to measure gets no proposal, and
 says why.
 
 **First-release lag.** For each observation, the first vintage in which it has
-a value (not FRED's ``.``), less its period's end, in days. Observations whose
-first value is in ALFRED's **first vintage** are left out: that vintage
-republished the back history, so its date says when ALFRED started, not when
-the value was released.
+a value (not FRED's ``.``), less its period's end, in days. Two kinds of
+observation are left out, because their first vintage says when history was
+filled in, not when the value was released:
+
+- those whose first value is in ALFRED's **first vintage**, which republished
+  the back history;
+- **history added later**: an observation whose first value came after a later
+  observation's did. A release extends the series at its newest end; a value
+  that appears behind that end was added to the history (FRED extending PAYEMS
+  back to 1939 in 1961, NFCI back to 1971 in 2017, the recession indicator back
+  to 1854). Several observations first valued in the same vintage (a release
+  that catches up after a delay) are all releases.
+
+Before 3.36.0 only the first kind was left out, and the added history made lag
+rules of decades (PAYEMS 8,323 days, USREC 57,295) while hiding itself from the
+review mark, since it raised the 90th percentile too. The count left out as
+history is reported beside the count measured.
 
 **The lag rule** (ADR 0032 §2): the longest first-release lag, plus seven days,
 rounded up to a whole week; never less than seven days (the registry requires a
@@ -72,6 +85,7 @@ class Measurement:
     vintage_dates: int = 0
     rows: int = 0
     measured: int = 0
+    history_added: int = 0
     max_lag: Optional[int] = None
     median_lag: Optional[float] = None
     p90_lag: Optional[int] = None
@@ -94,6 +108,7 @@ class Measurement:
             "vintage_dates": self.vintage_dates,
             "rows": self.rows,
             "first_releases_measured": self.measured,
+            "history_added_left_out": self.history_added,
             "max_lag_days": self.max_lag,
             "median_lag_days": self.median_lag,
             "p90_lag_days": self.p90_lag,
@@ -119,22 +134,43 @@ class Measurement:
 def first_releases(
     vintages: Vintages, frequency: str
 ) -> tuple[Optional[date], list[FirstRelease]]:
-    """ALFRED's first vintage date, and each observation's first release after it."""
+    """ALFRED's first vintage date, and each observation's first release after it
+    (history added later left out: see the module's doc)."""
+    alfred_from, out, _ = _first_releases(vintages, frequency)
+    return alfred_from, out
+
+
+def _first_releases(
+    vintages: Vintages, frequency: str
+) -> tuple[Optional[date], list[FirstRelease], int]:
+    """As :func:`first_releases`, with the count of observations left out as
+    history added after ALFRED's first vintage."""
     if not vintages.rows:
-        return None, []
+        return None, [], 0
     alfred_from = min(r.realtime_start for r in vintages.rows)
     first: dict[date, date] = {}
-    for row in vintages.rows:  # sorted by observation, then start
-        if row.value_text in vt.MISSING_MARKERS["fred"] or row.obs_date in first:
+    for row in vintages.rows:
+        if row.value_text in vt.MISSING_MARKERS["fred"]:
             continue
-        first[row.obs_date] = row.realtime_start
-    out = []
-    for obs, start in sorted(first.items()):
+        seen = first.get(row.obs_date)
+        if seen is None or row.realtime_start < seen:
+            first[row.obs_date] = row.realtime_start
+    out: list[FirstRelease] = []
+    added = 0
+    # newest observation first: the earliest first vintage of every later one
+    later_first: Optional[date] = None
+    for obs, start in sorted(first.items(), reverse=True):
+        behind = later_first is not None and later_first < start
+        later_first = start if later_first is None else min(later_first, start)
         if start == alfred_from:
+            continue
+        if behind:
+            added += 1
             continue
         end = vt.period_end(obs, frequency)
         out.append(FirstRelease(obs, end, start, (start - end).days))
-    return alfred_from, out
+    out.reverse()
+    return alfred_from, out, added
 
 
 def lag_rule(max_lag: int) -> int:
@@ -194,7 +230,7 @@ def measure(
             "only over every vintage (dismal fred data --vintages all)"
         )
         return m
-    m.alfred_from, lags = first_releases(vintages, frequency)
+    m.alfred_from, lags, m.history_added = _first_releases(vintages, frequency)
     m.measured = len(lags)
     if lags:
         ordered = sorted(f.lag_days for f in lags)
@@ -217,8 +253,8 @@ def measure(
             )
     else:
         m.refusals.append(
-            "no observation had its first value after ALFRED's first vintage: no lag "
-            "to measure"
+            "no observation had its first value after ALFRED's first vintage, other "
+            "than history added later: no lag to measure"
         )
     values = []
     for row in vintages.rows:
@@ -271,6 +307,11 @@ def inventory_edit(m: Measurement) -> str:
             f"{m.max_lag} d ({top.obs_date}, first valued {top.first_vintage}) + 7, "
             f"rounded up to a week; n = {m.measured} since ALFRED's first vintage "
             f"{m.alfred_from}; median {m.median_lag:g} d, p90 {m.p90_lag} d"
+            + (
+                f"; {m.history_added} added to the history later, left out"
+                if m.history_added
+                else ""
+            )
         )
     if m.bounds is not None and m.value_range is not None:
         lines.append(
