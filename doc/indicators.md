@@ -15,7 +15,8 @@ line, the HTTP API (the same reads, over a key) and the MCP tools `macro_*`. A
 series under a `third_party` licence is served only to the owner's own keys and
 server, and withheld, by name, from everyone else ([below](#licences-who-is-served-what)).
 
-Not built yet: composites (EI-13, #347) and the regime read (EI-14).
+The composites `EI_LEADING`, `EI_COINCIDENT` and `EI_LAGGING` (EI-13, #347) are
+read like any series ([below](#composites)). Not built yet: the regime read (EI-14).
 
 ## The one rule: say when
 
@@ -200,6 +201,66 @@ it is available when its **later** leg is. Treasury legs come from fafnir's
 Treasury curve through `mart.v_treasury_rate_vintage`, whose reads 0058 leaves
 byte-identical. A zero divisor is refused, not returned as a number.
 
+## Composites
+
+`EI_LEADING`, `EI_COINCIDENT` and `EI_LAGGING` are fafnir's Conference Board
+**style** composites (ADR 0033 §5, method `cb_style_v1`; never the Conference
+Board's indexes). They are stored series: `fafnir indicators composite update`
+computes each as of every date on which a member gained a vintage, from what was
+available before that date, and stores the months that changed as `derived`
+vintages ([operations.md](operations.md#the-composites-fafnir-indicators-composite)).
+So they are read like any series, as of a date or latest:
+
+```bash
+duk macro obs EI_LEADING --as-of 2020-04-15 --real-time dated
+duk macro panel composites --as-of 2020-04-15 --real-time dated --wide --csv
+duk macro vintages EI_LEADING -s 2019-01-01 -e 2020-12-31
+```
+
+```python
+from duk.datasource.macro import panel_indicators
+panel_indicators(dsn=DSN, panel="composites", as_of=date(2020, 4, 15), real_time="dated")
+```
+
+**How a month is computed** (as of T, from the vintages available before T):
+
+1. Each member on a monthly basis: a monthly member's value; a weekly or daily
+   member's mean over the observations dated in the month, once it holds one
+   dated after the month (no partial month), and none if any is withdrawn. A
+   derived member (`T10YFF`, `TOTALSL_PI`) is the value the mart derives as of T.
+   A member with `composite_basis = "yoy"` is its change from a year earlier.
+2. Its change: `200 (x_t − x_{t−1}) / (x_t + x_{t−1})` (`sym_pct`) or
+   `x_t − x_{t−1}` (`diff`), **negated** for a member whose sign is −1.
+3. Over the standard deviation of the member's own changes from its first up to
+   and including month m (sample, n − 1), once it has 24; a member with fewer is
+   absent that month.
+4. The composite's change: the mean of the standardised changes present (equal
+   weights, normalised to sum to one). With fewer than half the members present
+   (rounded up: 5 of 9, 2 of 4, 3 of 6) the month is `NULL` and its count is
+   stored; a month never computed (UMCSENT's quarters before 1978, say) is
+   absent, not filled.
+5. Cumulated from 100 in the month before the first computed change:
+   `L_m = L_{m−1} (200 + c) / (200 − c)`. A `NULL` month ends the chain: later
+   months are `NULL` (`after_gap`) until a later method says otherwise. Rebased so
+   that 2016's twelve months average 100 once all twelve are computed; before
+   that, the first month is 100. Values are stored to four decimals.
+
+Because each change is standardised, a member's units do not reach the
+composite: TOTALSL restated in millions (its 2025-02-07 vintage) moves no value.
+
+**Real-time mode.** A composite is stored in the `dated` mode: a computation may
+read back history a lag rule dated. A `strict` read as of T is a gap
+(`strict_gap`) where the computation that serves T read such a row still dated
+on T; a `dated` read serves the value with `dated_by_rule`.
+
+**Lineage.** `vintage_ids` names the composite's row. What its computation read
+is in `mart.v_indicator_composite_read` (per input: vintages read, observations,
+the highest vintage id, the latest availability, and the dated winners) and
+`mart.v_indicator_composite_computation` (its date, the high-water vintage id
+and Treasury load time that, with `available_on` before the date, name the set
+exactly). `mart.v_indicator_composite_value` gives each row's members present and
+null reason.
+
 ## Recession labels and NBER's dates
 
 `USREC` and `USRECM` mark recession months by NBER's peaks and troughs, but NBER
@@ -237,7 +298,8 @@ all, which is NBER's chronology from the December 1854 trough.
 A read is refused, with the reason, for: no stated time or two; an unknown code;
 a `real_time` mode on a latest read; a grid range past T or a missing range; a
 year-on-year change of a series with no units; the `label` panel (a label is never
-a feature); a composite (EI-13); the revision history of a derived series.
+a feature); the revision history of a derived series (a composite's is served: it
+is stored).
 
 ## Worked examples
 

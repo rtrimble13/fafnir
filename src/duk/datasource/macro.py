@@ -548,7 +548,8 @@ def panel_indicators(
     """Indicator values as of a date or latest, on a grid, transformed.
 
     The series are ``codes``, a ``panel``'s members as of the date (``leading``,
-    ``coincident``, ``lagging``, ``none``), or both. A label (``USREC``) is never a
+    ``coincident``, ``lagging``, ``none``, or ``composites``: the three stored
+    composites, EI-13), or both. A label (``USREC``) is never a
     panel member: it is read only by naming it.
 
     One row per series and grid date: ``code``; ``grid_date`` (the observation on the

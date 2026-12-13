@@ -206,7 +206,8 @@ def test_the_down_refuses_while_the_registry_holds_anything(indicator_db):
 
 def test_no_migration_writes_an_indicator_series_row():
     """ADR 0031 §2: adding a series is a file change and a sync, never a schema
-    change. The one INSERT into core.indicator_event is the purge function's."""
+    change. The one INSERT into core.indicator_event is the purge function's:
+    0057 wrote it, 0062 redefines the purge, and 0062's down restores 0057's."""
     pattern = re.compile(
         r"INSERT\s+INTO\s+(core\.indicator_\w+|landing\.economic_payload)", re.I
     )
@@ -214,7 +215,11 @@ def test_no_migration_writes_an_indicator_series_row():
     for path in sorted(MIGRATIONS.glob("*.sql")):
         for target in pattern.findall(path.read_text()):
             found.append((path.name, target))
-    assert found == [("0057_indicators.up.sql", "core.indicator_event")], found
+    assert found == [
+        ("0057_indicators.up.sql", "core.indicator_event"),
+        ("0062_indicator_composites.down.sql", "core.indicator_event"),
+        ("0062_indicator_composites.up.sql", "core.indicator_event"),
+    ], found
 
 
 def test_every_column_and_table_has_a_comment(indicator_db):

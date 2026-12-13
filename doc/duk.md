@@ -1186,7 +1186,8 @@ the command reads latest and says so on stderr, and the lineage block's
 block), and `--for-series FILE --lag N`: for each date in the file, the values on
 the NYSE session N sessions strictly before it, as known on that session, with
 that `session_date` ([indicators.md](indicators.md#from-the-command-line-duk-macro)).
-`duk macro panel composites` is refused until EI-13 (#347).
+`duk macro panel composites` reads `EI_LEADING`, `EI_COINCIDENT` and `EI_LAGGING`,
+stored by fafnir (EI-13, [indicators.md](indicators.md#composites)).
 
 **Output.** `--json` prints `{"lineage": …, "rows": […]}` (and the series command
 `classification` and `lifecycle`), every value decimal text exactly as stored,

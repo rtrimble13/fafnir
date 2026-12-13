@@ -798,12 +798,6 @@ def _values(
         )
     if frequency:
         raise click.UsageError("--frequency is for -S bea macro obs")
-    if panel_name == "composites":
-        _fail(
-            logger,
-            "the composites (EI_LEADING, EI_COINCIDENT, EI_LAGGING) are built in "
-            "milestone EI-13 (rtrimble13/fafnir#347); nothing serves them yet",
-        )
     if lag is not None and not for_series:
         raise click.UsageError("--lag goes with --for-series")
     when, requested = _when(as_of, latest, real_time)
@@ -1007,8 +1001,9 @@ def panel_cmd(
 
     NAME is leading, coincident or lagging (the composite panels' members), none
     (series in no composite panel, such as the rates and spreads), or composites
-    (built in EI-13; refused until then). A label (USREC) is never a panel
-    member: read it with --codes or `duk macro obs`.
+    (EI_LEADING, EI_COINCIDENT and EI_LAGGING, stored by fafnir's `indicators
+    composite update`, EI-13). A label (USREC) is never a panel member: read it
+    with --codes or `duk macro obs`.
 
     Rows are long (one per series and date) with each row's flags (strict_gap,
     dated_by_rule, hindsight, label_basis); --wide pivots to one column per

@@ -11233,3 +11233,371 @@ def apply_forecast_registry_sync(db: Database, plan: Any) -> None:
             _publish_forecast_model(db, model_id)
     for model in plan.models_publish:
         _publish_forecast_model(db, _forecast_model_id(db, model))
+
+
+# ---------------------------------------------------------------------------
+# Composites (EI-13, migration 0062): what `fafnir indicators composite` reads
+# and writes. The arithmetic is fafnir.indicators.composite's; the run is
+# fafnir.indicators.composite_run's.
+# ---------------------------------------------------------------------------
+_COMPOSITE_SERIES_COLUMNS = """
+    s.indicator_id, s.code, s.source, s.units, s.frequency, s.derivation,
+    s.derivation_version, s.inputs, s.composite_of, s.base_year, s.min_member_share,
+    s.composite, s.composite_basis, s.composite_change, s.sign
+"""
+
+
+def composite_series(db: Database) -> list[dict]:
+    """Every registered composite and every registered member of one, in byte order
+    of code (``composite_of`` marks a composite; ``composite`` a member)."""
+    return db.fetchall(f"""
+        SELECT {_COMPOSITE_SERIES_COLUMNS}
+          FROM core.indicator_series s
+         WHERE s.composite_of IS NOT NULL OR s.composite IS NOT NULL
+         ORDER BY s.code COLLATE "C"
+        """)
+
+
+def composite_input_ids(db: Database, codes: Sequence[str]) -> dict[str, int]:
+    """The indicator ids of stored inputs, by code (an unregistered one is absent)."""
+    rows = db.fetchall(
+        "SELECT code, indicator_id FROM core.indicator_series WHERE code = ANY(%s)",
+        (list(codes),),
+    )
+    return {r["code"]: int(r["indicator_id"]) for r in rows}
+
+
+def composite_high_water(
+    db: Database, indicator_ids: Sequence[int], treasury: Sequence[str]
+) -> tuple[int, Optional[datetime]]:
+    """The highest vintage id of the inputs, and the latest load of their Treasury
+    rates, once every insert begun before this call has committed.
+
+    ``LOCK ... IN SHARE MODE`` waits for every transaction inserting into the
+    vintage table (and the Treasury observations) to finish, and the caller commits
+    straight after: a vintage written later is given a higher id than this, so no
+    computation ever reads a set that a late commit could still change under it.
+    """
+    db.execute("LOCK TABLE core.indicator_vintage IN SHARE MODE")
+    if treasury:
+        db.execute("LOCK TABLE core.economic_observation IN SHARE MODE")
+    high = db.fetchval(
+        "SELECT coalesce(max(vintage_id), 0) FROM core.indicator_vintage "
+        "WHERE indicator_id = ANY(%s) AND derivation_version IS NULL",
+        (list(indicator_ids),),
+    )
+    loaded = None
+    if treasury:
+        loaded = db.fetchval(
+            """
+            SELECT max(o.loaded_at)
+              FROM core.economic_observation o
+              JOIN core.economic_series s USING (series_id)
+             WHERE s.series_code = ANY(%s)
+            """,
+            (list(treasury),),
+        )
+    return int(high), loaded
+
+
+_COMPOSITE_INPUTS = """
+    SELECT 'indicator:' || s.code AS leg, v.obs_date, v.value, v.available_on,
+           v.realtime_start, v.vintage_id, v.vintage_source, NULL::timestamptz AS loaded_at
+      FROM core.indicator_vintage v
+      JOIN core.indicator_series s USING (indicator_id)
+     WHERE s.code = ANY(%(indicators)s) AND v.derivation_version IS NULL
+       AND v.vintage_id <= %(high)s
+    UNION ALL
+    SELECT 'treasury:' || s.series_code, o.obs_date, o.value, o.vintage_date,
+           o.vintage_date, NULL::bigint, 'treasury', o.loaded_at
+      FROM core.economic_observation o
+      JOIN core.economic_series s USING (series_id)
+     WHERE s.series_code = ANY(%(treasury)s)
+       AND s.quote_convention IN ('bank_discount_act360', 'cmt_bond_equivalent')
+       AND o.loaded_at <= %(loaded)s
+"""
+
+
+def stream_composite_inputs(
+    db: Database,
+    indicators: Sequence[str],
+    treasury: Sequence[str],
+    high: int,
+    loaded: Optional[datetime],
+) -> Iterable[dict]:
+    """Every vintage of the inputs a computation up to these high-water marks may
+    read, in availability order, a row at a time (the connection serves nothing
+    else until the iteration ends)."""
+    from psycopg.rows import dict_row
+
+    sql = f"""
+        SELECT * FROM ({_COMPOSITE_INPUTS}) i
+         ORDER BY i.available_on, i.realtime_start, i.vintage_id NULLS FIRST, i.leg,
+                  i.obs_date
+        """
+    with db.conn.cursor(row_factory=dict_row) as cur:
+        yield from cur.stream(
+            sql,
+            {
+                "indicators": list(indicators),
+                "treasury": list(treasury),
+                "high": high,
+                "loaded": loaded or datetime(1900, 1, 1),
+            },
+        )
+
+
+def stream_composite_inputs_scheduled(
+    db: Database,
+    indicator_id: int,
+    version: int,
+    indicators: Sequence[str],
+    treasury: Sequence[str],
+) -> Iterable[dict]:
+    """Every vintage the stored computations of a composite read, each with the
+    as-of date of the first computation that read it (``included``), in that
+    order: the set each one read, rebuilt by its rule (migration 0062).
+
+    A vintage is read from the first computation dated after its availability
+    (``by_date``) whose high-water mark reaches it (``by_load``, the first by its
+    mark); the marks rise with the date, so that is the later of the two (a mark
+    that falls is a mismatch of its own). ``previous_high`` is the
+    high-water mark of the last computation dated on or before its availability:
+    when that already reached it, a computation should exist the day after its
+    availability.
+    """
+    from psycopg.rows import dict_row
+
+    # Each lookup is one probe of an index on the computations (0062), never a scan:
+    # the vintages number about a million at the core load's scale.
+    c = (
+        "core.indicator_composite_computation c WHERE c.indicator_id = %(id)s "
+        "AND c.derivation_version = %(version)s"
+    )
+    sql = f"""
+        WITH i AS ({_COMPOSITE_INPUTS})
+        SELECT i.*, t.by_date, t.by_load, t.previous_high,
+               greatest(t.by_date, t.by_load) AS included
+          FROM i
+         CROSS JOIN LATERAL (
+                SELECT (SELECT c.as_of FROM {c} AND c.as_of > i.available_on
+                         ORDER BY c.as_of LIMIT 1) AS by_date,
+                       CASE WHEN i.vintage_id IS NOT NULL
+                            THEN (SELECT c.as_of FROM {c}
+                                     AND c.vintage_high_water >= i.vintage_id
+                                   ORDER BY c.vintage_high_water, c.as_of LIMIT 1)
+                            ELSE (SELECT c.as_of FROM {c}
+                                     AND c.treasury_loaded_through >= i.loaded_at
+                                   ORDER BY c.treasury_loaded_through, c.as_of LIMIT 1)
+                       END AS by_load,
+                       (SELECT CASE WHEN i.vintage_id IS NOT NULL
+                                    THEN c.vintage_high_water >= i.vintage_id
+                                    ELSE c.treasury_loaded_through >= i.loaded_at END
+                          FROM {c} AND c.as_of <= i.available_on
+                         ORDER BY c.as_of DESC LIMIT 1) AS previous_high
+               ) t
+         WHERE t.by_date IS NOT NULL AND t.by_load IS NOT NULL
+         ORDER BY included, i.available_on, i.realtime_start, i.vintage_id NULLS FIRST,
+                  i.leg, i.obs_date
+        """
+    with db.conn.cursor(row_factory=dict_row) as cur:
+        yield from cur.stream(
+            sql,
+            {
+                "id": indicator_id,
+                "version": version,
+                "indicators": list(indicators),
+                "treasury": list(treasury),
+                "high": 2**62,
+                "loaded": datetime(9999, 1, 1),
+            },
+        )
+
+
+def composite_computations(db: Database, indicator_id: int, version: int) -> list[dict]:
+    """A composite's computations of one method version, by as-of date."""
+    return db.fetchall(
+        """
+        SELECT computation_id, as_of, vintage_high_water, treasury_loaded_through,
+               members, base, base_month, rows_stored
+          FROM core.indicator_composite_computation
+         WHERE indicator_id = %s AND derivation_version = %s
+         ORDER BY as_of
+        """,
+        (indicator_id, version),
+    )
+
+
+def composite_last_computation(
+    db: Database, indicator_id: int, version: int
+) -> Optional[dict]:
+    return db.fetchone(
+        """
+        SELECT as_of, vintage_high_water, treasury_loaded_through, members
+          FROM core.indicator_composite_computation
+         WHERE indicator_id = %s AND derivation_version = %s
+         ORDER BY as_of DESC LIMIT 1
+        """,
+        (indicator_id, version),
+    )
+
+
+def composite_stored_latest(db: Database, indicator_id: int, version: int) -> list[dict]:
+    """Each month's latest stored composite row: what a new computation is compared
+    with to decide whether it stores a row."""
+    return db.fetchall(
+        """
+        SELECT DISTINCT ON (v.obs_date)
+               v.obs_date, v.value_text, x.members_present, x.null_reason
+          FROM core.indicator_vintage v
+          JOIN core.indicator_composite_value x USING (vintage_id)
+         WHERE v.indicator_id = %s AND v.derivation_version = %s
+         ORDER BY v.obs_date, v.realtime_start DESC
+        """,
+        (indicator_id, version),
+    )
+
+
+def stream_composite_stored(db: Database, indicator_id: int, version: int) -> Iterable[dict]:
+    """Every stored composite row of one method version, by realtime_start."""
+    from psycopg.rows import dict_row
+
+    with db.conn.cursor(row_factory=dict_row) as cur:
+        yield from cur.stream(
+            """
+            SELECT v.vintage_id, v.obs_date, v.realtime_start, v.available_on,
+                   v.value_text, x.members_present, x.members_total, x.null_reason
+              FROM core.indicator_vintage v
+              JOIN core.indicator_composite_value x USING (vintage_id)
+             WHERE v.indicator_id = %s AND v.derivation_version = %s
+             ORDER BY v.realtime_start, v.obs_date
+            """,
+            (indicator_id, version),
+        )
+
+
+def stream_composite_reads(db: Database, indicator_id: int, version: int) -> Iterable[dict]:
+    """Every recorded read of a composite's computations, by as-of date and input."""
+    from psycopg.rows import dict_row
+
+    with db.conn.cursor(row_factory=dict_row) as cur:
+        yield from cur.stream(
+            """
+            SELECT c.as_of, r.input, r.vintages_read, r.observations, r.max_vintage_id,
+                   r.last_available_on, r.dated_by_rule, r.dated_until
+              FROM core.indicator_composite_read r
+              JOIN core.indicator_composite_computation c USING (computation_id)
+             WHERE c.indicator_id = %s AND c.derivation_version = %s
+             ORDER BY c.as_of, r.input COLLATE "C"
+            """,
+            (indicator_id, version),
+        )
+
+
+def insert_composite_computation(
+    db: Database,
+    *,
+    indicator_id: int,
+    version: int,
+    as_of: date,
+    high: int,
+    loaded: Optional[datetime],
+    members: Sequence[str],
+    base: str,
+    base_month: Optional[date],
+    rows: Sequence[Any],
+    reads: Sequence[Any],
+    ingestion_run_id: Optional[int],
+) -> int:
+    """One computation, the composite rows it stores (``MonthValue``\\ s), their
+    members present, and what it read (``Read``\\ s). Returns its id."""
+    computation_id = db.fetchval(
+        """
+        INSERT INTO core.indicator_composite_computation
+               (indicator_id, derivation_version, as_of, vintage_high_water,
+                treasury_loaded_through, members, base, base_month, rows_stored,
+                ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING computation_id
+        """,
+        (
+            indicator_id,
+            version,
+            as_of,
+            high,
+            loaded,
+            list(members),
+            base,
+            base_month,
+            len(rows),
+            ingestion_run_id,
+        ),
+    )
+    if rows:
+        stored = db.fetchall(
+            """
+            INSERT INTO core.indicator_vintage
+                   (indicator_id, obs_date, period_end, realtime_start, value_text,
+                    value, vintage_source, available_on, derivation_version,
+                    ingestion_run_id)
+            SELECT %s, t.obs_date, t.period_end, %s, t.value_text, t.value, 'derived',
+                   %s, %s, %s
+              FROM unnest(%s::date[], %s::date[], %s::text[], %s::numeric[])
+                   AS t(obs_date, period_end, value_text, value)
+            RETURNING vintage_id, obs_date
+            """,
+            (
+                indicator_id,
+                as_of,
+                as_of - timedelta(days=1),
+                version,
+                ingestion_run_id,
+                [r.obs_date for r in rows],
+                [r.period_end for r in rows],
+                [r.value_text for r in rows],
+                [r.value for r in rows],
+            ),
+        )
+        ids = {s["obs_date"]: int(s["vintage_id"]) for s in stored}
+        db.execute(
+            """
+            INSERT INTO core.indicator_composite_value
+                   (vintage_id, indicator_id, computation_id, members_present,
+                    members_total, null_reason)
+            SELECT t.vintage_id, %s, %s, t.present, t.total, t.reason
+              FROM unnest(%s::bigint[], %s::smallint[], %s::smallint[], %s::text[])
+                   AS t(vintage_id, present, total, reason)
+            """,
+            (
+                indicator_id,
+                computation_id,
+                [ids[r.obs_date] for r in rows],
+                [r.present for r in rows],
+                [r.total for r in rows],
+                [r.null_reason for r in rows],
+            ),
+        )
+    if reads:
+        db.execute(
+            """
+            INSERT INTO core.indicator_composite_read
+                   (computation_id, indicator_id, input, vintages_read, observations,
+                    max_vintage_id, last_available_on, dated_by_rule, dated_until)
+            SELECT %s, %s, t.input, t.n, t.obs, t.max_id, t.last_on, t.dated, t.until
+              FROM unnest(%s::text[], %s::int[], %s::int[], %s::bigint[], %s::date[],
+                          %s::int[], %s::date[])
+                   AS t(input, n, obs, max_id, last_on, dated, until)
+            """,
+            (
+                computation_id,
+                indicator_id,
+                [r.leg for r in reads],
+                [r.vintages_read for r in reads],
+                [r.observations for r in reads],
+                [r.max_vintage_id for r in reads],
+                [r.last_available_on for r in reads],
+                [r.dated_by_rule for r in reads],
+                [r.dated_until for r in reads],
+            ),
+        )
+    return int(computation_id)

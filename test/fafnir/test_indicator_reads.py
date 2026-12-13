@@ -736,7 +736,7 @@ def test_a_read_states_when(rows, indicator_db, as_of, latest, mode, match):
         )
 
 
-def test_unknown_codes_and_composites_are_refused(rows, indicator_db):
+def test_unknown_codes_are_refused_and_a_composite_is_served(rows, indicator_db):
     dsn = indicator_db.dsn
     with pytest.raises(errors.NoDataFound, match="no indicator series NOPE"):
         _as_of(dsn, "NOPE", "2024-01-01")
@@ -746,8 +746,8 @@ def test_unknown_codes_and_composites_are_refused(rows, indicator_db):
         "min_member_share) VALUES ('EI_LEADING', 'derived', 'Synthetic', 'M', 'US', "
         "'core', 'derived', 'cb_style_v1', 'leading', 2016, 0.5)"
     )
-    with pytest.raises(errors.FeatureNotSupported, match="EI-13"):
-        _as_of(dsn, "EI_LEADING", "2024-01-01")
+    # A composite is served from its stored rows (0062): none yet, so nothing.
+    assert _as_of(dsn, "EI_LEADING", "2024-01-01") == {}
 
 
 def test_the_read_tiers_can_call_the_reads(rows, indicator_db):

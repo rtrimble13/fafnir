@@ -134,12 +134,6 @@ def test_a_panel_reads_its_members(loaded, indicator_db):
     assert result.stderr.startswith("# latest (revised)")
 
 
-def test_the_composites_are_refused_naming_their_milestone(loaded, indicator_db):
-    result = _duk(indicator_db.dsn, "panel", "composites", "--latest")
-    assert result.exit_code == 1
-    assert "EI-13" in result.stderr
-
-
 # ---------------------------------------------------------------------------
 # --for-series --lag 1
 # ---------------------------------------------------------------------------

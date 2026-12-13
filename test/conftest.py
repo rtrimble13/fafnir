@@ -131,6 +131,9 @@ CLEAN_TABLES = (
     "core.indicator_lifecycle", "core.indicator_event",
     "core.indicator_series", "core.indicator_release",
     "core.nber_turn_announcement", "core.nber_turn_event",
+    # The composites' lineage (0062), append-only the same way.
+    "core.indicator_composite_value", "core.indicator_composite_read",
+    "core.indicator_composite_computation",
     # ref is otherwise kept (it is seeded reference data), but the declared
     # universe is per-test state, not reference data.
     "ref.tracked_symbol",
@@ -212,6 +215,9 @@ INDICATOR_TABLES = (
     "core.indicator_release",
     "core.nber_turn_announcement",
     "core.nber_turn_event",
+    "core.indicator_composite_value",
+    "core.indicator_composite_read",
+    "core.indicator_composite_computation",
 )
 
 
@@ -220,7 +226,7 @@ def indicator_db(db):
     """``db``, with the indicator tables emptied again after the test.
 
     ``db`` empties them before each test; this also empties them after, because
-    0057's down migration refuses while they hold anything, and
+    0057's and 0062's down migrations refuse while they hold anything, and
     test_migrations.py rolls the last migration back.
     """
     yield db

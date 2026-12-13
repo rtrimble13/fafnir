@@ -17,6 +17,7 @@ import pytest
 
 from fafnir.dq import checks
 from fafnir.dq import recheck as rc
+from fafnir.indicators import composite_run as cr
 
 D = dt.date.fromisoformat
 
@@ -62,11 +63,17 @@ def test_the_checks_are_the_ones_adr_0035_gives_the_sql_framework():
         "indicator_metadata_drift",
     }
     assert not set(checks.INDICATOR_LOADER_CHECKS) & set(checks.INDICATOR_CHECKS)
+    # The composites' check is written by `composite rebuild --verify` (EI-13),
+    # which alone recomputes a composite: `dq run` and `dq recheck` never judge it.
+    assert checks.INDICATOR_COMPOSITE_CHECKS == ("indicator_composite_mismatch",)
+    assert cr.CHECK in checks.INDICATOR_COMPOSITE_CHECKS
+    for written in checks.INDICATOR_COMPOSITE_CHECKS:
+        assert written not in checks.INDICATOR_CHECKS
+        assert written not in rc.RECHECKABLE
     # Not built, so not registered: nothing reports a clean result it never
-    # computed (EI-13 for composites; the mirror needs an inventory field).
-    for later in ("indicator_composite_mismatch", "indicator_mirror_disagreement"):
-        assert later not in checks.INDICATOR_CHECKS
-        assert later not in rc.RECHECKABLE
+    # computed (the mirror needs an inventory field).
+    assert "indicator_mirror_disagreement" not in checks.INDICATOR_CHECKS
+    assert "indicator_mirror_disagreement" not in rc.RECHECKABLE
     # Every SQL indicator check is re-evaluable by `dq recheck`.
     assert set(checks.INDICATOR_CHECKS) <= set(rc.RECHECKABLE)
 

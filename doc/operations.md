@@ -2037,6 +2037,26 @@ Then issue the owner's key(s) that should read third-party series
 old one. Its down migration drops the two views and the column; every key is then
 as it was.
 
+### Applying migration 0062
+
+`0062_indicator_composites` (3.38.0, EI-13) adds the composites' three tables
+(`core.indicator_composite_computation`, `_read`, `_value`), their mart views,
+and the reads that serve a composite: it replaces `mart.fn_indicator_value`,
+`_obs_dates`, `_last_obs`, `_vintages`, `_panel_members`, `mart.v_indicator_latest`
+and `mart.v_indicator_series` (a composite's method version), and
+`core.fn_indicator_purge` (a composite's rows go with it; an input a stored
+composite read is refused). It writes no row, so it takes seconds:
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0062 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
+sudo systemctl restart fafnir-api                         # serve the composites
+```
+
+Its down migration refuses while any composite computation is stored: purge the
+composites first. It restores every replaced function and view as 0057 and 0058
+wrote them (a test compares the texts).
+
 ### `fafnir indicators sync`
 
 ```bash
@@ -2228,6 +2248,65 @@ drift is resolved by checking FRED's change and, if it is the same series, putti
 the new units or adjustment in the inventory and syncing; a different series is a
 new code.
 
+### The composites: `fafnir indicators composite`
+
+`EI_LEADING`, `EI_COINCIDENT` and `EI_LAGGING` (ADR 0033 §5, cb_style_v1; EI-13,
+[#347](https://github.com/rtrimble13/fafnir/issues/347)) are computed from their
+members' stored vintages, as of every date on which a member gained one, and
+stored as `derived` vintages (change-only) with what each computation read. How
+to read them: [indicators.md](indicators.md#composites).
+
+- `fafnir indicators composite measure [--composite CODE]` computes each
+  composite's whole history from what is loaded and writes nothing: the range of
+  its values and the bounds measure-lags' rule gives them. It works for a
+  composite the inventory lists and the registry does not.
+- `fafnir indicators composite update [--composite CODE] [--as-of DATE]
+  [--dry-run]` computes every date after the last computation (the first run:
+  the whole history) and stores what changed, in one ingestion run
+  (`fafnir/indicator-composites`), committing every 250 dates. `--dry-run`
+  writes nothing, not even the run row. It is incremental: a night computes only
+  the dates its new vintages made (it re-reads the members' vintages to rebuild
+  the state, a stream, not a load).
+- `fafnir indicators composite rebuild --verify [--composite CODE] [--no-flag]`
+  recomputes every stored computation from the set its rule names and compares:
+  values, members present, base, the counts of what was read, and that no date a
+  member gained a vintage lacks a computation. A difference is an
+  `indicator_composite_mismatch` flag (error), once per composite and first
+  date, and exit 1. It rewrites nothing: a fix is a new derivation version.
+
+**A vintage loaded late** (a backfill of a past date) is read from the next
+computation on: what was stored as of earlier dates is not rewritten, because
+each computation records the vintage ids it could see (`vintage_high_water`).
+`rebuild --verify` holds every computation to exactly that set, so a late load
+is not a mismatch.
+
+**First run** (each step the operator's; the inventory's members registered and
+loaded, #344):
+
+1. **Migrate** to 0062 ([above](#applying-migration-0062)).
+2. **Measure**: `fafnir indicators composite measure --format json`. Writes
+   nothing; takes the time of a first update (below).
+3. **Edit the inventory**: each composite's `bound_low` and `bound_high` from the
+   proposals, in a pull request the owner reviews and merges. Nothing defaults
+   them: `sync` refuses a series without bounds.
+4. **Sync**: `fafnir indicators sync --dry-run`, then `--yes --pr N --reason ...`.
+   The three composites become registered and active.
+5. **Update**: `fafnir indicators composite update --dry-run`, then
+   `fafnir indicators composite update`. The first computes the whole history.
+6. **Verify**: `fafnir indicators composite rebuild --verify`; exit 0.
+
+Measured on a synthetic history at the core load's scale (about a million
+vintages, 918,000 of them NFCI's weekly restatements; `scripts/measure_composites.py`):
+see the timings in [the table below](#composite-timings).
+
+**A membership change** (a member added, retired or reclassified in the
+registry) is refused by `update`: the stored computations read the old members,
+and cb_style_v1 with other members is a new derivation version (ADR 0033 §5).
+
+**The composites are not judged by the SQL checks or dorq** (derived vintages
+are skipped, as for the derived spreads); `rebuild --verify` is their check.
+Their bounds are required by `sync` and read by no check today.
+
 ### `fafnir indicators pilot-review`
 
 The evidence the owner's pilot review gate reads (EI-8,
@@ -2382,6 +2461,7 @@ like any other, keyed by series code (`security_id` is empty).
 | `indicator_revision_outlier` | a revision (new value less the previous, or the log ratio where every value is positive) more than 10 robust deviations (1.4826 x MAD) from the series' median revision, over more than 20 revisions, annual and benchmark release dates left out of both | warn | `series_code`, `obs_date`, `realtime_start` |
 | `indicator_rejected` | the loader quarantined a value (EI-3) | error | `series_code`, `obs_date`, `realtime_start` |
 | `indicator_metadata_drift` | the source's title, units, frequency or adjustment differs from the registry's (EI-3) | error | `series_code`, `field` |
+| `indicator_composite_mismatch` | `indicators composite rebuild --verify` rebuilt a stored composite computation differently (EI-13) | error | `series_code`, `derivation_version`, `first_as_of` |
 
 **When a release is expected.** A series' usual lag is read from its own latest 24
 first releases (period end to ALFRED's first vintage): the fastest (`lag_min`) and
@@ -2392,8 +2472,7 @@ once a month. It is judged once `lag_spread` nights have passed after it, and on
 for dates on or after the series' first load. The flag's detail gives the release,
 the period held, the date it was due from, the next release date and both lags.
 
-Not built, and why: `indicator_composite_mismatch` waits for the composites (EI-13,
-#347); `indicator_mirror_disagreement` has no series marked for the agency
+Not built, and why: `indicator_mirror_disagreement` has no series marked for the agency
 cross-check and no agency path to read (ADR 0034 §3 makes it extended-tier only):
 the owner's decision.
 
@@ -2416,10 +2495,16 @@ the owner's decision.
 - `vintage_chain`: a loader or source fault, never a market event: the owner's.
 - `revision_outlier`: compare with the source's release notes; a real revision is
   accepted.
+- `composite_mismatch`: the flag's detail lists the first differences (date,
+  month, stored and rebuilt). A stored row cannot change (append-only), so a
+  mismatch means the vintage table changed under it (a purge, a hand edit) or
+  the code computes differently from the version that stored it: the owner's.
+  It is closed by hand once explained; a fix of the method is a new derivation
+  version.
 
 `fafnir dq recheck` covers the six SQL checks (it closes what no longer holds; the
-two dated ones are judged on the US Eastern date); the loader's two are closed by
-hand.
+two dated ones are judged on the US Eastern date); the loader's two and
+`indicator_composite_mismatch` are closed by hand.
 
 **dorq.** `[dq] dorq_indicators = true` (off by default) adds dorq's indicator
 run, in shadow only, to `dq run --engine both`; `fafnir dq run --indicators-only`
