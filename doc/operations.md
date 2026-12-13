@@ -1008,8 +1008,10 @@ fafnir override revoke 14 -m "FMP corrected it"               # undo one
   D --to D` to fetch the vendor's current version, with `--allow-secondary` in
   Sharadar mode. For a security Sharadar feeds, run `fafnir ingest sharadar-actions
   --backfill --symbols SYM` or `fafnir ingest sharadar-prices --backfill --symbols
-  SYM`, which read the ledger's current full file. A re-date is two overrides;
-  revoke both.
+  SYM`, which read the ledger's current full file. `--symbols` names the security
+  holding the ticker today; for an older row on a reused ticker (ServiceMaster's
+  beside Silvercorp's SVM) give `--security-id ID` instead. A re-date is two
+  overrides; revoke both.
 
 #### Bars at the wrong date or the wrong scale
 
