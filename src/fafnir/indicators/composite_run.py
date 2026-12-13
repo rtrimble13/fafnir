@@ -33,9 +33,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 
-from fafnir.dq import checks
 from fafnir.db import repository as repo
 from fafnir.db.connection import Database
+from fafnir.dq import checks
 from fafnir.indicators import composite as cm
 
 #: ops.ingestion_run's source and endpoint for an update.
@@ -69,11 +69,19 @@ class Target:
 
     @property
     def indicators(self) -> list[str]:
-        return [leg.split(":", 1)[1] for leg in self.spec.legs if leg.startswith("indicator:")]
+        return [
+            leg.split(":", 1)[1]
+            for leg in self.spec.legs
+            if leg.startswith("indicator:")
+        ]
 
     @property
     def treasury(self) -> list[str]:
-        return [leg.split(":", 1)[1] for leg in self.spec.legs if leg.startswith("treasury:")]
+        return [
+            leg.split(":", 1)[1]
+            for leg in self.spec.legs
+            if leg.startswith("treasury:")
+        ]
 
 
 def targets(
@@ -104,7 +112,11 @@ def targets(
         if code not in known:
             problems.append(
                 f"{code} is not a composite"
-                + (" the registry or the inventory lists" if inventory else " registered")
+                + (
+                    " the registry or the inventory lists"
+                    if inventory
+                    else " registered"
+                )
             )
             continue
         row = registered.get(code)
@@ -146,7 +158,9 @@ def targets(
             min_member_share=Decimal(share),
             members=members,
         )
-        stored = [leg.split(":", 1)[1] for leg in spec.legs if leg.startswith("indicator:")]
+        stored = [
+            leg.split(":", 1)[1] for leg in spec.legs if leg.startswith("indicator:")
+        ]
         ids = repo.composite_input_ids(db, stored)
         absent = [c for c in stored if c not in ids]
         if absent:
@@ -204,7 +218,9 @@ class RunResult:
             "base": self.base,
             "base_month": _iso(self.base_month),
             "proposed_bounds": (
-                [_text(b) for b in self.proposed_bounds] if self.proposed_bounds else None
+                [_text(b) for b in self.proposed_bounds]
+                if self.proposed_bounds
+                else None
             ),
         }
 
@@ -323,8 +339,12 @@ def run(
             f"{spec.code} is not registered: measure it (fafnir indicators composite "
             "measure), set its bounds in the inventory, and sync it first"
         )
-    result = RunResult(spec.code, spec.derivation, spec.version, target.registered, not write)
-    high, loaded = repo.composite_high_water(db, list(target.inputs.values()), target.treasury)
+    result = RunResult(
+        spec.code, spec.derivation, spec.version, target.registered, not write
+    )
+    high, loaded = repo.composite_high_water(
+        db, list(target.inputs.values()), target.treasury
+    )
     db.commit() if write else db.rollback()
     result.vintage_high_water, result.treasury_loaded_through = high, loaded
 
@@ -348,7 +368,11 @@ def run(
                 )
             after = last["as_of"]
         for r in repo.composite_stored_latest(db, target.indicator_id, spec.version):
-            state[r["obs_date"]] = (r["value_text"], r["members_present"], r["null_reason"])
+            state[r["obs_date"]] = (
+                r["value_text"],
+                r["members_present"],
+                r["null_reason"],
+            )
     result.after = after
 
     engine = cm.Engine(spec)
@@ -362,8 +386,12 @@ def run(
         for mv in rows:
             state[mv.obs_date] = mv.stored()
             if mv.value is not None:
-                result.low = mv.value if result.low is None else min(result.low, mv.value)
-                result.high = mv.value if result.high is None else max(result.high, mv.value)
+                result.low = (
+                    mv.value if result.low is None else min(result.low, mv.value)
+                )
+                result.high = (
+                    mv.value if result.high is None else max(result.high, mv.value)
+                )
         if write:
             repo.insert_composite_computation(
                 db,
@@ -471,18 +499,29 @@ def verify(
                 Mismatch(
                     c["as_of"],
                     "high_water_falls",
-                    {"vintage_high_water": c["vintage_high_water"], "before": previous_high},
+                    {
+                        "vintage_high_water": c["vintage_high_water"],
+                        "before": previous_high,
+                    },
                 )
             )
         previous_high = c["vintage_high_water"]
 
     inputs = _Peek(
         repo.stream_composite_inputs_scheduled(
-            readers[0], target.indicator_id, spec.version, target.indicators, target.treasury
+            readers[0],
+            target.indicator_id,
+            spec.version,
+            target.indicators,
+            target.treasury,
         )
     )
-    stored = _Peek(repo.stream_composite_stored(readers[1], target.indicator_id, spec.version))
-    reads = _Peek(repo.stream_composite_reads(readers[2], target.indicator_id, spec.version))
+    stored = _Peek(
+        repo.stream_composite_stored(readers[1], target.indicator_id, spec.version)
+    )
+    reads = _Peek(
+        repo.stream_composite_reads(readers[2], target.indicator_id, spec.version)
+    )
     engine = cm.Engine(spec)
     state: dict[dt.date, tuple] = {}
     missing: set[dt.date] = set()
@@ -503,54 +542,114 @@ def verify(
                 missing.add(natural)
             engine.apply(_row(raw))
         computation = engine.compute(when)
-        expected = {mv.obs_date: mv.stored() for mv in rows_to_store(computation, state)}
+        expected = {
+            mv.obs_date: mv.stored() for mv in rows_to_store(computation, state)
+        }
         actual: dict[dt.date, tuple] = {}
         for s in stored.take_while(lambda r: r["realtime_start"] <= when):
             if s["realtime_start"] != when:
-                note(Mismatch(s["realtime_start"], "row_without_computation",
-                              {"obs_date": s["obs_date"].isoformat()}))
+                note(
+                    Mismatch(
+                        s["realtime_start"],
+                        "row_without_computation",
+                        {"obs_date": s["obs_date"].isoformat()},
+                    )
+                )
             if s["members_total"] != engine.total:
-                note(Mismatch(when, "members_total",
-                              {"obs_date": s["obs_date"].isoformat(),
-                               "stored": s["members_total"], "rebuilt": engine.total}))
-            actual[s["obs_date"]] = (s["value_text"], s["members_present"], s["null_reason"])
+                note(
+                    Mismatch(
+                        when,
+                        "members_total",
+                        {
+                            "obs_date": s["obs_date"].isoformat(),
+                            "stored": s["members_total"],
+                            "rebuilt": engine.total,
+                        },
+                    )
+                )
+            actual[s["obs_date"]] = (
+                s["value_text"],
+                s["members_present"],
+                s["null_reason"],
+            )
         result.rows += len(actual)
         for obs in sorted(set(expected) | set(actual)):
             if expected.get(obs) != actual.get(obs):
-                note(Mismatch(when, "value", {
-                    "obs_date": obs.isoformat(),
-                    "stored": _shown(actual.get(obs)),
-                    "rebuilt": _shown(expected.get(obs)),
-                }))
+                note(
+                    Mismatch(
+                        when,
+                        "value",
+                        {
+                            "obs_date": obs.isoformat(),
+                            "stored": _shown(actual.get(obs)),
+                            "rebuilt": _shown(expected.get(obs)),
+                        },
+                    )
+                )
         state.update(actual)
         if c["rows_stored"] != len(actual):
-            note(Mismatch(when, "rows_stored",
-                          {"recorded": c["rows_stored"], "found": len(actual)}))
+            note(
+                Mismatch(
+                    when,
+                    "rows_stored",
+                    {"recorded": c["rows_stored"], "found": len(actual)},
+                )
+            )
         if list(c["members"]) != list(spec.member_codes):
-            note(Mismatch(when, "members", {"stored": list(c["members"]),
-                                            "registry": list(spec.member_codes)}))
+            note(
+                Mismatch(
+                    when,
+                    "members",
+                    {"stored": list(c["members"]), "registry": list(spec.member_codes)},
+                )
+            )
         if (c["base"], c["base_month"]) != (computation.base, computation.base_month):
-            note(Mismatch(when, "base", {
-                "stored": [c["base"], _iso(c["base_month"])],
-                "rebuilt": [computation.base, _iso(computation.base_month)],
-            }))
+            note(
+                Mismatch(
+                    when,
+                    "base",
+                    {
+                        "stored": [c["base"], _iso(c["base_month"])],
+                        "rebuilt": [computation.base, _iso(computation.base_month)],
+                    },
+                )
+            )
         recorded = [
-            (r["input"], r["vintages_read"], r["observations"], r["max_vintage_id"],
-             r["last_available_on"], r["dated_by_rule"], r["dated_until"])
+            (
+                r["input"],
+                r["vintages_read"],
+                r["observations"],
+                r["max_vintage_id"],
+                r["last_available_on"],
+                r["dated_by_rule"],
+                r["dated_until"],
+            )
             for r in reads.take_while(lambda r: r["as_of"] <= when)
         ]
         rebuilt = [r.as_tuple() for r in computation.reads]
         if recorded != rebuilt:
-            note(Mismatch(when, "reads", {
-                "stored": [_listed(r) for r in recorded],
-                "rebuilt": [_listed(r) for r in rebuilt],
-            }))
+            note(
+                Mismatch(
+                    when,
+                    "reads",
+                    {
+                        "stored": [_listed(r) for r in recorded],
+                        "rebuilt": [_listed(r) for r in rebuilt],
+                    },
+                )
+            )
     last = comps[-1]["as_of"]
     for day in sorted(d for d in missing if d <= last):
-        note(Mismatch(day, "computation_missing", {
-            "reason": "an input gained a vintage the day before, and no computation "
-                      "is stored for this date",
-        }))
+        note(
+            Mismatch(
+                day,
+                "computation_missing",
+                {
+                    "reason": "an input gained a vintage the day before, and no computation "
+                    "is stored for this date",
+                },
+            )
+        )
     for reader in readers:
         reader.rollback()
     result.mismatching_dates = len(bad_dates)
@@ -560,14 +659,20 @@ def verify(
 def _shown(value: Optional[tuple]) -> Optional[dict]:
     if value is None:
         return None
-    return {"value_text": value[0], "members_present": value[1], "null_reason": value[2]}
+    return {
+        "value_text": value[0],
+        "members_present": value[1],
+        "null_reason": value[2],
+    }
 
 
 def _listed(row: tuple) -> list:
     return [_iso(v) if isinstance(v, dt.date) else v for v in row]
 
 
-def flag(db: Database, result: VerifyResult, ingestion_run_id: Optional[int] = None) -> bool:
+def flag(
+    db: Database, result: VerifyResult, ingestion_run_id: Optional[int] = None
+) -> bool:
     """Record a mismatch as ``indicator_composite_mismatch`` (``error``), once per
     composite, method version and first mismatching date. True when written."""
     if result.matches:

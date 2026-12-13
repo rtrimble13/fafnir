@@ -25,13 +25,25 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def member(code, change="sym_pct", sign=1, frequency="M", basis="level", **kw):
     return cm.Member(
-        code, frequency, sign, basis, change, kw.pop("legs", (f"indicator:{code}",)), **kw
+        code,
+        frequency,
+        sign,
+        basis,
+        change,
+        kw.pop("legs", (f"indicator:{code}",)),
+        **kw,
     )
 
 
 def spec(*members, min_changes=3, share="0.5", base_year=2016):
     return cm.Spec(
-        "EI_LEADING", "leading", "cb_style_v1", 1, base_year, D(share), members,
+        "EI_LEADING",
+        "leading",
+        "cb_style_v1",
+        1,
+        base_year,
+        D(share),
+        members,
         min_changes=min_changes,
     )
 
@@ -42,8 +54,17 @@ class Book:
     def __init__(self):
         self.rows: list[cm.Row] = []
 
-    def add(self, code, obs, value, available_on, *, realtime_start=None,
-            source="alfred", kind="indicator"):
+    def add(
+        self,
+        code,
+        obs,
+        value,
+        available_on,
+        *,
+        realtime_start=None,
+        source="alfred",
+        kind="indicator",
+    ):
         avail = day(available_on) if isinstance(available_on, str) else available_on
         rs = realtime_start or avail
         rs = day(rs) if isinstance(rs, str) else rs
@@ -123,8 +144,14 @@ def test_a_three_member_composite_computed_by_hand():
         "2016-05-01": "101.5099",
         "2016-06-01": "102.1768",
     }
-    assert [state[cm.month_of(day(f"2016-0{m}-01"))].present for m in (2, 3, 4, 5, 6)] == [
-        0, 0, 3, 3, 3,
+    assert [
+        state[cm.month_of(day(f"2016-0{m}-01"))].present for m in (2, 3, 4, 5, 6)
+    ] == [
+        0,
+        0,
+        3,
+        3,
+        3,
     ]
     assert state[cm.month_of(day("2016-03-01"))].null_reason == cm.BELOW_SHARE
     history = cm.history(s, b.rows)
@@ -232,16 +259,24 @@ def _random_book(seed: int) -> Book:
             first = end + dt.timedelta(days=rng.randint(3, 40))
             b.add(code, obs, level, first)
             for k in range(rng.randint(0, 3)):  # revisions
-                b.add(code, obs, level + D(rng.randint(-9, 9)) / 10,
-                      first + dt.timedelta(days=30 * (k + 1) + rng.randint(0, 9)))
+                b.add(
+                    code,
+                    obs,
+                    level + D(rng.randint(-9, 9)) / 10,
+                    first + dt.timedelta(days=30 * (k + 1) + rng.randint(0, 9)),
+                )
     for i in range(260):  # a weekly member, Saturdays
         obs = dt.date(2000, 1, 1) + dt.timedelta(days=7 * i)
         b.add("W", obs, D(rng.randint(200, 400)), obs + dt.timedelta(days=5))
     return b
 
 
-LEAK_SPEC = spec(member("A"), member("B", "diff"), member("C", sign=-1),
-                 member("W", frequency="W", sign=-1))
+LEAK_SPEC = spec(
+    member("A"),
+    member("B", "diff"),
+    member("C", sign=-1),
+    member("W", frequency="W", sign=-1),
+)
 
 
 @pytest.mark.parametrize("cut", ["2001-07-01", "2002-03-14", "2003-11-30"])
@@ -254,14 +289,31 @@ def test_a_vintage_after_the_date_never_changes_the_composite_as_of_it(cut):
     # old observations, all available on or after T.
     rng = random.Random(3)
     changed = [
-        cm.Row(r.leg, r.obs_date, (r.value or D(0)) * 3 + 1, r.available_on,
-               r.realtime_start, r.vintage_id, r.vintage_source)
-        if r.available_on >= T else r
+        (
+            cm.Row(
+                r.leg,
+                r.obs_date,
+                (r.value or D(0)) * 3 + 1,
+                r.available_on,
+                r.realtime_start,
+                r.vintage_id,
+                r.vintage_source,
+            )
+            if r.available_on >= T
+            else r
+        )
         for r in b.rows
     ]
     extra = [
-        cm.Row(r.leg, r.obs_date, D(rng.randint(1, 999)), T + dt.timedelta(days=k),
-               T + dt.timedelta(days=k), 10_000 + k, "alfred")
+        cm.Row(
+            r.leg,
+            r.obs_date,
+            D(rng.randint(1, 999)),
+            T + dt.timedelta(days=k),
+            T + dt.timedelta(days=k),
+            10_000 + k,
+            "alfred",
+        )
         for k, r in enumerate(b.rows[::7])
     ]
     assert cm.as_of(LEAK_SPEC, changed + extra, T) == before
@@ -296,7 +348,9 @@ def test_a_history_rescaled_by_a_later_vintage_makes_no_jump_as_of_any_date():
     change does not depend on units, so the composite as of every date, before the
     restatement and after it, is the one computed from a history in constant
     units."""
-    ratio = member("TOTALSL_PI", "diff", legs=("indicator:TOTALSL", "indicator:PI"), op="/")
+    ratio = member(
+        "TOTALSL_PI", "diff", legs=("indicator:TOTALSL", "indicator:PI"), op="/"
+    )
     other = member("OTHER")
     s = spec(ratio, other)
     rng = random.Random(23)
@@ -335,8 +389,14 @@ def test_a_weekly_member_is_its_monthly_mean_once_the_month_is_over():
     s = spec(member("W", frequency="W"), min_changes=2, share="1")
     b = Book()
     # January 2010's Saturdays: 2, 9, 16, 23, 30; February's: 6, 13, 20, 27.
-    for obs, v in [("2010-01-02", 10), ("2010-01-09", 20), ("2010-01-16", 30),
-                   ("2010-01-23", 40), ("2010-01-30", 50), ("2010-02-06", 60)]:
+    for obs, v in [
+        ("2010-01-02", 10),
+        ("2010-01-09", 20),
+        ("2010-01-16", 30),
+        ("2010-01-23", 40),
+        ("2010-01-30", 50),
+        ("2010-02-06", 60),
+    ]:
         b.add("W", obs, v, day(obs) + dt.timedelta(days=5))
     engine = cm.Engine(s)
     engine.apply_all(b.rows)
@@ -350,8 +410,12 @@ def test_a_weekly_member_is_its_monthly_mean_once_the_month_is_over():
 def test_a_month_with_a_withdrawn_week_is_absent_not_averaged_over_the_rest():
     s = spec(member("W", frequency="W"), min_changes=2, share="1")
     b = Book()
-    for obs, v in [("2010-01-02", 10), ("2010-01-09", None), ("2010-01-16", 30),
-                   ("2010-02-06", 60)]:
+    for obs, v in [
+        ("2010-01-02", 10),
+        ("2010-01-09", None),
+        ("2010-01-16", 30),
+        ("2010-02-06", 60),
+    ]:
         b.add("W", obs, v, day(obs) + dt.timedelta(days=5))
     engine = cm.Engine(s)
     engine.apply_all(b.rows)
@@ -364,16 +428,25 @@ def test_quarterly_months_stay_absent_and_are_never_filled():
     not filled, so it has no change until it has two months in a row."""
     s = spec(member("U"), member("A"), min_changes=2, share="0.5")
     b = Book()
-    for obs, v in [("1977-02-01", 80), ("1977-05-01", 85), ("1977-08-01", 83),
-                   ("1977-11-01", 86), ("1978-01-01", 84), ("1978-02-01", 85),
-                   ("1978-03-01", 88), ("1978-04-01", 87)]:
+    for obs, v in [
+        ("1977-02-01", 80),
+        ("1977-05-01", 85),
+        ("1977-08-01", 83),
+        ("1977-11-01", 86),
+        ("1978-01-01", 84),
+        ("1978-02-01", 85),
+        ("1978-03-01", 88),
+        ("1978-04-01", 87),
+    ]:
         b.add("U", obs, v, cm.month_end(cm.month_of(day(obs))) + dt.timedelta(days=9))
     engine = cm.Engine(s)
     engine.apply_all(b.rows)
     engine.compute(day("1979-01-01"))
     u = engine.members[0]
-    assert all(u.change.get(cm.month_of(day(m))) is None
-               for m in ("1977-03-01", "1977-05-01", "1977-06-01", "1978-01-01"))
+    assert all(
+        u.change.get(cm.month_of(day(m))) is None
+        for m in ("1977-03-01", "1977-05-01", "1977-06-01", "1978-01-01")
+    )
     assert u.level.get(cm.month_of(day("1977-03-01"))) is None
     assert u.change[cm.month_of(day("1978-02-01"))] is not None
 
@@ -401,12 +474,20 @@ def test_a_year_on_year_member_is_its_yoy_change_then_differenced():
 
 
 def test_a_spread_member_reads_its_legs_as_known_and_where_both_observe():
-    spread = member("T10YFF", "diff", frequency="D",
-                    legs=("treasury:DGS10", "indicator:DFF"), op="-")
+    spread = member(
+        "T10YFF",
+        "diff",
+        frequency="D",
+        legs=("treasury:DGS10", "indicator:DFF"),
+        op="-",
+    )
     s = spec(spread, min_changes=2, share="1")
     b = Book()
-    for d, ten, ff in [("2010-01-04", "3.85", "0.12"), ("2010-01-05", "3.77", "0.12"),
-                       ("2010-02-01", "3.63", "0.11")]:
+    for d, ten, ff in [
+        ("2010-01-04", "3.85", "0.12"),
+        ("2010-01-05", "3.77", "0.12"),
+        ("2010-02-01", "3.63", "0.11"),
+    ]:
         b.add("DGS10", d, ten, day(d) + dt.timedelta(days=1), kind="treasury")
         b.add("DFF", d, ff, day(d) + dt.timedelta(days=1))
     b.add("DFF", "2010-01-09", "0.13", "2010-01-10")  # a Saturday: no DGS10
@@ -441,8 +522,14 @@ def test_the_vintage_that_wins_is_the_one_the_mart_serves():
 def test_a_lag_rule_winner_is_counted_dated_until_its_realtime_start():
     s = spec(member("A"), min_changes=2, share="1")
     b = Book()
-    b.add("A", "1990-01-01", 10, "1990-03-01", realtime_start="2009-05-01",
-          source="lag_rule")
+    b.add(
+        "A",
+        "1990-01-01",
+        10,
+        "1990-03-01",
+        realtime_start="2009-05-01",
+        source="lag_rule",
+    )
     engine = cm.Engine(s)
     engine.apply_all(b.rows)
     dated = engine.compute(day("2009-05-01")).reads[0]
@@ -452,8 +539,9 @@ def test_a_lag_rule_winner_is_counted_dated_until_its_realtime_start():
 
 
 def test_cb_style_v1_enters_a_member_at_its_24th_change():
-    s = cm.Spec("EI_LAGGING", "lagging", "cb_style_v1", 1, 2016, D("0.5"),
-                (member("A"),))
+    s = cm.Spec(
+        "EI_LAGGING", "lagging", "cb_style_v1", 1, 2016, D("0.5"), (member("A"),)
+    )
     assert s.min_changes == cm.MIN_CHANGES == 24
     b = Book()
     b.monthly("A", (2000, 1), [100 + (i % 5) for i in range(30)])
@@ -466,14 +554,24 @@ def test_cb_style_v1_enters_a_member_at_its_24th_change():
 # Change-only rows
 # ---------------------------------------------------------------------------
 def test_only_months_that_changed_become_rows():
-    mv = lambda m, v, p, r=None: cm.MonthValue(m, None if v is None else D(v), p, 3, r)  # noqa
+    def mv(m, v, p, r=None):
+        return cm.MonthValue(m, None if v is None else D(v), p, 3, r)
+
     jan, feb, mar = (cm.month_of(day(f"2016-0{i}-01")) for i in (1, 2, 3))
-    c = cm.Computation(day("2016-05-01"), {
-        jan: mv(jan, None, 0, cm.BELOW_SHARE),   # nothing reaches it, never stored
-        feb: mv(feb, "100.0000", 3),             # unchanged
-        mar: mv(mar, "101.0000", 3),             # changed
-    }, "first_month", day("2016-01-01"))
-    state = {day("2016-02-01"): ("100.0000", 3, None), day("2016-03-01"): ("100.5000", 3, None)}
+    c = cm.Computation(
+        day("2016-05-01"),
+        {
+            jan: mv(jan, None, 0, cm.BELOW_SHARE),  # nothing reaches it, never stored
+            feb: mv(feb, "100.0000", 3),  # unchanged
+            mar: mv(mar, "101.0000", 3),  # changed
+        },
+        "first_month",
+        day("2016-01-01"),
+    )
+    state = {
+        day("2016-02-01"): ("100.0000", 3, None),
+        day("2016-03-01"): ("100.5000", 3, None),
+    }
     assert [r.obs_date for r in cr.rows_to_store(c, state)] == [day("2016-03-01")]
 
 
@@ -487,10 +585,18 @@ def test_the_method_versions_are_the_same_in_python_and_in_the_mart():
 
 
 def test_a_member_from_the_registry():
-    row = {"code": "T10YFF", "source": "derived", "frequency": "D", "sign": 1,
-           "units": "pct_points", "composite_basis": "level", "composite_change": "diff",
-           "derivation": "DGS10 - DFF", "inputs": ["treasury:DGS10", "indicator:DFF"],
-           "composite_of": None}
+    row = {
+        "code": "T10YFF",
+        "source": "derived",
+        "frequency": "D",
+        "sign": 1,
+        "units": "pct_points",
+        "composite_basis": "level",
+        "composite_change": "diff",
+        "derivation": "DGS10 - DFF",
+        "inputs": ["treasury:DGS10", "indicator:DFF"],
+        "composite_of": None,
+    }
     m = cm.member_from_registry(row)
     assert m.legs == ("treasury:DGS10", "indicator:DFF") and m.op == "-"
     with pytest.raises(cm.CompositeRefused, match="quarterly"):
@@ -547,11 +653,17 @@ def test_the_down_migration_restores_each_object_as_its_last_migration_wrote_it(
         if path.name < "0062":
             before.update(_definitions(path.read_text()))
     replaced = [name for name in up if name in before]
-    assert sorted(replaced) == sorted([
-        "core.fn_indicator_purge", "mart.fn_indicator_value",
-        "mart.fn_indicator_obs_dates", "mart.fn_indicator_last_obs",
-        "mart.fn_indicator_vintages", "mart.fn_indicator_panel_members",
-        "mart.v_indicator_latest", "mart.v_indicator_series",
-    ])
+    assert sorted(replaced) == sorted(
+        [
+            "core.fn_indicator_purge",
+            "mart.fn_indicator_value",
+            "mart.fn_indicator_obs_dates",
+            "mart.fn_indicator_last_obs",
+            "mart.fn_indicator_vintages",
+            "mart.fn_indicator_panel_members",
+            "mart.v_indicator_latest",
+            "mart.v_indicator_series",
+        ]
+    )
     for name in replaced:
         assert down[name] == before[name], name

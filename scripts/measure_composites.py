@@ -15,7 +15,7 @@ full core load (#344):
   history (its ALFRED vintages are whole-history re-estimates: about 943k rows);
 * the core's other fetched series, which no composite reads, for the table's size.
 
-Then, each a separate process with its time and peak memory (``wait4``'s maximum
+Then, each a separate process with its time and peak memory (its maximum
 resident set): the first ``composite update`` (the whole history), ``composite
 rebuild --verify``, one night's new releases and the ``update`` that follows.
 
@@ -293,24 +293,40 @@ def night(conn, inventory, seed: int) -> int:
     return n
 
 
+#: Run by a small interpreter between this script and the command. A child's
+#: ru_maxrss starts at its parent's resident set when it forks (and survives the
+#: exec), and this script holds the generated history: measured directly, every
+#: command reported this script's ~480 MB. The small parent's own children report
+#: the command's peak alone. It writes that peak, in KiB, to the file named last.
+_PEAK = (
+    "import resource, subprocess, sys\n"
+    "code = subprocess.call(sys.argv[1:-1])\n"
+    "with open(sys.argv[-1], 'w') as f:\n"
+    "    f.write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))\n"
+    "sys.exit(code)\n"
+)
+
+
 def timed(dsn: str, *args: str) -> dict:
     """One fafnir command in its own process: wall time and that process's peak
-    resident set (wait4's rusage is the child's alone)."""
+    resident set (see ``_PEAK``)."""
     import tempfile
 
     env = dict(os.environ, FAFNIR_DSN=dsn)
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
+            tempfile.NamedTemporaryFile("r") as peak:
         started = time.perf_counter()
-        proc = subprocess.Popen([sys.executable, "-m", "fafnir.cli", *args],
-                                stdout=out, stderr=err, env=env)
-        _, status, usage = os.wait4(proc.pid, 0)
+        status = subprocess.call(
+            [sys.executable, "-I", "-c", _PEAK, sys.executable, "-m", "fafnir.cli",
+             *args, peak.name],
+            stdout=out, stderr=err, env=env)
         elapsed = time.perf_counter() - started
         out.seek(0)
         err.seek(0)
         text_out, text_err = out.read(), err.read()
+        peak_kib = int(peak.read() or 0)
     result = {"command": " ".join(args), "seconds": round(elapsed, 1),
-              "peak_rss_mb": round(usage.ru_maxrss / 1024),
-              "exit": os.waitstatus_to_exitcode(status)}
+              "peak_rss_mb": round(peak_kib / 1024), "exit": status}
     try:
         result["output"] = json.loads(text_out)
     except ValueError:

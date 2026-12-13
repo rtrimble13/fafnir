@@ -53,12 +53,18 @@ class Built:
             self.rows.series(code)
         self.rows.series("SYNN", units="Billions of Dollars")
         self.rows.series("SYND", units="Billions of Dollars")
-        self.rows.series("SYNR", units="Ratio", derivation="SYNN / SYND",
-                         inputs=["indicator:SYNN", "indicator:SYND"])
+        self.rows.series(
+            "SYNR",
+            units="Ratio",
+            derivation="SYNN / SYND",
+            inputs=["indicator:SYNN", "indicator:SYND"],
+        )
         for code, (change, sign) in MEMBERS.items():
             self._member(code, change, sign)
         self._member("SYNR", "diff", 1)
-        self.composite_id = self._composite("EI_LEADING", "leading") if register else None
+        self.composite_id = (
+            self._composite("EI_LEADING", "leading") if register else None
+        )
 
     def _member(self, code, change, sign):
         self.db.execute(
@@ -89,21 +95,35 @@ class Built:
         )
         return cid
 
-    def vintage(self, code, obs, value, available_on, *, realtime_start=None,
-                source="alfred"):
+    def vintage(
+        self, code, obs, value, available_on, *, realtime_start=None, source="alfred"
+    ):
         rs = realtime_start or available_on
-        vid = self.rows.vintage(code, obs, rs, value, source=source,
-                                available_on=available_on)
-        self.engine_rows.append(cm.Row(
-            f"indicator:{code}", day(obs), None if value == "." else D(value),
-            day(available_on), day(rs), vid, source,
-        ))
+        vid = self.rows.vintage(
+            code, obs, rs, value, source=source, available_on=available_on
+        )
+        self.engine_rows.append(
+            cm.Row(
+                f"indicator:{code}",
+                day(obs),
+                None if value == "." else D(value),
+                day(available_on),
+                day(rs),
+                vid,
+                source,
+            )
+        )
         return vid
 
     def history(self, months=40, seed=1, start=(2014, 1), revise=True):
         rng = random.Random(seed)
-        levels = {"SYNA": D(100), "SYNB": D(5), "SYNC": D(200), "SYNN": D(4000),
-                  "SYND": D(20000)}
+        levels = {
+            "SYNA": D(100),
+            "SYNB": D(5),
+            "SYNC": D(200),
+            "SYNN": D(4000),
+            "SYND": D(20000),
+        }
         y, m = start
         for _ in range(months):
             obs = dt.date(y, m, 1)
@@ -114,12 +134,17 @@ class Built:
                 )
                 levels[code] += step
                 first = end + dt.timedelta(days=10 + k * 3)
-                self.vintage(code, obs.isoformat(), str(levels[code]), first.isoformat())
+                self.vintage(
+                    code, obs.isoformat(), str(levels[code]), first.isoformat()
+                )
                 if revise and rng.random() < 0.3:
                     later = first + dt.timedelta(days=31)
-                    self.vintage(code, obs.isoformat(),
-                                 str(levels[code] + D(rng.randint(-9, 9)) / 10),
-                                 later.isoformat())
+                    self.vintage(
+                        code,
+                        obs.isoformat(),
+                        str(levels[code] + D(rng.randint(-9, 9)) / 10),
+                        later.isoformat(),
+                    )
             m += 1
             if m == 13:
                 y, m = y + 1, 1
@@ -140,9 +165,11 @@ def built(indicator_db, request):
 def invoke(indicator_db):
     def run(*args):
         return CliRunner().invoke(
-            cli.indicators, ["composite", *args],
+            cli.indicators,
+            ["composite", *args],
             obj={"config": types.SimpleNamespace(dsn=indicator_db.dsn)},
         )
+
     return run
 
 
@@ -157,7 +184,8 @@ def _mart(db, as_of, mode="dated", code="EI_LEADING"):
             r[0]: r[1:]
             for r in conn.execute(
                 "SELECT obs_date, value_text, strict_gap, dated_by_rule FROM "
-                "mart.fn_indicator_as_of(%s, %s, %s)", (as_of, [code], mode)
+                "mart.fn_indicator_as_of(%s, %s, %s)",
+                (as_of, [code], mode),
             ).fetchall()
         }
 
@@ -173,9 +201,14 @@ def _expected(spec, rows, as_of):
 def _counts(db):
     return {
         t: db.fetchval(f"SELECT count(*) FROM {t}")
-        for t in ("core.indicator_composite_computation", "core.indicator_composite_read",
-                  "core.indicator_composite_value", "core.indicator_vintage",
-                  "ops.ingestion_run", "ops.data_quality_flag")
+        for t in (
+            "core.indicator_composite_computation",
+            "core.indicator_composite_read",
+            "core.indicator_composite_value",
+            "core.indicator_vintage",
+            "ops.ingestion_run",
+            "ops.data_quality_flag",
+        )
     }
 
 
@@ -203,14 +236,20 @@ def test_an_update_stores_the_composite_as_known_on_every_date(built, invoke):
         "core.indicator_composite_value x USING (vintage_id) JOIN "
         "core.indicator_composite_computation c USING (computation_id) WHERE "
         "v.vintage_source <> 'derived' OR v.realtime_start <> c.as_of OR "
-        "v.available_on <> c.as_of - 1 OR v.derivation_version <> 1")
+        "v.available_on <> c.as_of - 1 OR v.derivation_version <> 1"
+    )
     assert bad == 0
     reads = built.db.fetchval(
-        "SELECT count(DISTINCT input) FROM core.indicator_composite_read")
+        "SELECT count(DISTINCT input) FROM core.indicator_composite_read"
+    )
     assert reads == 5  # SYNA, SYNB, SYNC, SYNN, SYND
-    assert built.db.fetchval(
-        "SELECT status FROM ops.ingestion_run WHERE endpoint = %s", (cr.RUN_ENDPOINT,)
-    ) == "success"
+    assert (
+        built.db.fetchval(
+            "SELECT status FROM ops.ingestion_run WHERE endpoint = %s",
+            (cr.RUN_ENDPOINT,),
+        )
+        == "success"
+    )
 
 
 def test_an_update_is_incremental_and_change_only(built, invoke):
@@ -248,9 +287,17 @@ def test_a_ratio_input_restated_x1000_moves_no_stored_value(built, invoke):
         before[when] = _mart(built.db, day(when))
     # SYNN's whole history restated in millions, the day after its last release.
     restated = "2017-03-01"
-    for obs in sorted({r.obs_date for r in built.engine_rows if r.leg == "indicator:SYNN"}):
-        last = max((r for r in built.engine_rows
-                    if r.leg == "indicator:SYNN" and r.obs_date == obs), key=lambda r: r.key)
+    for obs in sorted(
+        {r.obs_date for r in built.engine_rows if r.leg == "indicator:SYNN"}
+    ):
+        last = max(
+            (
+                r
+                for r in built.engine_rows
+                if r.leg == "indicator:SYNN" and r.obs_date == obs
+            ),
+            key=lambda r: r.key,
+        )
         built.vintage("SYNN", obs.isoformat(), str(last.value * 1000), restated)
     after = _json(invoke("update", "--format", "json"))["composites"][0]
     assert after["computations"] == 1
@@ -261,11 +308,16 @@ def test_a_ratio_input_restated_x1000_moves_no_stored_value(built, invoke):
         assert _mart(built.db, day(when)) == held
     # The ratio member itself, as the mart serves it, is the engine's input.
     with psycopg.connect(built.db.dsn) as conn:
-        mart = dict(conn.execute(
-            "SELECT obs_date, value FROM mart.fn_indicator_as_of('2017-03-02', "
-            "ARRAY['SYNR'], 'dated')").fetchall())
+        mart = dict(
+            conn.execute(
+                "SELECT obs_date, value FROM mart.fn_indicator_as_of('2017-03-02', "
+                "ARRAY['SYNR'], 'dated')"
+            ).fetchall()
+        )
     engine = cm.Engine(built.spec())
-    engine.apply_all([r for r in built.engine_rows if r.available_on < day("2017-03-02")])
+    engine.apply_all(
+        [r for r in built.engine_rows if r.available_on < day("2017-03-02")]
+    )
     engine.compute(day("2017-03-02"))
     synr = next(m for m in engine.members if m.m.code == "SYNR")
     assert {cm.month_start(k): v for k, v in synr.level.items()} == mart
@@ -274,7 +326,9 @@ def test_a_ratio_input_restated_x1000_moves_no_stored_value(built, invoke):
 # ---------------------------------------------------------------------------
 # A vintage loaded late, and rebuild --verify
 # ---------------------------------------------------------------------------
-def test_rebuild_verify_matches_and_a_late_vintage_rewrites_no_stored_value(built, invoke):
+def test_rebuild_verify_matches_and_a_late_vintage_rewrites_no_stored_value(
+    built, invoke
+):
     built.history(months=36)
     invoke("update")
     ok = invoke("rebuild", "--verify", "--format", "json")
@@ -295,13 +349,16 @@ def test_rebuild_verify_finds_a_planted_difference_and_flags_it_once(built, invo
     vid = built.db.fetchval(
         "SELECT v.vintage_id FROM core.indicator_vintage v JOIN "
         "core.indicator_composite_value x USING (vintage_id) WHERE v.value IS NOT NULL "
-        "ORDER BY v.vintage_id LIMIT 1 OFFSET 40")
+        "ORDER BY v.vintage_id LIMIT 1 OFFSET 40"
+    )
     # The append-only trigger refuses this; the table's owner plants it anyway.
     built.db.execute("ALTER TABLE core.indicator_vintage DISABLE TRIGGER USER")
     try:
         built.db.execute(
             "UPDATE core.indicator_vintage SET value = value + 1, value_text = "
-            "(value + 1)::text WHERE vintage_id = %s", (vid,))
+            "(value + 1)::text WHERE vintage_id = %s",
+            (vid,),
+        )
     finally:
         built.db.execute("ALTER TABLE core.indicator_vintage ENABLE TRIGGER USER")
     bad = invoke("rebuild", "--verify", "--format", "json")
@@ -312,13 +369,18 @@ def test_rebuild_verify_finds_a_planted_difference_and_flags_it_once(built, invo
     assert not r["matches"] and r["detail"][0]["kind"] == "value"
     flags = built.db.fetchall(
         "SELECT severity, record_key FROM ops.data_quality_flag WHERE check_name = %s",
-        (cr.CHECK,))
+        (cr.CHECK,),
+    )
     assert len(flags) == 1 and flags[0]["severity"] == "error"
     assert flags[0]["record_key"]["series_code"] == "EI_LEADING"
     assert invoke("rebuild", "--verify").exit_code == 1
-    assert built.db.fetchval(
-        "SELECT count(*) FROM ops.data_quality_flag WHERE check_name = %s", (cr.CHECK,)
-    ) == 1
+    assert (
+        built.db.fetchval(
+            "SELECT count(*) FROM ops.data_quality_flag WHERE check_name = %s",
+            (cr.CHECK,),
+        )
+        == 1
+    )
     assert invoke("rebuild").exit_code == 2  # --verify is required
 
 
@@ -329,11 +391,18 @@ def _inventory(*composites):
     series = {}
     for code, panel in composites:
         series[code] = types.SimpleNamespace(
-            code=code, derivation="cb_style_v1", composite_of=panel, base_year=2016,
-            min_member_share=D("0.5"), composite=None)
+            code=code,
+            derivation="cb_style_v1",
+            composite_of=panel,
+            base_year=2016,
+            min_member_share=D("0.5"),
+            composite=None,
+        )
     for code in (*MEMBERS, "SYNR"):
         series[code] = types.SimpleNamespace(code=code, composite="leading")
-    return types.SimpleNamespace(composites=tuple(c for c, _ in composites), series=series)
+    return types.SimpleNamespace(
+        composites=tuple(c for c, _ in composites), series=series
+    )
 
 
 @pytest.mark.parametrize("built", [False], indirect=True)
@@ -360,8 +429,14 @@ def test_measure_computes_an_unregistered_composite_and_writes_nothing(built):
 def test_a_composite_that_read_a_lag_rule_value_is_a_strict_gap(built, invoke):
     built.history(months=30, revise=False)
     # SYNA's back history, dated by its lag rule: ordinary from 2016-09-01.
-    built.vintage("SYNA", "2013-12-01", "99.0", "2014-02-04",
-                  realtime_start="2016-09-01", source="lag_rule")
+    built.vintage(
+        "SYNA",
+        "2013-12-01",
+        "99.0",
+        "2014-02-04",
+        realtime_start="2016-09-01",
+        source="lag_rule",
+    )
     invoke("update")
     dated = _mart(built.db, day("2016-06-01"), "dated")
     strict = _mart(built.db, day("2016-06-01"), "strict")
@@ -380,19 +455,26 @@ def test_the_composites_panel_and_the_latest_view_serve_them(built, invoke):
     with psycopg.connect(built.db.dsn) as conn:
         assert conn.execute(
             "SELECT array_agg(code) FROM mart.fn_indicator_panel_members('composites', "
-            "NULL, true)").fetchone()[0] == ["EI_LEADING"]
+            "NULL, true)"
+        ).fetchone()[0] == ["EI_LEADING"]
         latest = conn.execute(
             "SELECT count(*), bool_and(derivation_version = 1) FROM "
-            "mart.v_indicator_latest WHERE code = 'EI_LEADING'").fetchone()
+            "mart.v_indicator_latest WHERE code = 'EI_LEADING'"
+        ).fetchone()
         assert latest[0] > 0 and latest[1]
         rows = conn.execute(
             "SELECT count(*) FROM mart.fn_indicator_transform(ARRAY['EI_LEADING'], "
-            "NULL, true, NULL, 'native', 'diff', NULL, NULL)").fetchone()[0]
+            "NULL, true, NULL, 'native', 'diff', NULL, NULL)"
+        ).fetchone()[0]
         assert rows > 0
         for role in ("fafnir_app", "fafnir_read", "fafnir_ops"):
             conn.execute(f"SET ROLE {role}")
-            assert conn.execute(
-                "SELECT count(*) FROM mart.v_indicator_composite_read").fetchone()[0] > 0
+            assert (
+                conn.execute(
+                    "SELECT count(*) FROM mart.v_indicator_composite_read"
+                ).fetchone()[0]
+                > 0
+            )
             conn.execute("RESET ROLE")
 
 
@@ -401,12 +483,14 @@ def test_an_input_a_stored_composite_read_is_not_purged(built, invoke):
     invoke("update")
     built.db.execute(
         "UPDATE core.indicator_series SET composite = NULL, composite_basis = NULL, "
-        "composite_change = NULL, sign = NULL WHERE code = 'SYNB'")
+        "composite_change = NULL, sign = NULL WHERE code = 'SYNB'"
+    )
     event = built.db.fetchval("SELECT min(event_id) FROM core.indicator_event")
     built.db.execute(
         "INSERT INTO core.indicator_lifecycle (indicator_id, state, effective_from, "
         "event_id) VALUES (%s, 'retired', '2020-01-01', %s)",
-        (built.rows.ids["SYNB"], event))
+        (built.rows.ids["SYNB"], event),
+    )
     with pytest.raises(psycopg.errors.RestrictViolation, match="EI_LEADING"):
         built.db.fetchval("SELECT core.fn_indicator_purge('SYNB', 'tester', 'test')")
 
@@ -419,37 +503,68 @@ def test_a_spread_on_a_treasury_leg_is_the_value_the_mart_derives(indicator_db):
     empty(indicator_db)
     rows = Rows(indicator_db)
     rows.series("SYNF", frequency="D", units="Percent")
-    rows.series("SYNS", frequency="D", units="pct_points", derivation="DGS10 - SYNF",
-                inputs=["treasury:DGS10", "indicator:SYNF"])
+    rows.series(
+        "SYNS",
+        frequency="D",
+        units="pct_points",
+        derivation="DGS10 - SYNF",
+        inputs=["treasury:DGS10", "indicator:SYNF"],
+    )
     rng = random.Random(4)
     for i in range(70):
         d = dt.date(2020, 1, 1) + dt.timedelta(days=i)
         if d.weekday() < 5:
-            rows.treasury("DGS10", d.isoformat(), (d + dt.timedelta(days=1)).isoformat(),
-                          f"{D(150 + rng.randint(-9, 9)) / 100}")
-        rows.vintage("SYNF", d.isoformat(), (d + dt.timedelta(days=1)).isoformat(),
-                     f"{D(rng.randint(140, 160)) / 100}")
+            rows.treasury(
+                "DGS10",
+                d.isoformat(),
+                (d + dt.timedelta(days=1)).isoformat(),
+                f"{D(150 + rng.randint(-9, 9)) / 100}",
+            )
+        rows.vintage(
+            "SYNF",
+            d.isoformat(),
+            (d + dt.timedelta(days=1)).isoformat(),
+            f"{D(rng.randint(140, 160)) / 100}",
+        )
         if i % 9 == 0:  # a revision of the indicator leg
-            rows.vintage("SYNF", d.isoformat(), (d + dt.timedelta(days=12)).isoformat(),
-                         f"{D(rng.randint(140, 160)) / 100}")
-    spread = cm.Member("SYNS", "D", 1, "level", "diff",
-                       ("treasury:DGS10", "indicator:SYNF"), op="-",
-                       percent_units=True)
+            rows.vintage(
+                "SYNF",
+                d.isoformat(),
+                (d + dt.timedelta(days=12)).isoformat(),
+                f"{D(rng.randint(140, 160)) / 100}",
+            )
+    spread = cm.Member(
+        "SYNS",
+        "D",
+        1,
+        "level",
+        "diff",
+        ("treasury:DGS10", "indicator:SYNF"),
+        op="-",
+        percent_units=True,
+    )
     spec = cm.Spec("EI_LEADING", "leading", "cb_style_v1", 1, 2016, D("0.5"), (spread,))
     with Database(indicator_db.dsn) as reader:
-        high, loaded = repo.composite_high_water(
-            reader, [rows.ids["SYNF"]], ["DGS10"])
-        streamed = [cr._row(r) for r in repo.stream_composite_inputs(
-            reader, ["SYNF"], ["DGS10"], high, loaded)]
+        high, loaded = repo.composite_high_water(reader, [rows.ids["SYNF"]], ["DGS10"])
+        streamed = [
+            cr._row(r)
+            for r in repo.stream_composite_inputs(
+                reader, ["SYNF"], ["DGS10"], high, loaded
+            )
+        ]
     for when in ("2020-01-20", "2020-02-11", "2020-03-15"):
         engine = cm.Engine(spec)
         engine.apply_all([r for r in streamed if r.available_on < day(when)])
         engine.compute(day(when))
         member = engine.members[0]
         with psycopg.connect(indicator_db.dsn) as conn:
-            mart = dict(conn.execute(
-                "SELECT obs_date, value FROM mart.fn_indicator_as_of(%s, ARRAY['SYNS'], "
-                "'dated')", (when,)).fetchall())
+            mart = dict(
+                conn.execute(
+                    "SELECT obs_date, value FROM mart.fn_indicator_as_of(%s, ARRAY['SYNS'], "
+                    "'dated')",
+                    (when,),
+                ).fetchall()
+            )
         ours = {
             obs: member._value(obs)
             for m in range(member.lo, member.hi + 1)
@@ -469,7 +584,8 @@ def test_duk_and_the_mcp_tool_read_the_composites_panel(built, invoke):
     built.history(months=30)
     invoke("update")
     result = CliRunner().invoke(
-        duk_main, ["macro", "panel", "composites", "--latest", "--csv", "--wide"],
+        duk_main,
+        ["macro", "panel", "composites", "--latest", "--csv", "--wide"],
         env={"FAFNIR_DSN": built.db.dsn},
     )
     assert result.exit_code == 0, result.output
@@ -477,9 +593,12 @@ def test_duk_and_the_mcp_tool_read_the_composites_panel(built, invoke):
     assert table and set(table[0]) == {"date", "EI_LEADING"}
     served = {r["date"]: r["EI_LEADING"] for r in table}
     with psycopg.connect(built.db.dsn) as conn:
-        latest = dict(conn.execute(
-            "SELECT obs_date::text, value_text FROM mart.v_indicator_latest "
-            "WHERE code = 'EI_LEADING'").fetchall())
+        latest = dict(
+            conn.execute(
+                "SELECT obs_date::text, value_text FROM mart.v_indicator_latest "
+                "WHERE code = 'EI_LEADING'"
+            ).fetchall()
+        )
     assert {d: v for d, v in served.items() if v} == {
         d: v for d, v in latest.items() if v != "."
     }
@@ -503,7 +622,9 @@ def test_every_composite_table_and_column_has_a_comment(indicator_db):
         missing = indicator_db.fetchall(
             "SELECT a.attname FROM pg_attribute a WHERE a.attrelid = %s::regclass "
             "AND a.attnum > 0 AND NOT a.attisdropped "
-            "AND col_description(a.attrelid, a.attnum) IS NULL", (table,))
+            "AND col_description(a.attrelid, a.attnum) IS NULL",
+            (table,),
+        )
         assert not missing, (table, missing)
 
 

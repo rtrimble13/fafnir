@@ -13379,8 +13379,13 @@ def indicators_composite_update(ctx, codes, as_of, dry_run, fmt):
                     results.append(cr.run(database, reader, t, as_of=day, dry_run=True))
             else:
                 params = {"composites": [t.spec.code for t in targets], "as_of": day}
-                with RunLog(database, cr.RUN_SOURCE, cr.RUN_ENDPOINT, params=params,
-                            window_to=day) as log:
+                with RunLog(
+                    database,
+                    cr.RUN_SOURCE,
+                    cr.RUN_ENDPOINT,
+                    params=params,
+                    window_to=day,
+                ) as log:
                     for t in targets:
                         r = cr.run(database, reader, t, as_of=day, run_log=log)
                         results.append(r)
@@ -13432,9 +13437,7 @@ def indicators_composite_measure(ctx, codes, path, fmt):
                 results.append(cr.run(database, reader, t, measure=True))
         except cm.CompositeRefused as exc:
             raise click.ClickException(str(exc)) from exc
-    _composite_echo(
-        fmt, "composite measure", results, "Measured (nothing written):"
-    )
+    _composite_echo(fmt, "composite measure", results, "Measured (nothing written):")
 
 
 @indicators_composite.command("rebuild")
@@ -13480,9 +13483,12 @@ def indicators_composite_rebuild(ctx, codes, verify, no_flag, fmt):
     dsn = ctx.obj["config"].dsn
     results = []
     flagged = []
-    with Database(dsn) as database, Database(dsn) as r1, Database(dsn) as r2, Database(
-        dsn
-    ) as r3:
+    with (
+        Database(dsn) as database,
+        Database(dsn) as r1,
+        Database(dsn) as r2,
+        Database(dsn) as r3,
+    ):
         targets = _composite_targets(database, codes)
         try:
             for t in targets:
@@ -13507,9 +13513,13 @@ def indicators_composite_rebuild(ctx, codes, verify, no_flag, fmt):
         )
     else:
         for r in results:
-            state = "matches" if r.matches else (
-                f"{r.mismatches} difference(s) on {r.mismatching_dates} date(s), "
-                f"first {r.first_mismatch}"
+            state = (
+                "matches"
+                if r.matches
+                else (
+                    f"{r.mismatches} difference(s) on {r.mismatching_dates} date(s), "
+                    f"first {r.first_mismatch}"
+                )
             )
             click.echo(
                 f"{r.code:<14} v{r.version} {r.computations} computations, "

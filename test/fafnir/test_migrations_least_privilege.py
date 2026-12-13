@@ -1060,8 +1060,9 @@ def test_the_classification_tables_take_the_schemas_default_privileges(
 # ---------------------------------------------------------------------------
 def test_the_indicator_purge_is_the_operators_alone(least_privilege_dsn):
     """Only fafnir_ingest, the operator's CLI, may call the purge; no trigger
-    function is callable by anyone (0057). fafnir_ops is the tier an agent connects
-    as (ADR 0010): it can read the registry and can neither write nor purge."""
+    function is callable by anyone (0057; 0062 adds the composites' two).
+    fafnir_ops is the tier an agent connects as (ADR 0010): it can read the
+    registry and can neither write nor purge."""
     m.migrate(least_privilege_dsn)
     purge = "core.fn_indicator_purge(text, text, text, text)"
     with Database(least_privilege_dsn, autocommit=True) as owner:
@@ -1071,7 +1072,7 @@ def test_the_indicator_purge_is_the_operators_alone(least_privilege_dsn):
               FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = 'core' AND p.proname LIKE 'tg_indicator_%'
             """)
-        assert len(triggers) == 5, triggers
+        assert len(triggers) == 7, triggers
         assert not any(r["public_can"] for r in triggers), triggers
         for role, expected in (
             ("fafnir_ingest", True),

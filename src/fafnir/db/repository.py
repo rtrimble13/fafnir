@@ -11442,7 +11442,9 @@ def composite_last_computation(
     )
 
 
-def composite_stored_latest(db: Database, indicator_id: int, version: int) -> list[dict]:
+def composite_stored_latest(
+    db: Database, indicator_id: int, version: int
+) -> list[dict]:
     """Each month's latest stored composite row: what a new computation is compared
     with to decide whether it stores a row."""
     return db.fetchall(
@@ -11458,7 +11460,9 @@ def composite_stored_latest(db: Database, indicator_id: int, version: int) -> li
     )
 
 
-def stream_composite_stored(db: Database, indicator_id: int, version: int) -> Iterable[dict]:
+def stream_composite_stored(
+    db: Database, indicator_id: int, version: int
+) -> Iterable[dict]:
     """Every stored composite row of one method version, by realtime_start."""
     from psycopg.rows import dict_row
 
@@ -11476,7 +11480,9 @@ def stream_composite_stored(db: Database, indicator_id: int, version: int) -> It
         )
 
 
-def stream_composite_reads(db: Database, indicator_id: int, version: int) -> Iterable[dict]:
+def stream_composite_reads(
+    db: Database, indicator_id: int, version: int
+) -> Iterable[dict]:
     """Every recorded read of a composite's computations, by as-of date and input."""
     from psycopg.rows import dict_row
 

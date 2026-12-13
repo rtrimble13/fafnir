@@ -2299,6 +2299,20 @@ Measured on a synthetic history at the core load's scale (about a million
 vintages, 918,000 of them NFCI's weekly restatements; `scripts/measure_composites.py`):
 see the timings in [the table below](#composite-timings).
 
+#### Composite timings
+
+Measured 2026-12-13 on a 4-core cloud container, PostgreSQL 16 on the same
+machine, 1,018,860 synthetic vintages (917,540 of them NFCI's) and 16,938
+Treasury rows; each command a process of its own, its peak resident set its own.
+
+| Step | Wall time | Peak memory | What it did |
+|---|---|---|---|
+| First `composite update` (the whole history) | 137 s | 80 MB | 34,690 computations (EI_LEADING 26,454, EI_LAGGING 5,171, EI_COINCIDENT 3,065); 612,558 rows stored |
+| `composite rebuild --verify` | 71 s | 109 MB | every computation recomputed; 0 mismatches, exit 0 |
+| A night's `composite update` (1,319 new vintages) | 8 s | 82 MB | 2 computations, 692 rows |
+
+The composites' three lineage tables then held 110 MB.
+
 **A membership change** (a member added, retired or reclassified in the
 registry) is refused by `update`: the stored computations read the old members,
 and cb_style_v1 with other members is a new derivation version (ADR 0033 §5).

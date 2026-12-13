@@ -193,7 +193,11 @@ def member_from_registry(row: dict) -> Member:
     if row["source"] == "derived":
         match = _DERIVED.match(row.get("derivation") or "")
         inputs = {i.split(":", 1)[1]: i for i in (row.get("inputs") or [])}
-        if match is None or match.group(1) not in inputs or match.group(3) not in inputs:
+        if (
+            match is None
+            or match.group(1) not in inputs
+            or match.group(3) not in inputs
+        ):
             raise CompositeRefused(
                 f"{code} is derived as {row.get('derivation')!r} from "
                 f"{row.get('inputs')}: a derived member is a spread or a ratio of two "
@@ -462,7 +466,9 @@ class _MemberState:
             return CONTEXT.subtract(x, base)
         if base == 0:
             return None
-        return CONTEXT.divide(CONTEXT.multiply(_HUNDRED, CONTEXT.subtract(x, base)), base)
+        return CONTEXT.divide(
+            CONTEXT.multiply(_HUNDRED, CONTEXT.subtract(x, base)), base
+        )
 
     def _change(self, month: int) -> Optional[Decimal]:
         x, y = self.basis.get(month), self.basis.get(month - 1)
@@ -474,7 +480,9 @@ class _MemberState:
             s = CONTEXT.add(x, y)
             if s == 0:
                 return None
-            c = CONTEXT.divide(CONTEXT.multiply(_TWO_HUNDRED, CONTEXT.subtract(x, y)), s)
+            c = CONTEXT.divide(
+                CONTEXT.multiply(_TWO_HUNDRED, CONTEXT.subtract(x, y)), s
+            )
         return c if self.m.sign == 1 else CONTEXT.minus(c)
 
     def recompute(self) -> Optional[int]:
@@ -583,7 +591,9 @@ class Engine:
     def __init__(self, spec: Spec):
         self.spec = spec
         self.legs = {name: _Leg(name) for name in spec.legs}
-        self.members = [_MemberState(m, self.legs, spec.min_changes) for m in spec.members]
+        self.members = [
+            _MemberState(m, self.legs, spec.min_changes) for m in spec.members
+        ]
         self._by_leg: dict[str, list[_MemberState]] = {}
         for ms in self.members:
             for leg in ms.m.legs:
@@ -719,7 +729,9 @@ class Engine:
         else:
             if self.factor is not None:
                 level = CONTEXT.multiply(level, self.factor)
-            value = level.quantize(VALUE_PLACES, rounding=ROUND_HALF_EVEN, context=CONTEXT)
+            value = level.quantize(
+                VALUE_PLACES, rounding=ROUND_HALF_EVEN, context=CONTEXT
+            )
             if value == 0:
                 value = Decimal(0).quantize(VALUE_PLACES)
         return MonthValue(month, value, present, self.total, reason)
