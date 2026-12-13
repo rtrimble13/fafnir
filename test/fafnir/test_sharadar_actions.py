@@ -499,3 +499,43 @@ def test_the_command(db, tmp_path, monkeypatch):
     assert out.exit_code == 0, out.output
     assert "1 new or changed" in out.output
     assert "factors recomputed for 1 securities; 0 await their prices" in out.output
+
+
+@integration
+def test_the_command_by_security_id(db, tmp_path, monkeypatch):
+    """--security-id scopes a backfill to one row, as for sharadar-prices."""
+    one = _sec(db, "ZZD1", Y(2005, 1, 3), Y(2005, 3, 31), source="sharadar")
+    two = _sec(db, "ZZD2", Y(2005, 1, 3), Y(2005, 3, 31), source="sharadar")
+    _vendor(db, "900011", "ZZD1")
+    _vendor(db, "900012", "ZZD2")
+    _link(db, one, "900011", Y(2005, 1, 3), feed=True)
+    _link(db, two, "900012", Y(2005, 1, 3), feed=True)
+    _actions_file(
+        db,
+        tmp_path,
+        [
+            ("2005-02-10", "dividend", "ZZD1", "1"),
+            ("2005-02-10", "dividend", "ZZD2", "2"),
+        ],
+    )
+    monkeypatch.setenv("FAFNIR_DSN", db.dsn)
+    rc = tmp_path / "fafnirrc"
+    rc.write_text(f'[sharadar]\nbulk_dir = "{tmp_path}"\n')
+
+    def run(*args):
+        return CliRunner().invoke(
+            cli.main, ["--config", str(rc), "ingest", "sharadar-actions", *args]
+        )
+
+    out = run("--backfill", "--security-id", "999999999", "--dry-run")
+    assert out.exit_code != 0
+    assert "No security for: security_id 999999999" in out.output
+    out = run("--backfill", "--security-id", str(two), "--dry-run")
+    assert out.exit_code == 0, out.output
+    assert "1 securities in scope; 0 splits and 1 dividends" in out.output
+    out = run("--backfill", "--security-id", str(two))
+    assert out.exit_code == 0, out.output
+    held = db.fetchall(
+        "SELECT security_id FROM core.corporate_action WHERE source = 'sharadar'"
+    )
+    assert [r["security_id"] for r in held] == [two]

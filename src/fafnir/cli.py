@@ -667,6 +667,14 @@ def ingest_delisted(ctx, full, allow_secondary):
     "Sharadar with the bars they hold.",
 )
 @click.option("--symbols", help="Comma-separated tickers: only these securities.")
+@click.option(
+    "--security-id",
+    "security_ids",
+    type=int,
+    multiple=True,
+    help="Only this security, by id. Repeatable; adds to --symbols. For a ticker "
+    "two securities share, which --symbols resolves to today's holder.",
+)
 @click.option("--dry-run", is_flag=True, help="Read and print counts; write nothing.")
 @click.option(
     "--no-adjust",
@@ -675,7 +683,15 @@ def ingest_delisted(ctx, full, allow_secondary):
 )
 @click.pass_context
 def ingest_sharadar_prices(
-    ctx, backfill, gap_fill, nightly, as_if_fed, symbols, dry_run, no_adjust
+    ctx,
+    backfill,
+    gap_fill,
+    nightly,
+    as_if_fed,
+    symbols,
+    security_ids,
+    dry_run,
+    no_adjust,
 ):
     """Load Sharadar's daily bars into core.daily_price, raw recovered (#75, #98).
 
@@ -683,6 +699,7 @@ def ingest_sharadar_prices(
       fafnir ingest sharadar-prices --backfill --dry-run
       fafnir ingest sharadar-prices --backfill --gap-fill
       fafnir ingest sharadar-prices --nightly --dry-run --as-if-fed
+      fafnir ingest sharadar-prices --backfill --security-id 951864 --dry-run
 
     Reads the ledger's current stocks and funds files under [sharadar] bulk_dir.
     --backfill loads the securities Sharadar feeds: the whole history of the dead
@@ -708,7 +725,6 @@ def ingest_sharadar_prices(
     dry run and reports, per trade date, the bars that agree or differ with FMP's,
     the ones FMP lacks (new) and the ones only FMP holds.
     """
-    from fafnir.db import repository as repo
     from fafnir.ingest import sharadar_prices as sp
 
     if nightly and (backfill or gap_fill):
@@ -721,14 +737,7 @@ def ingest_sharadar_prices(
         raise click.ClickException("--as-if-fed goes with --nightly --dry-run.")
     cfg = ctx.obj["config"]
     with Database(cfg.dsn) as database:
-        ids = None
-        if symbols:
-            ids, missing = [], []
-            for sym in _split_symbols(symbols):
-                sid = repo.resolve_security_id(database, sym)
-                (ids.append(sid) if sid is not None else missing.append(sym))
-            if missing:
-                raise click.ClickException(f"No security for: {', '.join(missing)}")
+        ids = _sharadar_targets(database, symbols, security_ids)
         try:
             if nightly:
                 result = sp.nightly(
@@ -752,6 +761,31 @@ def ingest_sharadar_prices(
         except (sp.PricesError, FileNotFoundError, ValueError) as exc:
             raise click.ClickException(str(exc)) from exc
     _echo_sharadar_prices(result)
+
+
+def _sharadar_targets(database, symbols, security_ids):
+    """The securities a Sharadar ingest is limited to, or None for all of them.
+
+    --symbols resolves each ticker to the security holding it today, so a ticker
+    two securities share (an old issuer split off a reused ticker) names only the
+    current one; --security-id names the other. Both together are one list. An id
+    that names no security is refused, like an unknown ticker."""
+    from fafnir.db import repository as repo
+
+    if not symbols and not security_ids:
+        return None
+    ids, missing = [], []
+    for sym in _split_symbols(symbols):
+        sid = repo.resolve_security_id(database, sym)
+        (ids.append(sid) if sid is not None else missing.append(sym))
+    for sid in security_ids:
+        found = database.fetchval(
+            "SELECT 1 FROM core.security WHERE security_id = %s", (sid,)
+        )
+        (ids.append(sid) if found is not None else missing.append(f"security_id {sid}"))
+    if missing:
+        raise click.ClickException(f"No security for: {', '.join(missing)}")
+    return list(dict.fromkeys(ids))
 
 
 def _echo_sharadar_prices(result) -> None:
@@ -960,6 +994,14 @@ def _echo_fundamentals(result) -> None:
     "securities another vendor minted. Runs alone.",
 )
 @click.option("--symbols", help="Comma-separated tickers: only these securities.")
+@click.option(
+    "--security-id",
+    "security_ids",
+    type=int,
+    multiple=True,
+    help="Only this security, by id. Repeatable; adds to --symbols. For a ticker "
+    "two securities share, which --symbols resolves to today's holder.",
+)
 @click.option("--dry-run", is_flag=True, help="Plan and print counts; write nothing.")
 @click.option(
     "--no-adjust",
@@ -974,7 +1016,15 @@ def _echo_fundamentals(result) -> None:
 )
 @click.pass_context
 def ingest_sharadar_actions(
-    ctx, backfill, gap_fill, prune_outside_span, symbols, dry_run, no_adjust, created_by
+    ctx,
+    backfill,
+    gap_fill,
+    prune_outside_span,
+    symbols,
+    security_ids,
+    dry_run,
+    no_adjust,
+    created_by,
 ):
     """Load Sharadar's splits and dividends into core.corporate_action (#73).
 
@@ -982,6 +1032,7 @@ def ingest_sharadar_actions(
       fafnir ingest sharadar-actions --backfill --dry-run
       fafnir ingest sharadar-actions --backfill --gap-fill
       fafnir ingest sharadar-actions --prune-outside-span --dry-run
+      fafnir ingest sharadar-actions --backfill --security-id 951864 --dry-run
 
     Reads the ledger's current ACTIONS file under [sharadar] bulk_dir. --backfill
     loads every split and dividend of the securities Sharadar feeds (the minted
@@ -1000,7 +1051,6 @@ def ingest_sharadar_actions(
     dividend_split_basis_suspect flags of a removed dividend are closed with it.
     One ops.ingestion_run (sharadar/actions:prune).
     """
-    from fafnir.db import repository as repo
     from fafnir.ingest import sharadar_actions as sa
 
     if prune_outside_span and (backfill or gap_fill):
@@ -1011,14 +1061,7 @@ def ingest_sharadar_actions(
         )
     cfg = ctx.obj["config"]
     with Database(cfg.dsn) as database:
-        ids = None
-        if symbols:
-            ids, missing = [], []
-            for sym in _split_symbols(symbols):
-                sid = repo.resolve_security_id(database, sym)
-                (ids.append(sid) if sid is not None else missing.append(sym))
-            if missing:
-                raise click.ClickException(f"No security for: {', '.join(missing)}")
+        ids = _sharadar_targets(database, symbols, security_ids)
         if prune_outside_span:
             pruned = sa.prune_outside_span(
                 database,

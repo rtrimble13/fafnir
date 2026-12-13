@@ -549,3 +549,46 @@ def test_the_command(db, tmp_path, monkeypatch):
     assert out.exit_code == 0, out.output
     assert "1 written" in out.output
     assert len(_bars(db, dead)) == 1
+
+
+@integration
+def test_the_command_by_security_id(db, tmp_path, monkeypatch):
+    """--security-id scopes a backfill to one row, for a ticker --symbols would
+    resolve to another security (SVM: ServiceMaster's row beside Silvercorp's)."""
+    one = _security(db, "ZZD1", source="sharadar")
+    two = _security(db, "ZZD2", source="sharadar")
+    _vendor(db, "900011", "ZZD1")
+    _vendor(db, "900012", "ZZD2")
+    _link(db, one, "900011", Y(2005, 1, 3), feed=True)
+    _link(db, two, "900012", Y(2005, 1, 3), feed=True)
+    _file(
+        db,
+        tmp_path,
+        "stocks",
+        PRICES
+        + _bar("ZZD1", "2005-03-01", "10", "10")
+        + _bar("ZZD2", "2005-03-01", "20", "20"),
+    )
+    monkeypatch.setenv("FAFNIR_DSN", db.dsn)
+    rc = tmp_path / "fafnirrc"
+    rc.write_text(f'[sharadar]\nbulk_dir = "{tmp_path}"\n')
+
+    def run(*args):
+        return CliRunner().invoke(
+            cli.main, ["--config", str(rc), "ingest", "sharadar-prices", *args]
+        )
+
+    out = run("--backfill", "--security-id", "999999999", "--dry-run")
+    assert out.exit_code != 0
+    assert "No security for: security_id 999999999" in out.output
+    out = run("--backfill", "--security-id", str(two), "--dry-run")
+    assert out.exit_code == 0, out.output
+    assert "1 securities in scope" in out.output
+    out = run("--backfill", "--security-id", str(two))
+    assert out.exit_code == 0, out.output
+    assert len(_bars(db, two)) == 1
+    assert _bars(db, one) == {}
+    # Both options together are one list, a repeat counted once.
+    out = run("--backfill", "--symbols", "ZZD1", "--security-id", str(one), "--dry-run")
+    assert out.exit_code == 0, out.output
+    assert "1 securities in scope" in out.output
