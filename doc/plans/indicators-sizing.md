@@ -25,6 +25,31 @@ Change-only rows are ALFRED's realtime periods, the representation ADR 0032 adop
 The host held 165,983 Treasury observations in `core.economic_observation` on
 2026-12-05 (MEASURED, run 1904). The Treasury tables are not touched by this project.
 
+## Measured: the full core load (2026-12-12)
+
+The pilot (run 2024, five series) and the full core load (run 2027, the other 22
+fetched series) were measured with `fafnir indicators pilot-review` over the 31 core
+series ([#343](https://github.com/rtrimble13/fafnir/issues/343),
+[#344](https://github.com/rtrimble13/fafnir/issues/344)). They replace the core column
+of the estimate below:
+
+| Item | MEASURED, core (27 fetched series) | The estimate it replaces |
+|---|---|---|
+| Vintage rows | 1,231,127 | about 0.3 million |
+| `core.indicator_vintage`, table and indexes | 255 MB (`pg_total_relation_size`) | about 0.06 GB |
+| Landing, backfill | 101 documents; 180 MB received, 16.8 MB stored (12.3 bytes per realtime period after JSONB and TOAST compression, 140 received) | about 0.03 GB |
+| Backfill wall time | 24 s for the pilot's five series; 8 min 48 s for the other 22 (paced at 1 s between dismal calls) | not estimated |
+| dismal's installed size | 227 MB (`/opt/dismal`) | UNVERIFIED |
+
+- **Why the rows are four times the estimate:** NFCI alone holds 943,056 rows, 77% of
+  the table. The Chicago Fed re-estimates the whole weekly index every week, so each
+  of its vintages restates decades. The estimate's "2.5 rows per weekly observation"
+  (ICSA) does not hold for it. Without NFCI the other 26 series hold 288,071 rows,
+  near the estimate.
+- **The host has room:** the database moved to its own 157 GB disk
+  (`/var/lib/fafnir`, 31% used on 2026-12-13), and the root disk is 40% used.
+- **Nightly growth** is not yet measured: EI-9's three nights record it.
+
 ## Estimate: vintage storage
 
 T10Y3M, T10Y2Y and T10YFF are derived on read and store no rows (ADR 0033 §4).

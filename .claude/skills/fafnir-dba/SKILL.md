@@ -423,6 +423,11 @@ the full sort order, with the queries.
   nightly step, its triage and its operator boundaries. Use it for anything about
   `fafnir factor …`, `fu` on the host or a factor run; the `factor_*` flags'
   playbooks stay in `references/dq-playbooks.md`.
+- [`../fafnir-indicators/SKILL.md`](../fafnir-indicators/SKILL.md) — the economic
+  indicators: the nightly indicator step and its report section, the `indicator_*`
+  flags, the registry's file-and-sync workflow, and the operator's backfills, calendar
+  loads and purges. Use it for anything about `fafnir indicators …`,
+  `fafnir ingest indicators`, dismal or FRED vintages on the host.
 
 - `references/dq-playbooks.md` — every `check_name`: what it means, how to tell a
   defect from a market event, the repair, and when resolving is allowed. **Read
