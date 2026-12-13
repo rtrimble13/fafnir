@@ -2286,8 +2286,8 @@ loaded, #344):
 1. **Migrate** to 0062 ([above](#applying-migration-0062)).
 2. **Measure**: `fafnir indicators composite measure --format json`. Writes
    nothing; takes the time of a first update (below).
-3. **Edit the inventory**: each composite's `bound_low` and `bound_high` from the
-   proposals, in a pull request the owner reviews and merges. Nothing defaults
+3. **Edit the inventory**: each `[[composite]]` entry's `bounds = ["low", "high"]`
+   from `measure`'s `proposed_bounds`, in a pull request the owner reviews and merges. Nothing defaults
    them: `sync` refuses a series without bounds.
 4. **Sync**: `fafnir indicators sync --dry-run`, then `--yes --pr N --reason ...`.
    The three composites become registered and active.
