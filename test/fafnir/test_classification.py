@@ -264,10 +264,22 @@ class _Resp:
         pass
 
 
+class _NoThrottle:
+    """The client's RateLimiter waits on the wall clock, not on ``sleep``: against
+    a fake EDGAR there is no fair-access limit to keep, and a backfill that reads a
+    quarter's daily indexes would otherwise spend 8 requests a second of real time.
+    """
+
+    def acquire(self) -> None:
+        pass
+
+
 def _client(fake):
-    return EdgarClient(
+    client = EdgarClient(
         "fafnir-test admin@example.invalid", session=fake, sleep=lambda s: None
     )
+    client.limiter = _NoThrottle()
+    return client
 
 
 _ACC = iter(range(1, 10**6))

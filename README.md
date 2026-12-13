@@ -201,6 +201,7 @@ than guessing. See **[doc/duk.md](doc/duk.md)**.
 ```bash
 make test          # unit tests (no DB)
 make test-int      # integration tests (needs FAFNIR_TEST_DSN)
+make test-all      # both, across every core (needs FAFNIR_TEST_DSN; worker N gets <db>_gwN)
 make fmt           # black + isort + flake8
 ```
 

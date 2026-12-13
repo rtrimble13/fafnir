@@ -90,6 +90,11 @@ def warehouse(db):
     """One issuer with two classes, statements, a split, a dividend and a second
     ticker period; every mart refreshed."""
     today = date.today()
+    # ref.sector and ref.industry are not seeded, and the db fixture keeps ref:
+    # without these, the name reads are empty -- or not, depending on which
+    # tests happened to run first in the same database.
+    repo.get_or_create_sector(db, "Technology")
+    repo.get_or_create_industry(db, "Software - Application")
     sid = _security(db, "ZZP", cik="0000900107")
     secondary = _security(db, "ZZPB", cik="900107")
     _history(db, sid)
