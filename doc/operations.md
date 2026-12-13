@@ -2744,6 +2744,32 @@ rates and before `db refresh-marts`, as upkeep.
 To rebuild every interval from what is landed (after a fix to the building rules):
 `fafnir ingest classification --rebuild`. It reads nothing from EDGAR.
 
+### The review, before the factor backfill
+
+The owner signs off the history on one report (roadmap, M0b, "Review"):
+
+```bash
+psql "$FAFNIR_DSN" -X -f scripts/classification_review.sql > classification-review.txt
+psql "$FAFNIR_DSN" -X -v seed=second -f scripts/classification_review.sql   # another sample
+```
+
+It is read-only and lifts the statement timeout for its own session; allow about ten
+minutes. Its sections:
+
+| Section | What it shows | Read it for |
+|---|---|---|
+| 0 | What is loaded; intervals resting on a form not public on its filing date | That list must be empty: a row means the 3.35.0 rebuild (`--rebuild`) has not run |
+| 1 | Each year's last session: the coverage universe with a `filed` interval, a `carried_back` one and none, by count and by cap; the 15 largest with none on the latest | Years where cap without a code is material, and why (no CIK, no matched filer) |
+| 2 | Code changes per year, across two-digit SIC and across Fama-French 49; the 50 largest by cap on the day | Spikes (2000 and 2001 were header-layout artefacts before 3.35.0), and changes a reader can judge by eye |
+| 3 | Headers with no code, by year and layout, and how many keep a code in the field's text | Codes a rebuild would read (`code_in_text`) |
+| 4 | Codes the published map leaves out | `fu`'s grouping places them (the unmapped bucket) |
+| 5 | Twenty changes, a fixed sample per `seed`, with the EDGAR links of the filing that set the new code and the one before | Check each against the company's history |
+
+The coverage universe here is fafnir's statement of `fu`'s: an own-class security, not a
+fund or ETF by today's flags, with a bar and a market cap on the session. The gate
+itself, 95% of **estimation-universe** cap on every month-end from 1999, needs `fu`'s
+estimation universe: `fu industries census` (fu 0.13.0) reports it.
+
 ## The attribute snapshot
 
 `fafnir ingest attribute-snapshot` records, per security, the exchange, the vendor

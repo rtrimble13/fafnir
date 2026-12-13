@@ -446,7 +446,11 @@ history is); playbooks for the four checks.
 
 ### Review (the gate before M9)
 
-A report for the owner, produced from the loaded data:
+A report for the owner, produced from the loaded data
+(`scripts/classification_review.sql`, 3.40.0; how to run and read it is in
+[operations.md](../operations.md#the-review-before-the-factor-backfill)). The 95% gate
+below is measured on `fu`'s estimation universe by `fu industries census` (fu 0.13.0),
+since fafnir cannot compute that universe:
 
 - coverage by year: securities in the coverage universe with a `filed` interval,
   with a `carried_back` interval, and with none, by count and by market cap;
