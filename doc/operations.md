@@ -1931,6 +1931,12 @@ reload a span deliberately: `fafnir ingest rates --since 2026-11-01
 
 ## The indicator registry
 
+An agent on the host works these runbooks through the
+[`fafnir-indicators` skill](../.claude/skills/fafnir-indicators/SKILL.md) (EI-9, #346):
+it reads the night, triages the `indicator_*` flags, and prepares, never runs, the
+operator's backfills, calendar loads, purges and keyed re-runs. It runs a registry
+write only with the owner's authorisation for that change.
+
 The U.S. leading, coincident and lagging indicators (Operation Fafnir: Economic
 Indicators, [the roadmap](plans/indicators-roadmap.md)) are registered from a
 reviewed file, never by a migration
