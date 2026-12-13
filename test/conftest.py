@@ -19,6 +19,45 @@ TEST_DSN = os.environ.get("FAFNIR_TEST_DSN")
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("FAFNIR_SQL_DIR", str(_REPO_ROOT / "sql"))
 
+#: Serialises migrations across xdist workers. Roles are cluster-wide, and 0001
+#: creates them check-then-act; advisory locks are per database, so this is
+#: always taken in the base database every worker shares.
+_MIGRATE_LOCK = 0x7FAF_0001
+
+
+def pytest_configure(config):
+    """Under pytest-xdist, give each worker a database of its own.
+
+    The suite truncates, rolls back and re-applies migrations freely, which only
+    works with one test at a time per database. Each worker (gw0, gw1, ...) gets
+    ``<dbname>_<worker>`` on the same server, created afresh, and
+    ``FAFNIR_TEST_DSN`` is rewritten to it here -- before any test module is
+    imported, so the modules that read it at import, and the subprocesses tests
+    start, all see the worker's database. Run without -n, nothing changes.
+    """
+    global TEST_DSN
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if not TEST_DSN or not worker:
+        return
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    from fafnir.db import migrate as m
+
+    parts = conninfo_to_dict(TEST_DSN)
+    name = f"{parts.get('dbname') or parts.get('user')}_{worker}"
+    with psycopg.connect(TEST_DSN, autocommit=True) as base:
+        base.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        base.execute(f'CREATE DATABASE "{name}"')
+        parts["dbname"] = name
+        TEST_DSN = make_conninfo(**parts)
+        os.environ["FAFNIR_TEST_DSN"] = TEST_DSN
+        base.execute("SELECT pg_advisory_lock(%s)", (_MIGRATE_LOCK,))
+        try:
+            m.migrate(TEST_DSN)
+        finally:
+            base.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATE_LOCK,))
+
 
 @pytest.fixture(autouse=True)
 def _no_ambient_warehouse_api(monkeypatch):
@@ -34,6 +73,20 @@ def _no_ambient_warehouse_api(monkeypatch):
     """
     monkeypatch.delenv("FAFNIR_API_URL", raising=False)
     monkeypatch.delenv("FAFNIR_API_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _fixed_terminal_width(monkeypatch):
+    """Every test sees a 100-column terminal, the width the CLIs assume off a tty.
+
+    The CLI tables are cut to ``shutil.get_terminal_size()``, which reads
+    ``COLUMNS`` before anything else, and output is captured, so without it the
+    width is the 100-column fallback. But GNU readline, which pytest imports at
+    start-up, exports ``COLUMNS=80`` when there is no terminal: a test run inside
+    pytest never sees it, while the pytest-xdist workers it starts inherit it, and
+    there tables lost the columns the tests read (CI, 2026-12-13).
+    """
+    monkeypatch.setenv("COLUMNS", "100")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -58,8 +111,81 @@ def migrated_dsn():
     return TEST_DSN
 
 
+#: What the ``db`` fixture empties before each test, with ``RESTART IDENTITY
+#: CASCADE``: core/ops/landing data, while ref/meta (seeded reference data) is kept.
+CLEAN_TABLES = (
+    "core.daily_price", "core.corporate_action", "core.adjustment_factor",
+    "core.symbol_xref", "core.symbol_change", "core.company_profile",
+    "core.security", "ops.data_quality_flag", "ops.ingestion_run",
+    "ops.load_watermark", "ops.operator_override", "ops.dq_label",
+    "ops.dq_audit_item", "ops.dq_audit_cycle",
+    "ops.vendor_correction", "ops.split_kind_change",
+    "core.security_vendor_xref", "core.security_vendor_rejection",
+    "core.vendor_security",
+    "core.vendor_security_event",
+    "landing.fmp_raw", "landing.sharadar_file",
+    # The indicator registry (0057) and the NBER audit (0058). Append-only by
+    # trigger, which TRUNCATE does not fire: a test starts empty.
+    "core.indicator_vintage", "landing.economic_payload",
+    "core.indicator_release_date", "core.indicator_classification",
+    "core.indicator_lifecycle", "core.indicator_event",
+    "core.indicator_series", "core.indicator_release",
+    "core.nber_turn_announcement", "core.nber_turn_event",
+    # ref is otherwise kept (it is seeded reference data), but the declared
+    # universe is per-test state, not reference data.
+    "ref.tracked_symbol",
+)  # fmt: skip
+
+
+@pytest.fixture(scope="session")
+def _dirty_probe(migrated_dsn):
+    """A query naming which tables ``TRUNCATE CLEAN_TABLES ... CASCADE`` would
+    change: those holding a row, or whose identity/serial sequence has moved.
+
+    TRUNCATE costs the same on an empty table as on a full one (new files for
+    every table, partition and index, then a commit that syncs them), and most
+    tests write to two or three of the ~30 tables the cascade reaches. Emptying
+    only those keeps the per-test guarantee -- every reachable table empty, every
+    sequence back at its start -- at a fraction of the cost.
+    """
+    from fafnir.db.connection import Database
+
+    with Database(migrated_dsn, autocommit=True) as database:
+        # Every table the CASCADE reaches (FK referrers, recursively), and the
+        # sequences RESTART IDENTITY would reset (serial 'a', identity 'i').
+        rows = database.fetchall(
+            """
+            WITH RECURSIVE reach(oid) AS (
+                SELECT unnest(%s::regclass[])::oid
+                UNION
+                SELECT c.conrelid FROM pg_constraint c
+                  JOIN reach r ON c.confrelid = r.oid
+                 WHERE c.contype = 'f'
+            )
+            SELECT r.oid::regclass::text AS tbl,
+                   array(SELECT d.objid::regclass::text
+                           FROM pg_depend d
+                           JOIN pg_class q ON q.oid = d.objid AND q.relkind = 'S'
+                          WHERE d.refobjid = r.oid AND d.deptype IN ('a', 'i')
+                   ) AS seqs
+              FROM reach r JOIN pg_class k ON k.oid = r.oid
+             WHERE NOT k.relispartition
+            """,
+            (list(CLEAN_TABLES),),
+        )
+    probes = []
+    for row in rows:
+        moved = "".join(
+            f" OR pg_sequence_last_value('{seq}'::regclass) IS NOT NULL"
+            for seq in row["seqs"]
+        )
+        tbl = row["tbl"]
+        probes.append(f"SELECT '{tbl}' AS tbl WHERE EXISTS (SELECT FROM {tbl}){moved}")
+    return "\nUNION ALL\n".join(probes)
+
+
 @pytest.fixture()
-def db(migrated_dsn):
+def db(migrated_dsn, _dirty_probe):
     """A clean Database per test: core/ops/landing data truncated, ref/meta kept.
 
     Uses autocommit so that data written through this connection is visible to the
@@ -68,30 +194,9 @@ def db(migrated_dsn):
     from fafnir.db.connection import Database
 
     with Database(migrated_dsn, autocommit=True) as database:
-        database.execute("""
-            TRUNCATE core.daily_price, core.corporate_action, core.adjustment_factor,
-                     core.symbol_xref, core.symbol_change, core.company_profile,
-                     core.security, ops.data_quality_flag, ops.ingestion_run,
-                     ops.load_watermark, ops.operator_override, ops.dq_label,
-                     ops.dq_audit_item, ops.dq_audit_cycle,
-                     ops.vendor_correction, ops.split_kind_change,
-                     core.security_vendor_xref, core.security_vendor_rejection,
-                     core.vendor_security,
-                     core.vendor_security_event,
-                     landing.fmp_raw, landing.sharadar_file,
-                     -- The indicator registry (0057) and the NBER audit (0058).
-                     -- Append-only by trigger, which TRUNCATE does not fire: a
-                     -- test starts empty.
-                     core.indicator_vintage, landing.economic_payload,
-                     core.indicator_release_date, core.indicator_classification,
-                     core.indicator_lifecycle, core.indicator_event,
-                     core.indicator_series, core.indicator_release,
-                     core.nber_turn_announcement, core.nber_turn_event,
-                     -- ref is otherwise kept (it is seeded reference data), but the
-                     -- declared universe is per-test state, not reference data.
-                     ref.tracked_symbol
-            RESTART IDENTITY CASCADE
-            """)
+        dirty = [r["tbl"] for r in database.fetchall(_dirty_probe)]
+        if dirty:
+            database.execute(f"TRUNCATE {', '.join(dirty)} RESTART IDENTITY CASCADE")
         yield database
 
 
@@ -141,7 +246,11 @@ def serve_wsgi():
 
     def start(app) -> str:
         server = make_server("127.0.0.1", 0, app, handler_class=_Quiet)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        # shutdown() waits for serve_forever's next poll: at the default 0.5s,
+        # every test that served an app paid half a second to stop it.
+        threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         servers.append(server)
         return f"http://127.0.0.1:{server.server_port}"
 

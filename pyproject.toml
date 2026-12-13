@@ -42,6 +42,8 @@ dependencies = [
 # a style, and an open range means they eventually will not. Bump both together.
 dev = [
     "pytest>=7.0.0",
+    # Runs the suite across cores; CI uses it (`pytest -n auto --dist loadfile`).
+    "pytest-xdist>=3.5",
     "black==26.5.1",
     "isort==8.0.1",
     "flake8==7.3.0",

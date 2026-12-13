@@ -1,6 +1,6 @@
 # fafnir Makefile
 
-.PHONY: help build install test test-int fmt lint dist clean db-up migrate seed version bump release
+.PHONY: help build install test test-int test-all fmt lint dist clean db-up migrate seed version bump release
 
 help:
 	@echo "Targets:"
@@ -8,6 +8,7 @@ help:
 	@echo "  install    Install package (non-editable)"
 	@echo "  test       Run unit tests (no database required)"
 	@echo "  test-int   Run integration tests (needs FAFNIR_TEST_DSN)"
+	@echo "  test-all   Run every test across all cores, as CI does (needs FAFNIR_TEST_DSN)"
 	@echo "  fmt        Format + lint (black, isort, flake8)"
 	@echo "  lint       Lint only (check, no changes)"
 	@echo "  version    Show the current version, the last tag, and the deployed commit"
@@ -29,6 +30,11 @@ test:
 
 test-int:
 	pytest test/ -v -m integration
+
+# Each pytest-xdist worker migrates and uses a database of its own, <dbname>_gwN,
+# on the server FAFNIR_TEST_DSN names (test/conftest.py).
+test-all:
+	pytest test/ -n auto --dist loadfile
 
 fmt:
 	black src test

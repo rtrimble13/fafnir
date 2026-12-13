@@ -90,7 +90,9 @@ def test_a_read_without_a_key_is_refused(app):
     assert headers["WWW-Authenticate"].startswith("Bearer")
 
 
-@pytest.mark.parametrize("token", ["nope", keys.generate()[1]])
+@pytest.mark.parametrize(
+    "token", ["nope", keys.generate()[1]], ids=["malformed", "well-formed-unknown"]
+)
 def test_a_wrong_key_is_refused(app, token):
     status, payload, _ = call(app, "POST", "/v1/reads/echo", token=token)
     assert status == 401
