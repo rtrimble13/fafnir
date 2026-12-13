@@ -1008,8 +1008,10 @@ fafnir override revoke 14 -m "FMP corrected it"               # undo one
   D --to D` to fetch the vendor's current version, with `--allow-secondary` in
   Sharadar mode. For a security Sharadar feeds, run `fafnir ingest sharadar-actions
   --backfill --symbols SYM` or `fafnir ingest sharadar-prices --backfill --symbols
-  SYM`, which read the ledger's current full file. A re-date is two overrides;
-  revoke both.
+  SYM`, which read the ledger's current full file. `--symbols` names the security
+  holding the ticker today; for an older row on a reused ticker (ServiceMaster's
+  beside Silvercorp's SVM) give `--security-id ID` instead. A re-date is two
+  overrides; revoke both.
 
 #### Bars at the wrong date or the wrong scale
 
@@ -1931,6 +1933,12 @@ reload a span deliberately: `fafnir ingest rates --since 2026-11-01
 
 ## The indicator registry
 
+An agent on the host works these runbooks through the
+[`fafnir-indicators` skill](../.claude/skills/fafnir-indicators/SKILL.md) (EI-9, #346):
+it reads the night, triages the `indicator_*` flags, and prepares, never runs, the
+operator's backfills, calendar loads, purges and keyed re-runs. It runs a registry
+write only with the owner's authorisation for that change.
+
 The U.S. leading, coincident and lagging indicators (Operation Fafnir: Economic
 Indicators, [the roadmap](plans/indicators-roadmap.md)) are registered from a
 reviewed file, never by a migration
@@ -2039,7 +2047,7 @@ as it was.
 
 ### Applying migration 0062
 
-`0062_indicator_composites` (3.38.0, EI-13) adds the composites' three tables
+`0062_indicator_composites` (3.39.0, EI-13) adds the composites' three tables
 (`core.indicator_composite_computation`, `_read`, `_value`), their mart views,
 and the reads that serve a composite: it replaces `mart.fn_indicator_value`,
 `_obs_dates`, `_last_obs`, `_vintages`, `_panel_members`, `mart.v_indicator_latest`

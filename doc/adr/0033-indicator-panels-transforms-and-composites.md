@@ -6,7 +6,7 @@
 - Implemented by: milestones EI-4 (mart), EI-6 (`duk macro`, the API and MCP) and
   EI-13 (composites) of the [indicators roadmap](../plans/indicators-roadmap.md).
   EI-4 built (3.26.0, migration 0058; amendment below), EI-6 built (3.31.0,
-  migration 0061; amendment below), EI-13 built (3.38.0, migration 0062;
+  migration 0061; amendment below), EI-13 built (3.39.0, migration 0062;
   amendment below).
 - Related:
   - [ADR 0009](0009-mart-is-the-read-seam.md): mart is the read seam.
