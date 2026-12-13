@@ -75,6 +75,20 @@ def _no_ambient_warehouse_api(monkeypatch):
     monkeypatch.delenv("FAFNIR_API_KEY", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _fixed_terminal_width(monkeypatch):
+    """Every test sees a 100-column terminal, the width the CLIs assume off a tty.
+
+    The CLI tables are cut to ``shutil.get_terminal_size()``, which reads
+    ``COLUMNS`` before anything else, and output is captured, so without it the
+    width is the 100-column fallback. But GNU readline, which pytest imports at
+    start-up, exports ``COLUMNS=80`` when there is no terminal: a test run inside
+    pytest never sees it, while the pytest-xdist workers it starts inherit it, and
+    there tables lost the columns the tests read (CI, 2026-12-13).
+    """
+    monkeypatch.setenv("COLUMNS", "100")
+
+
 def pytest_collection_modifyitems(config, items):
     if TEST_DSN:
         return
