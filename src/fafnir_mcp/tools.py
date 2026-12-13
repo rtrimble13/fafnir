@@ -1273,11 +1273,6 @@ def macro_panel(
     transformed, as ``duk macro panel``."""
     from duk.datasource.macro import panel_indicators as read
 
-    if panel == "composites":
-        raise ToolError(
-            "the composites are built in milestone EI-13 (rtrimble13/fafnir#347); "
-            "nothing serves them yet"
-        )
     cap = clamp_limit(limit, DEFAULT_MAX_ROWS)
     try:
         answer = read(

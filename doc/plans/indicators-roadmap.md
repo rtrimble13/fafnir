@@ -57,11 +57,11 @@
 | [EI-2](https://github.com/rtrimble13/fafnir/milestone/19) | Registry, lifecycle and vintage tables | — | EI-R1, EI-R2, EI-R4, EI-R7, EI-R8 | not started |
 | [EI-3](https://github.com/rtrimble13/fafnir/milestone/20) | Loader and backfill command | EI-1, EI-2 | EI-R2, EI-R3, EI-R4, EI-R9 | built (3.25.0); the host steps are EI-8 |
 | [EI-4](https://github.com/rtrimble13/fafnir/milestone/21) | Mart panels | EI-2 | EI-R1, EI-R3, EI-R4 | built (3.26.0, migration 0058): #339, #383; the turns before 1980 are known from 1980-06-03, the owner's decision of 2026-12-07 (3.29.0, migration 0060) |
-| [EI-5](https://github.com/rtrimble13/fafnir/milestone/22) | Indicator DQ | EI-3 | EI-R10, EI-R13 | built (3.30.0): #340, eight of the ten checks and dorq in shadow; `indicator_composite_mismatch` waits for the composites (EI-13, #347), `indicator_mirror_disagreement` for the owner; the exit criteria are met at EI-8's pilot |
+| [EI-5](https://github.com/rtrimble13/fafnir/milestone/22) | Indicator DQ | EI-3 | EI-R10, EI-R13 | built (3.30.0): #340, eight of the ten checks and dorq in shadow; `indicator_composite_mismatch` came with the composites (EI-13, #347; 3.39.0), `indicator_mirror_disagreement` waits for the owner; the exit criteria are met at EI-8's pilot |
 | [EI-6](https://github.com/rtrimble13/fafnir/milestone/23) | `duk macro`, the API and MCP | EI-4 | EI-R5 | built (3.31.0, migration 0061): #341, #342; the API serves the reads once the operator migrates and restarts `fafnir-api` ([operations.md](../operations.md#applying-migration-0061)) |
 | [EI-8](https://github.com/rtrimble13/fafnir/milestone/24) | Backfill: pilot, review, full core | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 | in progress: the pilot ran and was reviewed 2026-12-12 (#343, recommendations agreed); the full core load (#344) is synced (PR #416), calendared and dumped, its backfill awaiting the owner's confirmation |
 | [EI-9](https://github.com/rtrimble13/fafnir/milestone/25) | Automation and the operations skill | EI-8 | EI-R9, EI-R12 | in progress: the nightly step (#345: calendar re-read and `ingest indicators`, 3.37.0) is built; the skill (#346) is drafted; exit: three clean nights after the full core load |
-| [EI-13](https://github.com/rtrimble13/fafnir/milestone/26) | Composites | EI-4, EI-8 (pilot) | EI-R1, EI-R3, EI-R4 | not started |
+| [EI-13](https://github.com/rtrimble13/fafnir/milestone/26) | Composites | EI-4, EI-8 (pilot) | EI-R1, EI-R3, EI-R4 | built (3.39.0, migration 0062): #347; the operator migrates, measures the bounds, syncs them by a reviewed inventory change, then runs `composite update` and `rebuild --verify` ([operations.md](../operations.md#the-composites-fafnir-indicators-composite)); the exit criteria wait for #344's load |
 | [EI-14](https://github.com/rtrimble13/fafnir/milestone/27) | Regime probabilities (fafnir's part) | EI-13; fu's regime model | EI-R1, EI-R3, EI-R4, EI-R5, EI-R15 | not started |
 | [EI-12](https://github.com/rtrimble13/fafnir/milestone/28) | Documentation and handover (fafnir's part) | all | EI-R8, EI-R11 | not started |
 
@@ -273,8 +273,9 @@ Built in 3.30.0 (#340). The six SQL checks fafnir runs are in `fafnir.dq.checks`
 `indicator_metadata_drift`, EI-3); the dorq profile is `etc/dorq/indicators/dorq.toml`,
 run by `fafnir.dq.dorq_indicators` in shadow only; the section is
 `fafnir indicators report` (`fafnir.indicators.report`), in `collect_facts.sh`'s
-`INDICATORS`. Two checks are not built: `indicator_composite_mismatch` needs the
-composites (EI-13, #347), and `indicator_mirror_disagreement` a series marked for the
+`INDICATORS`. `indicator_composite_mismatch` came with the composites (EI-13, #347;
+3.39.0), written by `composite rebuild --verify`. One check is not built:
+`indicator_mirror_disagreement` needs a series marked for the
 agency cross-check and a path to the agency's values (ADR 0034 §3: extended tier
 only), which is the owner's decision. The exit criteria wait for EI-8's pilot.
 [operations.md](../operations.md#indicator-data-quality) has the runbook.
@@ -393,6 +394,13 @@ only), which is the owner's decision. The exit criteria wait for EI-8's pilot.
 
 - Composites cover the loaded history.
 - Their turning points against NBER dates are reported in the regime model review.
+
+Built in 3.39.0 (#347, migration 0062): `fafnir.indicators.composite` (the method,
+no database) and `fafnir.indicators.composite_run` (update, measure, verify), the
+three composite tables and the reads that serve them, `duk macro panel composites`
+and MCP's `macro_panel(panel="composites")`, and `indicator_composite_mismatch`.
+The choices §5 left open are in ADR 0033's amendment of 2026-12-12. The exit
+criteria wait for the full core load (#344).
 - The listed differences from the Conference Board's indexes are documented in the
   catalogue and the guide.
 

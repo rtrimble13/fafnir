@@ -17,7 +17,9 @@ corrupting research data.
   * indicators -- the economic indicator vintages (ADR 0035 §4): releases missed,
                 stale series, values outside their bounds, rebased histories,
                 broken vintage chains and outlying revisions. The loader writes
-                indicator_rejected and indicator_metadata_drift.
+                indicator_rejected and indicator_metadata_drift, and
+                `indicators composite rebuild --verify` writes
+                indicator_composite_mismatch.
 
 These are deliberately set-based SQL so they scale across the universe.
 
@@ -2025,10 +2027,14 @@ RATE_CHECKS = {
 # ``indicator_rejected`` (a value the source sent that was never stored) and
 # ``indicator_metadata_drift`` (the source's description against the registry's).
 # They are listed in INDICATOR_LOADER_CHECKS and are not re-detected here.
-# ``indicator_composite_mismatch`` waits for the composites (EI-13, #347), and
-# ``indicator_mirror_disagreement`` for a series marked for the cross-check, which
-# the inventory has no field for yet (ADR 0034 §3): neither is registered, so
-# neither can report a clean result it did not compute.
+# ``indicator_composite_mismatch`` (EI-13, #347) is written by
+# ``fafnir indicators composite rebuild --verify``, which is the only code that
+# recomputes a composite from its inputs: it is listed in INDICATOR_COMPOSITE_CHECKS
+# and, like the loader's, is not re-detected here, nor closed by `dq recheck` (a
+# fresh rebuild that matches is the evidence; the operator resolves the flag).
+# ``indicator_mirror_disagreement`` waits for a series marked for the cross-check,
+# which the inventory has no field for yet (ADR 0034 §3): it is not registered, so
+# it cannot report a clean result it did not compute.
 #
 # Two of them depend on the date they are judged on. It is a parameter, the US
 # Eastern date by default (the night runs at 22:30 Eastern, ADR 0035 §3), never the
@@ -2036,6 +2042,9 @@ RATE_CHECKS = {
 # ---------------------------------------------------------------------------
 #: The flags the loader writes (``fafnir ingest indicators``, EI-3), not ``dq run``.
 INDICATOR_LOADER_CHECKS = ("indicator_rejected", "indicator_metadata_drift")
+#: The flag ``fafnir indicators composite rebuild --verify`` writes (EI-13), not
+#: ``dq run``: a stored composite value its inputs no longer reproduce.
+INDICATOR_COMPOSITE_CHECKS = ("indicator_composite_mismatch",)
 #: Fewer revisions than this and a series has no revision history to judge one by.
 INDICATOR_REVISION_MIN_HISTORY = 20
 #: A revision more than this many robust standard deviations (1.4826 x the median

@@ -1037,7 +1037,47 @@ refuses an unknown code, a series that is not retired, and a series another seri
 names as an input. The release and its dates are not deleted (other series may
 share them). Called by `fafnir indicators purge`, which first requires a logical
 dump taken after the series' last write ([operations.md](operations.md#the-indicator-registry)).
-EXECUTE is granted to `fafnir_ingest` only; no MCP tool calls it.
+EXECUTE is granted to `fafnir_ingest` only; no MCP tool calls it. Since migration
+0062 it also deletes a composite's computations, reads and value rows with it, and
+refuses a series that a stored composite computation read (purge the composite
+first).
+
+#### Composites (migration 0062, EI-13)
+
+`fafnir indicators composite update` stores each composite (ADR 0033 §5,
+cb_style_v1) as `derived` rows of `core.indicator_vintage` (`derivation_version`
+the method's: 1), and beside them what each computation read. Append-only, like
+every indicator table; the purge alone deletes. The full method and the reasons
+for the lineage's form are in ADR 0033's amendment of 2026-12-12.
+
+`core.indicator_composite_computation`: **Grain:** `computation_id`; unique
+`(indicator_id, derivation_version, as_of)`. One row per composite, method version
+and as-of date computed, rows stored or not (it is also the update's watermark).
+
+| Column | Type | Notes |
+|---|---|---|
+| `computation_id` | BIGINT identity, PK | |
+| `indicator_id` | BIGINT FK | The composite. |
+| `derivation_version` | INTEGER | The method's version (`cb_style_v1`: 1). |
+| `as_of` | DATE | The date computed: its rows' `realtime_start`; their `available_on` is the day before. |
+| `vintage_high_water` | BIGINT | The highest `vintage_id` it could see. The set read is every vintage of its inputs with `available_on < as_of` and `vintage_id <=` this. |
+| `treasury_loaded_through` | TIMESTAMPTZ | The same for a Treasury input (`loaded_at <=` this, `vintage_date < as_of`); NULL when it has none. |
+| `members` | TEXT[] | The members, sorted: a change of membership is a new derivation version. |
+| `base`, `base_month` | TEXT, DATE | `base_year` (2016's average is 100) or `first_month` (that month is 100, until 2016 is complete). |
+| `rows_stored` | INTEGER | Months stored by it (change-only). |
+| `ingestion_run_id`, `computed_at` | | The run (`fafnir/indicator-composites`) and the database's clock. |
+
+`core.indicator_composite_read`: **Grain:** `(computation_id, input)`. Per input
+(`indicator:CODE` or `treasury:SERIES`): `vintages_read`, `observations` (one
+winner each), `max_vintage_id`, `last_available_on`, `dated_by_rule` (winners a lag
+rule still dated on `as_of`) and `dated_until` (the latest `realtime_start` among
+them). The check that the set named by the rule is the set rebuilt.
+
+`core.indicator_composite_value`: **Grain:** `vintage_id` (FK to the composite's
+row in `core.indicator_vintage`). `computation_id`, `indicator_id`,
+`members_present`, `members_total` and `null_reason` (`members_below_share`, or
+`after_gap`: after a NULL month the chain is not linked; NULL for a value). A
+trigger holds the row to its composite, version and computation date.
 
 **Privileges:** `fafnir_ingest` writes every table above (the triggers narrow
 `UPDATE` and `DELETE`; no fafnir role has `TRUNCATE`); `fafnir_read` reads the
@@ -1826,7 +1866,7 @@ computed.
 
 ### Economic indicators (VIEWS and FUNCTIONS)
 
-Migrations 0058, 0060 and 0061, [ADR 0032](adr/0032-indicator-vintages-and-availability.md) §3–§5 and
+Migrations 0058, 0060, 0061 and 0062, [ADR 0032](adr/0032-indicator-vintages-and-availability.md) §3–§5 and
 [ADR 0033](adr/0033-indicator-panels-transforms-and-composites.md) §1–§4, §6–§7
 (#339, #383). The read seam over [the indicator tables](#economic-indicators-migration-0057-adrs-00310032):
 the views have definer rights and are never `security_invoker`; the functions are
@@ -1846,19 +1886,24 @@ and is labelled `latest (revised)`.
 
 | Object | One row per | Columns |
 |---|---|---|
-| `mart.v_indicator_series` (VIEW) | series | The registry's fields: `code`, `source`, `source_code`, `title`, `units`, `frequency`, `seasonal_adjustment`, `geography`, `tier`, `licence` (ADR 0034), `release_time_et`, `lag_rule_days`, `derivation`, `derivation_version`, `inputs`, `composite_of`. |
+| `mart.v_indicator_series` (VIEW) | series | The registry's fields: `code`, `source`, `source_code`, `title`, `units`, `frequency`, `seasonal_adjustment`, `geography`, `tier`, `licence` (ADR 0034), `release_time_et`, `lag_rule_days`, `derivation`, `derivation_version` (a composite's is its method's since 0062; the registry keeps it NULL), `inputs`, `composite_of`. |
 | `mart.v_indicator_vintage` (VIEW) | vintage | `core.indicator_vintage` with `code`. |
 | `mart.v_indicator_classification`, `mart.v_indicator_lifecycle` (VIEWS) | record | The records with `code` and `effective_to` (the next record's `effective_from`). |
 | `mart.v_indicator_landing` (VIEW) | landed document | Its lineage only (contract, dismal version, sha256, run): never the payload. |
 | `mart.v_nber_turn_announcement` (VIEW) | turn | `core.nber_turn_announcement`, with `basis` (`announced` or `stated`; migration 0060) as its last column. |
 | `mart.v_indicator_state` (VIEW) | series, including one that holds nothing | `panel` now (`composite:<panel>` for a composite), `state`, `relation` (`core.indicator_vintage`, or `derived on read`), counts, ranges, `last_available_on`, `max_ingestion_run_id`, `latest_loaded_at`, and `last_available_age_days`, the one column read from the clock (US Eastern). What a lineage block reports. |
-| `mart.v_indicator_latest` (VIEW) | `(code, obs_date)` | Every observation at its latest vintage, `read_basis = 'latest (revised)'`. Composites excepted (EI-13). |
+| `mart.v_indicator_latest` (VIEW) | `(code, obs_date)` | Every observation at its latest vintage, `read_basis = 'latest (revised)'`. A composite is its latest stored row of its method's version (0062). |
+| `mart.v_indicator_composite_computation` (VIEW; 0062) | computation | `core.indicator_composite_computation` with `code`, and `dated_until` (the latest of its reads'). |
+| `mart.v_indicator_composite_read` (VIEW; 0062) | `(computation_id, input)` | What each computation read: the lineage of a composite value (EI-R4). |
+| `mart.v_indicator_composite_value` (VIEW; 0062) | composite row | The row's value, dates and version, `members_present`, `members_total`, `null_reason`, `computation_id`. |
+| `mart.fn_indicator_composite_version(code)` (0062) | | A composite's method version; NULL for anything else. |
+| `mart.fn_indicator_composite_value(code, obs, before, strict)` (0062) | | A building block of the reads: one month of a composite as known before `before`, strict or dated by the computation serving it. |
 | `mart.v_indicator_licence` (VIEW; migration 0061) | series | `code`, `licence`, `licence_note`, `served_as` (`third_party` when the series is, or reaches one through its derivation's `indicator:` inputs or, for a composite, a member or any series ever classified into its panel; else `public`) and `third_party_inputs` (the restricted series reached, sorted). ADR 0034 §4; computed once for duk, the HTTP API and MCP, which withhold a `third_party` one from every reader not served them (EI-6). |
 | `mart.v_indicator_release_calendar` (VIEW; migration 0061) | `(source, source_release_id, release_date)` | `release_date`, `source`, `source_release_id`, `release_name`, `press_release`, `kind` and `kind_source` (NULL where no reviewed file says), `codes` (the registry's series the release publishes now, sorted), `landing_id`, `ingestion_run_id`, `loaded_at`. A date is a schedule, not a guarantee that data is available on it. `duk macro calendar` reads it in an explicit range. |
 | `mart.fn_indicator_as_of(as_of, codes, real_time)` | `(code, obs_date)` known as of `as_of` | The value, `value_text`, `vintage_source`, `realtime_start`, `realtime_end` (as known then), `available_on`, `available_at`, `dated_by_rule`, `strict_gap`, `hindsight`, `label_basis`, `derivation_version`, and the lineage arrays `vintage_ids`, `landing_ids`, `ingestion_run_ids`, `treasury_inputs`, `nber_turns`. |
-| `mart.fn_indicator_vintages(codes, as_of, latest, start, end)` | vintage known as of `as_of` (or every one) | The revision history, with `realtime_end` as known then and `dated_by_rule`. A derived series stores none and is refused. |
+| `mart.fn_indicator_vintages(codes, as_of, latest, start, end)` | vintage known as of `as_of` (or every one) | The revision history, with `realtime_end` as known then and `dated_by_rule`. A derived series stores none and is refused; a composite's is its stored rows (0062). |
 | `mart.fn_indicator_transform(codes, as_of, latest, real_time, grid, transform, start, end)` | `(code, grid_date)` | `session_date`, `obs_date`, `period_end`, `value`, `level`, `base_obs_date`, `base_value`, `age_days` and `as_of`'s columns. |
-| `mart.fn_indicator_panel_members(panel, as_of, latest)` | series | The active members of `leading`, `coincident`, `lagging` or `none` as of the date, by the record of use. `label` is refused (a label is never a feature), and `composites` (EI-13). |
+| `mart.fn_indicator_panel_members(panel, as_of, latest)` | series | The active members of `leading`, `coincident`, `lagging` or `none` as of the date, by the record of use; `composites`: the composites active then (0062). `label` is refused (a label is never a feature). |
 
 **Real-time modes** (an as-of read takes one; a latest read none). `strict`: a
 `lag_rule` row whose `realtime_start` is on or after T is not read, and an
@@ -1886,7 +1931,13 @@ points, otherwise a percent change; a series with no units is refused. A row's
 registry names (`treasury:<code>` or `indicator:<code>`), computed on read from
 each leg as known at the same date, on the dates both legs observe.
 `available_on` and `realtime_start` are the later leg's, `realtime_end` the
-earlier; a zero divisor is refused. A composite is refused (EI-13, #347).
+earlier; a zero divisor is refused.
+
+**Composites** (`composite_of` set; 0062): read from their stored rows of the
+method's version, the latest with `available_on < T`. Stored in the dated mode:
+a read as of T is served by the latest computation dated on or before T, and when
+that computation read a winner a lag rule still dated on T (`T <= dated_until`)
+the row is `dated_by_rule`, and a `strict_gap` under `strict`.
 
 **Labels** (`panel = 'label'`; `USREC`, `USRECM`). A latest read is
 `hindsight`. As of T, a vintage current at T (not dated by rule) is the value

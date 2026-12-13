@@ -36,9 +36,11 @@ def test_latest_is_a_boolean():
         T.macro_panel(dsn=NOWHERE, panel="leading", latest="yes")
 
 
-def test_the_composites_are_refused_naming_their_milestone():
-    with pytest.raises(ToolError, match="EI-13"):
+def test_the_composites_panel_is_a_read_not_a_refusal():
+    # Served since EI-13 (#347): the call gets as far as dialling the database.
+    with pytest.raises(ToolError) as refused:
         T.macro_panel(dsn=NOWHERE, panel="composites", latest=True)
+    assert "EI-13" not in str(refused.value)
 
 
 def test_vintages_take_no_grid_or_transform():

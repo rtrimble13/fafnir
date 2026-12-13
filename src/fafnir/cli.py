@@ -13311,5 +13311,270 @@ def indicators_catalogue(ctx, path, check):
     ctx.exit(catalogue.main(argv))
 
 
+@indicators.group("composite")
+def indicators_composite():
+    """The composites cb_style_v1 (ADR 0033 §5): compute, measure, verify.
+
+    \b
+    EI_LEADING, EI_COINCIDENT and EI_LAGGING are computed as of every date on
+    which a member gained a vintage, from what was known before it, and stored as
+    change-only derived vintages with what each computation read (migration 0062).
+    """
+
+
+_COMPOSITE_CODES = click.option(
+    "--composite",
+    "codes",
+    help="These composites, comma-separated (default: every one).",
+)
+
+
+def _composite_targets(database, codes, inventory=None):
+    from fafnir.indicators import composite as cm
+    from fafnir.indicators import composite_run as cr
+
+    try:
+        return cr.targets(database, _split_symbols(codes) or None, inventory)
+    except cm.CompositeRefused as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _composite_echo(fmt: str, command: str, results: list, headline: str) -> None:
+    import json
+
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {"command": command, "composites": [r.as_dict() for r in results]},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    click.echo(headline)
+    rows = []
+    for r in results:
+        d = r.as_dict()
+        rows.append(
+            [
+                d["code"],
+                d["computations"],
+                d["rows"],
+                d["first_as_of"] or "-",
+                d["last_as_of"] or "-",
+                f"{d['value_low'] or '-'} .. {d['value_high'] or '-'}",
+                (" .. ".join(d["proposed_bounds"]) if d["proposed_bounds"] else "-"),
+                d["base"] or "-",
+            ]
+        )
+    _echo_table(
+        ["CODE", "AS-OF DATES", "ROWS", "FROM", "THROUGH", "VALUES", "BOUNDS", "BASE"],
+        rows,
+        right=(1, 2),
+    )
+
+
+@indicators_composite.command("update")
+@_COMPOSITE_CODES
+@click.option(
+    "--as-of",
+    "as_of",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="Compute as of dates up to this one (default: every date an input gained "
+    "a vintage).",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Compute and report; write nothing at all, not even a run row.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_composite_update(ctx, codes, as_of, dry_run, fmt):
+    """Compute the composites as of every new date, and store what changed.
+
+    \b
+      fafnir indicators composite update --dry-run
+      fafnir indicators composite update
+      fafnir indicators composite update --composite EI_LEADING --as-of 2026-12-11
+
+    For each registered composite, every date after its last computation on which
+    a member gained a vintage is a computation: the composite as known that day,
+    from the vintages available before it, stored as the months whose value or
+    members present changed. The first run computes the whole history. A
+    composite the inventory lists and the registry does not is refused: measure
+    it, set its bounds and sync it first. Exits 0.
+    """
+    from fafnir.indicators import composite as cm
+    from fafnir.indicators import composite_run as cr
+    from fafnir.ingest.runlog import RunLog
+
+    day = as_of.date() if as_of else None
+    dsn = ctx.obj["config"].dsn
+    results = []
+    with Database(dsn) as database, Database(dsn) as reader:
+        targets = _composite_targets(database, codes)
+        if not targets:
+            raise click.ClickException("No composite is registered.")
+        try:
+            if dry_run:
+                for t in targets:
+                    results.append(cr.run(database, reader, t, as_of=day, dry_run=True))
+            else:
+                params = {"composites": [t.spec.code for t in targets], "as_of": day}
+                with RunLog(
+                    database,
+                    cr.RUN_SOURCE,
+                    cr.RUN_ENDPOINT,
+                    params=params,
+                    window_to=day,
+                ) as log:
+                    for t in targets:
+                        r = cr.run(database, reader, t, as_of=day, run_log=log)
+                        results.append(r)
+                        log.symbols_requested += 1
+                        params[t.spec.code] = r.as_dict()
+        except cm.CompositeRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+    _composite_echo(
+        fmt,
+        "composite update",
+        results,
+        "Dry run: nothing written." if dry_run else "Stored:",
+    )
+
+
+@indicators_composite.command("measure")
+@_COMPOSITE_CODES
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_composite_measure(ctx, codes, path, fmt):
+    """Compute each composite's whole history, write nothing, and propose bounds.
+
+    \b
+      fafnir indicators composite measure
+      fafnir indicators composite measure --composite EI_LAGGING --format json
+
+    For a composite the inventory lists, registered or not: the same computation
+    `update` makes, from every vintage loaded, with the range of the values it
+    would store and the bounds measure-lags' rule gives for them (the range
+    widened by half of it each way, to a round step). The bounds go into the
+    inventory by a reviewed pull request; `sync` then registers the composite.
+    """
+    from fafnir.indicators import composite as cm
+    from fafnir.indicators import composite_run as cr
+
+    _, inventory = _indicator_inventory(path)
+    dsn = ctx.obj["config"].dsn
+    results = []
+    with Database(dsn) as database, Database(dsn) as reader:
+        targets = _composite_targets(database, codes, inventory)
+        try:
+            for t in targets:
+                results.append(cr.run(database, reader, t, measure=True))
+        except cm.CompositeRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+    _composite_echo(fmt, "composite measure", results, "Measured (nothing written):")
+
+
+@indicators_composite.command("rebuild")
+@_COMPOSITE_CODES
+@click.option(
+    "--verify",
+    is_flag=True,
+    help="Recompute every stored computation and compare (required).",
+)
+@click.option(
+    "--no-flag",
+    is_flag=True,
+    help="Report a mismatch without writing the DQ flag.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_composite_rebuild(ctx, codes, verify, no_flag, fmt):
+    """Recompute the stored composites from the vintage table and compare.
+
+    \b
+      fafnir indicators composite rebuild --verify
+      fafnir indicators composite rebuild --verify --composite EI_LEADING
+
+    Each stored computation is rebuilt from the set its rule names (its inputs'
+    vintages available before its date, up to its high-water marks) and compared
+    with what is stored: the rows, members present, base and the counts of what
+    was read, and that no date an input gained a vintage lacks a computation. A
+    difference is an indicator_composite_mismatch flag (error), once per
+    composite and first date. Nothing is rewritten: the vintages are append-only,
+    and a change of method is a new derivation version. Exits 0 when every
+    composite matches, 1 otherwise.
+    """
+    import json
+
+    from fafnir.indicators import composite as cm
+    from fafnir.indicators import composite_run as cr
+
+    if not verify:
+        raise click.UsageError(
+            "Give --verify: the stored vintages are append-only, so a rebuild only "
+            "compares; a change of method is a new derivation version."
+        )
+    dsn = ctx.obj["config"].dsn
+    results = []
+    flagged = []
+    with (
+        Database(dsn) as database,
+        Database(dsn) as r1,
+        Database(dsn) as r2,
+        Database(dsn) as r3,
+    ):
+        targets = _composite_targets(database, codes)
+        try:
+            for t in targets:
+                result = cr.verify(database, (r1, r2, r3), t)
+                results.append(result)
+                if not no_flag and cr.flag(database, result):
+                    flagged.append(result.code)
+        except cm.CompositeRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+        database.commit()
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "command": "composite rebuild --verify",
+                    "composites": [r.as_dict() for r in results],
+                    "flagged": flagged,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        for r in results:
+            state = (
+                "matches"
+                if r.matches
+                else (
+                    f"{r.mismatches} difference(s) on {r.mismatching_dates} date(s), "
+                    f"first {r.first_mismatch}"
+                )
+            )
+            click.echo(
+                f"{r.code:<14} v{r.version} {r.computations} computations, "
+                f"{r.rows} rows: {state}"
+            )
+            for m in r.detail:
+                click.echo(f"  {json.dumps(m.as_dict(), sort_keys=True)}")
+        if flagged:
+            click.echo(f"Flagged ({cr.CHECK}): {', '.join(flagged)}")
+    if not all(r.matches for r in results):
+        ctx.exit(1)
+
+
 if __name__ == "__main__":
     main()
