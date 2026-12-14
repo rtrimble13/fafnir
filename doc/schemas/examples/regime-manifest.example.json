@@ -1,0 +1,278 @@
+{
+  "contract_version": 1,
+  "kind": "regime",
+  "run_id": "3b8e5f0a-7c21-4d9e-8f64-1a2b3c4d5e6f",
+  "run_type": "daily",
+  "as_of": "2026-12-14",
+  "reference_month": "2026-10-01",
+  "reference_age_months": 2,
+  "model": {
+    "name": "us_cycle_v1",
+    "version": "1",
+    "config_hash": "1ea07e6235b66393745fe7759cb6092de179b4f3ffcc32d7ba71da8f9ac6e5d2",
+    "document": {
+      "kind": "regime",
+      "name": "us_cycle_v1",
+      "input": {
+        "code": "EI_COINCIDENT",
+        "derivation_version": 1,
+        "transform": "log_diff"
+      },
+      "specification": {
+        "family": "markov_switching",
+        "states": [
+          "contraction",
+          "expansion"
+        ],
+        "switching": [
+          "mean",
+          "variance"
+        ],
+        "ar_order": 0,
+        "initial": "ergodic",
+        "identification": "contraction_lower_mean"
+      },
+      "window": {
+        "rule": "expanding",
+        "start_month": "1960-01-01",
+        "min_months": 120
+      },
+      "estimation": {
+        "method": "maximum_likelihood_hamilton_filter",
+        "optimizer": "scipy_bfgs",
+        "max_iter": 500,
+        "gtol": 1e-05,
+        "sigma_floor": 0.0001,
+        "floor_margin": 0.01
+      },
+      "starts": {
+        "split_quantiles": [
+          0.1,
+          0.2,
+          0.3
+        ],
+        "n_random": 7,
+        "seed": 20261206
+      },
+      "refusal": {
+        "grad_tolerance": 0.001,
+        "loglik_tolerance": 1e-06,
+        "min_agreeing_starts": 2
+      }
+    }
+  },
+  "input": {
+    "code": "EI_COINCIDENT",
+    "derivation_version": 1,
+    "transform": "log_diff",
+    "grid": "native",
+    "real_time": "strict",
+    "first_month": "1960-01-01",
+    "last_month": "2026-10-01",
+    "months": 802,
+    "last_realtime_start": "2026-12-11",
+    "dated_by_rule": 0,
+    "values_sha256": "5d1f3c0e9a7b2468ace013579bdf2468ace013579bdf2468ace013579bdf2468"
+  },
+  "window": {
+    "rule": "expanding",
+    "first_month": "1960-01-01",
+    "last_month": "2026-10-01",
+    "months": 802
+  },
+  "convergence": {
+    "status": "converged",
+    "reason": null,
+    "detail": null,
+    "best_start": 0,
+    "agreeing_starts": 9,
+    "loglik": 1931.4127,
+    "grad_norm": 2.1e-06,
+    "starts": [
+      {
+        "index": 0,
+        "origin": "quantile 0.1",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 18,
+        "loglik": 1931.4127,
+        "grad_norm": 2.1e-06
+      },
+      {
+        "index": 1,
+        "origin": "quantile 0.2",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 16,
+        "loglik": 1931.4127,
+        "grad_norm": 1.4e-06
+      },
+      {
+        "index": 2,
+        "origin": "quantile 0.3",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 17,
+        "loglik": 1931.4127,
+        "grad_norm": 3e-06
+      },
+      {
+        "index": 3,
+        "origin": "random 0",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 21,
+        "loglik": 1931.4127,
+        "grad_norm": 8.2e-07
+      },
+      {
+        "index": 4,
+        "origin": "random 1",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 24,
+        "loglik": 1928.0561,
+        "grad_norm": 4.4e-06
+      },
+      {
+        "index": 5,
+        "origin": "random 2",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 19,
+        "loglik": 1931.4127,
+        "grad_norm": 1.9e-06
+      },
+      {
+        "index": 6,
+        "origin": "random 3",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 20,
+        "loglik": 1931.4127,
+        "grad_norm": 2.6e-06
+      },
+      {
+        "index": 7,
+        "origin": "random 4",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 18,
+        "loglik": 1931.4127,
+        "grad_norm": 9.5e-07
+      },
+      {
+        "index": 8,
+        "origin": "random 5",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 22,
+        "loglik": 1931.4127,
+        "grad_norm": 3.3e-06
+      },
+      {
+        "index": 9,
+        "origin": "random 6",
+        "success": true,
+        "message": "Optimization terminated successfully.",
+        "iterations": 19,
+        "loglik": 1931.4127,
+        "grad_norm": 1.2e-06
+      }
+    ]
+  },
+  "code": {
+    "fu_version": "0.17.0",
+    "fu_git_sha": "0123abc"
+  },
+  "started_at": "2026-12-14T06:12:03Z",
+  "finished_at": "2026-12-14T06:12:05Z",
+  "host": "fafnir-db",
+  "inputs": [
+    {
+      "read": "panel_indicators",
+      "relations": [
+        "mart.fn_indicator_transform",
+        "mart.v_indicator_vintage",
+        "mart.v_indicator_series"
+      ],
+      "sources": [
+        {
+          "relation": "core.indicator_vintage",
+          "max_ingestion_run_id": 51877,
+          "latest_loaded_at": "2026-12-12T06:02:41Z",
+          "rows": 1288331
+        },
+        {
+          "relation": "core.nber_turn_announcement",
+          "max_ingestion_run_id": null,
+          "latest_loaded_at": "2026-12-06T14:20:00Z",
+          "rows": 70
+        }
+      ],
+      "read_at": "2026-12-14T06:12:03Z",
+      "fafnir_version": "3.41.0",
+      "as_of": "2026-12-14",
+      "read_basis": "as of",
+      "real_time": "strict",
+      "args": {
+        "as_of": "2026-12-14",
+        "codes": [
+          "EI_COINCIDENT"
+        ],
+        "panel": null,
+        "real_time": "strict",
+        "grid": "native",
+        "transform": "log_diff",
+        "start_date": "1960-01-01",
+        "end_date": null
+      }
+    }
+  ],
+  "outputs": [
+    {
+      "path": "probability.parquet",
+      "dataset": "probability",
+      "sha256": "9c4e1b7a2d5f80361e9a4c7b2d5f80361e9a4c7b2d5f80361e9a4c7b2d5f8036",
+      "row_count": 2,
+      "columns": [
+        {
+          "name": "as_of",
+          "type": "date32[day]"
+        },
+        {
+          "name": "reference_month",
+          "type": "date32[day]"
+        },
+        {
+          "name": "state",
+          "type": "string"
+        },
+        {
+          "name": "probability",
+          "type": "double"
+        }
+      ]
+    },
+    {
+      "path": "parameter.parquet",
+      "dataset": "parameter",
+      "sha256": "4a7d0e3b6c9f12584a7d0e3b6c9f12584a7d0e3b6c9f12584a7d0e3b6c9f1258",
+      "row_count": 6,
+      "columns": [
+        {
+          "name": "parameter",
+          "type": "string"
+        },
+        {
+          "name": "estimate",
+          "type": "double"
+        },
+        {
+          "name": "standard_error",
+          "type": "double"
+        }
+      ]
+    }
+  ]
+}

@@ -1,8 +1,9 @@
 # Schemas
 
 JSON Schemas (draft 2020-12) for the files fafnir exchanges with `fu`, the factor
-modelling utility ([ADR 0026](../adr/0026-factor-outputs-load-from-run-artifacts.md)),
-and with `norn`, the forecasting engine
+modelling utility ([ADR 0026](../adr/0026-factor-outputs-load-from-run-artifacts.md)
+for factor runs, [ADR 0036](../adr/0036-regime-probabilities-from-fu-artifacts.md) for
+regime runs), and with `norn`, the forecasting engine
 ([ADR 0039](../adr/0039-forecast-outputs-load-from-run-artifacts.md)). These are the
 authoritative copies. `fu` and `norn` vendor theirs byte for byte, and each
 repository tests its own fixtures against them. A change to one is a change in both
@@ -13,6 +14,7 @@ repositories, with a new version number in the file.
 | [`factor-manifest.schema.json`](factor-manifest.schema.json) | `manifest.json` of a run artifact: what `fu` computed, from what inputs, into which files | `contract_version` (2; 1 still read) |
 | [`factor-registry.schema.json`](factor-registry.schema.json) | The registry file `fu` exports and `fafnir factor registry sync` loads: factors and model versions | `registry_version` (1) |
 | [`forecast-manifest.schema.json`](forecast-manifest.schema.json) | `manifest.json` of a norn run artifact: what norn computed for one model version (or the realized set), from what inputs, into which files | `contract_version` (1) |
+| [`regime-manifest.schema.json`](regime-manifest.schema.json) | `manifest.json` of a fu regime run artifact: the filtered state probabilities of one month as known at one date, the model document, the input read, the window and the optimizer's record | `contract_version` (1) |
 | [`forecast-registry.schema.json`](forecast-registry.schema.json) | The registry file `norn registry export` writes and `fafnir forecast registry sync` loads: series, aggregates, asset classes and model versions | `registry_version` (1) |
 
 [`examples/`](examples/) holds one small valid file of each. The example manifest
@@ -63,3 +65,53 @@ methodology. It has no schema; it is a fixture both repositories copy.
 How the registry file's `config_hash` is computed is in
 [operations.md](../operations.md#the-forecast-model-hash): unlike the factor rule,
 the model's name is in the document.
+
+**The regime contract** (version 1; [ADR 0036](../adr/0036-regime-probabilities-from-fu-artifacts.md),
+fu ADR 0012). A regime run at as-of date `T` classifies the present: its artifact holds
+`probability.parquet`, the filtered probability of each state for one month, the
+*reference month* (the last month the input has as known at `T`), with parameters
+estimated on the expanding window ending there; and `parameter.parquet`, the six
+estimated parameters with their standard errors. Nothing else: the schema has no
+dataset for a smoothed probability, an in-sample path or a forward-projected
+probability (EI-R15), and fixes both files' columns and row counts. The manifest
+records:
+
+- `kind: "regime"`, the run id, the run type (`daily`, `backfill`, `research`), `T`,
+  the reference month and its age in months at `T`;
+- `model`: name, version, `config_hash` and the **model document** itself, so the
+  loader registers the version from the manifest and recomputes its hash;
+- `input`: the read (code, the composite's `derivation_version`, transform, grid,
+  real-time mode) and what it returned (first and last month, rows, the latest
+  `realtime_start`, the rows `dated_by_rule`, and the values' digest), which the loader
+  repeats as of `T` (`regime_input_mismatch`). A `daily` or `backfill` run reads
+  strict and has no row dated by rule; only a `research` run may read `dated`
+  (fu ADR 0012, decision 16);
+- `window`: the expanding estimation window;
+- `convergence`: the status, and for every start its origin, success, message,
+  iterations, log-likelihood and gradient norm. A `refused` run carries the rule that
+  failed and no files. fu writes no artifact for one (fu ADR 0012, decision 10); the
+  loader refuses one if it arrives (ADR 0036, decision 1);
+- the fu version and commit, and the lineage block of every read.
+
+The example manifest is a `daily` run of a model named `us_cycle_v1` on the coincident
+composite; its `config_hash` is its document's, and a test pins it. Its file
+checksums, counts and the input digest are illustrative.
+
+**The regime model hash.** `config_hash` is the sha256, as lower-case hex, of the
+UTF-8 bytes of the **canonical JSON** of `model.document`: object keys sorted, no
+whitespace between tokens, non-ASCII characters as themselves, a number with an
+integral value written as an integer and any other number in its shortest form that
+reads back to the same value, NaN and infinities refused. That is the factor model
+hash's serialization ([operations.md](../operations.md#the-model-hash),
+`fafnir.factor.registry.canonical_json`), applied to the whole document. Unlike the
+factor rule, the model's `name` is in the document, as in the forecast rule; the
+version label is not, so a version that changes nothing hashes as its predecessor and
+is refused as a duplicate. The example's document hashes to
+`1ea07e6235b66393745fe7759cb6092de179b4f3ffcc32d7ba71da8f9ac6e5d2`.
+
+**The input digest.** `input.values_sha256` is the sha256 of the canonical JSON (as
+above) of the rows the input read returned, in `obs_date` order, each a two-element
+array `[obs_date, value_exact]`: the observation date as `YYYY-MM-DD` and fafnir's
+decimal text of the value (`null` where the row has none). `[["1960-02-01","0.0031"],["1960-03-01","-0.0012"]]`
+hashes to `1ff19ce3bcd9c71552ed51ca27082a600ce66f5f0bfc9cc723e715adbe070354`, which
+a test pins on each side.
