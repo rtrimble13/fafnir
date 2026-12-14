@@ -2390,9 +2390,9 @@ defect in fu: the owner's. `run_missing` closes when a run after the vintage loa
 **The real-time path** is `mart.v_regime_realtime`: per model version and as-of
 date, the daily run, or the backfill run where there is none. The history before
 the first nightly run is the operator's backfill (`fu regime backfill`, then a load
-per artifact). Not built yet: the nightly step that runs fu when a composite gains
-a vintage (ADR 0036 §4), and the reads (`duk macro regime`, the API, MCP
-`macro_regime`), which follow in their own pull request.
+per artifact). Readers use `duk macro regime`, the API or MCP's `macro_regime`
+([indicators.md](indicators.md#regime-probabilities)). Not built yet: the nightly
+step that runs fu when a composite gains a vintage (ADR 0036 §4).
 
 ### `fafnir indicators pilot-review`
 

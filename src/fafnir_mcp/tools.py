@@ -1384,6 +1384,55 @@ def macro_calendar(
     )
 
 
+#: What macro_regime's rows are, said in its answer and its description (fafnir
+#: ADR 0036 §6): never a forecast (EI-R15).
+REGIME_NOTE = (
+    "Filtered probability; not a forecast. Each row is the probability of a state "
+    "(contraction, expansion) for reference_month, the last month the coincident "
+    "composite had at as_of, from a model estimated then on data known then. It "
+    "classifies a month already observed: never apply the fitted transition "
+    "probabilities forward to say what comes next (EI-R15). probability is "
+    "decimal text. lineage.as_of is the date read as of, or 'latest'."
+)
+
+
+def macro_regime(
+    *,
+    dsn: str,
+    as_of: Optional[str] = None,
+    latest: bool = False,
+    path: str = "realtime",
+    model: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> dict:
+    """The regime model's filtered probabilities, as ``duk macro regime``."""
+    from duk.datasource.macro import regime_probabilities as read
+
+    when = _macro_when(as_of, latest)
+    cap = clamp_limit(limit, DEFAULT_MAX_ROWS)
+    try:
+        answer = read(
+            dsn=dsn,
+            path=path,
+            model=model,
+            start_date=_parse_date(start_date, "start_date"),
+            end_date=_parse_date(end_date, "end_date"),
+            **when,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    from duk.macro_rows import exact_rows
+
+    return envelope(
+        exact_rows(answer.table),
+        max_rows=cap,
+        lineage=jsonable(answer.lineage),
+        note=REGIME_NOTE,
+    )
+
+
 # ---------------------------------------------------------------------------
 # ops profile -- the operational record (migration 0021, ADR 0010)
 # ---------------------------------------------------------------------------

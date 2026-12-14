@@ -20,8 +20,12 @@ NOWHERE = "host=invalid.invalid dbname=none"
     [(None, False), ("2024-03-15", True), ("", False)],
 )
 def test_an_indicator_read_states_its_time(as_of, latest):
-    for tool in (T.macro_panel, T.macro_series):
-        kwargs = {"code": "SYN"} if tool is T.macro_series else {"panel": "leading"}
+    for tool in (T.macro_panel, T.macro_series, T.macro_regime):
+        kwargs = {
+            T.macro_panel: {"panel": "leading"},
+            T.macro_series: {"code": "SYN"},
+            T.macro_regime: {},
+        }[tool]
         with pytest.raises(ToolError, match="say when"):
             tool(dsn=NOWHERE, as_of=as_of, latest=latest, **kwargs)
 
@@ -58,3 +62,16 @@ def test_the_calendar_needs_both_ends():
 def test_macro_dq_reads_only_the_indicator_checks():
     with pytest.raises(ToolError, match="indicator_"):
         T.macro_dq(dsn=NOWHERE, check_name="price_*")
+
+
+def test_macro_regime_says_it_is_not_a_forecast():
+    # The description an agent reads and the note every answer carries (ADR 0036
+    # §6, EI-R15).
+    import inspect
+
+    from fafnir_mcp import server
+
+    source = inspect.getsource(server.build_server)
+    assert "a filtered probability; not a forecast" in source
+    assert T.REGIME_NOTE.startswith("Filtered probability; not a forecast.")
+    assert "never apply the fitted transition" in T.REGIME_NOTE

@@ -16,9 +16,9 @@ series under a `third_party` licence is served only to the owner's own keys and
 server, and withheld, by name, from everyone else ([below](#licences-who-is-served-what)).
 
 The composites `EI_LEADING`, `EI_COINCIDENT` and `EI_LAGGING` (EI-13, #347) are
-read like any series ([below](#composites)). The regime model's runs (EI-14) are
-loaded and stored (`fafnir regime load`, [below](#regime-probabilities)); their
-reads (`duk macro regime`, the API, MCP `macro_regime`) are not built yet.
+read like any series ([below](#composites)). The regime model's filtered
+probabilities (EI-14) are read with `duk macro regime`, over the API, and with MCP's
+`macro_regime` ([below](#regime-probabilities)).
 
 ## The one rule: say when
 
@@ -102,6 +102,7 @@ duk macro panel leading --as-of 2024-03-15 --grid month_end --transform yoy \
 duk macro obs PAYEMS --as-of 2024-03-15  # one series, as known then
 duk macro vintages PAYEMS -s 2024-01-01 -e 2024-02-01 --latest   # its revisions
 duk macro calendar -s 2024-01-01 -e 2024-03-31                    # release dates
+duk macro regime --as-of 2024-03-15 --path run                     # the regime, as known then
 ```
 
 The flags are the library's arguments: `--as-of DATE` or `--latest`,
@@ -166,14 +167,15 @@ can choose: the key or the server decides, so an agent cannot ask its way past i
 
 ## Over the API and MCP
 
-The four reads are in `SERVED_READS`, so `duk macro` with `FAFNIR_API_URL` and
+The five reads are in `SERVED_READS`, so `duk macro` with `FAFNIR_API_URL` and
 `FAFNIR_API_KEY` reads exactly as it does over a DSN (the comparison is
 `test/fafnir_api/test_api_integration.py`). A value read of more than 250,000 rows
 is refused over the API, naming what to narrow; over a DSN there is no cap.
 
 MCP's read profile has `macro_catalogue` (the registry), `macro_panel`,
-`macro_series` (one series, or with `vintages=true` its revision history) and
-`macro_calendar`; the ops profile adds `macro_registry_status`,
+`macro_series` (one series, or with `vintages=true` its revision history),
+`macro_calendar` and `macro_regime` (the regime probabilities, [below](#regime-probabilities));
+the ops profile adds `macro_registry_status`,
 `macro_ingestion_runs` and `macro_dq`. An MCP read has no default time: it gives
 `as_of` or `latest=true`, or is refused. See [agent.md](agent.md#economic-indicators).
 
@@ -277,17 +279,26 @@ earlier month is re-filtered with parameters fitted later.
 date and state, from the daily run (or the backfill run where there is none). It is
 free of look-ahead by construction, because every row is what its own run knew.
 `mart.v_regime_run` has each run's window, convergence record and parameters.
-Over SQL, today:
 
-```sql
-SELECT as_of, reference_month, state, probability
-  FROM mart.v_regime_realtime
- WHERE model_name = 'us_cycle_v1' AND model_version = '1'
- ORDER BY as_of, state;
+```bash
+duk macro regime --latest                          # the real-time path to date
+duk macro regime --as-of 2024-03-15 -s 2020-01-01  # the path as known on a date
+duk macro regime --as-of 2024-03-15 --path run     # the last run known then
 ```
 
-`duk macro regime`, the HTTP API read and the MCP tool `macro_regime` come next
-(#349). The load and its checks are in [operations.md](operations.md#the-regime-runs-fafnir-regime-load).
+```python
+from duk.datasource.macro import regime_probabilities
+
+table, lineage = regime_probabilities(dsn=DSN, as_of="2024-03-15")
+assert lineage["probability"] == "filtered probability; not a forecast"
+```
+
+As of T the read serves the runs with `as_of <= T`: a run as of D read only values
+available before D, so it is known on D. A read says when (`as_of` or `latest`) and
+which model (`model="name@version"`; with none, the one version loaded, and more
+than one is refused). The API serves it as any read; MCP's `macro_regime` carries a
+note that the numbers are not a forecast. The load and its checks are in
+[operations.md](operations.md#the-regime-runs-fafnir-regime-load).
 
 ## Recession labels and NBER's dates
 

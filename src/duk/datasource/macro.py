@@ -1103,3 +1103,203 @@ def indicator_calendar(
             read_basis="the release calendar as it is now",
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# regime_probabilities (fafnir ADR 0036 §6; migration 0065, EI-14)
+# ---------------------------------------------------------------------------
+#: What every regime read is, in its lineage block and its MCP description: the
+#: state of a month already observed, never a projection (EI-R15).
+REGIME_LABEL = "filtered probability; not a forecast"
+REGIME_PATHS = ("realtime", "run")
+
+_REGIME_MODELS_SQL = (
+    "SELECT name, version, config_hash, input_code FROM mart.v_regime_model "
+    "ORDER BY name, version"
+)
+_REGIME_SQL = """
+    SELECT model_name, model_version, as_of, reference_month, reference_age_months,
+           state, probability, probability::text, run_type, run_id::text
+      FROM mart.v_regime_realtime
+     WHERE model_name = %(name)s AND model_version = %(version)s
+       AND (%(as_of)s::date IS NULL OR as_of <= %(as_of)s::date)
+       AND (%(start)s::date IS NULL OR as_of >= %(start)s::date)
+       AND (%(end)s::date IS NULL OR as_of <= %(end)s::date)
+     ORDER BY as_of, state
+"""
+_REGIME_STATE_SQL = """
+    SELECT max(ingestion_run_id) AS run, max(loaded_at) AS loaded, count(*) AS runs
+      FROM mart.v_regime_run
+     WHERE model_name = %(name)s AND model_version = %(version)s
+       AND run_type IN ('daily', 'backfill')
+"""
+
+
+def _regime_columns():
+    import pyarrow as pa
+
+    return [
+        ("model_name", pa.string()),
+        ("model_version", pa.string()),
+        ("as_of", pa.date32()),
+        ("reference_month", pa.date32()),
+        ("reference_age_months", pa.int32()),
+        ("state", pa.string()),
+        ("probability", pa.float64()),
+        ("probability_exact", pa.string()),
+        ("run_type", pa.string()),
+        ("run_id", pa.string()),
+    ]
+
+
+def _regime_model(cur, model: Optional[str]) -> dict:
+    """The model version a regime read is of: ``name@version`` as given, or the one
+    version loaded when none is named. More than one and none named is refused:
+    a read says which model it is."""
+    cur.execute(_REGIME_MODELS_SQL)
+    models = cur.fetchall()
+    labels = [f"{m['name']}@{m['version']}" for m in models]
+    if model is None:
+        if not models:
+            raise DataSourceError(
+                "this warehouse holds no regime run: none has been loaded "
+                "(`fafnir regime load`, fafnir ADR 0036)"
+            )
+        if len(models) > 1:
+            raise DataSourceError(
+                "more than one regime model version is loaded; name one with "
+                f"model='name@version': {', '.join(labels)}"
+            )
+        return models[0]
+    if "@" not in model:
+        raise DataSourceError(f"model is name@version, not {model!r}")
+    if model not in labels:
+        raise DataSourceError(
+            f"no regime model {model} is loaded"
+            + (f"; loaded: {', '.join(labels)}" if labels else "")
+        )
+    return models[labels.index(model)]
+
+
+@_served
+def regime_probabilities(
+    *,
+    dsn: str,
+    as_of: Optional[str | date] = None,
+    latest: bool = False,
+    path: str = "realtime",
+    model: Optional[str] = None,
+    start_date: Optional[str | date] = None,
+    end_date: Optional[str | date] = None,
+) -> Panel:
+    """The business-cycle regime model's filtered probabilities (fafnir ADR 0036
+    §2 and §6): a filtered probability; not a forecast.
+
+    Each run of the model (fu's ADR 0012) estimates it as known at its date
+    ``as_of`` on the expanding window ending there, and gives the filtered
+    probability of each state (``contraction``, ``expansion``) for its
+    ``reference_month``, the last month the composite had then. A run as of D read
+    only values available before D, so it is known on D; the read as of T serves
+    the runs with ``as_of <= T``. Nothing is projected forward: the fitted
+    transition probabilities are not applied past the reference month (EI-R15),
+    and no earlier month is re-filtered with later parameters.
+
+    ``path="realtime"`` (the default) is the real-time path, ``mart.v_regime_realtime``:
+    per as-of date the daily run, or the backfill run where there is none, never a
+    research run; ``start_date`` and ``end_date`` bound its as-of dates.
+    ``path="run"`` is the one run the path holds last at T (or latest): two rows.
+    ``model`` is ``name@version``; with none, the one version loaded (more than one
+    is refused). As every value read here, it reads as of a date or latest and
+    says which; neither, or both, is refused.
+
+    One row per run and state: ``model_name``, ``model_version``, ``as_of``,
+    ``reference_month``, ``reference_age_months``, ``state``, ``probability``
+    (float64) and ``probability_exact`` (its text), ``run_type``, ``run_id``.
+    The lineage block carries ``probability``: "filtered probability; not a
+    forecast", the model and its hash, the path, and the runs' table state.
+    """
+    when, _mode = _when(as_of, latest, None, "regime_probabilities")
+    if path not in REGIME_PATHS:
+        raise DataSourceError(f"path is one of {', '.join(REGIME_PATHS)}, not {path!r}")
+    start = _parse_date(start_date, "start date")
+    end = _parse_date(end_date, "end date")
+    if path == "run" and (start is not None or end is not None):
+        raise DataSourceError(
+            "path='run' reads the one run known at the date; start_date and "
+            "end_date bound the realtime path"
+        )
+    if start is not None and end is not None and end < start:
+        raise DataSourceError(f"end date {end} precedes start date {start}")
+    with _connect(dsn) as conn:
+        try:
+            with conn.cursor() as cur:
+                chosen = _regime_model(cur, model)
+                cur.execute(
+                    _REGIME_STATE_SQL,
+                    {"name": chosen["name"], "version": chosen["version"]},
+                )
+                state = cur.fetchone()
+            table = _read(
+                conn,
+                _REGIME_SQL,
+                {
+                    "name": chosen["name"],
+                    "version": chosen["version"],
+                    "as_of": when,
+                    "start": start,
+                    "end": end,
+                },
+                _regime_columns(),
+            )
+        except DataSourceError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- refusals are translated
+            if getattr(exc, "sqlstate", None) in ("42P01", "42883"):
+                raise DataSourceError(
+                    "this warehouse has no regime runs: they arrive with fafnir "
+                    "migration 0065 (`fafnir db migrate` on the host)"
+                ) from exc
+            raise
+    label = f"{chosen['name']}@{chosen['version']}"
+    if path == "run":
+        import pyarrow.compute as pc
+
+        if table.num_rows == 0:
+            raise DataSourceError(
+                f"no run of {label} is on the real-time path "
+                + ("yet" if latest else f"as of {when}")
+            )
+        last = pc.max(table.column("as_of"))
+        table = table.filter(pc.equal(table.column("as_of"), last))
+    return Panel(
+        table,
+        _lineage(
+            "regime_probabilities",
+            ["mart.v_regime_realtime", "mart.v_regime_model", "mart.v_regime_run"],
+            [
+                _lineage_source(
+                    "core.regime_run",
+                    state["run"],
+                    state["loaded"],
+                    runs=state["runs"],
+                )
+            ],
+            {
+                "as_of": "latest" if latest else when.isoformat(),
+                "path": path,
+                "model": model,
+                "start_date": _iso(start),
+                "end_date": _iso(end),
+            },
+            as_of="latest" if latest else when.isoformat(),
+            read_basis="latest" if latest else "as of",
+            probability=REGIME_LABEL,
+            model={
+                "name": chosen["name"],
+                "version": chosen["version"],
+                "config_hash": chosen["config_hash"],
+                "input_code": chosen["input_code"],
+            },
+            path=path,
+        ),
+    )

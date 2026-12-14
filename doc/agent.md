@@ -212,6 +212,7 @@ ADR 0008) only the first group. A tool the profile lacks does not exist on it
 | `macro_panel` | read | a panel's indicators as of a date or latest (one is required), on a grid, transformed; decimal text, with a lineage block (`duk macro panel`; [below](#economic-indicators)) |
 | `macro_series` | read | one indicator the same way (`duk macro obs`), or with `vintages` its revision history (`duk macro vintages`) |
 | `macro_calendar` | read | release dates in an explicit range, with each release's series (`duk macro calendar`) |
+| `macro_regime` | read | the business-cycle regime model: a filtered probability, not a forecast, of contraction and expansion for the latest observed month as known on each date; the real-time path or the last run (`duk macro regime`). Never project it forward |
 | `dq_queue`, `dq_triage`, `dq_totals` | ops | the DQ queue with detail and history |
 | `macro_registry_status`, `macro_ingestion_runs`, `macro_dq` | ops | the indicators' record: each series' state, last availability and age, and licence as served; the indicator loads; the `indicator_*` flags |
 | `ingestion_runs`, `watermarks`, `landing_payload`, `sharadar_files` | ops | the operational record |

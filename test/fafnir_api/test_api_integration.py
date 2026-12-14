@@ -16,6 +16,7 @@ import datetime as dt
 import os
 from datetime import date, timedelta
 from test.duk.test_db_fundamentals import _history, _price, _security, _year
+from test.fafnir import regime_artifacts as ra
 from test.fafnir.indicator_reads_fixture import Rows
 
 import pandas as pd
@@ -189,6 +190,9 @@ def indicators(indicator_db):
         "VALUES (%s, '2024-02-02'), (%s, '2024-03-08')",
         (release, release),
     )
+    # The regime runs (EI-14): a model version with daily, backfill and research
+    # runs, stored as `fafnir regime load` would.
+    ra.seed(indicator_db)
     return rows
 
 
@@ -378,6 +382,8 @@ def _cases(w) -> list[tuple[str, dict]]:
             "indicator_calendar",
             {"start_date": "2024-01-01", "end_date": "2024-12-31"},
         ),
+        # The regime read (EI-14): the real-time path as of a date.
+        ("regime_probabilities", {"as_of": "2024-04-30"}),
     ]
 
 
