@@ -11692,7 +11692,7 @@ def factor_status(ctx, disk_warn_pct, as_json):
 # ---------------------------------------------------------------------------
 @main.group()
 def forecast():
-    """The forecast platform: norn's registry (and, from VM-A7, its runs)."""
+    """The forecast platform: norn's registry, its runs and the forecast store."""
 
 
 @forecast.group("registry")
@@ -11829,6 +11829,208 @@ def forecast_registry_sync(ctx, path, dry_run, as_json):
         click.echo("Nothing to change: the registry already matches the file.")
     else:
         click.echo(f"Synced the forecast registry from {name}.")
+
+
+def _forecast_store(cfg):
+    from fafnir.forecast.store import Store
+
+    return Store(cfg.forecast_store_dir)
+
+
+@forecast.command("load")
+@click.argument(
+    "artifact", type=click.Path(exists=True, file_okay=False, path_type=str)
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Validate and check; stage, promote and publish nothing.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The result as one JSON object.")
+@click.pass_context
+def forecast_load(ctx, artifact, dry_run, as_json):
+    """Load one norn run artifact into the forecast store and tables.
+
+    \b
+      fafnir forecast load /var/fafnir/forecast-artifacts/<run_id> --dry-run
+      fafnir forecast load /var/fafnir/forecast-artifacts/<run_id>
+
+    Validate (the manifest, every file's checksum, rows, columns, encodings,
+    origins and run id, no unlisted file; the model version's registered hash,
+    family and status, its series, the securities, the sessions), stage the
+    files in the store, run the structural checks on the staged data, then
+    promote under a lock in one transaction and rename the files into place (ADR
+    0039 §3). The loader decides each origin's provenance from its own promotion
+    time: a live claim promoted after the next open is stored backfilled, and
+    the load says so (ADR 0040 §3). It designates the run origin by origin (ADR
+    0040 §4) and supersedes the runs it fully displaces. A run already loaded is
+    not loaded again (any rename a crash left is finished); the same run_id from
+    a different manifest is refused.
+
+    \b
+    Exit status (the factor loader's and norn's table):
+      0  loaded, or already loaded
+      1  unexpected error, the store or the filesystem included
+      2  usage error
+      3  the artifact failed validation; nothing was staged
+      4  a structural check failed on the staged data; nothing was promoted
+    """
+    import json
+
+    from fafnir.ingest import forecasts as loader
+
+    cfg = ctx.obj["config"]
+    result = loader.load_artifact(
+        cfg.dsn, _forecast_store(cfg), artifact, dry_run=dry_run
+    )
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), indent=2, default=str))
+    else:
+        err = result.exit_code != 0
+        click.echo(result.message, err=err)
+        for c in result.conditions[:20]:
+            click.echo(
+                f"  {c['severity']:5}  {c['check']}  {json.dumps(c['key'])}  "
+                f"{json.dumps(c['detail'], default=str)[:200]}",
+                err=err,
+            )
+        if len(result.conditions) > 20:
+            click.echo(f"  ... {len(result.conditions) - 20} more (--json)", err=err)
+        if result.origins:
+            click.echo(
+                f"  origins: {result.origins['live']} live, "
+                f"{result.origins['backfilled']} backfilled"
+            )
+        if result.designation.get("reasons"):
+            click.echo(
+                "  designated: "
+                + ", ".join(
+                    f"{k} {v}" for k, v in result.designation["reasons"].items()
+                )
+            )
+    ctx.exit(result.exit_code)
+
+
+@forecast.command("runs")
+@click.option(
+    "--model",
+    help="A model name, NAME@VERSION, or 'realized' for the realized set.",
+)
+@click.option(
+    "--since",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="Runs whose origins reach this date or later.",
+)
+@click.option(
+    "--provenance",
+    type=click.Choice(["live", "backfilled", "mixed"]),
+    help="Only runs the loader stored with this provenance.",
+)
+@click.option("-n", "--limit", type=int, default=50, show_default=True)
+@click.option("--json", "as_json", is_flag=True, help="The runs as JSON.")
+@click.pass_context
+def forecast_runs(ctx, model, since, provenance, limit, as_json):
+    """The loaded runs, newest first: model, type, origins, provenance, status,
+    and how many origins each is designated for."""
+    import json
+
+    from fafnir.db import repository as repo
+
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = repo.forecast_runs(
+            database,
+            model=model,
+            since=since.date() if since else None,
+            provenance=provenance,
+            limit=limit,
+        )
+    if as_json:
+        click.echo(json.dumps(rows, indent=2, default=str))
+        return
+    if not rows:
+        click.echo("No runs loaded.")
+        return
+    _echo_table(
+        [
+            "RUN",
+            "MODEL",
+            "TYPE",
+            "FROM",
+            "TO",
+            "PROVENANCE",
+            "STATUS",
+            "DESIGNATED",
+            "LOADED",
+        ],
+        [
+            [
+                r["run_id"],
+                f"{r['model']}@{r['version']}" if r["model"] else "(realized)",
+                r["run_type"],
+                str(r["date_from"]),
+                str(r["date_to"]),
+                r["provenance"]
+                + ("" if r["provenance"] == r["claimed_provenance"] else "*"),
+                r["status"],
+                str(r["designated_origins"]),
+                f"{r['loaded_at']:%Y-%m-%d %H:%M}",
+            ]
+            for r in rows
+        ],
+        right=(7,),
+    )
+    if any(r["provenance"] != r["claimed_provenance"] for r in rows):
+        click.echo(
+            "* norn claimed live; the loader stored the origins it promoted after "
+            "their next open as backfilled (ADR 0040 §3)."
+        )
+
+
+@forecast.command("verify")
+@click.option(
+    "--repair",
+    is_flag=True,
+    help="Finish unfinished renames; remove staging of unrecorded runs.",
+)
+@click.option(
+    "--quick",
+    is_flag=True,
+    help="Row counts from the footers only; skip the checksums.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The report as JSON.")
+@click.pass_context
+def forecast_verify(ctx, repair, quick, as_json):
+    """The forecast store against forecast.partition (ADR 0038 §2).
+
+    Every registered file is published with its rows and checksum; a file the
+    register says was removed is gone; nothing under the datasets is
+    unregistered; no staging is left over. --repair never deletes a published
+    file. Exits 0 when the store matches (after any repair), 4 when a problem
+    remains.
+    """
+    import json
+
+    from fafnir.ingest import forecasts as loader
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        report = loader.verify_store(
+            database, _forecast_store(cfg), repair=repair, deep=not quick
+        )
+        database.commit()
+    if as_json:
+        click.echo(json.dumps(report.as_dict(), indent=2, default=str))
+    else:
+        click.echo(f"{_plural(report.checked, 'registered file')} checked.")
+        for label, items in (
+            ("Repaired", report.repaired),
+            ("Problem", report.problems),
+        ):
+            for item in items:
+                click.echo(f"  {label}: {json.dumps(item, default=str)}")
+        if not report.problems:
+            click.echo("The store matches its register.")
+    ctx.exit(report.exit_code)
 
 
 @main.group()
