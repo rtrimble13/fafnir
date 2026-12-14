@@ -2065,15 +2065,15 @@ Its down migration refuses while any composite computation is stored: purge the
 composites first. It restores every replaced function and view as 0057 and 0058
 wrote them (a test compares the texts).
 
-### Applying migration 0063
+### Applying migration 0064
 
-`0063_regime` (3.42.0, EI-14) adds the regime tables (`core.regime_model`,
+`0064_regime` (3.44.0, EI-14) adds the regime tables (`core.regime_model`,
 `core.regime_run`, `core.regime_probability`, append-only by trigger) and their
 mart views, `mart.v_regime_realtime` among them. It writes no row and replaces
 nothing, so it takes seconds:
 
 ```bash
-sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0063 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0064 pending
 sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
 ```
 
@@ -2352,7 +2352,7 @@ EI-14, [#349](https://github.com/rtrimble13/fafnir/issues/349)) is estimated by 
 loaded here. What is stored is the **filtered probability** of each state
 (contraction, expansion) for the run's reference month, the last month the composite
 had as of T: a filtered probability, not a forecast. The tables are in
-[the data dictionary](data_dictionary.md#regime-runs-migration-0063-ei-14).
+[the data dictionary](data_dictionary.md#regime-runs-migration-0064-ei-14).
 
 ```bash
 fafnir regime load /var/fafnir/regime-artifacts/<run_id> --dry-run

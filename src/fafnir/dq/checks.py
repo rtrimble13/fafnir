@@ -2626,7 +2626,7 @@ INDICATOR_CHECKS = {
 
 
 # ---------------------------------------------------------------------------
-# Regime runs (core.regime_*; ADR 0036 §5, migration 0063)
+# Regime runs (core.regime_*; ADR 0036 §5, migration 0064)
 #
 # ``regime_input_mismatch`` and ``regime_probability_invalid`` are written by
 # ``fafnir regime load`` (fafnir.regime.load), which refuses the run: they are in
@@ -2642,7 +2642,7 @@ REGIME_LOADER_CHECKS = ("regime_input_mismatch", "regime_probability_invalid")
 
 
 def regime_tables_exist(db: Database) -> bool:
-    """Whether the regime tables exist (migration 0063)."""
+    """Whether the regime tables exist (migration 0064)."""
     return bool(db.fetchval("SELECT to_regclass('core.regime_run') IS NOT NULL"))
 
 
@@ -3156,7 +3156,7 @@ def run_all(
     checks that read files use). The indicator checks' keys follow them
     (``include_indicators``, migration 0057, ADR 0035 §4; ``today`` is the date
     they judge on, US Eastern today by default), and the regime check's is the last
-    (``include_regime``, migration 0063, ADR 0036 §5; it needs the indicator tables
+    (``include_regime``, migration 0064, ADR 0036 §5; it needs the indicator tables
     too, and judges on the same date).
     """
     out = {
@@ -3194,7 +3194,7 @@ def run_all(
     day = (today or indicator_today()) if run_ind else None
     for key, check in INDICATOR_CHECKS.items():
         out[key] = check(db, day) if run_ind else 0
-    # The regime check's key comes last (0063), on the same terms.
+    # The regime check's key comes last (0064), on the same terms.
     run_regime = include_regime and run_ind and regime_tables_exist(db)
     for key, check in REGIME_CHECKS.items():
         out[key] = check(db, day) if run_regime else 0

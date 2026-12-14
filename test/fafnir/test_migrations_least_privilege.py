@@ -316,7 +316,7 @@ CLIENT_MART_RELATIONS = (
     # reads as norn_app, a fafnir_app member. `forecast` itself is in
     # FORBIDDEN_TO_APP.
     *(f"mart.v_forecast_{v}" for v in FORECAST_VIEWS),
-    # The regime runs (0063, ADR 0036): the model versions, the runs, their
+    # The regime runs (0064, ADR 0036): the model versions, the runs, their
     # probabilities and the real-time path that duk macro regime, the API and MCP
     # serve.
     "mart.v_regime_model",
@@ -402,7 +402,7 @@ FORBIDDEN_TO_APP = (
     # The forecast schema: mart.v_forecast_* expose it, and forecast.run's manifest
     # and input lineage are the operations tier's alone.
     *(f"forecast.{t}" for t in FORECAST_TABLES),
-    # The regime tables (0063): mart.v_regime_* expose them, and a run's manifest
+    # The regime tables (0064): mart.v_regime_* expose them, and a run's manifest
     # and input lineage are the operations tier's alone.
     "core.regime_model",
     "core.regime_run",
@@ -672,7 +672,7 @@ OPS_READABLE = (
     "forecast.partition",
     "forecast.model_def",
     "forecast.diagnostic",
-    # The regime run record (0063): what a run read, and its manifest.
+    # The regime run record (0064): what a run read, and its manifest.
     "core.regime_model",
     "core.regime_run",
     "core.regime_probability",
