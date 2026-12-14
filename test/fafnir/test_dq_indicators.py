@@ -479,5 +479,7 @@ def test_run_all_runs_the_indicator_checks_last_and_only_when_asked(indicator_db
     off = checks.run_all(indicator_db, include_indicators=False)
     assert all(off[k] == 0 for k in checks.INDICATOR_CHECKS)
     out = checks.run_all(indicator_db, today=D("2024-02-10"))
-    assert list(out)[-len(checks.INDICATOR_CHECKS) :] == list(checks.INDICATOR_CHECKS)
+    # The regime check's key alone follows them (0065, EI-14).
+    n, r = len(checks.INDICATOR_CHECKS), len(checks.REGIME_CHECKS)
+    assert list(out)[-n - r : -r] == list(checks.INDICATOR_CHECKS)
     assert out["indicator_out_of_range"] == 1

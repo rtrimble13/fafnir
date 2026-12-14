@@ -13778,5 +13778,71 @@ def indicators_composite_rebuild(ctx, codes, verify, no_flag, fmt):
         ctx.exit(1)
 
 
+# ---------------------------------------------------------------------------
+# fafnir regime (ADR 0036; EI-14)
+# ---------------------------------------------------------------------------
+@main.group()
+def regime():
+    """The business-cycle regime model's runs, loaded from fu (ADR 0036).
+
+    fu estimates the model and writes a run artifact; fafnir loads it. What is
+    stored is the filtered probability of the run's reference month as known at its
+    as-of date: a filtered probability, not a forecast (EI-R15).
+    """
+
+
+@regime.command("load")
+@click.argument(
+    "artifact", type=click.Path(exists=True, file_okay=False, path_type=str)
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Validate, repeat the input read and check; write nothing.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The result as one JSON object.")
+@click.pass_context
+def regime_load(ctx, artifact, dry_run, as_json):
+    """Load one fu regime run artifact into core.regime_*.
+
+    \b
+      fafnir regime load /var/fafnir/regime-artifacts/<run_id> --dry-run
+      fafnir regime load /var/fafnir/regime-artifacts/<run_id>
+
+    Validate the manifest against the regime contract (a converged run, the model
+    document's hash, exactly probability.parquet and parameter.parquet, the
+    reference month's probabilities alone), check the model against the registry,
+    repeat the composite read as of the run's date and require the same rows
+    (regime_input_mismatch), check the probabilities (regime_probability_invalid),
+    then register a new model version and record the run in one transaction (ADR
+    0036 §3). A run already loaded is not loaded again; the same run_id from a
+    different manifest is refused.
+
+    \b
+    Exit status (fu's table, as `fafnir factor load`):
+      0  loaded, or already loaded
+      1  unexpected error
+      2  usage error
+      3  the artifact failed validation, or conflicts with the registry
+      4  a regime DQ check refused it; its flag is written
+    """
+    import json
+
+    from fafnir.regime import load as loader
+
+    cfg = ctx.obj["config"]
+    result = loader.load_regime_artifact(cfg.dsn, artifact, dry_run=dry_run)
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), indent=2, default=str))
+    else:
+        click.echo(result.message, err=result.exit_code != 0)
+        for c in result.conditions:
+            click.echo(
+                f"  error  {c['check']}  {json.dumps(c['detail'], default=str)}",
+                err=result.exit_code != 0,
+            )
+    ctx.exit(result.exit_code)
+
+
 if __name__ == "__main__":
     main()

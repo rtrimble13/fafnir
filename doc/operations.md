@@ -2065,6 +2065,21 @@ Its down migration refuses while any composite computation is stored: purge the
 composites first. It restores every replaced function and view as 0057 and 0058
 wrote them (a test compares the texts).
 
+### Applying migration 0065
+
+`0065_regime` (3.44.0, EI-14) adds the regime tables (`core.regime_model`,
+`core.regime_run`, `core.regime_probability`, append-only by trigger) and their
+mart views, `mart.v_regime_realtime` among them. It writes no row and replaces
+nothing, so it takes seconds:
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0065 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
+```
+
+Its down migration refuses while any regime run or model is stored: they are the
+real-time path, which a rollback would lose.
+
 ### `fafnir indicators sync`
 
 ```bash
@@ -2328,6 +2343,56 @@ and cb_style_v1 with other members is a new derivation version (ADR 0033 §5).
 **The composites are not judged by the SQL checks or dorq** (derived vintages
 are skipped, as for the derived spreads); `rebuild --verify` is their check.
 Their bounds are required by `sync` and read by no check today.
+
+### The regime runs: `fafnir regime load`
+
+The business-cycle regime model ([ADR 0036](adr/0036-regime-probabilities-from-fu-artifacts.md);
+EI-14, [#349](https://github.com/rtrimble13/fafnir/issues/349)) is estimated by fu
+(`fu regime compute --as-of T`, its ADR 0012) on a composite as known at T, and
+loaded here. What is stored is the **filtered probability** of each state
+(contraction, expansion) for the run's reference month, the last month the composite
+had as of T: a filtered probability, not a forecast. The tables are in
+[the data dictionary](data_dictionary.md#regime-runs-migration-0065-ei-14).
+
+```bash
+fafnir regime load /var/fafnir/regime-artifacts/<run_id> --dry-run
+fafnir regime load /var/fafnir/regime-artifacts/<run_id> [--json]
+```
+
+The load validates the manifest against the regime contract
+([schemas/README.md](schemas/README.md)), refuses a run that did not converge,
+recomputes the model's hash from its document, and refuses any file but
+`probability.parquet` and `parameter.parquet` and any probability row but the
+reference month's: a smoothed probability or an in-sample path cannot come in. A
+model version is registered from its first run; a label already registered with
+another document, or a document registered under another label, is refused, as is
+a second daily (or backfill) run of a model for the same date. Then it **repeats
+the input read**: the composite as of T through duk, with the arguments the
+manifest's first lineage block records, and requires the same digest of
+`[obs_date, value_exact]`, months, latest `realtime_start`, rows dated by rule and
+derivation version. Loading is idempotent by run id. Exit codes: 0 loaded or
+already loaded, 1 unexpected, 2 usage, 3 invalid or a registry conflict (nothing
+written), 4 a DQ check refused it (its flag is written; nothing else).
+
+| Check | Fires when | Severity | Key |
+|---|---|---|---|
+| `regime_input_mismatch` | the load's repeated read differs from the manifest's input record, or fafnir refuses the read (the run used data fafnir would not serve as of T) | error | `run_id`, `model` |
+| `regime_probability_invalid` | a probability outside [0, 1], or the two not summing to 1 within 1e-9 | error | `run_id`, `model` |
+| `regime_run_missing` | `fafnir dq run`: a model version with a daily run whose input composite has a vintage, available on D, that no daily or backfill run as of a date after D has used, judged from D + 2 (a night's grace) | warn | `model`, `available_on` |
+
+**Triage.** `input_mismatch`: compare the detail's two sides. A late load of the
+composite's members (the composite recomputed as of an earlier date) or a run made
+against another warehouse is the usual cause; recompute the run with fu as of the
+same date and load it, then resolve the flag by hand. `probability_invalid` is a
+defect in fu: the owner's. `run_missing` closes when a run after the vintage loads
+(the loader closes it, as does `fafnir dq recheck`).
+
+**The real-time path** is `mart.v_regime_realtime`: per model version and as-of
+date, the daily run, or the backfill run where there is none. The history before
+the first nightly run is the operator's backfill (`fu regime backfill`, then a load
+per artifact). Not built yet: the nightly step that runs fu when a composite gains
+a vintage (ADR 0036 §4), and the reads (`duk macro regime`, the API, MCP
+`macro_regime`), which follow in their own pull request.
 
 ### `fafnir indicators pilot-review`
 

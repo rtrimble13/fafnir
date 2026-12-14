@@ -1162,6 +1162,7 @@ def test_the_classification_checks_find_what_they_say_and_recheck_closes_them(db
         len(checks.ATTRIBUTE_CHECKS)
         + len(checks.FACTOR_CHECKS)
         + len(checks.INDICATOR_CHECKS)
+        + len(checks.REGIME_CHECKS)
     )
     assert list(out)[-6 - tail : -tail] == list(checks.CLASSIFICATION_CHECKS)
     assert [f["security_id"] for f in _flags(db, "classification_missing")] == [loner]

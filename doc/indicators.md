@@ -16,7 +16,9 @@ series under a `third_party` licence is served only to the owner's own keys and
 server, and withheld, by name, from everyone else ([below](#licences-who-is-served-what)).
 
 The composites `EI_LEADING`, `EI_COINCIDENT` and `EI_LAGGING` (EI-13, #347) are
-read like any series ([below](#composites)). Not built yet: the regime read (EI-14).
+read like any series ([below](#composites)). The regime model's runs (EI-14) are
+loaded and stored (`fafnir regime load`, [below](#regime-probabilities)); their
+reads (`duk macro regime`, the API, MCP `macro_regime`) are not built yet.
 
 ## The one rule: say when
 
@@ -260,6 +262,32 @@ the highest vintage id, the latest availability, and the dated winners) and
 and Treasury load time that, with `available_on` before the date, name the set
 exactly). `mart.v_indicator_composite_value` gives each row's members present and
 null reason.
+
+## Regime probabilities
+
+The business-cycle regime model (ADR 0036; fu's ADR 0012) is a two-state
+Markov-switching model on the coincident composite, estimated by fu as known at
+each as-of date T on the expanding window ending at T. fafnir stores, per run, the
+**filtered probability** of contraction and expansion for the reference month, the
+last month the composite had as of T. A filtered probability is not a forecast:
+nothing here projects the fitted transition probabilities forward (EI-R15), and no
+earlier month is re-filtered with parameters fitted later.
+
+`mart.v_regime_realtime` is the real-time path: one row per model version, as-of
+date and state, from the daily run (or the backfill run where there is none). It is
+free of look-ahead by construction, because every row is what its own run knew.
+`mart.v_regime_run` has each run's window, convergence record and parameters.
+Over SQL, today:
+
+```sql
+SELECT as_of, reference_month, state, probability
+  FROM mart.v_regime_realtime
+ WHERE model_name = 'us_cycle_v1' AND model_version = '1'
+ ORDER BY as_of, state;
+```
+
+`duk macro regime`, the HTTP API read and the MCP tool `macro_regime` come next
+(#349). The load and its checks are in [operations.md](operations.md#the-regime-runs-fafnir-regime-load).
 
 ## Recession labels and NBER's dates
 

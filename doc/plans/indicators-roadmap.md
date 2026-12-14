@@ -62,7 +62,7 @@
 | [EI-8](https://github.com/rtrimble13/fafnir/milestone/24) | Backfill: pilot, review, full core | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 | in progress: the pilot ran and was reviewed 2026-12-12 (#343, recommendations agreed); the full core load (#344) is synced (PR #416), calendared and dumped, its backfill awaiting the owner's confirmation |
 | [EI-9](https://github.com/rtrimble13/fafnir/milestone/25) | Automation and the operations skill | EI-8 | EI-R9, EI-R12 | in progress: the nightly step (#345: calendar re-read and `ingest indicators`, 3.37.0) is built; the skill (#346) is drafted; exit: three clean nights after the full core load |
 | [EI-13](https://github.com/rtrimble13/fafnir/milestone/26) | Composites | EI-4, EI-8 (pilot) | EI-R1, EI-R3, EI-R4 | built (3.39.0, migration 0062): #347; the operator migrates, measures the bounds, syncs them by a reviewed inventory change, then runs `composite update` and `rebuild --verify` ([operations.md](../operations.md#the-composites-fafnir-indicators-composite)); the exit criteria wait for #344's load |
-| [EI-14](https://github.com/rtrimble13/fafnir/milestone/27) | Regime probabilities (fafnir's part) | EI-13; fu's regime model | EI-R1, EI-R3, EI-R4, EI-R5, EI-R15 | not started |
+| [EI-14](https://github.com/rtrimble13/fafnir/milestone/27) | Regime probabilities (fafnir's part) | EI-13; fu's regime model | EI-R1, EI-R3, EI-R4, EI-R5, EI-R15 | in progress: the contract (#348, #425), the tables, `fafnir regime load` and the DQ checks (#349, 3.44.0); the reads, the nightly step and the backfill are open |
 | [EI-12](https://github.com/rtrimble13/fafnir/milestone/28) | Documentation and handover (fafnir's part) | all | EI-R8, EI-R11 | not started |
 
 The other milestones belong to other repositories:
