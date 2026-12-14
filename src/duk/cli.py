@@ -3803,7 +3803,12 @@ PANEL_NAMES = (
     "filings",
     "attribute-snapshots",
     "bars",
+    "calendar",
+    "treasury-rates",
 )
+
+#: The bulk reads that cover no securities.
+_PANELS_WITHOUT_SECURITIES = ("rates", "calendar", "treasury-rates")
 
 
 def _comma_list(value: str | None) -> list[str] | None:
@@ -3837,6 +3842,16 @@ def _comma_list(value: str | None) -> list[str] | None:
     help="classification: name a loaded industry map version to add its industries",
 )
 @click.option(
+    "--exchange",
+    help="calendar: the venue (default NYSE)",
+)
+@click.option(
+    "--as-of",
+    "as_of",
+    help="treasury-rates: the curve as known on this date (YYYY-MM-DD); "
+    "default the latest vintage of everything",
+)
+@click.option(
     "-o",
     "--output",
     type=click.Path(file_okay=False),
@@ -3859,6 +3874,8 @@ def panel(
     security_ids,
     items,
     map_version,
+    exchange,
+    as_of,
     output,
     output_json,
 ):
@@ -3866,13 +3883,16 @@ def panel(
     A bulk point-in-time read: a universe at a time, as Parquet, with its lineage.
 
     NAME is one of prices, statements, universe, classification or rates (fafnir
-    ADR 0025), filings or attribute-snapshots (ADR 0030), or bars (adjusted open,
-    high, low and close, ADR 0041). Each writes NAME.parquet into --output and,
+    ADR 0025), filings or attribute-snapshots (ADR 0030), bars (adjusted open,
+    high, low and close, ADR 0041), or calendar and treasury-rates (a venue's
+    calendar, and the stored Treasury curve as known on --as-of: the rows of
+    `duk tc` and `duk yc -S db` with a lineage block). Each writes NAME.parquet into --output and,
     beside it, NAME.lineage.json: the relations read, the state of the fact tables
     behind them (highest ingestion run, latest load), when the read ran, the fafnir
     that served it and its arguments.
     statements also writes NAME.splits.parquet, the share splits that restate its
-    share counts. --json prints the lineage block.
+    share counts; treasury-rates writes NAME.tenors.parquet, what the warehouse
+    holds for each tenor. --json prints the lineage block.
 
     Numbers are float64: these reads feed a statistical model. For exact decimals
     use the per-security commands with --exact. Meant for a database connection
@@ -3888,6 +3908,9 @@ def panel(
       duk panel filings -s 2024-01-01 -e 2024-12-31 -o panels/
       duk panel attribute-snapshots -s 2024-01-01 -e 2024-12-31 -o panels/
       duk panel bars -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel calendar -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel treasury-rates -s 2024-01-01 -e 2024-12-31 --as-of 2024-12-31 \\
+          -o panels/
     """
     logger = ctx.obj.get("logger", logging.getLogger("duk"))
     if verbose:
@@ -3909,6 +3932,8 @@ def panel(
         "filings",
         "attribute-snapshots",
         "bars",
+        "calendar",
+        "treasury-rates",
     ):
         if not start_date or not end_date:
             raise click.UsageError(f"panel {name} needs --start-date and --end-date")
@@ -3916,8 +3941,8 @@ def panel(
     elif start_date or end_date:
         raise click.UsageError("panel classification reads every interval: no dates")
     if ids is not None:
-        if name == "rates":
-            raise click.UsageError("panel rates has no securities")
+        if name in _PANELS_WITHOUT_SECURITIES:
+            raise click.UsageError(f"panel {name} has no securities")
         try:
             kwargs["security_ids"] = [int(i) for i in ids]
         except ValueError:
@@ -3933,6 +3958,14 @@ def panel(
         kwargs["map_version"] = map_version
     elif map_version:
         raise click.UsageError("--map-version is for panel classification")
+    if name == "calendar":
+        kwargs["exchange"] = exchange or "NYSE"
+    elif exchange:
+        raise click.UsageError("--exchange is for panel calendar")
+    if name == "treasury-rates":
+        kwargs["as_of"] = as_of
+    elif as_of:
+        raise click.UsageError("--as-of is for panel treasury-rates")
     from duk.datasource import panels
 
     try:
@@ -4407,6 +4440,11 @@ def factor_returns_cmd(
 )
 @click.option("-s", "--start-date", required=True, help="First session (YYYY-MM-DD)")
 @click.option("-e", "--end-date", required=True, help="Last session (YYYY-MM-DD)")
+@click.option(
+    "--delisted-only",
+    is_flag=True,
+    help="Only the rows whose return is an imputed delisting return",
+)
 @click.pass_context
 def factor_specific_cmd(
     ctx,
@@ -4421,6 +4459,7 @@ def factor_specific_cmd(
     symbols_file,
     start_date,
     end_date,
+    delisted_only,
 ):
     """
     Specific returns and specific risk per security and session.
@@ -4429,7 +4468,8 @@ def factor_specific_cmd(
     read them from --symbols-file, one or more per line, for a portfolio's
     securities. Specific risk is daily: the EWMA of the security's own specific
     returns, or the structural fallback where its history is short
-    (specific_risk_structural).
+    (specific_risk_structural). --delisted-only keeps the rows whose total return
+    is fu's imputed delisting return (return_imputed).
 
     \b
     Examples:
@@ -4453,6 +4493,8 @@ def factor_specific_cmd(
         security_ids=[sid for _, sid in securities],
         start_date=start_date,
         end_date=end_date,
+        # Sent only when asked, so a host on an older release still answers the rest.
+        **({"delisted_only": True} if delisted_only else {}),
     )
     _emit_factor(
         panel,

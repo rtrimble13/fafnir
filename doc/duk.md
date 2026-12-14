@@ -895,6 +895,8 @@ panel NAME` command:
 | `filings` | `panel_filings(start_date, end_date, security_ids=None)` | landed EDGAR header and security | Every header filed on or before `end_date`, those before `start_date` included (fafnir 3.20.0, [ADR 0030](adr/0030-estimation-universe-attributes-point-in-time.md)) |
 | `attribute-snapshots` | `panel_attribute_snapshots(start_date, end_date, security_ids=None)` | security and recorded change | The state in force on `start_date` (dated `start_date`) and each change recorded after it; nothing before the first snapshot (ADR 0030) |
 | `bars` | `panel_bars(start_date, end_date, security_ids=None)` | security and bar | Adjusted open, high, low and close under today's factors; the previous bar as `prices` finds it ([below](#bars--adjusted-open-high-low-and-close); fafnir 3.23.0, [ADR 0041](adr/0041-panel-bars-bulk-ohlc-read.md)) |
+| `calendar` | `panel_calendar(start_date, end_date, exchange="NYSE")` | day the venue's calendar marks | `duk tc`'s rows; the calendar has no history, so its state is a digest ([below](#calendar-and-treasury-rates--the-calendar-and-the-curve-with-a-lineage-block); fafnir#396) |
+| `treasury-rates` | `panel_treasury_rates(start_date, end_date, as_of=None)` | observation date and tenor | `duk yc -S db`'s rows; with `as_of`, each value at its latest vintage published on or before it ([below](#calendar-and-treasury-rates--the-calendar-and-the-curve-with-a-lineage-block); fafnir#396) |
 
 ```bash
 duk panel prices -s 2024-01-01 -e 2024-12-31 -o panels/
@@ -904,6 +906,8 @@ duk panel universe -s 2024-01-01 -e 2024-12-31 -o panels/ --json   # prints the 
 duk panel filings -s 2024-01-01 -e 2024-12-31 -o panels/
 duk panel attribute-snapshots -s 2024-01-01 -e 2024-12-31 -o panels/
 duk panel bars -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel calendar -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel treasury-rates -s 2024-01-01 -e 2024-12-31 --as-of 2024-12-31 -o panels/
 ```
 
 `filings` is fu's contract (its ADR 0003, M4b amendment): columns `security_id`,
@@ -919,7 +923,8 @@ forms; fafnir interprets none. `attribute-snapshots` has the columns
 past the row limit; name `--security-ids` there, or read over a database connection.
 
 Each writes `NAME.parquet` and, beside it, `NAME.lineage.json`; `statements` also
-writes `statements.splits.parquet`. `--security-ids 2,5` narrows a read; without it
+writes `statements.splits.parquet`, and `treasury-rates` writes
+`treasury-rates.tenors.parquet`. `--security-ids 2,5` narrows a read; without it
 a read covers every security it applies to. In Python:
 
 ```python
@@ -1068,6 +1073,44 @@ highest ingestion run and latest load with their count, and the state of
 past 250,000 rows, estimated as for `prices` (6,000 securities when none are named);
 it is not an MCP tool, like the other panel reads.
 
+### `calendar` and `treasury-rates` — the calendar and the curve, with a lineage block
+
+The rows of `calendar_days` (`duk tc`) and `treasury_rates` (`duk yc -S db`) as
+panels, each with the lineage block a run manifest records (fafnir#396, for norn's
+manifests: [forecast-manifest.schema.json](schemas/forecast-manifest.schema.json)'s
+`lineage_block`, the same shape as the factor manifest's). `calendar_days` and
+`treasury_rates` keep their shape: these are reads beside them, not changes to them.
+
+**`calendar`** has the columns `date`, `is_open` and `session_note`, for
+`--exchange` (default NYSE) between the two dates. A day with no row inside the
+calendar's span is a closed day; outside it, unknown. `ref.trading_calendar` is
+seeded and corrected by migrations, never by an ingestion run, so its source has no
+run and no load time: `max_ingestion_run_id` and `latest_loaded_at` are null. Its
+state is stated instead, for the whole venue, not the range read: `rows`,
+`open_days`, `closed_days`, `first_date`, `last_date` and `content_sha256`, a
+SHA-256 over every row in date order as `date|is_open|session_note` lines. Two reads
+with the same digest read the same calendar; a closure added anywhere moves it.
+
+**`treasury-rates`** has the columns `date` (the observation date), `tenor`,
+`tenor_months`, `series_code`, `value` (percent per annum, float64), `vintage_date`
+and `vintage_source`. With `as_of` (`--as-of`) it reads the curve as it was known
+then (`mart.fn_treasury_rate_as_of`): no vintage after `as_of` is returned. Without
+it, the latest vintage of everything (`mart.v_treasury_rate`), which a point-in-time
+reader must not use; the block's first relation says which was read, and its `args`
+carry `as_of`. `extras["tenors"]` is what the warehouse holds per tenor
+(`observations`, counting every vintage, `first_obs_date`, `last_obs_date`). The
+sources are the stored observations' state, as the `rates` panel reports it.
+
+```python
+from duk.datasource import panels
+
+table, lineage = panels.panel_treasury_rates(dsn=dsn, start_date="2024-11-25",
+                                             end_date="2024-12-31", as_of="2024-12-31")
+calendar, lineage = panels.panel_calendar(dsn=dsn, start_date="2024-01-01",
+                                          end_date="2024-12-31")
+lineage["sources"][0]["content_sha256"]
+```
+
 ## `factor` — the factor API
 
 What `fafnir factor load` stored from `fu`'s runs (roadmap milestone M7; ADRs
@@ -1081,7 +1124,7 @@ security-level panels from the factor store, and the small results from the
 | `duk factor models` | `factor_models(model=None)` | one row per model version and factor, in position order: status, configuration hash, role, first fully observed date |
 | `duk factor exposures SYMBOL… -s -e` / `--date D` | `factor_exposures(security_ids, start_date, end_date \| date, raw=False)` | per security and session: each style's final exposure, its transformed exposure, whether it was imputed; `in_estu`, `covered`, industry; `--raw` the descriptors |
 | `duk factor returns [--factor F] -s -e` | `factor_returns(start_date, end_date, factors=None, cumulative=False)` | factor returns with standard errors and t-statistics; `--cumulative` adds the compounded return |
-| `duk factor specific SYMBOL… [--symbols-file F] -s -e` | `factor_specific(security_ids, start_date, end_date)` | specific returns, specific risk (daily) and whether it is structural |
+| `duk factor specific SYMBOL… [--symbols-file F] -s -e [--delisted-only]` | `factor_specific(security_ids, start_date, end_date, delisted_only=False)` | specific returns, specific risk (daily) and whether it is structural; `--delisted-only` the imputed delisting returns alone |
 | `duk factor covariance --date D` | `factor_covariance(date, correlation=False)` | the matrix in force on `D`, labelled; `--correlation` |
 | `duk factor indices [--factor F] -s -e` | `factor_indices(start_date, end_date, factors=None)` | pure-factor index levels and returns |
 | `duk factor runs [--since D]` | `factor_runs(model=None, since=None)` | each run's type, dates, status, fu version, commit and configuration hash |
@@ -1115,6 +1158,16 @@ the run ids the rows came from, `notes`, and a line saying the numbers are
 estimates. `--json` prints one object, `{"provenance": …, "rows": […]}`. CSV prints
 the rows on stdout and the provenance on stderr as `#` lines; `-o FILE.csv` writes
 `FILE.provenance.json` beside the file. A table is headed by it.
+
+**`specific`'s block is also a lineage block** (fafnir#396), so a run manifest can
+record it as it does a panel read's: `relations` names the views read, and
+`sources` has one entry per fu run the rows came from: relation `factor.run`, its
+`run_id`, `latest_loaded_at` (its load), `fu_version`, `config_hash` and `files`,
+the store files opened with their registered SHA-256. `max_ingestion_run_id` is
+null, because a factor load records the fu run, not an ingestion run. `fu_run_id`
+names the run when the rows came from exactly one; with more, `run_ids` lists them
+and `fu_run_id` is absent. With `delisted_only` (`--delisted-only`) only the rows
+whose `return_imputed` is true are kept, and the block names only their runs.
 
 **What the notes say.** A factor whose first fully observed date is after the start
 of the range is named (*growth: first fully observed on 2001-03-30; on earlier dates

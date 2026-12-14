@@ -22,6 +22,10 @@ dates, for a set of fields, with what it read recorded. Each read here returns a
 - ``panel_bars``: per security and bar, adjusted open, high, low and close, the
   previous bar's adjusted close and the sessions between, and whether the bar has
   no range (ADR 0041).
+- ``panel_calendar`` and ``panel_treasury_rates``: a venue's calendar and the
+  stored Treasury curve (as known on a date, or as revised), the rows of
+  ``db.calendar_days`` and ``db.treasury_rates`` with a lineage block
+  (fafnir#396, for norn's manifests; those two reads keep their shape).
 
 Numbers are float64 here: the consumer is a statistical model. The exact reads
 portfolio accounting uses (``--exact``) are unchanged. Every lineage block is built
@@ -39,11 +43,14 @@ from typing import Any, Optional
 
 from duk.datasource.base import DataSourceError, Panel
 from duk.datasource.db import (
+    _CALENDAR_DAYS_SQL,
+    _CALENDAR_STATE_SQL,
     _connect,
     _input_state,
     _lineage,
     _lineage_source,
     _parse_date,
+    _read_treasury_curve,
     _served,
 )
 from duk.datasource.db import classification as _classification
@@ -988,6 +995,162 @@ def panel_bars(
     )
 
 
+# ---------------------------------------------------------------------------
+# panel_calendar and panel_treasury_rates (fafnir#396)
+# ---------------------------------------------------------------------------
+@_served
+def panel_calendar(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+    exchange: str = "NYSE",
+) -> Panel:
+    """``exchange``'s calendar rows from ``start_date`` to ``end_date``, as
+    ``db.calendar_days`` returns them, with a lineage block.
+
+    Columns: ``date``, ``is_open`` (False: an ad-hoc closure the seed's rule did
+    not predict) and ``session_note``. A day with no row inside the calendar's span
+    is a closed day; outside it, unknown (``db.calendars`` gives each span).
+
+    ``ref.trading_calendar`` is seeded and corrected by migrations, never by an
+    ingestion run, so the block's one source has no run and no load time
+    (``max_ingestion_run_id`` and ``latest_loaded_at`` are null). Its state is
+    stated instead: the venue's rows, open and closed days, first and last date,
+    and ``content_sha256``, a SHA-256 over every row of the venue, in date order,
+    as ``date|is_open|session_note`` lines. Two reads with the same digest read the
+    same calendar.
+    """
+    import pyarrow as pa
+
+    start, end = _range(start_date, end_date, "panel_calendar")
+    venue = str(exchange or "").strip().upper()
+    if not venue:
+        raise DataSourceError("panel_calendar needs an exchange")
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(_CALENDAR_DAYS_SQL, {"exchange": venue, "start": start, "end": end})
+        rows = cur.fetchall()
+        cur.execute(_CALENDAR_STATE_SQL, {"exchange": venue})
+        state = cur.fetchone()
+    if not state["rows"]:
+        raise DataSourceError(
+            f"the warehouse holds no calendar for {venue!r}: `duk tc` lists "
+            "the venues it holds"
+        )
+    columns = [
+        ("date", pa.date32()),
+        ("is_open", pa.bool_()),
+        ("session_note", pa.string()),
+    ]
+    table = _table(
+        columns, [(r["date"], r["is_open"], r["session_note"]) for r in rows]
+    )
+    source = {
+        "relation": "ref.trading_calendar",
+        "max_ingestion_run_id": None,
+        "latest_loaded_at": None,
+        "exchange": venue,
+        "rows": int(state["rows"]),
+        "open_days": int(state["open_days"]),
+        "closed_days": int(state["closed_days"]),
+        "first_date": state["first_date"].isoformat(),
+        "last_date": state["last_date"].isoformat(),
+        "content_sha256": state["content_sha256"],
+    }
+    return Panel(
+        table,
+        _lineage(
+            "panel_calendar",
+            ["ref.trading_calendar"],
+            [source],
+            {
+                "exchange": venue,
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+            },
+        ),
+    )
+
+
+@_served
+def panel_treasury_rates(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+    as_of: Optional[str | date] = None,
+) -> Panel:
+    """The stored Treasury curve from ``start_date`` to ``end_date``, as
+    ``db.treasury_rates`` returns it, with a lineage block.
+
+    Columns: ``date`` (the observation date), ``tenor`` (the name ``duk yc``
+    prints), ``tenor_months``, ``series_code``, ``value`` (percent per annum, as
+    published), ``vintage_date`` and ``vintage_source``. One row per observation
+    date and tenor that holds a value. ``as_of`` reads the curve as it was known
+    on that date: each value at its latest vintage published on or before it, and
+    no observation first published after it (``mart.fn_treasury_rate_as_of``).
+    Without it, the latest vintage of everything (``mart.v_treasury_rate``),
+    which a point-in-time reader must not use.
+
+    ``extras["tenors"]`` says what the warehouse holds for each tenor
+    (``observations``, ``first_obs_date``, ``last_obs_date``), so a reader can tell
+    a tenor that is absent from one with no value that day. The block's sources
+    are the stored observations' state, as ``db.rates`` reports it: their highest
+    ingestion run, latest load and count.
+    """
+    import pyarrow as pa
+
+    start, end = _range(start_date, end_date, "panel_treasury_rates")
+    known = _parse_date(as_of, "as-of date")
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        relation, rows, tenors, sources = _read_treasury_curve(
+            cur, start=start, end=end, as_of=known, state=True
+        )
+    columns = [
+        ("date", pa.date32()),
+        ("tenor", pa.string()),
+        ("tenor_months", pa.int32()),
+        ("series_code", pa.string()),
+        ("value", pa.float64()),
+        ("vintage_date", pa.date32()),
+        ("vintage_source", pa.string()),
+    ]
+    table = _table(
+        columns,
+        [
+            tuple(
+                None if r[c] is None else (float(r[c]) if c == "value" else r[c])
+                for c, _ in columns
+            )
+            for r in rows
+        ],
+    )
+    tenor_columns = [
+        ("tenor", pa.string()),
+        ("series_code", pa.string()),
+        ("observations", pa.int64()),
+        ("first_obs_date", pa.date32()),
+        ("last_obs_date", pa.date32()),
+    ]
+    held = _table(
+        tenor_columns, [tuple(t[c] for c, _ in tenor_columns) for t in tenors]
+    )
+    return Panel(
+        table,
+        _lineage(
+            "panel_treasury_rates",
+            [relation, "mart.v_treasury_rate_vintage", "mart.v_treasury_rate_state"],
+            sources,
+            {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "as_of": None if known is None else known.isoformat(),
+            },
+        ),
+        {"tenors": held},
+    )
+
+
 #: The bulk reads by the name ``duk panel`` takes.
 PANELS = {
     "prices": panel_prices,
@@ -998,4 +1161,6 @@ PANELS = {
     "filings": panel_filings,
     "attribute-snapshots": panel_attribute_snapshots,
     "bars": panel_bars,
+    "calendar": panel_calendar,
+    "treasury-rates": panel_treasury_rates,
 }
