@@ -1,6 +1,10 @@
 # ADR 0040: Forecast point-in-time rules: origins, provenance, the as-of read, and targets that span a delisting
 
 - Status: Accepted (G1, 2026-12-06)
+- Status note (2026-12-14, #361): **§1's loader check, §3 and §4 built** in fafnir
+  3.43.0 (VM-A7, A7.1): `training_end` checked against every origin a parameter set
+  serves, provenance assigned from the loader's promotion time, and the designation
+  written in the promote transaction.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q11, Q11b, Q4 (job 1) and Q8)

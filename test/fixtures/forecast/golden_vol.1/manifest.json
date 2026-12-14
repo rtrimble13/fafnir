@@ -1,0 +1,2129 @@
+{
+  "contract_version": 1,
+  "run_id": "134d562e-a247-5af1-9f0d-ca4efa48ffe4",
+  "run_type": "backfill",
+  "provenance": "backfilled",
+  "model": {
+    "name": "golden_vol",
+    "version": "1",
+    "model_family": "volatility",
+    "config_hash": "46e71d582eac436f475a8970aaeda6690e91c59147ad539acf06ba514c16d04d"
+  },
+  "origins": {
+    "date_from": "2024-01-02",
+    "date_to": "2025-01-31",
+    "dates": [
+      "2024-01-02",
+      "2024-01-03",
+      "2024-01-04",
+      "2024-01-05",
+      "2024-01-08",
+      "2024-01-09",
+      "2024-01-10",
+      "2024-01-11",
+      "2024-01-12",
+      "2024-01-16",
+      "2024-01-17",
+      "2024-01-18",
+      "2024-01-19",
+      "2024-01-22",
+      "2024-01-23",
+      "2024-01-24",
+      "2024-01-25",
+      "2024-01-26",
+      "2024-01-29",
+      "2024-01-30",
+      "2024-01-31",
+      "2024-02-01",
+      "2024-02-02",
+      "2024-02-05",
+      "2024-02-06",
+      "2024-02-07",
+      "2024-02-08",
+      "2024-02-09",
+      "2024-02-12",
+      "2024-02-13",
+      "2024-02-14",
+      "2024-02-15",
+      "2024-02-16",
+      "2024-02-20",
+      "2024-02-21",
+      "2024-02-22",
+      "2024-02-23",
+      "2024-02-26",
+      "2024-02-27",
+      "2024-02-28",
+      "2024-02-29",
+      "2024-03-01",
+      "2024-03-04",
+      "2024-03-05",
+      "2024-03-06",
+      "2024-03-07",
+      "2024-03-08",
+      "2024-03-11",
+      "2024-03-12",
+      "2024-03-13",
+      "2024-03-14",
+      "2024-03-15",
+      "2024-03-18",
+      "2024-03-19",
+      "2024-03-20",
+      "2024-03-21",
+      "2024-03-22",
+      "2024-03-25",
+      "2024-03-26",
+      "2024-03-27",
+      "2024-03-28",
+      "2024-04-01",
+      "2024-04-02",
+      "2024-04-03",
+      "2024-04-04",
+      "2024-04-05",
+      "2024-04-08",
+      "2024-04-09",
+      "2024-04-10",
+      "2024-04-11",
+      "2024-04-12",
+      "2024-04-15",
+      "2024-04-16",
+      "2024-04-17",
+      "2024-04-18",
+      "2024-04-19",
+      "2024-04-22",
+      "2024-04-23",
+      "2024-04-24",
+      "2024-04-25",
+      "2024-04-26",
+      "2024-04-29",
+      "2024-04-30",
+      "2024-05-01",
+      "2024-05-02",
+      "2024-05-03",
+      "2024-05-06",
+      "2024-05-07",
+      "2024-05-08",
+      "2024-05-09",
+      "2024-05-10",
+      "2024-05-13",
+      "2024-05-14",
+      "2024-05-15",
+      "2024-05-16",
+      "2024-05-17",
+      "2024-05-20",
+      "2024-05-21",
+      "2024-05-22",
+      "2024-05-23",
+      "2024-05-24",
+      "2024-05-28",
+      "2024-05-29",
+      "2024-05-30",
+      "2024-05-31",
+      "2024-06-03",
+      "2024-06-04",
+      "2024-06-05",
+      "2024-06-06",
+      "2024-06-07",
+      "2024-06-10",
+      "2024-06-11",
+      "2024-06-12",
+      "2024-06-13",
+      "2024-06-14",
+      "2024-06-17",
+      "2024-06-18",
+      "2024-06-20",
+      "2024-06-21",
+      "2024-06-24",
+      "2024-06-25",
+      "2024-06-26",
+      "2024-06-27",
+      "2024-06-28",
+      "2024-07-01",
+      "2024-07-02",
+      "2024-07-03",
+      "2024-07-05",
+      "2024-07-08",
+      "2024-07-09",
+      "2024-07-10",
+      "2024-07-11",
+      "2024-07-12",
+      "2024-07-15",
+      "2024-07-16",
+      "2024-07-17",
+      "2024-07-18",
+      "2024-07-19",
+      "2024-07-22",
+      "2024-07-23",
+      "2024-07-24",
+      "2024-07-25",
+      "2024-07-26",
+      "2024-07-29",
+      "2024-07-30",
+      "2024-07-31",
+      "2024-08-01",
+      "2024-08-02",
+      "2024-08-05",
+      "2024-08-06",
+      "2024-08-07",
+      "2024-08-08",
+      "2024-08-09",
+      "2024-08-12",
+      "2024-08-13",
+      "2024-08-14",
+      "2024-08-15",
+      "2024-08-16",
+      "2024-08-19",
+      "2024-08-20",
+      "2024-08-21",
+      "2024-08-22",
+      "2024-08-23",
+      "2024-08-26",
+      "2024-08-27",
+      "2024-08-28",
+      "2024-08-29",
+      "2024-08-30",
+      "2024-09-03",
+      "2024-09-04",
+      "2024-09-05",
+      "2024-09-06",
+      "2024-09-09",
+      "2024-09-10",
+      "2024-09-11",
+      "2024-09-12",
+      "2024-09-13",
+      "2024-09-16",
+      "2024-09-17",
+      "2024-09-18",
+      "2024-09-19",
+      "2024-09-20",
+      "2024-09-23",
+      "2024-09-24",
+      "2024-09-25",
+      "2024-09-26",
+      "2024-09-27",
+      "2024-09-30",
+      "2024-10-01",
+      "2024-10-02",
+      "2024-10-03",
+      "2024-10-04",
+      "2024-10-07",
+      "2024-10-08",
+      "2024-10-09",
+      "2024-10-10",
+      "2024-10-11",
+      "2024-10-14",
+      "2024-10-15",
+      "2024-10-16",
+      "2024-10-17",
+      "2024-10-18",
+      "2024-10-21",
+      "2024-10-22",
+      "2024-10-23",
+      "2024-10-24",
+      "2024-10-25",
+      "2024-10-28",
+      "2024-10-29",
+      "2024-10-30",
+      "2024-10-31",
+      "2024-11-01",
+      "2024-11-04",
+      "2024-11-05",
+      "2024-11-06",
+      "2024-11-07",
+      "2024-11-08",
+      "2024-11-11",
+      "2024-11-12",
+      "2024-11-13",
+      "2024-11-14",
+      "2024-11-15",
+      "2024-11-18",
+      "2024-11-19",
+      "2024-11-20",
+      "2024-11-21",
+      "2024-11-22",
+      "2024-11-25",
+      "2024-11-26",
+      "2024-11-27",
+      "2024-11-29",
+      "2024-12-02",
+      "2024-12-03",
+      "2024-12-04",
+      "2024-12-05",
+      "2024-12-06",
+      "2024-12-09",
+      "2024-12-10",
+      "2024-12-11",
+      "2024-12-12",
+      "2024-12-13",
+      "2024-12-16",
+      "2024-12-17",
+      "2024-12-18",
+      "2024-12-19",
+      "2024-12-20",
+      "2024-12-23",
+      "2024-12-24",
+      "2024-12-26",
+      "2024-12-27",
+      "2024-12-30",
+      "2024-12-31",
+      "2025-01-02",
+      "2025-01-03",
+      "2025-01-06",
+      "2025-01-07",
+      "2025-01-08",
+      "2025-01-10",
+      "2025-01-13",
+      "2025-01-14",
+      "2025-01-15",
+      "2025-01-16",
+      "2025-01-17",
+      "2025-01-21",
+      "2025-01-22",
+      "2025-01-23",
+      "2025-01-24",
+      "2025-01-27",
+      "2025-01-28",
+      "2025-01-29",
+      "2025-01-30",
+      "2025-01-31"
+    ]
+  },
+  "code": {
+    "norn_version": "0.18.0",
+    "norn_git_sha": "663bc9755c771a0e97da4c3759f53737f2449822",
+    "arch_version": "9.0.0",
+    "numpy_version": "2.5.5",
+    "scipy_version": "1.18.1"
+  },
+  "diagnostics": {
+    "config": {},
+    "config_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  "started_at": "2026-12-12T13:26:25Z",
+  "finished_at": "2026-12-12T13:26:47Z",
+  "host": "vm",
+  "inputs": [
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2013-04-18",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "calendar_days",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-02",
+        "end_date": "2025-01-31",
+        "security_ids": null
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": null
+      },
+      "fafnir_version": "fixture",
+      "read": "dq_flags",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:dq_flags.parquet"
+      ],
+      "sources": [],
+      "flag_ids": {
+        "1007": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "1014": [
+          12
+        ]
+      }
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2024-01-02",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "calendar_days",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2012-03-11",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "calendar_days",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-25",
+        "end_date": "2025-01-31",
+        "security_ids": null
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-25",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-25",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-25",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-25",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-25",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2022-10-26",
+        "end_date": "2025-02-14"
+      },
+      "fafnir_version": "fixture",
+      "read": "calendar_days",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-25",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-25",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-25",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-12-27",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2011-10-18",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "calendar_days",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_bars",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:bars.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-12-27",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_bars",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:bars.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-12-27",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_bars",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:bars.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-12-27",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_bars",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:bars.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-12-27",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_bars",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:bars.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-02",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2012-10-23",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "calendar_days",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-02",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-02",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-02",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-02",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    }
+  ],
+  "outputs": [
+    {
+      "path": "security_monthend/model=golden_vol.1/year=2024/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "dataset": "security_monthend",
+      "sha256": "7b11b2fb91e8e3493d7da553c5cba3573be84a16f88a44f3a2214467f89a1527",
+      "row_count": 1596,
+      "year": 2024,
+      "date_from": "2024-01-31",
+      "date_to": "2024-12-31",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "variance",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "exp_log_return",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "pred_sd",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "beta",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "rf_component",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "erp",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "security_monthend/model=golden_vol.1/year=2025/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "dataset": "security_monthend",
+      "sha256": "4c8a0cde6fea4c12d84fb238939fa29db22d1af3bcc7355428daeaa1e4354e2d",
+      "row_count": 129,
+      "year": 2025,
+      "date_from": "2025-01-31",
+      "date_to": "2025-01-31",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "variance",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "exp_log_return",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "pred_sd",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "beta",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "rf_component",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "erp",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "security_param/model=golden_vol.1/year=2024/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "dataset": "security_param",
+      "sha256": "c521e18ca42e5d8f16e9d3760b05c5ff4f636b354d742a39454d41e4d35ffa92",
+      "row_count": 4440,
+      "year": 2024,
+      "date_from": "2024-01-31",
+      "date_to": "2024-12-31",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "refit_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "training_start",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "training_end",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "n_obs",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "mu",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "omega",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "alpha",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "gamma",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "beta",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "nu",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "skew_lambda",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "kappa",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_b0",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_bd",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_bw",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_bm",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "unconditional_var",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "long_run_var_shrunk",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_q95",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_q99",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_es95",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_es99",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "loglik",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "converged",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "security_param/model=golden_vol.1/year=2025/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "dataset": "security_param",
+      "sha256": "c6b75639bb8982acf717a3842f26b283904efbdd0f127e9d666b7722553e8458",
+      "row_count": 376,
+      "year": 2025,
+      "date_from": "2025-01-31",
+      "date_to": "2025-01-31",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "refit_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "training_start",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "training_end",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "n_obs",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "mu",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "omega",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "alpha",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "gamma",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "beta",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "nu",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "skew_lambda",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "kappa",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_b0",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_bd",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_bw",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "har_bm",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "unconditional_var",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "long_run_var_shrunk",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_q95",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_q99",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_es95",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "z_es99",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "loglik",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "converged",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "security_state/model=golden_vol.1/year=2024/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "dataset": "security_state",
+      "sha256": "f68dd72ede1d6e7fc5a8c7dcb82dc4c62fabbf674a1569feb2e319ad0bd78124",
+      "row_count": 11368,
+      "year": 2024,
+      "date_from": "2024-01-02",
+      "date_to": "2024-12-31",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_ewma__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_ewma__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_ewma__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_ewma__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_ewma__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_garch_t__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_garch_t__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_garch_t__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_garch_t__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_garch_t__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_har_rv__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_har_rv__var_h5",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_har_rv__var_h21",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_har_rv__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_har_rv__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_har_rv__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_har_rv__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "security_state/model=golden_vol.1/year=2025/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "dataset": "security_state",
+      "sha256": "a657b406c66dfe0f0fe2c589ad6fbaa5cfe67be07c8af6364c7e38f33b48285a",
+      "row_count": 880,
+      "year": 2025,
+      "date_from": "2025-01-02",
+      "date_to": "2025-01-31",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_ewma__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_ewma__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_ewma__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_ewma__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_ewma__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_garch_t__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_garch_t__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_garch_t__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_garch_t__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_garch_t__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_gjr_skewt__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_har_rv__var_h1",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_har_rv__var_h5",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_har_rv__var_h21",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "sec_vol_har_rv__refit",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "sec_vol_har_rv__fallback",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "sec_vol_har_rv__fallback_reason",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "sec_vol_har_rv__flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "universe": {
+      "min": 44,
+      "max": 46
+    },
+    "refused": {
+      "lags_missing": 66,
+      "short_history": 474,
+      "type_unknown": 272
+    },
+    "fallback": {
+      "bound": 668,
+      "nonstationary": 316,
+      "short_history": 2382
+    },
+    "pending": {},
+    "nonconverged": 0,
+    "input_dq_rows": 392,
+    "fits": 4816
+  },
+  "flag_bits": [
+    {
+      "bit": 0,
+      "name": "fallback",
+      "meaning": "Served by the fallback rule (ADR 0005); its code is the row's fallback_reason."
+    },
+    {
+      "bit": 1,
+      "name": "absent",
+      "meaning": "A value of the row is null: refused, short of history or with no fallback to serve it; counted in the manifest under its reason."
+    }
+  ],
+  "limitations": [
+    {
+      "code": "instrument_type_current",
+      "text": "Before a security's first attribute snapshot (fafnir ADR 0030), its instrument type, fund flags, currency and exchange are today's values (*_current), not those in force on the origin: coverage read them as of today."
+    },
+    {
+      "code": "diagnostics_not_built",
+      "text": "No fit diagnostics are computed yet (VM-A8, norn#34): the diagnostics configuration is empty and no threshold was checked."
+    },
+    {
+      "code": "dq_flags_today",
+      "text": "A backfilled run reads today's DQ queue with today's repaired bars: input_dq marks the flags open now on a bar in the fit window or at the origin, and flags from before the DQ framework existed cannot be reconstructed (fafnir ADR 0042 §1)."
+    }
+  ]
+}

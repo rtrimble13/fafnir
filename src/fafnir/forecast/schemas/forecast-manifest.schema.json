@@ -1,0 +1,302 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rtrimble13/fafnir/blob/main/doc/schemas/forecast-manifest.schema.json",
+  "title": "norn run artifact manifest, contract version 1",
+  "description": "manifest.json of a run artifact that norn writes and `fafnir forecast load` reads (fafnir ADR 0039 section 2; norn ADR 0006). This file in rtrimble13/fafnir is the authoritative copy; norn vendors it byte for byte, and each repository tests the example manifest against it. A change to it is a new contract_version, made in both repositories together. A run computes one model version over a range of origins, or, with model null, the model-independent realized set (realized estimates and targets). Paths are relative to the artifact directory; a model-dependent security-level file's model= segment is norn's <name>.<version> token, and the loader stores it under fafnir's own model_id (fafnir ADR 0038 section 2).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version", "run_id", "run_type", "provenance", "model", "origins",
+    "code", "diagnostics", "started_at", "finished_at", "host", "inputs",
+    "outputs", "counts", "flag_bits", "limitations"
+  ],
+  "properties": {
+    "contract_version": {
+      "const": 1,
+      "description": "The version of this contract: the file layout and this schema."
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Derived by norn from everything that determines the output (norn ADR 0006 decision 9). Loading is idempotent on it, and the artifact directory is named by it."
+    },
+    "run_type": {
+      "enum": ["daily", "backfill", "research"],
+      "description": "A research run is never designated for an origin (fafnir ADR 0040 section 4)."
+    },
+    "provenance": {
+      "enum": ["live", "backfilled"],
+      "description": "The provenance norn claims: live for a daily run, backfilled otherwise. The loader decides it per origin by fafnir ADR 0040 section 3: a live claim that fails the rule is stored backfilled, and a backfilled claim is never upgraded."
+    },
+    "model": {
+      "description": "The model version the run computed, or null for the realized set.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "version", "model_family", "config_hash"],
+          "properties": {
+            "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+            "version": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$" },
+            "model_family": { "enum": ["volatility", "return", "cma", "factor_risk", "factor_return"] },
+            "config_hash": {
+              "$ref": "#/$defs/sha256",
+              "description": "The hash of the model document (doc/operations.md, 'The forecast model hash'). The loader finds the model version by name and version and refuses a hash that differs from forecast.model_def.config_hash."
+            }
+          }
+        }
+      ]
+    },
+    "origins": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["date_from", "date_to", "dates"],
+      "properties": {
+        "date_from": { "$ref": "#/$defs/date", "description": "First origin computed, inclusive." },
+        "date_to": { "$ref": "#/$defs/date", "description": "Last origin computed, inclusive." },
+        "dates": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/date" },
+          "description": "Every origin computed, ascending: XNYS sessions from date_from to date_to. The loader checks each is a session."
+        }
+      }
+    },
+    "code": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["norn_version", "norn_git_sha", "arch_version", "numpy_version", "scipy_version"],
+      "properties": {
+        "norn_version": { "type": "string", "minLength": 1 },
+        "norn_git_sha": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+        "arch_version": { "type": "string", "minLength": 1, "description": "The pinned arch version the fits used (norn ADR 0002)." },
+        "numpy_version": { "type": "string", "minLength": 1 },
+        "scipy_version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "diagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["config", "config_hash"],
+      "description": "The diagnostics configuration the run judged its statistics against. Outside the model hash (norn ADR 0007): a threshold never changes a forecast, but it is part of the run id.",
+      "properties": {
+        "config": { "type": "object" },
+        "config_hash": { "$ref": "#/$defs/sha256", "description": "sha256 of the configuration's canonical JSON, by the model hash's rule." }
+      }
+    },
+    "started_at": { "type": "string", "format": "date-time" },
+    "finished_at": { "type": "string", "format": "date-time" },
+    "host": { "type": "string", "minLength": 1, "description": "The machine norn ran on." },
+    "inputs": {
+      "type": "array",
+      "description": "The lineage block of every duk read the run made (fafnir ADR 0025 section 3), the duk factor specific reads that supplied delisting returns with the fu run each came from, and the norn_state the run started from.",
+      "items": { "$ref": "#/$defs/input" }
+    },
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Every file of the artifact but the manifest. Paths are relative to the artifact directory and are unique.",
+      "items": { "$ref": "#/$defs/output" }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["universe", "refused", "fallback", "pending", "nonconverged", "input_dq_rows", "fits"],
+      "description": "Counts the loader checks against the files and states with the run.",
+      "properties": {
+        "universe": { "$ref": "#/$defs/min_max", "description": "Securities covered per origin." },
+        "refused": { "$ref": "#/$defs/by_reason", "description": "Values refused (left null, never imputed), by reason." },
+        "fallback": { "$ref": "#/$defs/by_reason", "description": "Rows served by the fallback rule, by reason." },
+        "pending": { "$ref": "#/$defs/by_reason", "description": "Targets pending, by reason (delisting_return_not_loaded, member_pending)." },
+        "nonconverged": { "type": "integer", "minimum": 0, "description": "Fits that did not converge." },
+        "input_dq_rows": { "type": "integer", "minimum": 0, "description": "Rows flagged input_dq." },
+        "fits": { "type": "integer", "minimum": 0, "description": "Model fits made (refits at month-ends)." }
+      }
+    },
+    "flag_bits": {
+      "type": "array",
+      "description": "The meaning of each bit of every flags column the run writes: bit i is the value 2^i.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bit", "name", "meaning"],
+        "properties": {
+          "bit": { "type": "integer", "minimum": 0, "maximum": 30 },
+          "name": { "$ref": "#/$defs/code" },
+          "meaning": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "description": "The known limitations that apply to the run, as norn's methodology states them; reports print them with the numbers.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "text"],
+        "properties": {
+          "code": { "$ref": "#/$defs/code" },
+          "text": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "$comment": "A daily run claims live; a backfill or research run claims backfilled (norn ADR 0006 decision 10).",
+      "if": { "properties": { "run_type": { "const": "daily" } } },
+      "then": { "properties": { "provenance": { "const": "live" } } },
+      "else": { "properties": { "provenance": { "const": "backfilled" } } }
+    },
+    {
+      "$comment": "The realized set (model null) writes only model-independent files; a model run writes none of them.",
+      "if": { "properties": { "model": { "type": "null" } } },
+      "then": {
+        "properties": {
+          "outputs": { "items": { "properties": { "dataset": { "enum": ["security_realized", "security_target", "aggregate_target", "pending_target", "diagnostic"] } } } }
+        }
+      },
+      "else": {
+        "properties": {
+          "outputs": { "items": { "properties": { "dataset": { "not": { "enum": ["security_realized", "security_target", "aggregate_target", "pending_target"] } } } } }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+    "date": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "min_max": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min", "max"],
+      "properties": {
+        "min": { "type": "integer", "minimum": 0 },
+        "max": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "by_reason": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["read"],
+      "properties": {
+        "read": { "type": "string", "minLength": 1, "description": "The read: panel_prices, panel_bars, panel_universe, panel_rates, calendar_days, factor_specific, norn_state ..." }
+      },
+      "if": { "properties": { "read": { "const": "norn_state" } } },
+      "then": {
+        "description": "The state a run started from: one immutable directory per model version and session, by its sha256 and the run that wrote it (norn ADR 0006 decision 12).",
+        "required": ["session", "sha256", "run_id"],
+        "properties": {
+          "session": { "$ref": "#/$defs/date" },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "run_id": { "type": "string", "format": "uuid" }
+        }
+      },
+      "else": { "$ref": "#/$defs/lineage_block" }
+    },
+    "lineage_block": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["read", "relations", "sources", "read_at", "fafnir_version", "args"],
+      "properties": {
+        "read": { "type": "string" },
+        "relations": { "type": "array", "items": { "type": "string" }, "description": "The mart and ref relations the read touched." },
+        "sources": {
+          "type": "array",
+          "description": "Per underlying fact table, what identifies the state of the input.",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["relation", "max_ingestion_run_id", "latest_loaded_at"],
+            "properties": {
+              "relation": { "type": "string" },
+              "max_ingestion_run_id": { "type": ["integer", "null"] },
+              "latest_loaded_at": { "type": ["string", "null"], "format": "date-time" }
+            }
+          }
+        },
+        "read_at": { "type": "string", "format": "date-time" },
+        "fafnir_version": { "type": "string" },
+        "args": { "type": "object", "description": "The arguments the read was called with." },
+        "fu_run_id": { "type": "string", "format": "uuid", "description": "For a factor_specific read: the fu run the delisting returns came from." }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "dataset", "sha256", "row_count", "year", "date_from", "date_to", "columns"],
+      "properties": {
+        "path": { "type": "string" },
+        "dataset": {
+          "enum": [
+            "security_realized", "security_target", "security_state",
+            "security_monthend", "security_param",
+            "param", "aggregate_state", "aggregate_forecast", "cma",
+            "asset_class_covariance", "aggregate_target", "pending_target",
+            "accuracy", "diagnostic"
+          ],
+          "description": "The security_* datasets go to the forecast store; the others are small tables loaded into forecast.<dataset>."
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "row_count": { "type": "integer", "minimum": 0 },
+        "year": { "type": ["integer", "null"], "minimum": 1990, "maximum": 2200, "description": "The calendar year of a security-level file's origins; null for a small table." },
+        "date_from": { "$ref": "#/$defs/date", "description": "First origin in the file, inclusive." },
+        "date_to": { "$ref": "#/$defs/date", "description": "Last origin in the file, inclusive." },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The file's columns, in order.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type", "encoding"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "type": { "type": "string", "minLength": 1, "description": "The Arrow type as its name: int32, int64, date32[day], float, double, bool, string." },
+              "encoding": { "type": "string", "minLength": 1, "description": "The Parquet encoding as written: PLAIN, RLE, BYTE_STREAM_SPLIT, DELTA_BINARY_PACKED ... Dictionary encoding is off and BYTE_STREAM_SPLIT on for float columns (fafnir ADR 0038 section 2); the loader refuses a file that departs from it." }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "dataset": { "enum": ["security_realized", "security_target"] } } },
+          "then": {
+            "required": ["year"],
+            "properties": {
+              "year": { "type": "integer" },
+              "path": { "pattern": "^(security_realized|security_target)/year=[0-9]{4}/[A-Za-z0-9._-]+\\.parquet$" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "dataset": { "enum": ["security_state", "security_monthend", "security_param"] } } },
+          "then": {
+            "properties": {
+              "year": { "type": "integer" },
+              "path": { "pattern": "^(security_state|security_monthend|security_param)/model=[A-Za-z0-9._-]+/year=[0-9]{4}/[A-Za-z0-9._-]+\\.parquet$" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "dataset": { "enum": ["param", "aggregate_state", "aggregate_forecast", "cma", "asset_class_covariance", "aggregate_target", "pending_target", "accuracy", "diagnostic"] } } },
+          "then": {
+            "properties": {
+              "year": { "type": "null" },
+              "path": { "pattern": "^(param|aggregate_state|aggregate_forecast|cma|asset_class_covariance|aggregate_target|pending_target|accuracy|diagnostic)\\.parquet$" }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
