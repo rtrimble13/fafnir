@@ -1106,7 +1106,7 @@ def indicator_calendar(
 
 
 # ---------------------------------------------------------------------------
-# regime_probabilities (fafnir ADR 0036 §6; migration 0064, EI-14)
+# regime_probabilities (fafnir ADR 0036 §6; migration 0065, EI-14)
 # ---------------------------------------------------------------------------
 #: What every regime read is, in its lineage block and its MCP description: the
 #: state of a month already observed, never a projection (EI-R15).
@@ -1257,7 +1257,7 @@ def regime_probabilities(
             if getattr(exc, "sqlstate", None) in ("42P01", "42883"):
                 raise DataSourceError(
                     "this warehouse has no regime runs: they arrive with fafnir "
-                    "migration 0064 (`fafnir db migrate` on the host)"
+                    "migration 0065 (`fafnir db migrate` on the host)"
                 ) from exc
             raise
     label = f"{chosen['name']}@{chosen['version']}"
