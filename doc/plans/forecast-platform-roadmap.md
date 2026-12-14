@@ -99,7 +99,7 @@ platform's R1–R16:
 |---|---|---|---|---|---|
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); the host's migration (A2.3) open |
-| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); the host's timing and migration (A3.2) open |
+| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); the host's timing and migration (A3.2) and `panel_dq_flags` (A3.3, #395) open |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | not started |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
@@ -705,6 +705,30 @@ the row limit is refused over the API. A timing run (not in CI):
   documents `mart.fn_bars_panel`.
 - Released, migrated in production after a dump, and the API restarted (issue
   [A3.2](#vm-a3-issues)).
+
+### As built: lineage blocks for the calendar, the curve and fu's specific returns (A3.4)
+
+[#396](https://github.com/rtrimble13/fafnir/issues/396), fafnir 3.41.0, no
+migration. Three of norn's Phase A reads returned no block a forecast manifest's
+`lineage_block` validates, so norn recorded the calendar's call itself and refused
+the curve (its VM-A5 Treasury classes). Now:
+
+- `panels.panel_calendar` (`duk panel calendar`) and `panels.panel_treasury_rates`
+  (`duk panel treasury-rates`, with `as_of`) serve the rows of `calendar_days` and
+  `treasury_rates` with a block; those two reads keep their shape. The calendar has
+  no ingestion run, so its source states the venue's counts, span and a SHA-256 of
+  its rows; the curve's sources are the observations' state, as `panel_rates`
+  reports it.
+- `factor_specific`'s provenance block gains `relations` and `sources` (one per fu
+  run: its load, version, configuration hash and the store files with their
+  SHA-256), and `fu_run_id` when the rows came from one run; `delisted_only` keeps
+  the imputed delisting returns. How a fu read is recorded is in
+  [duk.md](../duk.md#factor--the-factor-api).
+- Each block is validated against `forecast-manifest.schema.json`'s
+  `lineage_block` in `test/duk/test_db_lineage_blocks_integration.py`.
+
+norn's side (its `DukSource.calendar`, `treasury_curve` and `delisting_returns`
+moved onto these reads) is a norn change.
 
 ---
 

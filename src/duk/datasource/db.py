@@ -2300,6 +2300,23 @@ _CALENDAR_DAYS_SQL = """
      ORDER BY trade_date
 """
 
+#: What identifies the state of one venue's calendar. ``ref.trading_calendar`` is
+#: seeded and corrected by migrations, not loaded by an ingestion run, so it has no
+#: run or load time: its state is its content, stated as counts, a span and a
+#: SHA-256 over every row (``panel_calendar``'s lineage block, fafnir#396).
+_CALENDAR_STATE_SQL = """
+    SELECT count(*) AS rows,
+           count(*) FILTER (WHERE is_open) AS open_days,
+           count(*) FILTER (WHERE NOT is_open) AS closed_days,
+           min(trade_date) AS first_date, max(trade_date) AS last_date,
+           encode(sha256(convert_to(coalesce(string_agg(
+               trade_date::text || '|' || is_open::text || '|'
+                   || coalesce(session_note, ''),
+               E'\\n' ORDER BY trade_date), ''), 'UTF8')), 'hex') AS content_sha256
+      FROM ref.trading_calendar
+     WHERE upper(exchange_code) = %(exchange)s
+"""
+
 
 @_served
 def calendars(*, dsn: str) -> list[dict]:
@@ -2488,9 +2505,35 @@ def treasury_rates(
     known = _parse_date(as_of, "as-of date")
     if limit is not None and limit <= 0:
         raise DataSourceError("limit must be a positive number of dates")
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        source, rows, tenors, _ = _read_treasury_curve(
+            cur, start=start, end=end, limit=limit, as_of=known
+        )
+    return {
+        "source": source,
+        "as_of": known,
+        "rows": rows,
+        "tenors": tenors,
+    }
+
+
+def _read_treasury_curve(
+    cur,
+    *,
+    start: Optional[date],
+    end: Optional[date],
+    limit: Optional[int] = None,
+    as_of: Optional[date] = None,
+    state: bool = False,
+) -> tuple[str, list[dict], list[dict], list[dict]]:
+    """The curve's rows and what each tenor holds, in one transaction: the relation
+    read (``mart.v_treasury_rate``, or ``mart.fn_treasury_rate_as_of`` with
+    ``as_of``), the rows, the tenors and, with ``state``, the stored observations'
+    state as lineage sources (``panel_treasury_rates``' block). The reads behind
+    :func:`treasury_rates` and ``duk.datasource.panels.panel_treasury_rates``."""
     relation = (
         "mart.fn_treasury_rate_as_of(%(as_of)s::date)"
-        if known is not None
+        if as_of is not None
         else "mart.v_treasury_rate"
     )
     params = {
@@ -2498,25 +2541,31 @@ def treasury_rates(
         "end": end,
         "limit": limit,
         "first": start is not None and end is None,
-        "as_of": known,
+        "as_of": as_of,
     }
-    with _connect(dsn) as conn, conn.cursor() as cur:
-        try:
-            cur.execute(_TREASURY_RATES_SQL.format(relation=relation), params)
-            rows = [dict(r) for r in cur.fetchall()]
-            cur.execute(_TREASURY_TENORS_SQL)
-            tenors = [dict(r) for r in cur.fetchall()]
-        except Exception as exc:  # noqa: BLE001 -- one case is translated
-            refusal = _no_treasury_rates(exc)
-            if refusal is not None:
-                raise refusal from exc
-            raise
-    return {
-        "source": relation.split("(")[0],
-        "as_of": known,
-        "rows": rows,
-        "tenors": tenors,
-    }
+    try:
+        cur.execute(_TREASURY_RATES_SQL.format(relation=relation), params)
+        rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(_TREASURY_TENORS_SQL)
+        tenors = [dict(r) for r in cur.fetchall()]
+        sources = []
+        if state:
+            cur.execute(_TREASURY_STATE_SQL)
+            sources = [
+                _lineage_source(
+                    s["relation"],
+                    s["max_ingestion_run_id"],
+                    s["latest_loaded_at"],
+                    observations=s["observations"],
+                )
+                for s in cur.fetchall()
+            ]
+    except Exception as exc:  # noqa: BLE001 -- one case is translated
+        refusal = _no_treasury_rates(exc)
+        if refusal is not None:
+            raise refusal from exc
+        raise
+    return relation.split("(")[0], rows, tenors, sources
 
 
 @_served

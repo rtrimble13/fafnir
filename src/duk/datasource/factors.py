@@ -897,7 +897,7 @@ _CURRENT_SQL = """
 """
 
 _PARTITIONS_SQL = """
-    SELECT path, run_id::text AS run_id, year, date_from, date_to
+    SELECT path, run_id::text AS run_id, year, date_from, date_to, sha256
       FROM mart.v_factor_partition
      WHERE dataset = %(dataset)s
        AND model_id IS NOT DISTINCT FROM %(model_id)s
@@ -948,10 +948,13 @@ def _read_store(
     end: date,
     ids: Optional[list[int]],
     columns: Optional[list[str]] = None,
+    files: Optional[list] = None,
 ):
     """The rows of the store's ``dataset`` files between ``start`` and ``end``,
     for ``ids`` (None: every security), from each session's current run only.
-    Returns the table (sorted by security and date) and the current runs read."""
+    Returns the table (sorted by security and date) and the current runs read.
+    ``files``, if given, is extended with the registered files opened (their
+    ``path``, ``run_id`` and ``sha256``)."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -994,6 +997,10 @@ def _read_store(
             )
         table = pq.read_table(path, columns=columns, filters=filters)
         tables.append(table)
+        if files is not None:
+            files.append(
+                {"path": p["path"], "run_id": p["run_id"], "sha256": p["sha256"]}
+            )
     if not tables:
         return None, current
     table = pa.concat_tables(tables, promote_options="default")
@@ -1247,6 +1254,24 @@ def _empty_exposures(styles: list[str]):
     return pa.table(data)
 
 
+#: The relations ``factor_specific`` reads, as its lineage block names them.
+_SPECIFIC_RELATIONS = (
+    "mart.v_factor_model_config",
+    "mart.v_factor_model",
+    "mart.v_factor_def",
+    "mart.v_factor_current_run",
+    "mart.v_factor_partition",
+    "mart.v_factor_run",
+)
+
+_SPECIFIC_RUNS_SQL = """
+    SELECT run_id::text AS run_id, loaded_at, fu_version, config_hash
+      FROM mart.v_factor_run
+     WHERE run_id = ANY(%(runs)s::uuid[])
+     ORDER BY run_id
+"""
+
+
 @_served(guard=_guard_panel("factor_specific"))
 def factor_specific(
     *,
@@ -1255,6 +1280,7 @@ def factor_specific(
     start_date: str | date,
     end_date: str | date,
     model: Optional[str] = None,
+    delisted_only: bool = False,
 ) -> Panel:
     """Specific returns and specific risk per security and session, from the
     store (each session's current run only).
@@ -1263,11 +1289,24 @@ def factor_specific(
     ``total_return``, ``return_imputed`` (an imputed delisting return),
     ``specific_return``, ``specific_risk`` (daily, from the EWMA or the
     structural fallback), ``specific_risk_structural`` and ``regression_weight``.
+    ``delisted_only`` keeps only the rows whose ``return_imputed`` is true: fu's
+    imputed delisting returns, the rows norn reads.
+
+    The block is a provenance block (the model version, ``run_ids``, notes) that
+    is also a run manifest's lineage block (fafnir#396): ``relations`` names the
+    views read, and ``sources`` has one entry per fu run the rows came from
+    (relation ``factor.run``, its ``run_id``, ``latest_loaded_at`` its load,
+    ``fu_version``, ``config_hash`` and the store ``files`` opened, each with its
+    registered SHA-256). ``max_ingestion_run_id`` is null: a factor load records
+    the fu run, not an ingestion run. ``fu_run_id`` is the run when the rows came
+    from exactly one; with more, ``run_ids`` lists them and ``fu_run_id`` is
+    absent.
     """
     start, end = _range(start_date, end_date, "factor_specific")
     ids = _ids(security_ids)
     if ids is None:
         raise DataSourceError("factor_specific: name the securities")
+    files: list[dict] = []
     with _connect(dsn) as conn, conn.cursor() as cur:
         m = _resolve_model(cur, model)
         table, _ = _read_store(
@@ -1278,15 +1317,45 @@ def factor_specific(
             end=end,
             ids=ids,
             columns=list(_SPECIFIC_COLUMNS),
+            files=files,
         )
-    notes = []
-    if table is None:
-        notes.append(f"no exposures stored between {start} and {end}")
-        table = _empty_specific()
-        run_ids: Any = []
-    else:
-        table = table.select(list(_SPECIFIC_COLUMNS))
-        run_ids = set(table.column("run_id").to_pylist())
+        notes = []
+        if table is None:
+            notes.append(f"no exposures stored between {start} and {end}")
+            table = _empty_specific()
+        else:
+            table = table.select(list(_SPECIFIC_COLUMNS))
+        if delisted_only:
+            import pyarrow.compute as pc
+
+            table = table.filter(pc.fill_null(table.column("return_imputed"), False))
+        run_ids = sorted(set(table.column("run_id").to_pylist()) - {None})
+        runs = []
+        if run_ids:
+            cur.execute(_SPECIFIC_RUNS_SQL, {"runs": run_ids})
+            runs = cur.fetchall()
+    sources = [
+        {
+            "relation": "factor.run",
+            "max_ingestion_run_id": None,
+            "latest_loaded_at": (
+                None if r["loaded_at"] is None else r["loaded_at"].isoformat()
+            ),
+            "run_id": r["run_id"],
+            "fu_version": r["fu_version"],
+            "config_hash": r["config_hash"],
+            "files": sorted(
+                (
+                    {"path": f["path"], "sha256": f["sha256"]}
+                    for f in files
+                    if f["run_id"] == r["run_id"]
+                ),
+                key=lambda f: f["path"],
+            ),
+        }
+        for r in runs
+    ]
+    extra = {"fu_run_id": run_ids[0]} if len(run_ids) == 1 else {}
     return Panel(
         table,
         _provenance(
@@ -1294,9 +1363,18 @@ def factor_specific(
             m,
             run_ids=run_ids,
             notes=notes,
-            args=_args(model=model, security_ids=ids, start_date=start, end_date=end),
+            args=_args(
+                model=model,
+                security_ids=ids,
+                start_date=start,
+                end_date=end,
+                delisted_only=bool(delisted_only),
+            ),
             start_date=start.isoformat(),
             end_date=end.isoformat(),
+            relations=list(_SPECIFIC_RELATIONS),
+            sources=sources,
+            **extra,
         ),
     )
 

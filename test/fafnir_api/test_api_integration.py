@@ -320,6 +320,16 @@ def _cases(w) -> list[tuple[str, dict]]:
                 "security_ids": [sid],
             },
         ),
+        # The calendar and the curve with a lineage block (fafnir#396).
+        ("panel_calendar", {"start_date": "2024-01-01", "end_date": "2024-01-31"}),
+        (
+            "panel_treasury_rates",
+            {
+                "start_date": "2024-01-02",
+                "end_date": "2024-01-05",
+                "as_of": "2024-01-04",
+            },
+        ),
         # The factor API (M7), over fu's fixture runs (test/duk/factor_support.py).
         ("factor_models", {}),
         ("factor_exposures", {"date": date(2020, 6, 10)}),
