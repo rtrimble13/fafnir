@@ -192,6 +192,61 @@ def _read(conn, sql: str, params: dict, columns: list[tuple[str, Any]]):
     return pa.Table.from_batches(batches, schema=schema)
 
 
+#: The most securities one statement of the universe, filings and snapshot reads
+#: names (fafnir#428). Those reads find their securities first (:func:`_range_ids`)
+#: and then read the view a batch of ids at a time. Asked as ``security_id IN
+#: (securities with a bar in the range)``, the planner built the whole view, every
+#: security fafnir holds, for each read: 18 minutes for fu's monthly universe read,
+#: whatever the range, and over 30 seconds for five named securities. The universe
+#: view's plan changes for the worse above about 200 ids (measured 2026-12-14: 100
+#: ids 0.7-1.1 s, 200 ids 1.4-3.9 s, 250 ids 16 s), so its batch is smaller. A
+#: filings batch of 1,000 recent securities took 15 s, so those batches are 500.
+#: Each statement stays inside the readers' statement timeouts.
+_UNIVERSE_BATCH = 100
+_FILINGS_BATCH = 500
+_SNAPSHOT_BATCH = 500
+
+#: The securities with a bar in the range, of ``ids`` when given, in id order.
+_RANGE_IDS_SQL = """
+    SELECT DISTINCT p.security_id FROM mart.v_daily_price_raw p
+     WHERE p.trade_date >= %(start)s AND p.trade_date <= %(end)s
+       AND (%(ids)s::bigint[] IS NULL OR p.security_id = ANY(%(ids)s::bigint[]))
+     ORDER BY p.security_id
+"""
+
+
+def _range_ids(conn, start: date, end: date, ids: Optional[list[int]]) -> list[int]:
+    """The securities with a bar in ``[start, end]``, of ``ids`` when given."""
+    with conn.cursor() as cur:
+        cur.execute(_RANGE_IDS_SQL, {"start": start, "end": end, "ids": ids})
+        return [int(row["security_id"]) for row in cur.fetchall()]
+
+
+def _read_by_ids(
+    conn,
+    sql: str,
+    params: dict,
+    ids: list[int],
+    columns: list[tuple[str, Any]],
+    batch: int,
+):
+    """``sql`` read for ``ids`` a batch at a time (``%(batch)s``), as one table.
+
+    The batches go in id order, so a read ordered by ``security_id`` first keeps
+    its order. No ids is an empty table, without a statement.
+    """
+    import pyarrow as pa
+
+    ids = sorted(set(ids))
+    tables = [
+        _read(conn, sql, {**params, "batch": ids[i : i + batch]}, columns)
+        for i in range(0, len(ids), batch)
+    ]
+    if not tables:
+        return pa.Table.from_batches([], schema=pa.schema(columns))
+    return pa.concat_tables(tables)
+
+
 def _state_of(table, relation: str) -> dict:
     """The lineage source for the rows of ``table``: the highest ingestion run and
     latest load among them, and how many there are."""
@@ -520,10 +575,7 @@ _UNIVERSE_SQL = """
            u.reported_currency_current, u.vendor_category_current,
            u.vendor_exchange_current, u.cik_current
       FROM mart.v_security_universe u
-     WHERE u.security_id IN (
-            SELECT DISTINCT p.security_id FROM mart.v_daily_price_raw p
-             WHERE p.trade_date >= %(start)s AND p.trade_date <= %(end)s
-               AND (%(ids)s::bigint[] IS NULL OR p.security_id = ANY(%(ids)s::bigint[])))
+     WHERE u.security_id = ANY(%(batch)s::bigint[])
      ORDER BY u.security_id
 """
 
@@ -583,11 +635,13 @@ def panel_universe(
     start, end = _range(start_date, end_date, "panel_universe")
     ids = _ids(security_ids)
     with _connect(dsn) as conn:
-        table = _read(
+        table = _read_by_ids(
             conn,
             _UNIVERSE_SQL,
-            {"start": start, "end": end, "ids": ids},
+            {},
+            _range_ids(conn, start, end, ids),
             _universe_columns(),
+            _UNIVERSE_BATCH,
         )
         with conn.cursor() as cur:
             whole = _input_state(
@@ -699,21 +753,14 @@ def panel_rates(*, dsn: str, start_date: str | date, end_date: str | date) -> Pa
 # ---------------------------------------------------------------------------
 # panel_filings and panel_attribute_snapshots (ADR 0030, migration 0054)
 # ---------------------------------------------------------------------------
-#: The securities a read covers: those named, else those with a bar in the range.
-_RANGE_SECURITIES = """
-    SELECT DISTINCT p.security_id FROM mart.v_daily_price_raw p
-     WHERE p.trade_date >= %(start)s AND p.trade_date <= %(end)s
-       AND (%(ids)s::bigint[] IS NULL OR p.security_id = ANY(%(ids)s::bigint[]))
-"""
-
-_FILINGS_SQL = f"""
+#: The securities the filings and snapshot reads cover are those named, else those
+#: with a bar in the range (:func:`_range_ids`); each statement reads a batch of them.
+_FILINGS_SQL = """
     SELECT f.security_id, f.cik, f.filing_date, f.form_type,
            f.ingestion_run_id, f.fetched_at AS loaded_at
       FROM mart.v_security_filing f
      WHERE f.filing_date <= %(end)s
-       AND (CASE WHEN %(ids)s::bigint[] IS NULL
-                 THEN f.security_id IN ({_RANGE_SECURITIES})
-                 ELSE f.security_id = ANY(%(ids)s::bigint[]) END)
+       AND f.security_id = ANY(%(batch)s::bigint[])
      ORDER BY f.security_id, f.filing_date, f.form_type, f.accession_no
 """
 
@@ -769,8 +816,9 @@ def panel_filings(
     ids = _ids(security_ids)
     columns = _filing_columns() + _lineage_columns()
     with _connect(dsn) as conn:
-        table = _read(
-            conn, _FILINGS_SQL, {"start": start, "end": end, "ids": ids}, columns
+        covered = ids if ids is not None else _range_ids(conn, start, end, None)
+        table = _read_by_ids(
+            conn, _FILINGS_SQL, {"end": end}, covered, columns, _FILINGS_BATCH
         )
     headers = _state_of(table, "landing.edgar_filing_header")
     table = table.drop_columns(["ingestion_run_id", "loaded_at"])
@@ -793,7 +841,7 @@ def panel_filings(
     )
 
 
-_SNAPSHOT_SQL = f"""
+_SNAPSHOT_SQL = """
     WITH rows AS (
         SELECT a.security_id, a.snapshot_date, a.exchange_code, a.vendor_category,
                a.trading_currency, a.is_etf, a.is_fund, a.ingestion_run_id,
@@ -801,9 +849,7 @@ _SNAPSHOT_SQL = f"""
                lead(a.snapshot_date) OVER (PARTITION BY a.security_id
                                            ORDER BY a.snapshot_date) AS next_date
           FROM mart.v_security_attribute_snapshot a
-         WHERE (CASE WHEN %(ids)s::bigint[] IS NULL
-                     THEN a.security_id IN ({_RANGE_SECURITIES})
-                     ELSE a.security_id = ANY(%(ids)s::bigint[]) END)
+         WHERE a.security_id = ANY(%(batch)s::bigint[])
            AND a.snapshot_date <= %(end)s
     )
     SELECT security_id, greatest(snapshot_date, %(start)s) AS snapshot_date,
@@ -866,8 +912,14 @@ def panel_attribute_snapshots(
     ids = _ids(security_ids)
     columns = _snapshot_columns() + _lineage_columns()
     with _connect(dsn) as conn:
-        table = _read(
-            conn, _SNAPSHOT_SQL, {"start": start, "end": end, "ids": ids}, columns
+        covered = ids if ids is not None else _range_ids(conn, start, end, None)
+        table = _read_by_ids(
+            conn,
+            _SNAPSHOT_SQL,
+            {"start": start, "end": end},
+            covered,
+            columns,
+            _SNAPSHOT_BATCH,
         )
     recorded = _state_of(table, "core.security_attribute_snapshot")
     table = table.drop_columns(["ingestion_run_id", "loaded_at"])

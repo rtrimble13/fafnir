@@ -922,6 +922,17 @@ forms; fafnir interprets none. `attribute-snapshots` has the columns
 `scripts/measure_estu_attributes.py --snapshot` reads. Both are refused over the API
 past the row limit; name `--security-ids` there, or read over a database connection.
 
+`universe`, `filings` and `attribute-snapshots` find their securities first (those
+with a bar in the range, or the ones named), then read their view a batch of ids per
+statement: 100 for `universe`, 500 for the other two (fafnir 3.42.1,
+[fafnir#428](https://github.com/rtrimble13/fafnir/issues/428)). Asked as "securities
+with a bar in the range" in one statement, the planner built
+`mart.v_security_universe` for every security fafnir holds on every read: 18 minutes
+for each month of fu's industry census, and over 30 seconds for five named
+securities. The rows, their order and the lineage block are what they were. The
+universe view's plan turns bad above about 200 ids, so its batch is the smaller one;
+a statement stays inside the readers' statement timeouts.
+
 Each writes `NAME.parquet` and, beside it, `NAME.lineage.json`; `statements` also
 writes `statements.splits.parquet`, and `treasury-rates` writes
 `treasury-rates.tenors.parquet`. `--security-ids 2,5` narrows a read; without it
