@@ -439,7 +439,13 @@ on all four tables. On 2026-10-31 every row is `sharadar`.
 
 Measured on the 2026-10-19 full file: 74,420 rows, 61,146 loaded, 13,274 investors
 skipped. On 2026-10-31 the table held 21,025 `stocks`, 17,877 `fundamentals`, 12,270
-`insiders` and 10,037 `funds` rows. Indexed on `(vendor, ticker)`.
+`insiders` and 10,037 `funds` rows. Indexed on `(vendor, ticker)`, and since
+migration 0064 on `(vendor, vendor_key)` (`ix_vendor_security_key`, not unique: one
+permaticker has a row per table). The readers join here from
+`core.security_vendor_xref` on `(vendor, vendor_key)` without naming the table:
+`mart.v_security_universe`, `mart.v_security_cik`, the dq checks and the loaders.
+Through the primary key alone, each such lookup read every Sharadar row, about 1.2 ms a
+security on the host ([fafnir#428](https://github.com/rtrimble13/fafnir/issues/428)).
 
 **Cadence:** nightly in Sharadar mode. `fafnir ingest sharadar` downloads TICKERS and
 ACTIONS whole each night (step 1) and loads them here (step 3,
