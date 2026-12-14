@@ -92,6 +92,9 @@ package-dir = { "" = "src" }
 "fafnir.factor.schemas" = ["*.json"]
 # dismal's contract schemas (v0.2.1), which the indicator loader validates against.
 "fafnir.indicators.schemas" = ["*.json"]
+# The regime manifest schema the regime loader validates against: a copy of
+# doc/schemas, held equal by a test, as the factor schemas are.
+"fafnir.regime.schemas" = ["*.json"]
 
 [tool.setuptools.dynamic]
 version = { attr = "fafnir.__version__" }
