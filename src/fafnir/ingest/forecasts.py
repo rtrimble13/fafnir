@@ -26,9 +26,10 @@ different manifest is refused. Exit codes are the factor loader's and norn's: 0
 loaded or already loaded, 1 unexpected (the store or the filesystem included), 2
 usage, 3 the artifact failed validation, 4 a structural check failed.
 
-:func:`verify_store` compares the store with its register and finishes an
-interrupted rename. ``promote``, ``purge``, retention and the backup mirror are
-VM-A7's second part (fafnir#362).
+:func:`verify_store` compares the store with its register, finishes an
+interrupted rename and applies retention (ADR 0038 §5); :func:`mirror_backup` keeps
+the backup copy by the register (ADR 0038 §6); :func:`promote_model_version` and
+:func:`purge_model_version` are the operator's version commands.
 
 The module copies :mod:`fafnir.ingest.factors` and imports nothing of the factor
 platform but ``sha256_file`` (ADR 0039 §6; RV14).
@@ -36,7 +37,9 @@ platform but ``sha256_file`` (ADR 0039 §6; RV14).
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -704,39 +707,82 @@ def load_artifact(
 
 
 # ---------------------------------------------------------------------------
-# The store against its register
+# The store against its register, and retention (ADR 0038 §5)
 # ---------------------------------------------------------------------------
+#: Days a superseded run's security-level files, and a loaded run's artifact
+#: directory, are kept when the configuration does not say (ADR 0038 §5).
+SUPERSEDED_RETENTION_DAYS = 30
+
+#: A run artifact directory's name: the run id (ADR 0039 §1).
+_RUN_DIR = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
 @dataclass
 class VerifyReport:
     problems: list[dict] = field(default_factory=list)
     repaired: list[dict] = field(default_factory=list)
+    pruned: list[dict] = field(default_factory=list)
     checked: int = 0
+    backup: Optional["BackupReport"] = None
 
     @property
     def exit_code(self) -> int:
-        return EXIT_CHECK if self.problems else EXIT_OK
+        failed = self.problems or (self.backup is not None and self.backup.problems)
+        return EXIT_CHECK if failed else EXIT_OK
 
     def as_dict(self) -> dict:
-        return {
+        out = {
             "checked": self.checked,
             "problems": self.problems,
             "repaired": self.repaired,
+            "pruned": self.pruned,
             "exit_code": self.exit_code,
         }
+        if self.backup is not None:
+            out["backup"] = self.backup.as_dict()
+        return out
+
+
+def _now(db: Database, now: Optional[datetime]) -> datetime:
+    return now or db.fetchval("SELECT clock_timestamp()")
 
 
 def verify_store(
-    db: Database, store: Store, *, repair: bool = False, deep: bool = True
+    db: Database,
+    store: Store,
+    *,
+    repair: bool = False,
+    deep: bool = True,
+    prune_superseded: bool = False,
+    retention_days: int = SUPERSEDED_RETENTION_DAYS,
+    artifact_dir: Optional[Path] = None,
+    artifact_retention_days: Optional[int] = None,
+    now: Optional[datetime] = None,
 ) -> VerifyReport:
     """``fafnir forecast verify``: every registered file still in the store is
     published with its rows and checksum; a file the register says was removed is
     gone; nothing under the datasets is unregistered; no staging is left over.
-    ``repair`` finishes an unfinished rename and removes the staging of runs the
+
+    ``repair`` finishes an unfinished rename, finishes a removal a crash left (a
+    file whose row already says it was removed) and removes the staging of runs the
     database never recorded (or whose files are all published); it never deletes a
-    published file. The caller commits."""
+    file the register still names.
+
+    ``prune_superseded`` applies ADR 0038 §5: the files of runs superseded more than
+    ``retention_days`` ago are removed from the store and their rows get
+    ``removed_at`` (the rows, and the runs, stay); with an ``artifact_dir``, run
+    artifact directories loaded more than ``artifact_retention_days`` ago are
+    deleted. A prune commits its rows before it deletes any file, so a crash leaves
+    a removal ``--repair`` finishes, never a registered file that is gone. The
+    caller commits the rest.
+    """
     import pyarrow.parquet as pq
 
     report = VerifyReport()
+    if prune_superseded:
+        report.pruned.extend(
+            _prune_superseded(db, store, retention_days, _now(db, now))
+        )
     rows = repo.forecast_partitions(db)
     registered = {r["path"] for r in rows if r["removed_at"] is None}
     by_run: dict[str, list[dict]] = {}
@@ -749,13 +795,16 @@ def verify_store(
         published = store.published(r["path"])
         if r["removed_at"] is not None:
             if published.exists():
-                report.problems.append(
-                    {
-                        "problem": "removed_but_present",
-                        "path": r["path"],
-                        "run_id": r["run_id"],
-                    }
-                )
+                problem = {
+                    "problem": "removed_but_present",
+                    "path": r["path"],
+                    "run_id": r["run_id"],
+                }
+                if repair:
+                    store.remove(r["path"])
+                    report.repaired.append(problem)
+                else:
+                    report.problems.append(problem)
             continue
         if not published.exists():
             staged = store.staged(r["run_id"], r["path"])
@@ -813,4 +862,427 @@ def verify_store(
             report.repaired.append(problem)
         else:
             report.problems.append(problem)
+
+    if (
+        prune_superseded
+        and artifact_dir is not None
+        and artifact_retention_days is not None
+    ):
+        report.pruned.extend(
+            _prune_artifacts(
+                db, Path(artifact_dir), artifact_retention_days, _now(db, now)
+            )
+        )
     return report
+
+
+def _prune_superseded(
+    db: Database, store: Store, days: int, now: datetime
+) -> list[dict]:
+    """Remove the files of runs superseded more than ``days`` before ``now``
+    (ADR 0038 §5): mark the rows removed and commit, then delete the files."""
+    cutoff = now - timedelta(days=days)
+    db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (LOCK,))
+    due = [
+        r
+        for r in repo.forecast_partitions(db)
+        if r["removed_at"] is None
+        and r["run_status"] == "superseded"
+        and r["superseded_at"] is not None
+        and r["superseded_at"] < cutoff
+    ]
+    if not due:
+        return []
+    repo.forecast_mark_removed(db, [r["partition_id"] for r in due], now)
+    db.commit()
+    for r in due:
+        store.remove(r["path"])
+    return [
+        {"path": r["path"], "run_id": r["run_id"], "superseded_at": r["superseded_at"]}
+        for r in due
+    ]
+
+
+def _prune_artifacts(db, artifact_dir: Path, days: int, now: datetime) -> list[dict]:
+    """Delete run artifact directories whose run was loaded more than ``days``
+    before ``now`` (ADR 0038 §5). Only a directory named for a run the database
+    holds, with a manifest, is a candidate: one fafnir never loaded is left for the
+    operator, whatever its age."""
+    if not artifact_dir.is_dir():
+        return []
+    candidates = [
+        p
+        for p in artifact_dir.iterdir()
+        if p.is_dir() and _RUN_DIR.match(p.name) and (p / "manifest.json").is_file()
+    ]
+    loaded = repo.forecast_runs_loaded_at(db, [p.name for p in candidates])
+    cutoff = now - timedelta(days=days)
+    out = []
+    for p in sorted(candidates):
+        at = loaded.get(p.name)
+        if at is not None and at < cutoff:
+            shutil.rmtree(p)
+            out.append({"artifact": str(p), "run_id": p.name, "loaded_at": at})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The backup mirror (ADR 0038 §6)
+# ---------------------------------------------------------------------------
+#: Days a file the store removed stays in the backup copy: the dumps' retention,
+#: so every dump still kept can be restored with its files.
+BACKUP_RETAIN_DAYS = 14
+
+#: The backup copy's log of what it deleted, one JSON file a day.
+BACKUP_REMOVED_DIR = "removed"
+
+
+@dataclass
+class BackupReport:
+    root: str
+    copied: list[str] = field(default_factory=list)
+    checked: int = 0
+    deleted: list[dict] = field(default_factory=list)
+    kept_removed: int = 0
+    repaired: list[dict] = field(default_factory=list)
+    problems: list[dict] = field(default_factory=list)
+    manifest: Optional[str] = None
+
+    def as_dict(self) -> dict:
+        return {
+            "root": self.root,
+            "copied": self.copied,
+            "checked": self.checked,
+            "deleted": self.deleted,
+            "kept_removed": self.kept_removed,
+            "repaired": self.repaired,
+            "problems": self.problems,
+            "manifest": self.manifest,
+        }
+
+
+def _copy_verified(src: Path, dest: Path, sha256: str) -> bool:
+    """Copy ``src`` to ``dest`` through a hidden partial file, and rename it into
+    place only if its checksum is the register's."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.parent / f".{dest.name}.partial"
+    shutil.copyfile(src, tmp)
+    if sha256_file(tmp) != sha256:
+        tmp.unlink()
+        return False
+    os.replace(tmp, dest)
+    return True
+
+
+def _removal_reason(row: dict, retention_days: int) -> str:
+    """Why the store removed a file: ``retention`` when its run had been superseded
+    for the retention period by then, ``purge`` otherwise."""
+    if (
+        row["run_status"] == "superseded"
+        and row["superseded_at"] is not None
+        and row["superseded_at"] + timedelta(days=retention_days) <= row["removed_at"]
+    ):
+        return "retention"
+    return "purge"
+
+
+def mirror_backup(
+    db: Database,
+    store: Store,
+    backup_dir: Path,
+    *,
+    prune: bool = False,
+    retain_days: int = BACKUP_RETAIN_DAYS,
+    retention_days: int = SUPERSEDED_RETENTION_DAYS,
+    deep: bool = True,
+    now: Optional[datetime] = None,
+) -> BackupReport:
+    """Mirror the forecast store into ``backup_dir`` by the register (ADR 0038 §6).
+
+    - A registered file absent from the copy is copied from the store and kept only
+      if its sha256 is the register's; present, it is checked by size (against the
+      store's file) and, when ``deep``, by sha256 against the register. A copy that
+      fails is replaced from the store when the store's file is good, and reported
+      otherwise.
+    - A registered file missing from the store is reported; its copy, if any, is
+      never deleted: the copy exists to bring it back.
+    - With ``prune``, a copy of a file the store removed more than ``retain_days``
+      ago is deleted, and the deletion written to ``removed/YYYY-MM-DD.json``
+      (path, sha256, run, model version, why, when the store removed it). A
+      younger one is kept, so every dump still on hand restores with its files.
+    - A copy the register has never named is reported, never deleted.
+
+    Staging is never copied. Nothing here writes to the database.
+    """
+    backup = Store(backup_dir)
+    report = BackupReport(root=str(backup_dir))
+    now = _now(db, now)
+    rows = repo.forecast_partitions(db)
+    named = {r["path"] for r in rows}
+
+    for r in rows:
+        if r["removed_at"] is not None:
+            continue
+        report.checked += 1
+        src = store.published(r["path"])
+        dest = backup.published(r["path"])
+        if not src.exists():
+            report.problems.append(
+                {
+                    "problem": "missing_from_store",
+                    "path": r["path"],
+                    "run_id": r["run_id"],
+                    "in_backup": dest.exists(),
+                }
+            )
+            continue
+        if not dest.exists():
+            if _copy_verified(src, dest, r["sha256"]):
+                report.copied.append(r["path"])
+            else:
+                report.problems.append({"problem": "store_checksum", "path": r["path"]})
+            continue
+        bad = None
+        if dest.stat().st_size != src.stat().st_size:
+            bad = "backup_size"
+        elif deep and sha256_file(dest) != r["sha256"]:
+            bad = "backup_checksum"
+        if bad is None:
+            continue
+        problem = {"problem": bad, "path": r["path"]}
+        if _copy_verified(src, dest, r["sha256"]):
+            report.repaired.append(problem)
+        else:
+            report.problems.append({**problem, "store": "checksum"})
+
+    cutoff = now - timedelta(days=retain_days)
+    logged = []
+    for r in rows:
+        if r["removed_at"] is None or not backup.published(r["path"]).exists():
+            continue
+        if not (prune and r["removed_at"] < cutoff):
+            report.kept_removed += 1
+            continue
+        backup.remove(r["path"])
+        entry = {
+            "path": r["path"],
+            "sha256": r["sha256"],
+            "run_id": r["run_id"],
+            "model": (
+                f"{r['model_name']}@{r['model_version']}"
+                if r["model_name"] is not None
+                else None
+            ),
+            "why": _removal_reason(r, retention_days),
+            "removed_from_store_at": r["removed_at"],
+            "deleted_from_backup_at": now,
+        }
+        logged.append(entry)
+        report.deleted.append(entry)
+    if logged:
+        report.manifest = str(_log_deletions(Path(backup_dir), logged, now))
+
+    for rel in sorted(backup.published_files() - named):
+        if Path(rel).name.startswith("."):
+            continue  # a partial copy this mirror left; the next copy replaces it
+        report.problems.append({"problem": "unregistered_copy", "path": rel})
+    return report
+
+
+def _log_deletions(backup_dir: Path, entries: list[dict], now: datetime) -> Path:
+    """Append ``entries`` to the day's ``removed/YYYY-MM-DD.json``."""
+    import json
+
+    folder = backup_dir / BACKUP_REMOVED_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{now.date().isoformat()}.json"
+    existing = json.loads(path.read_text()) if path.exists() else []
+    tmp = folder / f".{path.name}.partial"
+    tmp.write_text(json.dumps(existing + entries, indent=2, default=str) + "\n")
+    os.replace(tmp, path)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Model versions: production and purge (ADR 0038 §5, ADR 0039 §7)
+# ---------------------------------------------------------------------------
+class VersionRefused(ValueError):
+    """A purge or promotion the retention rule or the registry does not allow."""
+
+
+def _version(db: Database, name: str, version: str) -> dict:
+    row = repo.forecast_model_by_label(db, name, version)
+    if row is None:
+        raise VersionRefused(f"model {name}@{version} is not in the registry")
+    return row
+
+
+def _prior_version(versions: list[dict]) -> Optional[dict]:
+    """The version production replaced last: the superseded one promoted most
+    recently. ``versions`` is :func:`repo.forecast_model_versions`' order."""
+    return next(
+        (
+            v
+            for v in versions
+            if v["status"] == "superseded" and v["promoted_at"] is not None
+        ),
+        None,
+    )
+
+
+def purge_model_version(
+    db: Database,
+    store: Store,
+    name: str,
+    version: str,
+    *,
+    dry_run: bool,
+    now: Optional[datetime] = None,
+) -> dict:
+    """``fafnir forecast purge``: remove a model version's security-level files.
+
+    Refused for the production version and for the one before it, which the
+    retention rule keeps (ADR 0038 §5). The files' rows get ``removed_at`` and stay;
+    run rows, the designation and every Postgres result stay. The result names the
+    live origins the files held: a backfill cannot recreate a live row (ADR 0040
+    §3). Not a dry run, the rows are committed before any file is deleted, so a
+    crash leaves a removal ``verify --repair`` finishes.
+    """
+    row = _version(db, name, version)
+    label = f"{name}@{version}"
+    if row["status"] == "production":
+        raise VersionRefused(f"{label} is production; its files are kept")
+    prior = _prior_version(repo.forecast_model_versions(db, name))
+    if prior is not None and prior["model_id"] == row["model_id"]:
+        raise VersionRefused(
+            f"{label} is the version before production; the retention rule keeps "
+            "its files (ADR 0038 §5)"
+        )
+    if not dry_run:
+        db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (LOCK,))
+    parts = [
+        p
+        for p in repo.forecast_partitions(db, row["model_id"])
+        if p["removed_at"] is None
+    ]
+    live = repo.forecast_live_origins(db, row["model_id"])
+    out = {
+        "model": label,
+        "status": row["status"],
+        "files": [p["path"] for p in parts],
+        "rows": sum(p["row_count"] for p in parts),
+        "live_origins": len(live),
+        "live_from": live[0] if live else None,
+        "live_to": live[-1] if live else None,
+        "dry_run": dry_run,
+    }
+    if dry_run or not parts:
+        return out
+    repo.forecast_mark_removed(db, [p["partition_id"] for p in parts], _now(db, now))
+    db.commit()
+    for p in parts:
+        store.remove(p["path"])
+    return out
+
+
+def promote_model_version(
+    db: Database,
+    name: str,
+    version: str,
+    *,
+    evaluations: Optional[dict[str, str]] = None,
+    owner_review: Optional[str] = None,
+    dry_run: bool,
+    now: Optional[datetime] = None,
+) -> dict:
+    """``fafnir forecast promote``: make a published version production.
+
+    The version must have left draft and have a promoted daily or backfill run.
+    Every challenger series needs the run id of its evaluation report (norn ADR
+    0003 §6), given as ``evaluations[series_code]``: a run whose accuracy rows for
+    that series of this version are stored. A CMA version needs, instead, the
+    owner's recorded review (``owner_review``). The name's previous production
+    version becomes superseded, and the evidence is recorded in
+    ``ops.ingestion_run`` (endpoint ``forecast_promote``). The caller commits.
+    """
+    evaluations = dict(evaluations or {})
+    row = _version(db, name, version)
+    label = f"{name}@{version}"
+    if row["status"] == "draft":
+        raise VersionRefused(f"{label} is a draft; publish it first")
+    if row["status"] == "production":
+        return {"model": label, "changed": False, "demoted": [], "dry_run": dry_run}
+    if repo.forecast_promoted_run_count(db, row["model_id"]) == 0:
+        raise VersionRefused(
+            f"{label} has no loaded daily or backfill run; load its backfill and "
+            "review its evaluation before it becomes production"
+        )
+
+    evidence: dict[str, Any] = {}
+    if row["model_family"] == "cma":
+        if not (owner_review or "").strip():
+            raise VersionRefused(
+                f"{label} is a CMA model: its promotion needs the owner's recorded "
+                "review (--owner-review)"
+            )
+        evidence["owner_review"] = owner_review.strip()
+    challengers = repo.forecast_challengers(db, row["model_id"])
+    codes = {c["code"] for c in challengers}
+    unknown = sorted(set(evaluations) - codes)
+    if unknown:
+        raise VersionRefused(
+            f"{label} has no challenger series {', '.join(unknown)}; its challengers "
+            f"are {', '.join(sorted(codes)) or 'none'}"
+        )
+    if row["model_family"] != "cma":
+        missing = [c["code"] for c in challengers if c["code"] not in evaluations]
+        if missing:
+            raise VersionRefused(
+                f"{label} needs an evaluation report run id for every challenger "
+                f"series (norn ADR 0003 §6); missing: {', '.join(missing)}"
+            )
+    for c in challengers:
+        run_id = evaluations.get(c["code"])
+        if run_id is None:
+            continue
+        if not _RUN_DIR.match(run_id):
+            raise VersionRefused(f"evaluation run id {run_id!r} is not a run id")
+        if (
+            repo.forecast_accuracy_rows(db, run_id, row["model_id"], c["series_id"])
+            == 0
+        ):
+            raise VersionRefused(
+                f"run {run_id} stored no accuracy for {c['code']} of {label}; it is "
+                "not that series' evaluation report"
+            )
+    if evaluations:
+        evidence["evaluations"] = evaluations
+
+    current = [
+        v["version"]
+        for v in repo.forecast_model_versions(db, name)
+        if v["status"] == "production"
+    ]
+    out = {
+        "model": label,
+        "changed": True,
+        "demoted": current,
+        "evidence": evidence,
+        "dry_run": dry_run,
+    }
+    if dry_run:
+        return out
+    db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (LOCK,))
+    at = _now(db, now)
+    out["demoted"] = repo.set_forecast_model_production(db, row["model_id"], name, at)
+    out["promoted_at"] = at
+    out["ingestion_run_id"] = repo.record_forecast_promotion(
+        db,
+        {
+            "model": label,
+            "model_id": row["model_id"],
+            "superseded": out["demoted"],
+            **evidence,
+        },
+    )
+    return out

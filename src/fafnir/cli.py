@@ -11990,47 +11990,268 @@ def forecast_runs(ctx, model, since, provenance, limit, as_json):
 @click.option(
     "--repair",
     is_flag=True,
-    help="Finish unfinished renames; remove staging of unrecorded runs.",
+    help="Finish unfinished renames and removals; remove staging of unrecorded runs.",
 )
 @click.option(
     "--quick",
     is_flag=True,
-    help="Row counts from the footers only; skip the checksums.",
+    help="Row counts from the footers only; skip the checksums (the backup's too).",
+)
+@click.option(
+    "--prune-superseded",
+    is_flag=True,
+    help="Remove files of runs superseded more than [forecast] "
+    "artifact_retention_days ago, and run artifacts loaded that long ago.",
+)
+@click.option(
+    "--store-dir",
+    type=click.Path(file_okay=False, path_type=str),
+    help="The store to check (default: [forecast] store_dir).",
+)
+@click.option(
+    "--backup-dir",
+    type=click.Path(file_okay=False, path_type=str),
+    help="Also mirror the store into this backup copy by the register.",
+)
+@click.option(
+    "--prune-backup",
+    is_flag=True,
+    help="With --backup-dir: delete copies the store removed more than "
+    "--backup-retain-days ago, logging each in removed/YYYY-MM-DD.json.",
+)
+@click.option(
+    "--backup-retain-days",
+    type=click.IntRange(min=0),
+    envvar="FAFNIR_BACKUP_RETAIN_DAYS",
+    default=14,
+    show_default=True,
+    help="Days a removed file stays in the backup copy (the dumps' retention).",
 )
 @click.option("--json", "as_json", is_flag=True, help="The report as JSON.")
 @click.pass_context
-def forecast_verify(ctx, repair, quick, as_json):
-    """The forecast store against forecast.partition (ADR 0038 §2).
+def forecast_verify(
+    ctx,
+    repair,
+    quick,
+    prune_superseded,
+    store_dir,
+    backup_dir,
+    prune_backup,
+    backup_retain_days,
+    as_json,
+):
+    """The forecast store against forecast.partition (ADR 0038 §2, §5, §6).
 
     Every registered file is published with its rows and checksum; a file the
     register says was removed is gone; nothing under the datasets is
-    unregistered; no staging is left over. --repair never deletes a published
-    file. Exits 0 when the store matches (after any repair), 4 when a problem
-    remains.
+    unregistered; no staging is left over. --repair never deletes a file the
+    register names. --prune-superseded applies retention: files of superseded
+    runs and old run artifacts go, their rows stay with removed_at. --backup-dir
+    mirrors the store by the register (what scripts/backup_dump.sh runs). Exits 0
+    when the store (and the copy) match, 4 when a problem remains.
+
+    \b
+      fafnir forecast verify --quick
+      fafnir forecast verify --prune-superseded
+      fafnir forecast verify --backup-dir /var/backups/fafnir/forecast-store --prune-backup
     """
+    import json
+    from pathlib import Path
+
+    from fafnir.forecast.store import Store
+    from fafnir.ingest import forecasts as loader
+
+    if prune_backup and not backup_dir:
+        raise click.UsageError("--prune-backup needs --backup-dir.")
+    cfg = ctx.obj["config"]
+    store = Store(store_dir) if store_dir else _forecast_store(cfg)
+    days = cfg.forecast_artifact_retention_days
+    with Database(cfg.dsn) as database:
+        report = loader.verify_store(
+            database,
+            store,
+            repair=repair,
+            deep=not quick,
+            prune_superseded=prune_superseded,
+            retention_days=days,
+            artifact_dir=Path(cfg.forecast_artifact_dir),
+            artifact_retention_days=days,
+        )
+        database.commit()
+        if backup_dir:
+            report.backup = loader.mirror_backup(
+                database,
+                store,
+                Path(backup_dir),
+                prune=prune_backup,
+                retain_days=backup_retain_days,
+                retention_days=days,
+                deep=not quick,
+            )
+        database.rollback()
+    if as_json:
+        click.echo(json.dumps(report.as_dict(), indent=2, default=str))
+        ctx.exit(report.exit_code)
+    click.echo(f"{_plural(report.checked, 'registered file')} checked.")
+    for label, items in (
+        ("Pruned", report.pruned),
+        ("Repaired", report.repaired),
+        ("Problem", report.problems),
+    ):
+        for item in items:
+            click.echo(f"  {label}: {json.dumps(item, default=str)}")
+    if not report.problems:
+        click.echo("The store matches its register.")
+    b = report.backup
+    if b is not None:
+        click.echo(
+            f"Backup {b.root}: {_plural(len(b.copied), 'file')} copied, "
+            f"{b.checked - len(b.copied)} checked, {len(b.deleted)} deleted, "
+            f"{b.kept_removed} removed from the store but kept."
+        )
+        for label, items in (
+            ("Deleted", b.deleted),
+            ("Repaired", b.repaired),
+            ("Problem", b.problems),
+        ):
+            for item in items:
+                click.echo(f"  {label}: {json.dumps(item, default=str)}")
+        if b.manifest:
+            click.echo(f"  Deletions logged in {b.manifest}")
+    ctx.exit(report.exit_code)
+
+
+def _parse_evaluations(values) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for v in values:
+        code, sep, run_id = v.partition("=")
+        if not sep or not code or not run_id:
+            raise click.UsageError(f"--evaluation takes SERIES=RUN_ID, not {v!r}.")
+        if code in out:
+            raise click.UsageError(f"--evaluation names {code} twice.")
+        out[code] = run_id.strip().lower()
+    return out
+
+
+def _forecast_version_command(ctx, action, name, version, dry_run, yes, as_json, **kw):
     import json
 
     from fafnir.ingest import forecasts as loader
 
+    if not (dry_run or yes):
+        raise click.UsageError(f"{action} needs --dry-run first, then --yes.")
     cfg = ctx.obj["config"]
     with Database(cfg.dsn) as database:
-        report = loader.verify_store(
-            database, _forecast_store(cfg), repair=repair, deep=not quick
-        )
-        database.commit()
+        try:
+            if action == "purge":
+                out = loader.purge_model_version(
+                    database, _forecast_store(cfg), name, version, dry_run=dry_run
+                )
+            else:
+                out = loader.promote_model_version(
+                    database, name, version, dry_run=dry_run, **kw
+                )
+        except loader.VersionRefused as exc:
+            database.rollback()
+            raise click.ClickException(str(exc)) from exc
+        if dry_run:
+            database.rollback()
+        else:
+            database.commit()
     if as_json:
-        click.echo(json.dumps(report.as_dict(), indent=2, default=str))
+        click.echo(json.dumps(out, indent=2, default=str))
+    elif action == "purge":
+        verb = "Would remove" if dry_run else "Removed"
+        click.echo(
+            f"{verb} {_plural(len(out['files']), 'security-level file')} of "
+            f"{out['model']} ({out['rows']} rows); run records and every table "
+            "row stay."
+        )
+        if out["live_origins"]:
+            click.echo(
+                f"  {_plural(out['live_origins'], 'live origin')} "
+                f"({out['live_from']} to {out['live_to']}) go with them: a backfill "
+                "cannot recreate a live row (ADR 0040 §3)."
+            )
+    elif not out["changed"]:
+        click.echo(f"{out['model']} is already production.")
     else:
-        click.echo(f"{_plural(report.checked, 'registered file')} checked.")
-        for label, items in (
-            ("Repaired", report.repaired),
-            ("Problem", report.problems),
-        ):
-            for item in items:
-                click.echo(f"  {label}: {json.dumps(item, default=str)}")
-        if not report.problems:
-            click.echo("The store matches its register.")
-    ctx.exit(report.exit_code)
+        verb = "Would make" if dry_run else "Made"
+        demoted = ", ".join(out["demoted"]) or "none"
+        click.echo(f"{verb} {out['model']} production (superseded: {demoted}).")
+        for code, run_id in out["evidence"].get("evaluations", {}).items():
+            click.echo(f"  {code}: evaluation report {run_id}")
+        if "owner_review" in out["evidence"]:
+            click.echo(f"  owner's review: {out['evidence']['owner_review']}")
+        if not dry_run:
+            click.echo(f"  Recorded as ingestion run {out['ingestion_run_id']}.")
+
+
+@forecast.command("promote")
+@click.option("--model", "name", required=True, help="The model name.")
+@click.option("--version", required=True, help="The model version.")
+@click.option(
+    "--evaluation",
+    "evaluations",
+    multiple=True,
+    metavar="SERIES=RUN_ID",
+    help="A challenger series' evaluation report run (one per challenger).",
+)
+@click.option(
+    "--owner-review",
+    help="For a CMA model: the owner's recorded review (who, when, where).",
+)
+@click.option("--dry-run", is_flag=True, help="Say what would change.")
+@click.option("--yes", is_flag=True, help="Make it production.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def forecast_promote(
+    ctx, name, version, evaluations, owner_review, dry_run, yes, as_json
+):
+    """Make a published forecast model version production (an operator command).
+
+    The version must have left draft and have a loaded daily or backfill run.
+    Every challenger series needs its evaluation report's run id (norn ADR 0003
+    §6); a CMA model needs the owner's recorded review instead. The name's
+    previous production version becomes superseded, and the evidence is recorded
+    in ops.ingestion_run.
+
+    \b
+      fafnir forecast promote --model us_vol_v1 --version 2 \\
+          --evaluation sec_vol_garch_t=<run-id> --evaluation sec_vol_gjr_skewt=<run-id> \\
+          --evaluation sec_vol_har_rv=<run-id> --dry-run
+      fafnir forecast promote --model us_cma_v1 --version 1 \\
+          --owner-review "reviewed by R.T. 2027-01-04, memo 12" --yes
+    """
+    _forecast_version_command(
+        ctx,
+        "promote",
+        name,
+        version,
+        dry_run,
+        yes,
+        as_json,
+        evaluations=_parse_evaluations(evaluations),
+        owner_review=owner_review,
+    )
+
+
+@forecast.command("purge")
+@click.option("--model", "name", required=True, help="The model name.")
+@click.option("--version", required=True, help="The model version.")
+@click.option("--dry-run", is_flag=True, help="Say what would be removed.")
+@click.option("--yes", is_flag=True, help="Remove it.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def forecast_purge(ctx, name, version, dry_run, yes, as_json):
+    """Remove a forecast model version's security-level files (an operator command).
+
+    Refused for the production version and the one before it, which the retention
+    rule keeps (ADR 0038 §5). The files' rows stay with removed_at; run records,
+    designations and every Postgres result stay. The dry run counts the live
+    origins the files hold: a backfill cannot recreate a live row.
+    """
+    _forecast_version_command(ctx, "purge", name, version, dry_run, yes, as_json)
 
 
 @main.group()
