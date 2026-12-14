@@ -164,3 +164,48 @@ def rewrite(directory: Path, change) -> None:
     m: Any = json.loads(path.read_text("utf-8"))
     change(m)
     path.write_text(json.dumps(m, indent=2), "utf-8")
+
+
+#: The runs :func:`seed` stores: (as_of, reference_month, run_type, contraction).
+SEEDED_RUNS = (
+    ("2024-02-05", "2023-12-01", "backfill", 0.25),
+    ("2024-03-11", "2024-01-01", "backfill", 0.375),
+    ("2024-03-11", "2024-01-01", "daily", 0.5),
+    ("2024-03-11", "2024-01-01", "research", 0.875),
+    ("2024-04-08", "2024-02-01", "daily", 0.625),
+)
+
+
+def seed(db, *, name: str = "us_cycle_v1", version: str = "1") -> dict[str, str]:
+    """Store a model version and :data:`SEEDED_RUNS` straight into the regime tables,
+    as `fafnir regime load` would, for the read tests. Returns the run ids by
+    ``as_of/run_type``."""
+    m = example()
+    doc = dict(m["model"]["document"], name=name)
+    # Another version is another document (one document is one version).
+    starts = doc["starts"]
+    doc["starts"] = dict(starts, seed=starts["seed"] + sum(map(ord, version)) - 49)
+    model_id = db.fetchval(
+        "INSERT INTO core.regime_model (name, version, config_hash, document, "
+        "input_code) VALUES (%s, %s, %s, %s::jsonb, %s) RETURNING model_id",
+        (name, version, regime_config_hash(doc), json.dumps(doc), "EI_COINCIDENT"),
+    )
+    ids = {}
+    for as_of, month, kind, p in SEEDED_RUNS:
+        run_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{name}@{version}/{as_of}/{kind}"))
+        age = _months(dt.date.fromisoformat(month), dt.date.fromisoformat(as_of))
+        db.execute(
+            "INSERT INTO core.regime_run (run_id, model_id, run_type, as_of, "
+            "reference_month, reference_age_months, real_time, dated_by_rule, input, "
+            "estimation_window, convergence, parameters, fu_version, fu_git_sha, "
+            "inputs, manifest, artifact_sha256) VALUES (%s, %s, %s, %s, %s, %s, "
+            "'strict', 0, '{}', '{}', '{}', '{}', '0.18.0', 'abc1234', '[]', '{}', %s)",
+            (run_id, model_id, kind, as_of, month, age, "0" * 64),
+        )
+        db.execute(
+            "INSERT INTO core.regime_probability (run_id, state, probability) "
+            "VALUES (%s, 'contraction', %s), (%s, 'expansion', %s)",
+            (run_id, p, run_id, 1 - p),
+        )
+        ids[f"{as_of}/{kind}"] = run_id
+    return ids

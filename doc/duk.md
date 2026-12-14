@@ -1217,6 +1217,7 @@ with worked examples, is [indicators.md](indicators.md).
 | `duk macro obs CODE` | `panel_indicators(codes=[CODE], …)` | one series, the same way |
 | `duk macro vintages CODE… -s -e` | `panel_indicator_vintages(codes, …)` | every vintage of the observations: the revision history |
 | `duk macro calendar -s -e [--codes C]` | `indicator_calendar(start_date, end_date, codes=None)` | release dates in the range, each with its release, kind and the series it publishes |
+| `duk macro regime [--path realtime\|run] [--model M@V]` | `regime_probabilities(as_of\|latest, path, model=None, start_date, end_date)` | the business-cycle regime model's **filtered probability; not a forecast** (EI-14, fafnir ADR 0036): per as-of date, the probability of contraction and expansion for the last month the coincident composite had then; `run` is the last run known |
 
 ```bash
 duk macro series
@@ -1225,6 +1226,7 @@ duk macro panel leading --as-of 2024-03-15 --grid month_end --transform yoy \
 duk macro obs UNRATE --as-of 2024-03-15 --real-time dated --json
 duk macro vintages PAYEMS -s 2024-01-01 -e 2024-02-01 --latest --csv
 duk macro calendar -s 2024-01-01 -e 2024-03-31 --codes PAYEMS
+duk macro regime --as-of 2024-03-15 --path run --json
 duk macro panel coincident --as-of 2024-06-28 --for-series returns.csv --lag 1 --csv
 ```
 
@@ -1270,11 +1272,18 @@ the availability dates and the calendar it stores. A vendor value is its text (`
 the same digits as decimal text (`value`; BEA's thousands separators removed), null
 for a missing marker.
 
-**Over the HTTP API.** The four reads are served; a value read of more than 250,000
+**Over the HTTP API.** The five reads are served; a value read of more than 250,000
 rows is refused, as the bulk reads' are. A key issued with `--third-party` is served
 `third_party` series; any other is withheld them, by name. The MCP read profile has
-`macro_catalogue`, `macro_panel`, `macro_series` and `macro_calendar`
-([agent.md](agent.md#economic-indicators)).
+`macro_catalogue`, `macro_panel`, `macro_series`, `macro_calendar` and
+`macro_regime` ([agent.md](agent.md#economic-indicators)).
+
+**The regime read** (`duk macro regime`) reads runs, not vintages: as of T it
+serves the runs with `as_of <= T` (a run as of D read only what was available
+before D, so it is known on D). There is no real-time mode. Its lineage block says
+`probability: "filtered probability; not a forecast"`, the model version and hash,
+and the path; nothing in it projects the fitted transition probabilities forward
+([indicators.md](indicators.md#regime-probabilities)).
 
 ## Reading dead issuers
 
