@@ -1,9 +1,9 @@
--- 0064_regime.down.sql
--- Reverse of 0064: the regime tables and their views go.
+-- 0065_regime.down.sql
+-- Reverse of 0065: the regime tables and their views go.
 --
 -- Refused while any regime run is loaded: the runs are the stored real-time path,
 -- which a rollback would lose. Restore from the logical dump instead, or reload the
--- runs from their artifacts after re-applying 0064.
+-- runs from their artifacts after re-applying 0065.
 
 BEGIN;
 
@@ -12,7 +12,7 @@ BEGIN
     IF EXISTS (SELECT 1 FROM core.regime_run) OR EXISTS (SELECT 1 FROM core.regime_model) THEN
         RAISE EXCEPTION
             'regime runs are loaded (core.regime_run or core.regime_model is not empty): '
-            'rolling 0064 back would lose them'
+            'rolling 0065 back would lose them'
             USING ERRCODE = 'restrict_violation';
     END IF;
 END

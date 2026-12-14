@@ -5,7 +5,7 @@ regime manifest contract (``doc/schemas/regime-manifest.schema.json``).
 :mod:`fafnir.regime.artifact` holds the artifact to the contract without the
 database; :mod:`fafnir.regime.load` is ``fafnir regime load``: the model's
 registration, the input read repeated as of the run's date, the DQ checks and the
-promotion into ``core.regime_*`` (migration 0064).
+promotion into ``core.regime_*`` (migration 0065).
 
 Everything stored here is a filtered probability of a month already observed at the
 run's date. Nothing projects it forward (EI-R15).
