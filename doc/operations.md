@@ -2391,8 +2391,64 @@ defect in fu: the owner's. `run_missing` closes when a run after the vintage loa
 date, the daily run, or the backfill run where there is none. The history before
 the first nightly run is the operator's backfill (`fu regime backfill`, then a load
 per artifact). Readers use `duk macro regime`, the API or MCP's `macro_regime`
-([indicators.md](indicators.md#regime-probabilities)). Not built yet: the nightly
-step that runs fu when a composite gains a vintage (ADR 0036 §4).
+([indicators.md](indicators.md#regime-probabilities)). The nightly step that runs
+fu when a composite gains a vintage is [below](#the-nightly-regime-step).
+
+### The nightly regime step
+
+`fafnir-regime` (`scripts/regime_update.sh`, `regime.log`; 22:50 ET,
+`After=fafnir-daily.service`, `Before=fafnir-dq.service`; 3.47.0, ADR 0036 §4) runs
+`fafnir regime nightly`:
+
+1. **The model** is `[regime] model_file`: the regime model file fu wrote and the
+   owner published (`fu regime publish --yes`). It must be `published`, its document
+   must hash to the hash it records, and that hash must be the one fafnir registered
+   for its label. Unset, the step does nothing and exits 0.
+2. **The plan** (read-only): the model's last daily or backfill run, and the dates
+   its input composite's usable vintage changed, the day after each vintage's
+   `available_on` (the rule `fu regime backfill` uses). The night's work is each such
+   date after the last run, up to today. Most nights a composite gains no vintage and
+   there is nothing to do.
+3. **Compute and load**, one date at a time, oldest first: `fu regime compute
+   --as-of T --run-type daily --model-file F --dsn [factor] fu_dsn --out [regime]
+   artifact_dir`, then the load above, in the same process. The first failure stops
+   the night. What loaded before it stays, and the next night starts from it.
+
+```bash
+fafnir regime nightly --dry-run [--today D] [--json]   # what tonight would compute
+fafnir regime status [--json]                          # the morning report's REGIME
+```
+
+The summary is `regime-nightly.json` beside the logs (the latest) and a line of
+`regime-nightly.jsonl` (the history); `fafnir regime status` reads it with each
+model's latest real-time row and the open `regime_*` flags, and the morning report
+carries it as REGIME.
+
+| Status | Exit | Meaning | What to do |
+|---|---|---|---|
+| `loaded` | 0 | one or more runs computed and loaded | nothing |
+| `nothing_to_do` | 0 | no vintage since the last run | nothing |
+| `not_configured` | 0 | `[regime] model_file` is not set | nothing, until the first version is published and backfilled |
+| `not_backfilled` | 1 | the model has no daily or backfill run loaded | the first run, below |
+| `gap_too_large` | 1 | more than `[regime] nightly_max_runs` (10) dates to catch up | `fu regime backfill` over the gap, then a load per artifact |
+| `misconfigured` | 2 | `[factor] fu_dsn` or `fu_bin` missing, or the model file unreadable | set it |
+| `model_file_invalid`, `model_mismatch` | 3 | the file is a draft, was edited, or is not the version fafnir registered | deploy the published file; a changed document is a new version (ADR 0036 §2) |
+| `compute_failed` | fu's | `fu regime compute` refused (4: the estimate refused, with its record and no artifact; 3: the input) | a refused estimate is the owner's: the model, not the night. Rerun the night once the cause is fixed |
+| `load_failed` | the loader's | the load refused the run (3 invalid, 4 a DQ check) | triage the flag as [above](#the-regime-runs-fafnir-regime-load) |
+
+**The first run** (each step the operator's, after the owner publishes the first
+version; fafnir [#350](https://github.com/rtrimble13/fafnir/issues/350)):
+
+1. Migrate to 0065 and deploy fu at the release that published the version.
+2. Backfill: `fu --format json regime backfill --from D --to T --model-file F
+   --run-type backfill --dsn DSN --out [regime] artifact_dir`, then
+   `fafnir regime load` each artifact it wrote, oldest first.
+3. Set `[regime] model_file = F`, then `fafnir regime nightly --dry-run`: it plans
+   the dates after the backfill's last.
+4. `sudo scripts/install_timers.sh regime`.
+
+Every row the step loads is a filtered probability; not a forecast. Nothing in the
+step computes a later month's probability (EI-R15).
 
 ### `fafnir indicators pilot-review`
 

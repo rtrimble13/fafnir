@@ -65,11 +65,21 @@ incremental and idempotent — a missed day is caught up on the next run.
    [fafnir-factors skill](../../fafnir-factors/SKILL.md)'s to triage. A failed
    factor step never touches the night's prices, and the DQ sweep still runs.
 
+   **The regime step**, `fafnir-regime` (`scripts/regime_update.sh`, `regime.log`,
+   22:50 ET, `After=fafnir-daily.service`, `Before=fafnir-dq.service`, `MemoryMax=1G`;
+   ADR 0036 §4). `fafnir regime nightly`: `fu regime compute` for the published
+   model in `[regime] model_file` as of each date its input composite's usable
+   vintage changed after its last run, then `regime load`; the summary is
+   `regime-nightly.json`. Most nights it computes nothing. Unset `model_file` is a
+   no-op (exit 0). It is the
+   [fafnir-indicators skill](../../fafnir-indicators/SKILL.md)'s to triage.
+
 3. **DQ**, `fafnir-dq` (`scripts/run_dq_checks.sh`, `dq.log`): `dq run` (the SQL
    checks, the fundamentals checks since #102, then dorq per `[dq] engine`), then
    `dq list`. Its timer is 23:00 ET, but
-   the unit is `After=fafnir-daily.service fafnir-factors.service`, so it starts when
-   the load and the factor step end. A
+   the unit is `After=fafnir-daily.service fafnir-factors.service
+   fafnir-regime.service`, so it starts when the load, the factor step and the
+   regime step end. A
    DQ failure (dorq exiting) does not mark the load failed.
 
    It is the night's **only** `dq run`. Up to v1.4.0 the daily ran one too, so

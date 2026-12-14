@@ -40,6 +40,10 @@ Config sections
     store_dir, artifact_dir, norn_state_dir, norn_work_dir,
     artifact_retention_days -- the forecast store, the run artifacts norn writes,
     and norn's run state and scratch space (ADR 0038, ADR 0039)
+``[regime]``
+    model_file, artifact_dir, nightly_max_runs -- the nightly regime step (ADR 0036
+    §4, :mod:`fafnir.regime.nightly`); it runs ``[factor] fu_bin`` against
+    ``[factor] fu_dsn``
 ``[fred]``
     dismal_path -- the ``dismal`` command the FRED loader runs (ADR 0027); the
     FRED API key is ``dismal``'s, read by it from ``FRED_API_KEY``
@@ -261,6 +265,35 @@ class FafnirConfig:
         if value < 0:
             raise ValueError(
                 f"[factor] artifact_retention_days must be 0 or more, not {value}"
+            )
+        return value
+
+    # -- the nightly regime step (ADR 0036 §4, EI-14) -------------------------
+    @property
+    def regime_model_file(self) -> str:
+        """The published regime model file (fu's, ``fu regime publish``) the nightly
+        regime step computes. Empty, the default, until the operator sets it after
+        the owner publishes the version and its history is backfilled: until then
+        the step does nothing and says so."""
+        return str(self._get("regime", "model_file", "") or "")
+
+    @property
+    def regime_artifact_dir(self) -> str:
+        """Where ``fu regime compute`` writes a run's artifact directory and the
+        nightly regime step loads it from (ADR 0036 §3)."""
+        return str(
+            self._get("regime", "artifact_dir", "var/fafnir/regime-artifacts")
+            or "var/fafnir/regime-artifacts"
+        )
+
+    @property
+    def regime_nightly_max_runs(self) -> int:
+        """The most as-of dates one night computes. More is a gap, caught up by the
+        operator's backfill (``fu regime backfill``), not by a night."""
+        value = int(self._get("regime", "nightly_max_runs", 10))
+        if value < 1:
+            raise ValueError(
+                f"[regime] nightly_max_runs must be at least 1, not {value}"
             )
         return value
 

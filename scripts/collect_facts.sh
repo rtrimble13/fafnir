@@ -37,7 +37,7 @@ systemctl list-timers 'fafnir-*' --all --no-pager 2>&1
 # The exit status of each unit, which is the load-bearing evidence: it is the
 # only signal here that does not depend on the agent being able to read a log.
 section "UNIT RESULT"
-for u in fafnir-daily fafnir-factors fafnir-dq fafnir-dump fafnir-backup-offsite fafnir-reconcile; do
+for u in fafnir-daily fafnir-factors fafnir-regime fafnir-dq fafnir-dump fafnir-backup-offsite fafnir-reconcile; do
     # Started AND finished: the journal is the only other place a duration can
     # come from, and it is exactly what the agent loses when it is not in `adm`.
     # Without both timestamps the model is asked for a duration it cannot derive,
@@ -75,6 +75,13 @@ section "FACTORS"
 # lines are the problems. Read-only.
 section "INDICATORS"
 "${FAF[@]}" indicators report 2>&1
+
+# The regime runs (ADR 0036 §4): each loaded regime model's latest real-time row
+# (a filtered probability; not a forecast), the open regime_* flags and the last
+# nightly regime step. Its "!!" lines are the problems. Read-only; before a model
+# file is set it says so.
+section "REGIME"
+"${FAF[@]}" regime status 2>&1
 
 section "VENDOR GAPS (live securities FMP stopped serving)"
 "${FAF[@]}" source vendor-gaps 2>&1

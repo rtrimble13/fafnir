@@ -1,0 +1,35 @@
+[Unit]
+Description=fafnir nightly regime step (fu regime compute, load)
+Documentation=file://@FAFNIR_HOME@/doc/operations.md
+# After the night's load, which brings the indicators and their composites, and
+# before the DQ sweep (ADR 0036 §4): the sweep's regime_run_missing then judges the
+# night's runs. After=/Before= order the jobs; neither is Requires=, so a failed load
+# still lets this run (it computes only dates whose vintages are already known) and
+# a failed regime step still lets the sweep run.
+After=postgresql.service fafnir-daily.service
+Before=fafnir-dq.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=@FAFNIR_USER@
+Group=@FAFNIR_GROUP@
+WorkingDirectory=@FAFNIR_HOME@
+EnvironmentFile=@ENV_FILE@
+# Pin the CLI's rotating log to the unit's log dir, as fafnir-factors does; the
+# night's summary (regime-nightly.json) is written beside it.
+Environment=FAFNIR_LOG_DIR=@LOG_DIR@
+ExecStart=@FAFNIR_HOME@/scripts/regime_update.sh
+StandardOutput=append:@LOG_DIR@/regime.log
+StandardError=append:@LOG_DIR@/regime.log
+# A regime run reads one monthly series and estimates a two-state model: seconds
+# and well under this cap (fu ADR 0012, Consequences). The cap keeps a runaway
+# read from reaching PostgreSQL's memory.
+MemoryMax=1G
+# At most [regime] nightly_max_runs runs of seconds each; half an hour is the guard
+# against a hung read, not a budget.
+TimeoutStartSec=30min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only

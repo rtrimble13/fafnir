@@ -10,6 +10,8 @@ Templates for the scheduled jobs described in
 | Unit | Default schedule (US Eastern) | Payload |
 |---|---|---|
 | `fafnir-daily` | Mon–Fri 22:30 | `scripts/daily_update.sh` |
+| `fafnir-factors` | Mon–Fri 22:50, after `fafnir-daily` | `scripts/factor_update.sh` |
+| `fafnir-regime` | Mon–Fri 22:50, after `fafnir-daily` | `scripts/regime_update.sh` |
 | `fafnir-dq` | Mon–Fri 23:00 | `scripts/run_dq_checks.sh` |
 | `fafnir-reconcile` | Sun 06:00 | `scripts/reconcile.sh` |
 | `fafnir-dump` | Mon–Sat 04:00 | `scripts/backup_dump.sh` |
