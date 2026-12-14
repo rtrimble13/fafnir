@@ -14065,5 +14065,138 @@ def regime_load(ctx, artifact, dry_run, as_json):
     ctx.exit(result.exit_code)
 
 
+@regime.command("nightly")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Print the plan; run nothing and write no summary.",
+)
+@click.option(
+    "--today",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="Plan as of this date (default: today, US Eastern).",
+)
+@click.option("--json", "as_json", is_flag=True, help="The summary as one JSON object.")
+@click.pass_context
+def regime_nightly(ctx, dry_run, today, as_json):
+    """The nightly regime step: plan, fu regime compute, load (ADR 0036 §4).
+
+    \b
+      fafnir regime nightly --dry-run      # what tonight would compute
+      fafnir regime nightly                # scripts/regime_update.sh runs this
+
+    Computes the published regime model in [regime] model_file as of each date its
+    input composite's usable vintage changed after its last daily or backfill run,
+    up to today (the day after each vintage's available_on), and loads each run.
+    Most nights a composite gains no vintage and nothing is computed. Writes
+    <log_dir>/regime-nightly.json (the latest) and a line of regime-nightly.jsonl.
+    Every probability is a filtered probability; not a forecast.
+
+    \b
+    Exit status (fu's table, as `fafnir factor nightly`):
+      0  loaded; nothing to do; [regime] model_file not set
+      1  unexpected error; the model has no loaded history, or a gap longer than
+         [regime] nightly_max_runs (a backfill, by its runbook)
+      2  the step is not configured ([factor] fu_dsn, fu_bin; a model file that
+         cannot be read)
+      3  the model file is a draft, was edited, or is not the version fafnir
+         registered; or fu or the loader refused the input
+      4  a refused estimate, an output invariant, or a regime DQ check failed;
+         nothing more was loaded
+    """
+    import json
+
+    from fafnir.ingest.rates import eastern_today
+    from fafnir.regime import nightly
+
+    cfg = ctx.obj["config"]
+    day = today.date() if today else eastern_today()
+    summary = nightly.run(cfg, day, dry_run=dry_run)
+    if not dry_run:
+        summary["summary_path"] = str(nightly.write_summary(summary, cfg.log_dir))
+    if as_json:
+        click.echo(json.dumps(summary, indent=2, default=nightly._default))
+    else:
+        click.echo(f"Status   : {summary['status']} (exit {summary['exit_code']})")
+        if summary.get("model"):
+            m = summary["model"]
+            click.echo(f"Model    : {m['name']}@{m['version']}")
+        plan = summary.get("plan") or {}
+        dates = plan.get("as_of_dates") or []
+        click.echo(
+            f"As of    : {', '.join(str(d) for d in dates) or '-'}; last run as of "
+            f"{plan.get('last_as_of') or '-'}; latest vintage known "
+            f"{plan.get('latest_available_on') or '-'}"
+        )
+        for note in plan.get("notes") or []:
+            click.echo(f"  note: {note}")
+        for r in summary["runs"]:
+            load = r.get("load") or {}
+            click.echo(
+                f"Run      : as of {r['as_of']}: {r.get('run_id') or '-'} "
+                f"{load.get('status') or 'not loaded'}"
+            )
+        for alert in summary["alerts"]:
+            click.echo(f"!! {alert}", err=True)
+    ctx.exit(summary["exit_code"])
+
+
+@regime.command("status")
+@click.option("--json", "as_json", is_flag=True, help="The status as one JSON object.")
+@click.pass_context
+def regime_status(ctx, as_json):
+    """The regime runs' health, for the morning report.
+
+    Each registered regime model's latest real-time row (the reference month's
+    filtered probability; not a forecast), the open regime flags, and the last
+    nightly step's outcome. Lines starting "!!" are problems. Read-only; exits 0
+    whatever it finds.
+    """
+    import json
+
+    from fafnir.ingest.rates import eastern_today
+    from fafnir.regime import nightly
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        report = nightly.status(database, cfg, eastern_today())
+    if as_json:
+        click.echo(json.dumps(report, indent=2, default=nightly._default))
+        return
+    click.echo(f"Model file        : {report['model_file'] or 'not set'}")
+    if not report["models"]:
+        click.echo("Regime models     : none loaded")
+    for m in report["models"]:
+        latest = m.get("latest")
+        if latest:
+            probs = ", ".join(
+                f"{k} {v:.3f}" for k, v in latest["filtered_probability"].items()
+            )
+            row = (
+                f"as of {latest['as_of']}, {latest['reference_month']}: {probs} "
+                "(filtered probability; not a forecast)"
+            )
+        else:
+            row = "no real-time row"
+        click.echo(f"Model {m['name']}@{m['version']} : {m['runs']} run(s); {row}")
+    flags = ", ".join(
+        f"{f['check_name']} {f['severity']} {f['flags']}"
+        for f in report["open_regime_flags"]
+    )
+    click.echo(f"Open regime flags : {flags or 'none'}")
+    last = report["last_nightly"]
+    click.echo(
+        "Last nightly step : "
+        + (
+            f"{last.get('status')} (exit {last.get('exit_code')}) at "
+            f"{last.get('finished_at')}"
+            if last
+            else "none on record"
+        )
+    )
+    for problem in report["problems"]:
+        click.echo(f"!! {problem}")
+
+
 if __name__ == "__main__":
     main()

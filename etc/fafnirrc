@@ -239,6 +239,17 @@ default_output_type = "csv"
 # files after they were superseded.
 # artifact_retention_days = 30
 
+[regime]
+# The nightly regime step (scripts/regime_update.sh, `fafnir regime nightly`; ADR
+# 0036 §4, EI-14). It runs [factor] fu_bin against [factor] fu_dsn. It does nothing
+# until model_file is set, which the operator does after the owner publishes the
+# version (`fu regime publish --yes`) and its history is backfilled and loaded.
+# model_file = "/etc/fafnir/regime/us_cycle_v1-1.json"
+# Where fu writes a regime run's artifact directory and the step loads it from.
+# artifact_dir = "/mnt/fafnir-data/regime-artifacts"
+# The most as-of dates one night computes; more is the operator's backfill.
+# nightly_max_runs = 10
+
 [fred]
 # Treasury rates come from FRED through the dismal command (rtrimble13/dismal;
 # ADR 0027). A bare name is looked up on PATH. The FRED API key is dismal's: it

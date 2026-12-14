@@ -278,6 +278,9 @@ earlier month is re-filtered with parameters fitted later.
 `mart.v_regime_realtime` is the real-time path: one row per model version, as-of
 date and state, from the daily run (or the backfill run where there is none). It is
 free of look-ahead by construction, because every row is what its own run knew.
+The nightly regime step adds a daily run as of each date the composite gained a
+vintage, the day after its `available_on`
+([operations.md](operations.md#the-nightly-regime-step)).
 `mart.v_regime_run` has each run's window, convergence record and parameters.
 
 ```bash
