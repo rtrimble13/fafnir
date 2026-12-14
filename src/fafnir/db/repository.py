@@ -11236,6 +11236,339 @@ def apply_forecast_registry_sync(db: Database, plan: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Forecast runs (0059; ADR 0039 §3, ADR 0040 §3 and §4): what `fafnir forecast
+# load|runs|verify` read and write. Copied from the factor run functions, not
+# shared with them (ADR 0039 §6).
+# ---------------------------------------------------------------------------
+def forecast_sessions(
+    db: Database, date_from: date, date_to: date, exchange_code: str = "NYSE"
+) -> list[date]:
+    """The open sessions of the exchange's calendar from ``date_from`` to
+    ``date_to``, in order."""
+    return [
+        r["trade_date"]
+        for r in db.fetchall(
+            """
+            SELECT trade_date FROM ref.trading_calendar
+             WHERE exchange_code = %s AND is_open
+               AND trade_date BETWEEN %s AND %s
+             ORDER BY trade_date
+            """,
+            (exchange_code, date_from, date_to),
+        )
+    ]
+
+
+def forecast_model_by_label(db: Database, name: str, version: str) -> Optional[dict]:
+    """A forecast model version by name and version, or None."""
+    return db.fetchone(
+        """
+        SELECT model_id, name, version, model_family, config, config_hash,
+               start_date, status
+          FROM forecast.model_def
+         WHERE name = %s AND version = %s
+        """,
+        (name, version),
+    )
+
+
+def forecast_model_series(db: Database, model_id: int) -> list[dict]:
+    """A model version's series in position order, with their definitions."""
+    return db.fetchall(
+        """
+        SELECT s.series_id, s.code, s.target, s.level, s.method, s.status,
+               ms.role, ms.position
+          FROM forecast.model_series ms
+          JOIN forecast.series_def s USING (series_id)
+         WHERE ms.model_id = %s
+         ORDER BY ms.position
+        """,
+        (model_id,),
+    )
+
+
+def forecast_realized_series(db: Database) -> dict[str, dict]:
+    """The registered realized series (target ``realized``), by code: what a
+    realized-set run's columns may be."""
+    return {r["code"]: r for r in db.fetchall("""
+            SELECT series_id, code, level, method, status
+              FROM forecast.series_def
+             WHERE target = 'realized'
+            """)}
+
+
+def forecast_run(db: Database, run_id: str) -> Optional[dict]:
+    """A loaded forecast run's record, or None."""
+    return db.fetchone(
+        """
+        SELECT run_id::text AS run_id, model_id, run_type, claimed_provenance,
+               provenance, date_from, date_to, artifact_sha256, status, loaded_at,
+               superseded_at
+          FROM forecast.run WHERE run_id = %s
+        """,
+        (run_id,),
+    )
+
+
+def promote_forecast_run(
+    db: Database,
+    *,
+    run: dict,
+    model_id: Optional[int],
+    origins: Sequence[tuple[date, str]],
+    partitions: Sequence[dict],
+) -> dict:
+    """Step 4 of a forecast load (ADR 0039 §3), inside the caller's transaction,
+    which holds the load's advisory lock.
+
+    Records the run with the provenance the loader assigned (``run["provenance"]``,
+    from ``run["loaded_at"]``, the promotion time), registers its files, and
+    designates it origin by origin by ADR 0040 §4, ``origins`` being each origin
+    with the run's provenance there:
+
+    - an origin no run holds yet: this run (``first``);
+    - an origin whose designated row is live: this run only if its row is live too
+      (``later_live``: a re-run the same night); a backfilled row leaves it;
+    - an origin whose designated row is backfilled: this run (``live_over_backfill``
+      or ``later_backfill``: the latest-promoted backfill is current).
+
+    A research run is designated nowhere. A file is current while its run is
+    designated for an origin it holds (for parameters, an origin on or after the
+    file's first refit, which they may serve). Every run this one displaced, and
+    this run itself, is superseded once it is designated for no origin; a research
+    run never is. Returns the counts, the reasons and the superseded runs. The
+    caller commits, and renames the files only after the commit (ADR 0024 §3).
+    """
+    db.execute(
+        """
+        INSERT INTO forecast.run
+               (run_id, model_id, run_type, claimed_provenance, provenance,
+                date_from, date_to, norn_version, norn_git_sha, arch_version,
+                config_hash, inputs, manifest, artifact_sha256, row_counts, status,
+                host, started_at, finished_at, loaded_at, ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb,
+                %s, %s::jsonb, 'promoted', %s, %s, %s, %s, %s)
+        """,
+        (
+            run["run_id"],
+            model_id,
+            run["run_type"],
+            run["claimed_provenance"],
+            run["provenance"],
+            run["date_from"],
+            run["date_to"],
+            run["norn_version"],
+            run["norn_git_sha"],
+            run["arch_version"],
+            run["config_hash"],
+            json.dumps(run["inputs"]),
+            json.dumps(run["manifest"]),
+            run["artifact_sha256"],
+            json.dumps(run["row_counts"], default=str),
+            run["host"],
+            run["started_at"],
+            run["finished_at"],
+            run["loaded_at"],
+            run["ingestion_run_id"],
+        ),
+    )
+    run_id = run["run_id"]
+    loaded_at = run["loaded_at"]
+    db.executemany(
+        """
+        INSERT INTO forecast.partition
+               (run_id, dataset, model_id, year, path, sha256, row_count,
+                date_from, date_to, columns, is_current)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, false)
+        """,
+        [
+            (
+                run_id,
+                p["dataset"],
+                p["model_id"],
+                p["year"],
+                p["path"],
+                p["sha256"],
+                p["row_count"],
+                p["date_from"],
+                p["date_to"],
+                json.dumps(p["columns"]),
+            )
+            for p in partitions
+        ],
+    )
+
+    reasons: dict[str, int] = {}
+    kept: list[date] = []
+    replaced: set[str] = set()
+    if run["run_type"] != "research":
+        held = {
+            r["origin_date"]: r
+            for r in db.fetchall(
+                """
+                SELECT origin_date, run_id::text AS run_id, provenance
+                  FROM forecast.designated_run
+                 WHERE model_id IS NOT DISTINCT FROM %s
+                   AND origin_date = ANY(%s::date[])
+                   FOR UPDATE
+                """,
+                (model_id, [d for d, _ in origins]),
+            )
+        }
+        rows = []
+        for origin, provenance in origins:
+            old = held.get(origin)
+            if old is None:
+                reason = "first"
+            elif old["provenance"] == "live":
+                if provenance != "live":
+                    kept.append(origin)
+                    continue
+                reason = "later_live"
+            else:
+                reason = (
+                    "live_over_backfill" if provenance == "live" else "later_backfill"
+                )
+            if old is not None:
+                replaced.add(old["run_id"])
+            reasons[reason] = reasons.get(reason, 0) + 1
+            rows.append(
+                (
+                    origin,
+                    provenance,
+                    reason,
+                    None if old is None else old["run_id"],
+                )
+            )
+        db.execute(
+            "CREATE TEMP TABLE _fd (origin_date date, provenance text, reason text, "
+            "replaced_run_id uuid) ON COMMIT DROP"
+        )
+        _copy_rows(
+            db, "_fd", ("origin_date", "provenance", "reason", "replaced_run_id"), rows
+        )
+        db.execute(
+            """
+            INSERT INTO forecast.designated_run
+                   (model_id, origin_date, run_id, provenance, designated_at,
+                    replaced_run_id, reason)
+            SELECT %s, origin_date, %s, provenance, %s, replaced_run_id, reason
+              FROM _fd
+            ON CONFLICT ON CONSTRAINT ux_designated_run_model_origin DO UPDATE SET
+                   run_id = EXCLUDED.run_id, provenance = EXCLUDED.provenance,
+                   designated_at = EXCLUDED.designated_at,
+                   replaced_run_id = EXCLUDED.replaced_run_id,
+                   reason = EXCLUDED.reason
+            """,
+            (model_id, run_id, loaded_at),
+        )
+
+    affected = sorted(replaced | {run_id})
+    db.execute(
+        """
+        UPDATE forecast.partition p SET is_current = EXISTS (
+               SELECT 1 FROM forecast.designated_run d
+                WHERE d.run_id = p.run_id
+                  AND d.origin_date >= p.date_from
+                  AND (p.dataset = 'security_param' OR d.origin_date <= p.date_to))
+         WHERE p.run_id = ANY(%s::uuid[]) AND p.removed_at IS NULL
+        """,
+        (affected,),
+    )
+    superseded = [
+        r["run_id"]
+        for r in db.fetchall(
+            """
+            UPDATE forecast.run r SET status = 'superseded', superseded_at = %s
+             WHERE r.run_id = ANY(%s::uuid[]) AND r.status = 'promoted'
+               AND r.run_type <> 'research'
+               AND NOT EXISTS (SELECT 1 FROM forecast.designated_run d
+                                WHERE d.run_id = r.run_id)
+            RETURNING r.run_id::text AS run_id
+            """,
+            (loaded_at, affected),
+        )
+    ]
+    return {
+        "counts": {
+            "partition": len(partitions),
+            "designated": sum(reasons.values()),
+            "kept_live": len(kept),
+        },
+        "reasons": dict(sorted(reasons.items())),
+        "kept_live": kept,
+        "replaced": sorted(replaced),
+        "superseded": sorted(superseded),
+    }
+
+
+def forecast_runs(
+    db: Database,
+    *,
+    model: Optional[str] = None,
+    since: Optional[date] = None,
+    provenance: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> list[dict]:
+    """Loaded forecast runs, newest first. ``model`` is a name or ``NAME@VERSION``;
+    ``realized`` names the realized set (model null)."""
+    where, params = ["true"], []
+    if model == "realized":
+        where.append("r.model_id IS NULL")
+    elif model is not None:
+        where.append("(m.name = %s OR m.name || '@' || m.version = %s)")
+        params += [model, model]
+    if since is not None:
+        where.append("r.date_to >= %s")
+        params.append(since)
+    if provenance is not None:
+        where.append("r.provenance = %s")
+        params.append(provenance)
+    sql = f"""
+        SELECT r.run_id::text AS run_id, m.name AS model, m.version, r.run_type,
+               r.claimed_provenance, r.provenance, r.date_from, r.date_to,
+               r.status, r.norn_version, r.loaded_at, r.superseded_at,
+               r.row_counts, r.ingestion_run_id,
+               (SELECT count(*) FROM forecast.designated_run d
+                 WHERE d.run_id = r.run_id) AS designated_origins
+          FROM forecast.run r
+          LEFT JOIN forecast.model_def m ON m.model_id = r.model_id
+         WHERE {' AND '.join(where)}
+         ORDER BY r.loaded_at DESC, r.run_id
+    """
+    if limit is not None:
+        sql += " LIMIT %s"
+        params.append(limit)
+    return db.fetchall(sql, params)
+
+
+def forecast_partitions(db: Database) -> list[dict]:
+    """Every registered forecast file with its run's status."""
+    return db.fetchall("""
+        SELECT p.partition_id, p.run_id::text AS run_id, p.dataset, p.model_id,
+               p.year, p.path, p.sha256, p.row_count, p.is_current, p.removed_at,
+               r.status AS run_status, r.superseded_at
+          FROM forecast.partition p
+          JOIN forecast.run r ON r.run_id = p.run_id
+         ORDER BY p.path
+        """)
+
+
+def forecast_known_run_ids(db: Database, run_ids: Sequence[str]) -> set[str]:
+    """Of ``run_ids``, those with a ``forecast.run`` row."""
+    if not run_ids:
+        return set()
+    return {
+        r["run_id"]
+        for r in db.fetchall(
+            "SELECT run_id::text AS run_id FROM forecast.run "
+            "WHERE run_id::text = ANY(%s)",
+            (list(run_ids),),
+        )
+    }
+
+
+# ---------------------------------------------------------------------------
 # Composites (EI-13, migration 0062): what `fafnir indicators composite` reads
 # and writes. The arithmetic is fafnir.indicators.composite's; the run is
 # fafnir.indicators.composite_run's.

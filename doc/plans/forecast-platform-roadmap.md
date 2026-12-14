@@ -100,7 +100,7 @@ platform's R1–R16:
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); the host's migration (A2.3) open |
 | VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); the host's timing and migration (A3.2) and `panel_dq_flags` (A3.3, #395) open |
-| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | not started |
+| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.42.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; the small tables, and A7.2 (`promote`, `purge`, retention, the backup mirror, #362), open |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
 | VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | not started |
@@ -734,7 +734,8 @@ moved onto these reads) is a norn change.
 
 ## VM-A7 — Loader and store
 
-**Status:** not started. **Scope.** `fafnir forecast load|runs|verify|promote|
+**Status:** A7.1 built in fafnir 3.42.0 (#361; [as built](#as-built-a71)); the
+small tables and A7.2 (#362) open. **Scope.** `fafnir forecast load|runs|verify|promote|
 purge`; the store's management; the partition register; designation; the
 structural checks; retention; the backup mirror. **Decisions:**
 [ADR 0038](../adr/0038-forecast-storage.md) (storage, retention, backup),
@@ -797,6 +798,48 @@ tolerance, so it can be ported.
 | `forecast_ewma_floor` | Within the run, each EWMA variance ≥ λ × the previous session's (σ_{t+1}/σ_t ≥ √λ): S3's deterministic equivalent of dorq's spike judgement for EWMA |
 
 The SQL checks that flag after promotion, and the interim checks, are VM-A10's.
+
+### As built (A7.1)
+
+`fafnir forecast load|runs|verify` ([operations.md](../operations.md#fafnir-forecast-load)),
+`src/fafnir/forecast/{artifact,store,checks}.py`, `src/fafnir/ingest/forecasts.py`
+and `repository.promote_forecast_run`, tested on norn's own golden artifacts (one
+backfill run of `golden_vol@1` and one of the realized set, copied to
+`test/fixtures/forecast/`) and on variants made from them. Where it differs from the
+plan above, or says what the plan left open:
+
+- **Security-level files only.** A manifest listing a small table (`param`,
+  `aggregate_state`, `aggregate_forecast`, `cma`, `asset_class_covariance`) is
+  refused whole (exit 3), as is a scoring output (`security_target`,
+  `aggregate_target`, `pending_target`, `accuracy`, `diagnostic`; VM-A8). norn writes
+  none of them for its current models, and there is no artifact of theirs to test
+  against. Loading them is the rest of A7.1, with VM-A8's for the scoring outputs.
+- **The CMA and covariance checks** are written and unit-tested; they run on a load
+  once the small tables do.
+- **Imports from `fafnir.factor`:** `sha256_file` alone. The factor JSON Schema
+  helper is factor-specific (it states the `market_cap` rule first), so it was
+  copied, not imported; a test holds the list.
+- **Validation adds** a check that every row carries the run's id, that every file's
+  origins are the run's, and that every `security_id` is in `core.security` (the
+  security level's "every `(level, entity_id)` known"). A `superseded` model version,
+  like a `draft`, takes only a `research` run.
+- **`forecast_manifest_rows`** compares what the files can show: every origin has
+  rows, and the manifest's `universe`, `input_dq_rows`, `fits`, `nonconverged` and
+  `fallback` by reason. `refused` and `pending` are stored as norn states them.
+- **`forecast_params`** holds φ < 1 where the fit is used (no `fallback_reason`); a
+  rejected fit served by a fallback is norn's record of why. A state row's refit
+  made before the run's first origin is not in the run and is counted
+  (`row_counts.files.refits_outside_run`), not judged.
+- **`forecast_term_structure`** checks monotonicity in h; consistency with the
+  derived horizons waits for the derivation (VM-A9).
+- **Promotion time.** `loaded_at` is the database's clock once the advisory lock is
+  held, so a load that waited for another is judged at its own promotion.
+- **Designation** follows ADR 0040 §4 by provenance: a daily run's origin that
+  missed the next open is backfilled, and is designated like a backfill. A run
+  designated for no origin (one that displaced nothing, or was displaced
+  everywhere) is `superseded`; a research run is neither designated nor superseded.
+  A parameter file stays current while its run is designated for any origin on or
+  after its first refit, which its parameters may serve.
 
 ### The backup mirror
 

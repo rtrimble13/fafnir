@@ -1,6 +1,10 @@
 # ADR 0038: Forecast storage: a `forecast` schema in Postgres, a `forecast/` area of the Parquet store, state stored and horizons derived on read
 
 - Status: Accepted (G1, 2026-12-06)
+- Status note (2026-12-14, #361): **§2 and §4 built for the security-level files** in
+  fafnir 3.42.0 (VM-A7, A7.1): the forecast store, its register and the encoding the
+  loader refuses to depart from. Retention (§5) and the backup mirror (§6) are A7.2
+  (#362).
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (a), (b) and (f), Q5 and Q8)

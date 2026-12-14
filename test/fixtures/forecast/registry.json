@@ -1,0 +1,917 @@
+{
+  "generated_by": {
+    "git_sha": "dd586e094e4bb4a6e8c5e4dc881663760685b69e",
+    "tool": "norn",
+    "version": "0.20.0"
+  },
+  "models": [
+    {
+      "config": {
+        "aggregates": {
+          "halt_carry_max_days": 400,
+          "member_currency": "USD",
+          "member_share_class_role": "own",
+          "sectors": false,
+          "size_buckets": 5
+        },
+        "fallback_max_age_months": 3,
+        "forecast_origin_start": "2024-01-02",
+        "garch": {
+          "alpha_min_accept": 0.0001,
+          "backcast_decay": 0.94,
+          "backcast_tau": 75,
+          "blend_delta": 0.998,
+          "blend_start_h": 63,
+          "constraint_tol": 1e-06,
+          "fit_ftol": 1e-06,
+          "fit_grad_step": 1e-06,
+          "fit_maxiter": 1000,
+          "fit_refine_ftol": 1e-09,
+          "fit_scale": 100.0,
+          "fit_window_max": 2520,
+          "history_min_garch": 504,
+          "kappa_tol": 1e-10,
+          "max_derived_horizon": 252,
+          "nu_min_accept": 2.1,
+          "omega_min": 1e-12,
+          "param_cov_type": "robust",
+          "phi_cap": 0.995,
+          "var_horizons": [
+            1,
+            10
+          ],
+          "var_levels": [
+            0.05,
+            0.01
+          ],
+          "zeta_max_accept": 0.99
+        },
+        "har": {
+          "fit_window_max": 2520,
+          "har_cond_max": 1000000000000.0,
+          "har_degenerate_switch": 0.1,
+          "har_horizons_daily": [
+            1,
+            5,
+            21
+          ],
+          "har_horizons_month_end": [
+            63,
+            126,
+            252
+          ],
+          "har_lags": [
+            1,
+            5,
+            22
+          ],
+          "har_lags_missing_max": 1,
+          "har_min_obs": 40,
+          "history_min_ewma_har": 63,
+          "min_valid_fraction": 0.9
+        },
+        "long_run": {
+          "history_min_lr": 63,
+          "kurtosis_max": 30.0,
+          "kurtosis_min": 3.0,
+          "peer_min": 5,
+          "shrink_lr_min": 0.2
+        },
+        "realized": {
+          "bar_match_tol": 1e-09,
+          "cc_vol_windows": [
+            21,
+            63,
+            252
+          ],
+          "ewma": {
+            "ewma_lambda": 0.94,
+            "ewma_seed_n": 63
+          },
+          "min_valid_fraction": 0.9,
+          "range_degenerate_max_share": 0.1,
+          "range_vol_windows": [
+            21,
+            63
+          ],
+          "realized_start": "1999-01-04",
+          "return_screen_upper": 5.0,
+          "semidev_windows": [
+            63,
+            252
+          ],
+          "stale_run_max": 10,
+          "trailing_return_months": [
+            1,
+            3,
+            6,
+            12,
+            36,
+            60
+          ],
+          "yz_alpha": 1.34
+        },
+        "universe": {
+          "common_stock_categories": [
+            "Domestic Common Stock",
+            "Domestic Common Stock Primary Class",
+            "Domestic Common Stock Secondary Class",
+            "Canadian Common Stock",
+            "Canadian Common Stock Primary Class",
+            "Canadian Common Stock Secondary Class",
+            "Foreign Common Stock",
+            "Foreign Common Stock Primary Class",
+            "Foreign Common Stock Secondary Class"
+          ],
+          "history_min_ewma_har": 63,
+          "history_min_garch": 504,
+          "history_min_returns": 252,
+          "history_window": 2520,
+          "realized_windows": [
+            21,
+            63,
+            252
+          ],
+          "return_screen_upper": 5.0,
+          "trailing_return_months": [
+            1,
+            3,
+            6,
+            12,
+            36,
+            60
+          ]
+        }
+      },
+      "config_hash": "46e71d582eac436f475a8970aaeda6690e91c59147ad539acf06ba514c16d04d",
+      "model_family": "volatility",
+      "name": "golden_vol",
+      "series": [
+        {
+          "code": "sec_vol_ewma",
+          "definition_version": "1",
+          "position": 0,
+          "role": "benchmark"
+        },
+        {
+          "code": "sec_vol_garch_t",
+          "definition_version": "1",
+          "position": 1,
+          "role": "challenger"
+        },
+        {
+          "code": "sec_vol_gjr_skewt",
+          "definition_version": "1",
+          "position": 2,
+          "role": "challenger"
+        },
+        {
+          "code": "sec_vol_har_rv",
+          "definition_version": "1",
+          "position": 3,
+          "role": "challenger"
+        }
+      ],
+      "start_date": "2024-01-02",
+      "status": "draft",
+      "version": "1"
+    }
+  ],
+  "registry_version": 1,
+  "series": [
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_vol_ewma",
+      "definition_ref": "norn.volatility.ewma",
+      "definition_version": "1",
+      "description": "RiskMetrics EWMA variance of daily log total returns: the benchmark every security volatility challenger must beat (methodology §6.2).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        1,
+        5,
+        10,
+        21,
+        63,
+        126,
+        252
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "ewma",
+      "min_history_sessions": 63,
+      "name": "Security volatility, EWMA",
+      "status": "candidate",
+      "stored_horizons": [],
+      "target": "variance",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": "sec_vol_ewma",
+      "cadence": "daily",
+      "code": "sec_vol_garch_t",
+      "definition_ref": "norn.volatility.garch",
+      "definition_version": "1",
+      "description": "GARCH(1,1) with Student-t innovations, refit each month-end on up to 2,520 sessions; capped and blended above 63 sessions (methodology §6.3-§6.6).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        1,
+        5,
+        10,
+        21,
+        63,
+        126,
+        252
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "garch_t",
+      "min_history_sessions": 504,
+      "name": "Security volatility, GARCH(1,1)-t",
+      "status": "candidate",
+      "stored_horizons": [],
+      "target": "variance",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": "sec_vol_ewma",
+      "cadence": "daily",
+      "code": "sec_vol_gjr_skewt",
+      "definition_ref": "norn.volatility.garch",
+      "definition_version": "1",
+      "description": "GJR-GARCH(1,1) with Hansen's skewed t, refit each month-end on up to 2,520 sessions; capped and blended above 63 sessions (methodology §6.3-§6.6).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        1,
+        5,
+        10,
+        21,
+        63,
+        126,
+        252
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "gjr_skewt",
+      "min_history_sessions": 504,
+      "name": "Security volatility, GJR-GARCH(1,1) skew-t",
+      "status": "candidate",
+      "stored_horizons": [],
+      "target": "variance",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": "sec_vol_ewma",
+      "cadence": "daily",
+      "code": "sec_vol_har_rv",
+      "definition_ref": "norn.volatility.har",
+      "definition_version": "1",
+      "description": "Corsi's HAR on daily, weekly and monthly realized variance; its horizons above 21 sessions are stored at month-ends, blended toward V̄ (methodology §6.8).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        1,
+        5,
+        21,
+        63,
+        126,
+        252
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days",
+          "panel_bars"
+        ]
+      },
+      "level": "security",
+      "method": "har_rv",
+      "min_history_sessions": 63,
+      "name": "Security volatility, HAR-RV",
+      "status": "candidate",
+      "stored_horizons": [
+        63,
+        126,
+        252
+      ],
+      "target": "variance",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_total_1m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing total log return over 1 months, gap returns included (methodology §5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_total",
+      "min_history_sessions": null,
+      "name": "Realized, trailing total 1m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_total_3m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing total log return over 3 months, gap returns included (methodology §5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_total",
+      "min_history_sessions": null,
+      "name": "Realized, trailing total 3m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_total_6m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing total log return over 6 months, gap returns included (methodology §5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_total",
+      "min_history_sessions": null,
+      "name": "Realized, trailing total 6m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_total_12m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing total log return over 12 months, gap returns included (methodology §5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_total",
+      "min_history_sessions": null,
+      "name": "Realized, trailing total 12m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_total_36m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing total log return over 36 months, gap returns included (methodology §5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_total",
+      "min_history_sessions": null,
+      "name": "Realized, trailing total 36m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_total_60m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing total log return over 60 months, gap returns included (methodology §5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_total",
+      "min_history_sessions": null,
+      "name": "Realized, trailing total 60m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_excess_1m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing log return over 1 months in excess of the risk-free rate (§5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_excess",
+      "min_history_sessions": null,
+      "name": "Realized, trailing excess 1m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_excess_3m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing log return over 3 months in excess of the risk-free rate (§5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_excess",
+      "min_history_sessions": null,
+      "name": "Realized, trailing excess 3m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_excess_6m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing log return over 6 months in excess of the risk-free rate (§5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_excess",
+      "min_history_sessions": null,
+      "name": "Realized, trailing excess 6m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_excess_12m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing log return over 12 months in excess of the risk-free rate (§5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_excess",
+      "min_history_sessions": null,
+      "name": "Realized, trailing excess 12m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_excess_36m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing log return over 36 months in excess of the risk-free rate (§5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_excess",
+      "min_history_sessions": null,
+      "name": "Realized, trailing excess 36m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_ret_excess_60m",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Trailing log return over 60 months in excess of the risk-free rate (§5.1).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "trailing_excess",
+      "min_history_sessions": null,
+      "name": "Realized, trailing excess 60m",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_cc_21",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Close-to-close variance over the trailing 21 sessions, zero mean (§5.2).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "close_to_close",
+      "min_history_sessions": 21,
+      "name": "Realized, cc 21",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_cc_63",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Close-to-close variance over the trailing 63 sessions, zero mean (§5.2).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "close_to_close",
+      "min_history_sessions": 63,
+      "name": "Realized, cc 63",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_cc_252",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Close-to-close variance over the trailing 252 sessions, zero mean (§5.2).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "close_to_close",
+      "min_history_sessions": 252,
+      "name": "Realized, cc 252",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_ewma",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "The EWMA variance state, lambda 0.94, as a realized estimate (§5.3).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "ewma",
+      "min_history_sessions": 63,
+      "name": "Realized, ewma",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_pk_21",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Parkinson high-low variance over the trailing 21 sessions (§5.4).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_bars",
+          "panel_universe",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "parkinson",
+      "min_history_sessions": 21,
+      "name": "Realized, parkinson 21",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_pk_63",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Parkinson high-low variance over the trailing 63 sessions (§5.4).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_bars",
+          "panel_universe",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "parkinson",
+      "min_history_sessions": 63,
+      "name": "Realized, parkinson 63",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_yz_21",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Yang-Zhang range-based variance over the trailing 21 sessions (§5.4).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_bars",
+          "panel_universe",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "yang_zhang",
+      "min_history_sessions": 21,
+      "name": "Realized, yang zhang 21",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_yz_63",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Yang-Zhang range-based variance over the trailing 63 sessions (§5.4).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_bars",
+          "panel_universe",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "yang_zhang",
+      "min_history_sessions": 63,
+      "name": "Realized, yang zhang 63",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_semidev_63",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Downside semivariance against zero excess return over the trailing 63 sessions (§5.5).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "semideviation",
+      "min_history_sessions": 63,
+      "name": "Realized, semidev 63",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "daily",
+      "code": "sec_rv_semidev_252",
+      "definition_ref": "norn.realized",
+      "definition_version": "1",
+      "description": "Downside semivariance against zero excess return over the trailing 252 sessions (§5.5).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "calendar_days"
+        ]
+      },
+      "level": "security",
+      "method": "semideviation",
+      "min_history_sessions": 252,
+      "name": "Realized, semidev 252",
+      "status": "research",
+      "stored_horizons": [],
+      "target": "realized",
+      "unit": "variance_per_session"
+    }
+  ]
+}

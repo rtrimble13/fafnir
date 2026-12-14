@@ -3250,8 +3250,11 @@ milestones. What exists so far is the `forecast` schema (migration 0059,
 [data dictionary](data_dictionary.md#schema-forecast)): the registry, the run
 record, the small results, the targets and accuracy, and the sixteen
 `mart.v_forecast_*` views; the contract with norn (the manifest and registry
-schemas); and the registry command, [below](#fafnir-forecast-registry-sync). The
-loader, which writes runs into the schema and the store, arrives with VM-A7.
+schemas); the registry command, [below](#fafnir-forecast-registry-sync); and the
+loader with its companions, [`fafnir forecast load`](#fafnir-forecast-load),
+[`runs`](#fafnir-forecast-runs) and [`verify`](#fafnir-forecast-verify) (VM-A7's
+first part, A7.1), which load the security-level files of a run. `promote`, `purge`,
+retention and the backup mirror are A7.2.
 
 ### Applying migration 0059
 
@@ -3403,7 +3406,7 @@ the model document, below.
 `config_hash` identifies a forecast model version, as it does a factor model's: two
 versions with different hashes are different models, and the same hash under
 another version label is refused as a duplicate. norn writes it into every run's
-manifest, and the loader (VM-A7) refuses a run whose hash is not the stored one.
+manifest, and the loader refuses a run whose hash is not the stored one.
 norn computes it in `norn.artifacts.registry.config_hash`, fafnir in
 `fafnir.forecast.registry.config_hash`, by this rule
 ([ADR 0039 §7](adr/0039-forecast-outputs-load-from-run-artifacts.md)):
@@ -3435,6 +3438,135 @@ file's models hash to
 - `us_cma_v1@1`: `d31e67422cfa920f2917791f9a10fd467748d352f5a20dd67c874f6def934fc1`
 
 which a test pins on this side and norn reproduces on its own.
+
+### `fafnir forecast load`
+
+Loads one norn run artifact into the forecast store and the `forecast` tables
+([ADR 0039 §3](adr/0039-forecast-outputs-load-from-run-artifacts.md)). The agent
+runs it with `--dry-run` first; a full-history load is the operator's.
+
+```bash
+fafnir forecast load /var/fafnir/forecast-artifacts/<run_id> --dry-run
+fafnir forecast load /var/fafnir/forecast-artifacts/<run_id>
+fafnir forecast load /var/fafnir/forecast-artifacts/<run_id> --json   # one JSON object
+```
+
+It runs four steps, and a failure in any of the first three changes nothing a
+reader can see:
+
+1. **Validate.** The manifest parses against
+   [`doc/schemas/forecast-manifest.schema.json`](schemas/forecast-manifest.schema.json)
+   (contract version 1). Every file it lists exists with its sha256, rows, columns,
+   Arrow types and Parquet encodings: dictionary encoding is refused in every
+   column, every float must be `BYTE_STREAM_SPLIT`, and every file zstd
+   ([ADR 0038 §4](adr/0038-forecast-storage.md)). Every row carries the run's id,
+   every origin of a file is one of the run's, and no file is present that the
+   manifest does not list. Then the registry: the model version exists with the
+   manifest's `config_hash` and family; a `draft` or `superseded` version takes only
+   a `research` run; every series a file names is one of the version's (for the
+   realized set, a registered `realized` series); every `security_id` is in
+   `core.security`; every origin is an NYSE session.
+2. **Stage.** The files are copied to `<store_dir>/.staging/<run_id>/` and verified.
+3. **Check.** The structural checks below run on the staged data.
+4. **Promote.** Under an advisory lock, one transaction writes the `forecast.run`
+   row, registers the files in `forecast.partition` and designates the run origin
+   by origin; then the files are renamed into place, at
+   `<dataset>/model=<model_id>/year=YYYY/<run_id>.parquet` for a model's datasets and
+   `security_realized/year=YYYY/<run_id>.parquet` for the realized set. The load is
+   recorded in `ops.ingestion_run` (`source` `norn`, `endpoint` `forecast_load`).
+
+**Provenance** ([ADR 0040 §3](adr/0040-forecast-point-in-time-rules.md)). The
+loader decides it from its own promotion time (`forecast.run.loaded_at`, read from
+the database's clock once the lock is held), never norn's: an origin is `live` when
+the run is `daily`, claims `live`, and is promoted before 09:30 New York time on the
+next session; every other origin is `backfilled`. A nightly run that caught up a
+missed origin is therefore `mixed`. A live claim that fails the rule is stored
+backfilled and the load says so (`norn claimed live, but N origin(s) were promoted
+after the next open`); `fafnir forecast runs` marks such a run with `*`. A
+backfilled claim is never upgraded.
+
+**Designation** ([ADR 0040 §4](adr/0040-forecast-point-in-time-rules.md)). For each
+origin, `forecast.designated_run` names the run a reader gets: the latest-promoted
+live run if any, else the latest-promoted backfilled one. A backfill over a live
+origin leaves it (`kept by an earlier live run`); a same-night live re-run replaces
+the first (`later_live`); a later backfill replaces a backfill (`later_backfill`); a
+live row replaces a backfilled one (`live_over_backfill`). A `research` run is
+designated nowhere. A run designated for no origin any more is `superseded`, and a
+file is current (`forecast.partition.is_current`, what `mart.v_forecast_partition`
+shows) while its run is designated for an origin it holds.
+
+**Idempotent by `run_id`.** Loading a promoted run again changes nothing, says
+`already loaded`, and finishes any rename a crash left. The same `run_id` with a
+different manifest is refused: a run is immutable, and a different result is a
+different run.
+
+**Not loaded yet.** A manifest that lists a small table (`param`,
+`aggregate_state`, `aggregate_forecast`, `cma`, `asset_class_covariance`) or a scoring
+output (`security_target`, `aggregate_target`, `pending_target`, `accuracy`,
+`diagnostic`; VM-A8) is refused whole, exit 3, never loaded in part. norn writes none
+of them for its current models.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Loaded, or already loaded |
+| 1 | Unexpected error, the store or the filesystem included. If the run was committed, `fafnir forecast verify --repair` finishes its renames |
+| 2 | Usage error |
+| 3 | The artifact failed validation; nothing was staged |
+| 4 | A structural check failed on the staged data; nothing was promoted |
+
+#### The structural checks
+
+Each states one property and a tolerance, and any of them refuses the load (exit
+4). A condition names the file, the series and the rule, with the number of rows
+that broke it and the first three.
+
+| Check | Property |
+|---|---|
+| `forecast_manifest_rows` | Every origin has rows (in `security_state`, or `security_realized` for the realized set); the manifest's `universe` (securities per origin, min and max), `input_dq_rows`, `fits`, `nonconverged` and `fallback` by reason are what the files hold. Each file's own row count is held at step 1 |
+| `forecast_finite` | Every float value finite (a null is a refusal and allowed); every key column non-null |
+| `forecast_variance_positive` | Every stored variance (`<series>__var_h<N>`, `variance`) > 0 |
+| `forecast_params` | Where the fit is used (no `fallback_reason`), φ = α + β + γκ < 1; 0 ≤ κ ≤ 1; ν > 2; `converged` false only with a `fallback_reason`; `training_start ≤ training_end ≤ refit_date`; for every state row, its series' refit ≤ the origin and that refit's `training_end` ≤ the origin ([ADR 0040 §1](adr/0040-forecast-point-in-time-rules.md)). A refit made before the run's first origin is not in the run and is counted, not judged |
+| `forecast_term_structure` | Stored horizon variances non-decreasing in h (relative tolerance 1e-6, for float32); CMAs: `band_low ≤ exp_return_geo ≤ band_high`, `exp_return_arith ≥ exp_return_geo` |
+| `forecast_covariance_psd` | Each asset-class covariance's smallest eigenvalue ≥ −1e-12 × its trace, recomputed by the loader, never read from `psd_min_eig` |
+| `forecast_ewma_floor` | For each EWMA series (method `ewma`), σ²ₜ₊₁ ≥ λ σ²ₜ over consecutive origins of the run, λ the model configuration's `ewma_lambda` (relative tolerance 1e-9) |
+
+The CMA and covariance checks are written and tested; they run on a load once the
+small tables load. Every load reports what is not checked (`not_checked` in
+`--json`): a stored horizon's consistency with the derived ones it borders waits
+for the derivation in `duk forecast` (VM-A9), and `counts.refused` and
+`counts.pending` cannot be seen in the files, so they are stored as norn states them.
+
+### `fafnir forecast runs`
+
+```bash
+fafnir forecast runs                              # newest first
+fafnir forecast runs --model us_vol_v1@1 --since 2025-01-01
+fafnir forecast runs --model realized             # the realized set
+fafnir forecast runs --provenance mixed --json
+```
+
+Each run's model, type, origins, provenance as stored (`*`: norn claimed live),
+status and how many origins it is designated for. `forecast.run` holds the rest:
+the manifest, the input lineage, the code versions and `row_counts` (rows per
+output, the counts the loader saw in the files, and norn's refusals and pending
+targets).
+
+### `fafnir forecast verify`
+
+```bash
+fafnir forecast verify              # every registered file, by checksum
+fafnir forecast verify --quick      # row counts from the footers only
+fafnir forecast verify --repair     # finish unfinished renames, drop orphan staging
+```
+
+Compares the store with `forecast.partition`: every registered file is published
+with its rows and sha256; a file the register says was removed is gone; nothing
+under the dataset directories is unregistered; no staging is left over. `--repair`
+completes a rename a crash interrupted between the commit and the rename, and
+removes the staging of a run the database never recorded; it never deletes a
+published file. Exit 0 when the store matches (after any repair), 4 when a problem
+remains. Pruning superseded files, `promote`, `purge` and the backup mirror are
+VM-A7's second part ([fafnir#362](https://github.com/rtrimble13/fafnir/issues/362)).
 
 ## Maintenance tasks
 
