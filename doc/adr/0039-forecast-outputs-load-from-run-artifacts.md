@@ -1,7 +1,7 @@
 # ADR 0039: Forecast outputs are loaded from norn's run artifacts; series are registry definitions
 
 - Status: Accepted (G1, 2026-12-06)
-- Status note (2026-12-14, #361): **§3, §4 and §6 built** in fafnir 3.42.0 (VM-A7,
+- Status note (2026-12-14, #361): **§3, §4 and §6 built** in fafnir 3.43.0 (VM-A7,
   A7.1): `fafnir forecast load|runs|verify` for the security-level files. Small tables
   are refused whole until they load; `promote` and `purge` (§5) are A7.2 (#362). The
   only import from `fafnir.factor` is `sha256_file`.

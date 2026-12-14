@@ -2,7 +2,7 @@
 
 - Status: Accepted (G1, 2026-12-06)
 - Status note (2026-12-14, #361): **§2 and §4 built for the security-level files** in
-  fafnir 3.42.0 (VM-A7, A7.1): the forecast store, its register and the encoding the
+  fafnir 3.43.0 (VM-A7, A7.1): the forecast store, its register and the encoding the
   loader refuses to depart from. Retention (§5) and the backup mirror (§6) are A7.2
   (#362).
 - Date: 2026-12-06

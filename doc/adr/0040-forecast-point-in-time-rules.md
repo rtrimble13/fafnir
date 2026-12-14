@@ -2,7 +2,7 @@
 
 - Status: Accepted (G1, 2026-12-06)
 - Status note (2026-12-14, #361): **§1's loader check, §3 and §4 built** in fafnir
-  3.42.0 (VM-A7, A7.1): `training_end` checked against every origin a parameter set
+  3.43.0 (VM-A7, A7.1): `training_end` checked against every origin a parameter set
   serves, provenance assigned from the loader's promotion time, and the designation
   written in the promote transaction.
 - Date: 2026-12-06

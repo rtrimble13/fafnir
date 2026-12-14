@@ -100,7 +100,7 @@ platform's R1–R16:
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); the host's migration (A2.3) open |
 | VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); the host's timing and migration (A3.2) and `panel_dq_flags` (A3.3, #395) open |
-| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.42.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; the small tables, and A7.2 (`promote`, `purge`, retention, the backup mirror, #362), open |
+| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; the small tables, and A7.2 (`promote`, `purge`, retention, the backup mirror, #362), open |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
 | VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | not started |
@@ -734,7 +734,7 @@ moved onto these reads) is a norn change.
 
 ## VM-A7 — Loader and store
 
-**Status:** A7.1 built in fafnir 3.42.0 (#361; [as built](#as-built-a71)); the
+**Status:** A7.1 built in fafnir 3.43.0 (#361; [as built](#as-built-a71)); the
 small tables and A7.2 (#362) open. **Scope.** `fafnir forecast load|runs|verify|promote|
 purge`; the store's management; the partition register; designation; the
 structural checks; retention; the backup mirror. **Decisions:**
