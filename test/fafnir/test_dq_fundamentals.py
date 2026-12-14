@@ -130,7 +130,7 @@ def test_run_all_keeps_its_keys_and_adds_one_per_check(db):
     # The Treasury rate checks' keys follow the fundamentals' (0050), then the
     # classification checks' (0052), the attribute snapshot's (0054), the factor
     # checks' (0049, M6), the indicator checks' (0057, EI-5), and the regime check's
-    # comes last (0063, EI-14).
+    # comes last (0064, EI-14).
     assert list(out) == (
         OLD_KEYS
         + list(checks.FUNDAMENTALS_CHECKS)

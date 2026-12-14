@@ -1,4 +1,4 @@
--- 0063_regime.up.sql
+-- 0064_regime.up.sql
 -- Business-cycle regime probabilities, loaded from fu's regime run artifacts
 -- (ADR 0036; milestone EI-14 of doc/plans/indicators-roadmap.md,
 -- rtrimble13/fafnir#349). R-IDs EI-R1, EI-R3, EI-R4, EI-R5, EI-R15.

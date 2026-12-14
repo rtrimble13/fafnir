@@ -1,5 +1,5 @@
 """The regime read (`regime_probabilities`, `duk macro regime`, MCP `macro_regime`)
-against fafnir (migration 0063; EI-14, #349; needs FAFNIR_TEST_DSN).
+against fafnir (migration 0064; EI-14, #349; needs FAFNIR_TEST_DSN).
 
 The runs are SYNTHETIC (test/fafnir/regime_artifacts.seed): a model version with
 backfill, daily and research runs. What is tested is what a reader relies on: the

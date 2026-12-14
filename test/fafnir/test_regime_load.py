@@ -1,4 +1,4 @@
-"""``fafnir regime load`` against Postgres (migration 0063; EI-14, #349).
+"""``fafnir regime load`` against Postgres (migration 0064; EI-14, #349).
 
 The input is a SYNTHETIC stored composite (the composite tests' ``Built``: a
 leading composite of invented members, stored by ``fafnir indicators composite
