@@ -3805,6 +3805,7 @@ PANEL_NAMES = (
     "bars",
     "calendar",
     "treasury-rates",
+    "dq-flags",
 )
 
 #: The bulk reads that cover no securities.
@@ -3852,6 +3853,11 @@ def _comma_list(value: str | None) -> list[str] | None:
     "default the latest vintage of everything",
 )
 @click.option(
+    "--min-severity",
+    type=click.Choice(["info", "warn", "error"]),
+    help="dq-flags: the lowest severity read (default error)",
+)
+@click.option(
     "-o",
     "--output",
     type=click.Path(file_okay=False),
@@ -3876,6 +3882,7 @@ def panel(
     map_version,
     exchange,
     as_of,
+    min_severity,
     output,
     output_json,
 ):
@@ -3886,7 +3893,9 @@ def panel(
     ADR 0025), filings or attribute-snapshots (ADR 0030), bars (adjusted open,
     high, low and close, ADR 0041), or calendar and treasury-rates (a venue's
     calendar, and the stored Treasury curve as known on --as-of: the rows of
-    `duk tc` and `duk yc -S db` with a lineage block). Each writes NAME.parquet into --output and,
+    `duk tc` and `duk yc -S db` with a lineage block), or dq-flags (the
+    data-quality flags on bars, open or since resolved, with when each was
+    detected and resolved, ADR 0042). Each writes NAME.parquet into --output and,
     beside it, NAME.lineage.json: the relations read, the state of the fact tables
     behind them (highest ingestion run, latest load), when the read ran, the fafnir
     that served it and its arguments.
@@ -3911,6 +3920,8 @@ def panel(
       duk panel calendar -s 2024-01-01 -e 2024-12-31 -o panels/
       duk panel treasury-rates -s 2024-01-01 -e 2024-12-31 --as-of 2024-12-31 \\
           -o panels/
+      duk panel dq-flags -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel dq-flags -s 2024-01-01 -e 2024-12-31 --min-severity warn --json
     """
     logger = ctx.obj.get("logger", logging.getLogger("duk"))
     if verbose:
@@ -3934,6 +3945,7 @@ def panel(
         "bars",
         "calendar",
         "treasury-rates",
+        "dq-flags",
     ):
         if not start_date or not end_date:
             raise click.UsageError(f"panel {name} needs --start-date and --end-date")
@@ -3966,6 +3978,10 @@ def panel(
         kwargs["as_of"] = as_of
     elif as_of:
         raise click.UsageError("--as-of is for panel treasury-rates")
+    if name == "dq-flags":
+        kwargs["min_severity"] = min_severity or "error"
+    elif min_severity:
+        raise click.UsageError("--min-severity is for panel dq-flags")
     from duk.datasource import panels
 
     try:

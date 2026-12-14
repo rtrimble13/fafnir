@@ -119,6 +119,15 @@ def warehouse(db):
         dividend_amount=0.25,
     )
     adjustments.compute_for_security(db, sid)
+    # A flag on one of its bars, for panel_dq_flags (0066).
+    repo.add_dq_flag(
+        db,
+        check_name="outlier",
+        severity="error",
+        security_id=sid,
+        table_name="core.daily_price",
+        record_key={"trade_date": (today - timedelta(days=20)).isoformat()},
+    )
     db.execute(
         "INSERT INTO core.symbol_xref (security_id, symbol, valid_from, valid_to, "
         "is_primary) VALUES (%s, 'ZZOLD', %s, %s, false)",
@@ -332,6 +341,15 @@ def _cases(w) -> list[tuple[str, dict]]:
                 "start_date": "2024-01-02",
                 "end_date": "2024-01-05",
                 "as_of": "2024-01-04",
+            },
+        ),
+        # The data-quality flags on bars (0066, ADR 0042 §1): every severity.
+        (
+            "panel_dq_flags",
+            {
+                "start_date": year_ago,
+                "end_date": today.isoformat(),
+                "min_severity": "info",
             },
         ),
         # The factor API (M7), over fu's fixture runs (test/duk/factor_support.py).

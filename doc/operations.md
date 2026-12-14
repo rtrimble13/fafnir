@@ -3357,6 +3357,24 @@ than working around it. The down migration drops
 the schema with everything in it, and leaves the Parquet files on disk; its header
 says how to keep a copy first and how to get the data back.
 
+### Applying migration 0066
+
+`0066_panel_dq_flags` adds the read norn's input rule uses, `duk panel dq-flags`
+([duk.md](duk.md#dq-flags--data-quality-flags-on-bars)): a view and a function in
+`mart`, a small date-parsing function in `ops`, and one partial index on
+`ops.data_quality_flag`. The index is built inside the migration's transaction, so
+writes to the DQ queue wait for it (seconds for the queue's 1.5 M rows): apply it
+outside the nightly, after a dump, then restart the API so it serves the new read:
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db status     # 0066 pending
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate
+sudo systemctl restart fafnir-api
+duk panel dq-flags -s 2026-01-01 -e 2026-12-31 --json     # the lineage block
+```
+
+The down migration drops the four objects; the queue is unchanged.
+
 ### Settings
 
 `[forecast]` in the rc file ([etc/fafnirrc](../etc/fafnirrc)). Nothing of the
