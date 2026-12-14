@@ -351,6 +351,8 @@ RATE_FUNCTIONS = (
     "mart.fn_total_return_panel(current_date - 30, current_date)",
     # Adjusted open, high, low and close (0056, ADR 0041): every security, a month.
     "mart.fn_bars_panel(current_date - 30, current_date)",
+    # The data-quality flags on bars, open or resolved (0066, ADR 0042 §1).
+    "mart.fn_dq_flags_panel(current_date - 30, current_date)",
 )
 
 # What the seam must NOT reach. core.daily_price is the one that matters most: it
@@ -513,7 +515,8 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
              WHERE n.nspname = 'mart'
                AND p.proname IN ('fn_treasury_rate_as_of', 'fn_risk_free',
                                  'fn_classification_as_of',
-                                 'fn_total_return_panel', 'fn_bars_panel')
+                                 'fn_total_return_panel', 'fn_bars_panel',
+                                 'fn_dq_flags_panel')
             """)
         assert len(rows) == len(RATE_FUNCTIONS)
         assert all(r["app_can"] and not r["public_can"] for r in rows), rows
@@ -530,7 +533,7 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
                                      'v_security_universe', 'v_panel_input_state',
                                      'v_security_cik', 'v_security_filing',
                                      'v_security_attribute_snapshot',
-                                     'v_factor_model_config'))
+                                     'v_factor_model_config', 'v_dq_flag_bar'))
                AND coalesce(c.reloptions::text, '') LIKE '%security_invoker=true%'
             """)
         assert not invoker, invoker
@@ -618,6 +621,32 @@ def test_dq_seam_exposes_no_resolution_provenance(least_privilege_dsn):
         }
     assert "record_key" in columns, columns
     assert not columns & {"detail", "resolved_by", "resolution_note"}, columns
+
+
+def test_the_bar_flag_seam_shows_resolved_flags_without_their_judgements(
+    least_privilege_dsn,
+):
+    """`mart.v_dq_flag_bar` (0066) is the one mart view with resolved flags, so its
+    WHERE clause no longer keeps the human judgements off it: its columns must.
+    No detail, no record_key, no resolution or acceptance text."""
+    m.migrate(least_privilege_dsn)
+    with Database(least_privilege_dsn, autocommit=True) as db:
+        columns = {
+            r["column_name"]
+            for r in db.fetchall(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'mart' AND table_name = 'v_dq_flag_bar'"
+            )
+        }
+    assert columns == {
+        "flag_id",
+        "security_id",
+        "trade_date",
+        "check_name",
+        "severity",
+        "detected_at",
+        "resolved_at",
+    }, columns
 
 
 # ---------------------------------------------------------------------------

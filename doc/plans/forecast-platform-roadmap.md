@@ -99,8 +99,8 @@ platform's R1–R16:
 |---|---|---|---|---|---|
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); the host's migration (A2.3) open |
-| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); the host's timing and migration (A3.2) and `panel_dq_flags` (A3.3, #395) open |
-| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (3.44.0, #362): `promote`, `purge`, retention, the backup mirror; the small tables open |
+| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); the host's timing and migrations (A3.2) open |
+| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the small tables open |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
 | VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | not started |
@@ -730,12 +730,42 @@ the curve (its VM-A5 Treasury classes). Now:
 norn's side (its `DukSource.calendar`, `treasury_curve` and `delisting_returns`
 moved onto these reads) is a norn change.
 
+### As built: `panel_dq_flags`, the bulk read of DQ flags on bars (A3.3)
+
+[#395](https://github.com/rtrimble13/fafnir/issues/395), fafnir 3.46.0, migration
+0066. The read norn's input rule needs (ADR 0042 §1; norn ADR 0006 decision 2), in
+the shape norn's `CONTRACT["dq_flags"]` proposed:
+`panels.panel_dq_flags(start_date, end_date, security_ids=None,
+min_severity="error")` and `duk panel dq-flags`, one row per flag on a bar in the
+range, **open or since resolved** (`flag_id`, `security_id`, `trade_date`,
+`check_name`, `severity`, `detected_at`, `resolved_at`), so a reader at `t` takes
+`detected_at <= t` and (`resolved_at` NULL or `> t`) itself
+([duk.md](../duk.md#dq-flags--data-quality-flags-on-bars)). Where it settles what the
+issue left open:
+
+- **On a bar** is `table_name = 'core.daily_price'`, a security, and a key naming a
+  date (`trade_date`, else `date`): `gap`, `outlier`, `price_*`, `dorq_*`. `stale`,
+  `sparse_coverage`, the vendor checks and cohort rows are not.
+- **The seam** is a new definer-rights view, `mart.v_dq_flag_bar`, the first mart
+  relation with resolved flags: its columns, not a WHERE clause, keep `detail`,
+  `record_key` and the closure notes off it, and a privilege test holds the list.
+  `mart.fn_dq_flags_panel` reads it and is granted like `fn_bars_panel`.
+- **An index** on the key's date (`ix_dq_flag_bar`, through `ops.dq_flag_bar_date`,
+  which never raises, so no key can abort a flag's insert): two years of a synthetic
+  1.5 M-flag queue read in 36 ms.
+- **The lineage source** is the answer's own: rows, the highest `flag_id`, and the
+  latest detection or resolution among them.
+
+Migration 0066 builds the index inside its transaction, holding writes to the queue
+for the seconds it takes: apply it outside the nightly, with a dump first, as A3.2
+does for 0056. norn's `DukSource.dq_flags` moving onto it is norn's A4-1 (rtrimble13/norn#5).
+
 ---
 
 ## VM-A7 — Loader and store
 
 **Status:** A7.1 built in fafnir 3.43.0 (#361; [as built](#as-built-a71)); A7.2
-built in 3.44.0 (#362; [as built](#as-built-a72)); the small tables open. **Scope.** `fafnir forecast load|runs|verify|promote|
+built in 3.45.0 (#362, merged as 3.44.0, which #430 had released; [as built](#as-built-a72)); the small tables open. **Scope.** `fafnir forecast load|runs|verify|promote|
 purge`; the store's management; the partition register; designation; the
 structural checks; retention; the backup mirror. **Decisions:**
 [ADR 0038](../adr/0038-forecast-storage.md) (storage, retention, backup),
@@ -1601,6 +1631,13 @@ Implements: ADR 0041. Blocked by: A3.1 released.
 - [ ] Logical dump taken.
 - [ ] Migration applied; host upgraded; `fafnir-api` restarted.
 - [ ] `scripts/time_panel_reads.py --year 2024` (extended for `panel_bars`) for one full year: under 60 seconds, or the figure and its cause reported here before VM-A4 relies on it.
+
+**A3.3 — `panel_dq_flags`: the bulk point-in-time read of data-quality flags** ([#395](https://github.com/rtrimble13/fafnir/issues/395))
+Labels: `op-forecasts`, `milestone:VM-A3`. Implements: ADR 0042 §1.
+Built in 3.46.0, migration 0066 ([as built](#as-built-panel_dq_flags-the-bulk-read-of-dq-flags-on-bars-a33)).
+- [ ] The read, its mart function and grants, a migration.
+- [ ] Integration tests: open, resolved, and resolved-after-t flags; severity filter; `security_ids` filter.
+- [ ] The data dictionary and `doc/duk.md` updated.
 
 ### VM-A7 issues
 

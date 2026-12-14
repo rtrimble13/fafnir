@@ -5,7 +5,7 @@
   A7.1): `fafnir forecast load|runs|verify` for the security-level files. Small tables
   are refused whole until they load; `promote` and `purge` (§5) are A7.2 (#362). The
   only import from `fafnir.factor` is `sha256_file`.
-- Status note (2026-12-14, #362): **§5 built** in fafnir 3.44.0 (VM-A7, A7.2):
+- Status note (2026-12-14, #362): **§5 built** in fafnir 3.45.0 (VM-A7, A7.2; merged as 3.44.0, which #430 had released):
   `fafnir forecast promote` (with the evaluation report per challenger, or a CMA's
   owner review, recorded in `ops.ingestion_run`) and `purge`.
 - Date: 2026-12-06
