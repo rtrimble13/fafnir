@@ -99,7 +99,7 @@ platform's R1–R16:
 |---|---|---|---|---|---|
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); the host's migration (A2.3) open |
-| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.44.0, migration 0066); the host's timing and migrations (A3.2) open |
+| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.47.0, migration 0066); the host's timing and migrations (A3.2) open |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; the small tables, and A7.2 (`promote`, `purge`, retention, the backup mirror, #362), open |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
@@ -732,7 +732,7 @@ moved onto these reads) is a norn change.
 
 ### As built: `panel_dq_flags`, the bulk read of DQ flags on bars (A3.3)
 
-[#395](https://github.com/rtrimble13/fafnir/issues/395), fafnir 3.44.0, migration
+[#395](https://github.com/rtrimble13/fafnir/issues/395), fafnir 3.47.0, migration
 0066. The read norn's input rule needs (ADR 0042 §1; norn ADR 0006 decision 2), in
 the shape norn's `CONTRACT["dq_flags"]` proposed:
 `panels.panel_dq_flags(start_date, end_date, security_ids=None,
@@ -1597,7 +1597,7 @@ Implements: ADR 0041. Blocked by: A3.1 released.
 
 **A3.3 — `panel_dq_flags`: the bulk point-in-time read of data-quality flags** ([#395](https://github.com/rtrimble13/fafnir/issues/395))
 Labels: `op-forecasts`, `milestone:VM-A3`. Implements: ADR 0042 §1.
-Built in 3.44.0, migration 0066 ([as built](#as-built-panel_dq_flags-the-bulk-read-of-dq-flags-on-bars-a33)).
+Built in 3.47.0, migration 0066 ([as built](#as-built-panel_dq_flags-the-bulk-read-of-dq-flags-on-bars-a33)).
 - [ ] The read, its mart function and grants, a migration.
 - [ ] Integration tests: open, resolved, and resolved-after-t flags; severity filter; `security_ids` filter.
 - [ ] The data dictionary and `doc/duk.md` updated.
