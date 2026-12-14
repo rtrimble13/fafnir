@@ -1000,8 +1000,9 @@ For the rows a read returns (`core.daily_price` for prices, each statement table
 statements), `max_ingestion_run_id` and `latest_loaded_at` are the highest among
 those rows. For a table the read depends on as a whole (the corporate actions behind
 every adjusted close, the statements behind the market cap) they are the table's,
-from `mart.v_panel_input_state`. The block identifies the state of the inputs; it
-does not preserve it.
+from `mart.v_panel_input_state`, which answers from indexes (migration 0063: about
+9 s a call on the host before it, each call scanning the statement tables whole).
+The block identifies the state of the inputs; it does not preserve it.
 
 **Where to run it.** Over a database connection on the host. The reads are served
 over the HTTP API too, for a small pull, but a request estimated at more than 250,000
