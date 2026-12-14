@@ -102,7 +102,7 @@ skills one at a time and does not fit a Python package.
 | M8 | Diagnostics in two layers and the analysis library (attribution, risk decomposition, candidate evaluation) in `fu`; diagnostic summaries loaded to fafnir | fu, fafnir | M5, M6 | R8 | built (fu 0.5.0; fafnir 3.19.0) |
 | M9 | Backfill: a one-year pilot, a review, an independent audit of the estimation code, then the full history from 1999 | all | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started (waits for the M0b sign-off) |
 | M10 | Daily automation (`fafnir-factors` unit), alerting, runbooks; the `fafnir-factors` operations skill in fafnir; the add-factor and retire-factor skills in `fu` | fafnir, fu | M9 | R9, R11, R15 | built (fafnir 3.22.0, fu 0.8.0); not installed |
-| M11 | alpha-tango's `factor-analysis` domain: six analysis skills, released through its automation | alpha-tango | M7, M8 | R15 | not started |
+| M11 | alpha-tango's `factor-analysis` domain: six analysis skills, released through its automation | alpha-tango | M7, M8 | R15 | built and released (alpha-tango, 2026-12-04 and 05: the six skills at 0.1.0, three at 0.2.0); the first run on real data waits for M9 |
 | M12 | Documentation complete, the data dictionary gate, the traceability matrix, handover; Phase 4 validation | all | all | R10, R13 | not started |
 
 portable has no milestone. Its roadmap and ADR 0058 record how it will read factor
