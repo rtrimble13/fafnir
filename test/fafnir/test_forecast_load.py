@@ -575,8 +575,13 @@ def test_verify_finds_what_the_register_and_the_disk_disagree_on(fdb, load, stor
 
 # -- the commands -------------------------------------------------------------------------
 @pytest.fixture()
-def invoke(fdb, migrated_dsn, store):
-    config = types.SimpleNamespace(dsn=migrated_dsn, forecast_store_dir=str(store.root))
+def invoke(fdb, migrated_dsn, store, tmp_path):
+    config = types.SimpleNamespace(
+        dsn=migrated_dsn,
+        forecast_store_dir=str(store.root),
+        forecast_artifact_dir=str(tmp_path / "artifacts"),
+        forecast_artifact_retention_days=30,
+    )
 
     def run(command, *args):
         return CliRunner().invoke(command, list(args), obj={"config": config})

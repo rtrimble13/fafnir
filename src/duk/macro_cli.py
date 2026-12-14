@@ -1,7 +1,7 @@
 """
 ``duk macro``: the economic indicators (fafnir ADR 0033 §6; EI-6, #341).
 
-Five commands over ``duk.datasource.macro``, the reads EI-4 built and EI-6 serves:
+Six commands over ``duk.datasource.macro``, the reads EI-4 built and EI-6 serves:
 
     duk macro series [CODE]...            the registry: classification, lifecycle,
                                           coverage, licence, the evidence
@@ -10,6 +10,8 @@ Five commands over ``duk.datasource.macro``, the reads EI-4 built and EI-6 serve
     duk macro obs CODE                    one series, the same way
     duk macro vintages CODE...            every vintage: the revision history
     duk macro calendar -s D -e D          release dates in an explicit range
+    duk macro regime                      the regime model's filtered probabilities:
+                                          the real-time path, or one run (EI-14)
 
 **Say when.** A value read is ``--as-of DATE`` (strict unless ``--real-time
 dated``) or ``--latest``. A bare call reads latest and says so on stderr and in
@@ -306,6 +308,13 @@ def _lineage_lines(lineage: dict) -> list[str]:
     if lineage.get("requested") == "none (latest by default)":
         head += ", by default: give --as-of or --latest"
     lines.append(head)
+    if lineage.get("probability"):
+        # The regime read (fafnir ADR 0036 §6): what its numbers are, always said.
+        model = lineage.get("model") or {}
+        lines.append(
+            f"{model.get('name')}@{model.get('version')}, {lineage.get('path')} "
+            f"path: {lineage['probability']}"
+        )
     flags = lineage.get("flags") or {}
     if any(flags.values()):
         lines.append("flags: " + ", ".join(f"{k} {v}" for k, v in flags.items() if v))
@@ -1271,4 +1280,88 @@ def calendar_cmd(
         logger=logger,
         default_name="macro_calendar",
         title="Release calendar",
+    )
+
+
+@macro.command("regime")
+@_when_options
+@click.option(
+    "--path",
+    type=click.Choice(["realtime", "run"]),
+    default="realtime",
+    show_default=True,
+    help="realtime: one run per as-of date (daily, else backfill); run: the last "
+    "run known at the date",
+)
+@click.option(
+    "--model",
+    metavar="NAME@VERSION",
+    help="The model version (the one " "loaded when only one is)",
+)
+@click.option("-s", "--start-date", help="realtime: the first as-of date (YYYY-MM-DD)")
+@click.option("-e", "--end-date", help="realtime: the last as-of date (YYYY-MM-DD)")
+@_output_options
+@click.pass_context
+def regime_cmd(
+    ctx,
+    as_of,
+    latest,
+    path,
+    model,
+    start_date,
+    end_date,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+):
+    """
+    The business-cycle regime model: a filtered probability; not a forecast.
+
+    Each run estimates the model as known at its as-of date and gives the
+    probability of contraction and expansion for its reference month, the last
+    month the coincident composite had then (fafnir ADR 0036; fu ADR 0012). The
+    real-time path is one run per as-of date, daily or else backfill; --as-of T
+    reads the runs known at T (as_of <= T). Nothing is projected past the
+    reference month.
+
+    \b
+      duk macro regime --latest --path run
+      duk macro regime --as-of 2024-03-15 -s 2020-01-01 --csv
+    """
+    logger = _logger(ctx, verbose)
+    if _source(ctx, "regime") != "db":
+        _vendor_refuses(ctx, "regime: the regime runs are the warehouse's")
+    console = _cli().output_format(ctx, output_table, output_csv, output_json)
+    when, requested = _when(as_of, latest, None)
+    when.pop("real_time", None)  # a regime run reads strictly; there is no mode
+    panel = _db(
+        ctx,
+        logger,
+        "regime_probabilities",
+        path=path,
+        model=model,
+        start_date=start_date,
+        end_date=end_date,
+        **when,
+    )
+    emit(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="macro_regime",
+        title="Regime probabilities",
+        lineage=_with_requested(panel.lineage, requested),
+        table_columns=[
+            "as_of",
+            "reference_month",
+            "state",
+            "probability",
+            "run_type",
+        ],
+        numeric_columns=("probability",),
     )

@@ -36,7 +36,7 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Optional
 
 from fafnir.factor.artifact import sha256_file
 
@@ -198,3 +198,20 @@ class Store:
                     if p.is_file()
                 )
         return out
+
+    def remove(self, rel: str) -> bool:
+        """Delete a published file and any directories it leaves empty (retention
+        and ``purge``; the register row stays, with ``removed_at``)."""
+        target = self.published(rel)
+        if not target.exists():
+            return False
+        target.unlink()
+        parent: Optional[Path] = target.parent
+        root = self.root.resolve()
+        while parent is not None and parent.resolve() != root:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+        return True

@@ -66,7 +66,10 @@ revised history, which a backtest must never use). Read lineage.as_of back. Valu
 are decimal text. `macro_catalogue` lists the series and panels; `macro_series`
 with vintages=true is a series' revision history. Series under a third-party
 licence are withheld unless this server was started with --third-party, and the
-lineage lists them: say so, never treat them as missing data.
+lineage lists them: say so, never treat them as missing data. `macro_regime` is the
+business-cycle regime model's filtered probability of the latest observed month, as
+known on each date: a classification of the present, never a forecast; do not project
+it forward.
 
 Nothing here writes. Changes to the warehouse go through the `fafnir` CLI.
 """
@@ -632,6 +635,37 @@ def build_server(
         reviewed file declares one. codes narrows to releases of those series."""
         return T.macro_calendar(
             dsn=dsn, start_date=start_date, end_date=end_date, codes=codes, limit=limit
+        )
+
+    @server.tool()
+    @_surfaced
+    def macro_regime(
+        as_of: Optional[str] = None,
+        latest: bool = False,
+        path: str = "realtime",
+        model: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """The business-cycle regime model: a filtered probability; not a forecast.
+
+        Each row is the probability of contraction or expansion for a run's
+        reference_month (the last month the coincident composite had at the run's
+        as_of), estimated on data known then. It classifies a month already
+        observed; never project it forward. as_of (runs known at that date) or
+        latest=true is required. path: 'realtime' (one run per as-of date, daily
+        else backfill; start_date/end_date bound the as-of dates) or 'run' (the
+        last run known). model is name@version (the one loaded when only one is)."""
+        return T.macro_regime(
+            dsn=dsn,
+            as_of=as_of,
+            latest=latest,
+            path=path,
+            model=model,
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
         )
 
     if profile == "ops":

@@ -57,6 +57,8 @@ READ_TOOLS = {
     "macro_panel",
     "macro_series",
     "macro_calendar",
+    # The regime model's filtered probabilities (EI-14, ADR 0036 §6).
+    "macro_regime",
 }
 
 # The operational record, and free-form reads. These need fafnir_ops (0021).

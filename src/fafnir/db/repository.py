@@ -11542,16 +11542,177 @@ def forecast_runs(
     return db.fetchall(sql, params)
 
 
-def forecast_partitions(db: Database) -> list[dict]:
-    """Every registered forecast file with its run's status."""
-    return db.fetchall("""
+def forecast_partitions(db: Database, model_id: Optional[int] = None) -> list[dict]:
+    """Every registered forecast file (or only a model version's) with its run's
+    status and its model version's name."""
+    return db.fetchall(
+        """
         SELECT p.partition_id, p.run_id::text AS run_id, p.dataset, p.model_id,
-               p.year, p.path, p.sha256, p.row_count, p.is_current, p.removed_at,
-               r.status AS run_status, r.superseded_at
+               m.name AS model_name, m.version AS model_version,
+               p.year, p.path, p.sha256, p.row_count, p.date_from, p.date_to,
+               p.is_current, p.removed_at,
+               r.status AS run_status, r.superseded_at, r.loaded_at
           FROM forecast.partition p
           JOIN forecast.run r ON r.run_id = p.run_id
+          LEFT JOIN forecast.model_def m ON m.model_id = p.model_id
+         WHERE %(model_id)s::bigint IS NULL OR p.model_id = %(model_id)s::bigint
          ORDER BY p.path
-        """)
+        """,
+        {"model_id": model_id},
+    )
+
+
+def forecast_mark_removed(
+    db: Database, partition_ids: Sequence[int], removed_at: datetime
+) -> int:
+    """Record that files were removed from the store (retention or purge): the
+    register rows stay, not current, with when they went (ADR 0038 §5)."""
+    if not partition_ids:
+        return 0
+    return db.execute(
+        """
+        UPDATE forecast.partition SET is_current = false, removed_at = %s
+         WHERE partition_id = ANY(%s) AND removed_at IS NULL
+        """,
+        (removed_at, list(partition_ids)),
+    )
+
+
+def forecast_runs_loaded_at(
+    db: Database, run_ids: Sequence[str]
+) -> dict[str, datetime]:
+    """Of ``run_ids``, those with a ``forecast.run`` row, with when each was
+    promoted."""
+    if not run_ids:
+        return {}
+    return {
+        r["run_id"]: r["loaded_at"]
+        for r in db.fetchall(
+            "SELECT run_id::text AS run_id, loaded_at FROM forecast.run "
+            "WHERE run_id::text = ANY(%s)",
+            (list(run_ids),),
+        )
+    }
+
+
+def forecast_model_versions(db: Database, name: str) -> list[dict]:
+    """Every version of a forecast model, the most recently promoted first, then
+    the rest by version."""
+    return db.fetchall(
+        """
+        SELECT model_id, name, version, model_family, status, published_at,
+               promoted_at
+          FROM forecast.model_def
+         WHERE name = %s
+         ORDER BY promoted_at DESC NULLS LAST, version
+        """,
+        (name,),
+    )
+
+
+def forecast_challengers(db: Database, model_id: int) -> list[dict]:
+    """A model version's challenger series."""
+    return db.fetchall(
+        """
+        SELECT s.series_id, s.code
+          FROM forecast.model_series ms
+          JOIN forecast.series_def s USING (series_id)
+         WHERE ms.model_id = %s AND ms.role = 'challenger'
+         ORDER BY ms.position
+        """,
+        (model_id,),
+    )
+
+
+def forecast_accuracy_rows(
+    db: Database, run_id: str, model_id: int, series_id: int
+) -> int:
+    """How many accuracy rows ``run_id`` stored for a series of a model version:
+    the evaluation report a challenger's promotion rests on (norn ADR 0003 §6)."""
+    return int(
+        db.fetchval(
+            """
+            SELECT count(*) FROM forecast.accuracy
+             WHERE run_id::text = %s AND model_id = %s AND series_id = %s
+            """,
+            (run_id, model_id, series_id),
+        )
+        or 0
+    )
+
+
+def forecast_promoted_run_count(db: Database, model_id: int) -> int:
+    """A model version's promoted daily and backfill runs."""
+    return int(
+        db.fetchval(
+            """
+            SELECT count(*) FROM forecast.run
+             WHERE model_id = %s AND run_type <> 'research'
+            """,
+            (model_id,),
+        )
+        or 0
+    )
+
+
+def set_forecast_model_production(
+    db: Database, model_id: int, name: str, promoted_at: datetime
+) -> list[str]:
+    """Make a version production and the name's previous production version
+    superseded, in the caller's transaction; returns the superseded versions. The
+    one-production index holds the rule; this only orders the two writes."""
+    demoted = [
+        r["version"]
+        for r in db.fetchall(
+            """
+            UPDATE forecast.model_def SET status = 'superseded'
+             WHERE name = %s AND status = 'production' AND model_id <> %s
+            RETURNING version
+            """,
+            (name, model_id),
+        )
+    ]
+    db.execute(
+        """
+        UPDATE forecast.model_def SET status = 'production', promoted_at = %s
+         WHERE model_id = %s
+        """,
+        (promoted_at, model_id),
+    )
+    return demoted
+
+
+def record_forecast_promotion(db: Database, params: dict) -> int:
+    """Record a ``fafnir forecast promote`` and its evidence (the evaluation report
+    run ids, or the owner's review) in ``ops.ingestion_run``, in the caller's
+    transaction; returns its id."""
+    return int(
+        db.fetchval(
+            """
+            INSERT INTO ops.ingestion_run
+                (source, endpoint, params, status, started_at, finished_at)
+            VALUES ('fafnir', 'forecast_promote', %s::jsonb, 'success', now(), now())
+            RETURNING ingestion_run_id
+            """,
+            (json.dumps(params, default=str),),
+        )
+    )
+
+
+def forecast_live_origins(db: Database, model_id: int) -> list[date]:
+    """The origins a model version holds a live designation for: what a purge
+    would take that no backfill can recreate (ADR 0040 §3)."""
+    return [
+        r["origin_date"]
+        for r in db.fetchall(
+            """
+            SELECT origin_date FROM forecast.designated_run
+             WHERE model_id = %s AND provenance = 'live'
+             ORDER BY origin_date
+            """,
+            (model_id,),
+        )
+    ]
 
 
 def forecast_known_run_ids(db: Database, run_ids: Sequence[str]) -> set[str]:

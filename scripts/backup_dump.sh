@@ -26,11 +26,15 @@
 #   FAFNIR_BACKUP_COMPRESS     pg_dump -Z level (default 6)
 #   FAFNIR_FACTOR_STORE_DIR    the factor store, [factor] store_dir (default
 #                              /mnt/fafnir-data/factor); copied after the dump
+#   FAFNIR_FORECAST_STORE_DIR  the forecast store (default: [forecast] store_dir,
+#                              from `fafnir config get`); mirrored after the dump
+#   FAFNIR_BIN                 the fafnir command (default: fafnir on PATH, else
+#                              /opt/fafnir/.venv/bin/fafnir)
 #
 #   scripts/backup_dump.sh              # dump + prune
 #   scripts/backup_dump.sh --globals    # also dump role definitions
 #   scripts/backup_dump.sh --no-prune   # keep every dump
-#   scripts/backup_dump.sh --no-store   # the dump only, not the factor store
+#   scripts/backup_dump.sh --no-store   # the dump only, neither store
 #
 # The factor store (ADR 0024 §5) holds the security-level factor panels as
 # Parquet files outside the database, so pg_dump does not see them. Its published
@@ -41,6 +45,15 @@
 # file the store lost, so it does not follow the store's deletions. Remove old
 # ones by hand once a purge is final. backup_offsite.sh ships the copy with the
 # dumps.
+#
+# The forecast store (ADR 0038 §6) is mirrored differently, by its register:
+# `fafnir forecast verify --backup-dir ${BACKUP_DIR}/forecast-store --prune-backup`
+# copies each registered file that is absent and checks each present one by size
+# and sha256; deletes a copy only once the store removed the file (purge or
+# retention) more than RETAIN_DAYS ago, logging it in forecast-store/removed/
+# YYYY-MM-DD.json; and reports, never deletes, a registered file missing from the
+# store or a copy nothing registered. A problem there is a warning: the dump has
+# already succeeded, so the script carries on and exits 4 at the end.
 set -euo pipefail
 
 BACKUP_DIR="${FAFNIR_BACKUP_DIR:-/var/backups/fafnir}"
@@ -53,6 +66,10 @@ WITH_GLOBALS="no"
 PRUNE="yes"
 STORE_DIR="${FAFNIR_FACTOR_STORE_DIR:-/mnt/fafnir-data/factor}"
 WITH_STORE="yes"
+if [[ -z "${FAFNIR_BIN:-}" ]]; then
+    FAFNIR_BIN=$(command -v fafnir || echo /opt/fafnir/.venv/bin/fafnir)
+fi
+STATUS=0
 
 usage() {
     cat <<'USAGE'
@@ -64,7 +81,7 @@ Options:
                    Needs a superuser connection -- normally run as the postgres
                    OS user, not as fafnir.
   --no-prune       Keep every dump instead of expiring old ones.
-  --no-store       Do not copy the factor store's published files.
+  --no-store       Do not copy the factor store or mirror the forecast store.
   --dir PATH       Output directory (default $FAFNIR_BACKUP_DIR or
                    /var/backups/fafnir).
   --retain-days N  Expiry age in days (default $FAFNIR_BACKUP_RETAIN_DAYS or 14).
@@ -137,6 +154,24 @@ if [[ "${WITH_STORE}" == "yes" ]]; then
     else
         echo "==> No factor store at ${STORE_DIR}; nothing to copy"
     fi
+
+    FORECAST_DIR="${FAFNIR_FORECAST_STORE_DIR:-}"
+    if [[ -z "${FORECAST_DIR}" ]]; then
+        FORECAST_DIR=$("${FAFNIR_BIN}" config get forecast_store_dir 2>/dev/null) || FORECAST_DIR=""
+    fi
+    if [[ -n "${FORECAST_DIR}" && -d "${FORECAST_DIR}" ]]; then
+        echo "==> Mirroring the forecast store to ${BACKUP_DIR}/forecast-store by its register"
+        # Non-fatal: the dump above is good whatever this finds. It prints what it
+        # copied, deleted and found; exit 4 means a problem to read in that output.
+        if ! "${FAFNIR_BIN}" forecast verify --store-dir "${FORECAST_DIR}" \
+                --backup-dir "${BACKUP_DIR}/forecast-store" --prune-backup \
+                --backup-retain-days "${RETAIN_DAYS}"; then
+            echo "WARNING: the forecast store or its backup copy has a problem (above)" >&2
+            STATUS=4
+        fi
+    else
+        echo "==> No forecast store${FORECAST_DIR:+ at ${FORECAST_DIR}}; nothing to mirror"
+    fi
 fi
 
 if [[ "${PRUNE}" == "yes" ]]; then
@@ -155,3 +190,4 @@ echo "==> Dumps on hand:"
 ls -lh "${BACKUP_DIR}"/fafnir_*.dump 2>/dev/null || echo "    (none)"
 
 echo "==> backup_dump finished"
+exit "${STATUS}"

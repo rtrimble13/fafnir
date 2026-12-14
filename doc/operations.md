@@ -2390,9 +2390,9 @@ defect in fu: the owner's. `run_missing` closes when a run after the vintage loa
 **The real-time path** is `mart.v_regime_realtime`: per model version and as-of
 date, the daily run, or the backfill run where there is none. The history before
 the first nightly run is the operator's backfill (`fu regime backfill`, then a load
-per artifact). Not built yet: the nightly step that runs fu when a composite gains
-a vintage (ADR 0036 §4), and the reads (`duk macro regime`, the API, MCP
-`macro_regime`), which follow in their own pull request.
+per artifact). Readers use `duk macro regime`, the API or MCP's `macro_regime`
+([indicators.md](indicators.md#regime-probabilities)). Not built yet: the nightly
+step that runs fu when a composite gains a vintage (ADR 0036 §4).
 
 ### `fafnir indicators pilot-review`
 
@@ -3318,8 +3318,10 @@ record, the small results, the targets and accuracy, and the sixteen
 schemas); the registry command, [below](#fafnir-forecast-registry-sync); and the
 loader with its companions, [`fafnir forecast load`](#fafnir-forecast-load),
 [`runs`](#fafnir-forecast-runs) and [`verify`](#fafnir-forecast-verify) (VM-A7's
-first part, A7.1), which load the security-level files of a run. `promote`, `purge`,
-retention and the backup mirror are A7.2.
+first part, A7.1), which load the security-level files of a run; and the operator's
+version commands [`promote` and `purge`](#fafnir-forecast-promote-and-purge), retention
+([`verify --prune-superseded`](#retention-verify---prune-superseded)) and the
+[backup mirror](#the-forecast-stores-backup-mirror) (A7.2).
 
 ### Applying migration 0059
 
@@ -3639,17 +3641,103 @@ targets).
 ```bash
 fafnir forecast verify              # every registered file, by checksum
 fafnir forecast verify --quick      # row counts from the footers only
-fafnir forecast verify --repair     # finish unfinished renames, drop orphan staging
+fafnir forecast verify --repair     # finish renames and removals, drop orphan staging
+fafnir forecast verify --prune-superseded
+fafnir forecast verify --backup-dir /var/backups/fafnir/forecast-store --prune-backup
 ```
 
 Compares the store with `forecast.partition`: every registered file is published
 with its rows and sha256; a file the register says was removed is gone; nothing
 under the dataset directories is unregistered; no staging is left over. `--repair`
-completes a rename a crash interrupted between the commit and the rename, and
-removes the staging of a run the database never recorded; it never deletes a
-published file. Exit 0 when the store matches (after any repair), 4 when a problem
-remains. Pruning superseded files, `promote`, `purge` and the backup mirror are
-VM-A7's second part ([fafnir#362](https://github.com/rtrimble13/fafnir/issues/362)).
+completes a rename a crash interrupted between the commit and the rename, completes
+a removal a crash interrupted after its commit (a file whose row already has
+`removed_at`), and removes the staging of a run the database never recorded; it
+never deletes a file the register still names. `--store-dir` checks another copy
+of the store than `[forecast] store_dir`. Exit 0 when the store (and the backup
+copy, with `--backup-dir`) match after any repair, 4 when a problem remains.
+
+#### Retention: `verify --prune-superseded`
+
+ADR 0038 §5's rule, applied by `--prune-superseded`:
+
+| What | Kept |
+|---|---|
+| Run records, manifests, designations, every Postgres row | always |
+| Files of the production version and the one before it | always (refused by `purge`) |
+| Files of older versions | until `fafnir forecast purge` |
+| Files of a superseded run | `artifact_retention_days` (30) after it was superseded |
+| Run artifact directories in `artifact_dir` | `artifact_retention_days` after the run's load |
+
+A superseded run's files go once `superseded_at` is more than
+`artifact_retention_days` old: their `forecast.partition` rows get `removed_at`
+(and stay, not current), the rows are committed, then the files are deleted. An
+artifact directory goes only if it is named for a run `forecast.run` holds and has
+a manifest; one fafnir never loaded is the operator's, whatever its age. The
+forecast nightly (VM-A12) will run this; until then it is safe to run by hand, and
+a dry look first is plain `verify`.
+
+### `fafnir forecast promote` and `purge`
+
+Operator commands, each with `--dry-run` first and then `--yes`:
+
+```bash
+# A volatility or return version: one evaluation report run per challenger series.
+fafnir forecast promote --model us_vol_v1 --version 2 \
+    --evaluation sec_vol_garch_t=<run-id> --evaluation sec_vol_gjr_skewt=<run-id> \
+    --evaluation sec_vol_har_rv=<run-id> --dry-run
+# A CMA version: the owner's recorded review instead.
+fafnir forecast promote --model us_cma_v1 --version 1 \
+    --owner-review "R.T., 2027-01-04, memo 12" --dry-run
+
+fafnir forecast purge --model us_vol_v1 --version 1 --dry-run
+```
+
+**`promote`** makes a published version production; the name's previous
+production version becomes `superseded` (ADR 0039 §7). It is refused for a draft,
+for a version with no loaded daily or backfill run (a research run does not
+count), and, unless the version is a CMA, without `--evaluation SERIES=RUN_ID` for
+every challenger series (norn ADR 0003 §6). The run named must have stored
+accuracy rows for that series of this version: another version's evaluation does
+not stand for it. A CMA version (`model_family = 'cma'`) needs `--owner-review`
+instead. The evidence and the superseded version are recorded in
+`ops.ingestion_run` (`source = 'fafnir'`, `endpoint = 'forecast_promote'`).
+Accuracy is stored by VM-A8; until it is, only a version without challenger
+series, or a CMA, can be promoted.
+
+**`purge`** removes a version's security-level files. It is refused for the
+production version and for the one before it (the superseded version promoted
+most recently). The files' rows get `removed_at`; run rows, designations, the
+small tables, accuracy and every other Postgres row stay. The realized set belongs
+to no version and is never purged. Its dry run lists the files and counts the
+**live origins** they hold: a backfill cannot recreate a live row (ADR 0040 §3),
+so a purge of live origins is final for them. The rows are committed before any
+file is deleted; `verify --repair` finishes a purge a crash interrupted.
+
+### The forecast store's backup mirror
+
+`scripts/backup_dump.sh` mirrors the forecast store into
+`<backup_dir>/forecast-store/` after the dump, by the register rather than the
+directory (ADR 0038 §6), through `fafnir forecast verify --backup-dir
+<backup_dir>/forecast-store --prune-backup`:
+
+- A registered file absent from the copy is copied through a hidden partial file
+  and kept only if its sha256 is the register's. A present copy is checked by size
+  and sha256; a bad one is replaced from the store's good file.
+- A copy of a file the store removed (purge or retention) is deleted once
+  `removed_at` is more than `FAFNIR_BACKUP_RETAIN_DAYS` (14) old, so every dump
+  still kept restores with its files. Each deletion is logged in
+  `forecast-store/removed/YYYY-MM-DD.json`: path, sha256, run, model version, why
+  (`purge` or `retention`), and when the store removed it.
+- A registered file missing from the store is reported (`missing_from_store`) and
+  its copy kept: the copy exists to bring it back. A copy nothing ever registered
+  is reported (`unregistered_copy`) and kept. Staging is never copied.
+
+A problem is a warning, not a failed dump: the script carries on and exits 4 at the
+end, and `backup.log` holds the report. `--no-store` skips both stores.
+`FAFNIR_FORECAST_STORE_DIR` overrides `[forecast] store_dir`, and the step is
+skipped while the directory does not exist. To restore a file, copy it back from
+`forecast-store/` to the same relative path in the store and run
+`fafnir forecast verify`.
 
 ## Maintenance tasks
 
@@ -3837,6 +3925,11 @@ there is nothing for `fafnir db refresh-marts` to refresh.
 
 Scheduling both, and practising the restore, are in
 [install_hetzner.md §9](install_hetzner.md#9-backups).
+
+The dump script also copies the two Parquet stores pg_dump cannot see: the factor
+store once per file ([Backups of the store](#backups-of-the-store)), and the
+forecast store as a mirror that follows its register
+([The forecast store's backup mirror](#the-forecast-stores-backup-mirror)).
 
 **Sharadar's files are not backed up, by decision.** The dump holds the file ledger,
 `landing.sharadar_file`, but not the files it names under `[sharadar] bulk_dir`,

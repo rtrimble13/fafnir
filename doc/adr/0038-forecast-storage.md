@@ -5,6 +5,9 @@
   fafnir 3.43.0 (VM-A7, A7.1): the forecast store, its register and the encoding the
   loader refuses to depart from. Retention (§5) and the backup mirror (§6) are A7.2
   (#362).
+- Status note (2026-12-14, #362): **§5 and §6 built** in fafnir 3.45.0 (merged as 3.44.0, which #430 had released; VM-A7,
+  A7.2): `fafnir forecast promote` and `purge`, `verify --prune-superseded`, and the
+  register-driven backup mirror in `scripts/backup_dump.sh`.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (a), (b) and (f), Q5 and Q8)

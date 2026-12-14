@@ -99,8 +99,8 @@ platform's R1–R16:
 |---|---|---|---|---|---|
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); the host's migration (A2.3) open |
-| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.47.0, migration 0066); the host's timing and migrations (A3.2) open |
-| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; the small tables, and A7.2 (`promote`, `purge`, retention, the backup mirror, #362), open |
+| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); the host's timing and migrations (A3.2) open |
+| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the small tables open |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
 | VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | not started |
@@ -732,7 +732,7 @@ moved onto these reads) is a norn change.
 
 ### As built: `panel_dq_flags`, the bulk read of DQ flags on bars (A3.3)
 
-[#395](https://github.com/rtrimble13/fafnir/issues/395), fafnir 3.47.0, migration
+[#395](https://github.com/rtrimble13/fafnir/issues/395), fafnir 3.46.0, migration
 0066. The read norn's input rule needs (ADR 0042 §1; norn ADR 0006 decision 2), in
 the shape norn's `CONTRACT["dq_flags"]` proposed:
 `panels.panel_dq_flags(start_date, end_date, security_ids=None,
@@ -764,8 +764,8 @@ does for 0056. norn's `DukSource.dq_flags` moving onto it is norn's A4-1 (rtrimb
 
 ## VM-A7 — Loader and store
 
-**Status:** A7.1 built in fafnir 3.43.0 (#361; [as built](#as-built-a71)); the
-small tables and A7.2 (#362) open. **Scope.** `fafnir forecast load|runs|verify|promote|
+**Status:** A7.1 built in fafnir 3.43.0 (#361; [as built](#as-built-a71)); A7.2
+built in 3.45.0 (#362, merged as 3.44.0, which #430 had released; [as built](#as-built-a72)); the small tables open. **Scope.** `fafnir forecast load|runs|verify|promote|
 purge`; the store's management; the partition register; designation; the
 structural checks; retention; the backup mirror. **Decisions:**
 [ADR 0038](../adr/0038-forecast-storage.md) (storage, retention, backup),
@@ -870,6 +870,43 @@ plan above, or says what the plan left open:
   everywhere) is `superseded`; a research run is neither designated nor superseded.
   A parameter file stays current while its run is designated for any origin on or
   after its first refit, which its parameters may serve.
+
+### As built (A7.2)
+
+`fafnir forecast promote|purge` and `verify --prune-superseded|--backup-dir|
+--prune-backup|--store-dir` ([operations.md](../operations.md#fafnir-forecast-promote-and-purge)),
+in `src/fafnir/ingest/forecasts.py`, with `Store.remove` and the backup step of
+`scripts/backup_dump.sh`; tested on norn's golden artifacts with a fixed clock.
+Where it differs from the plan, or says what the plan left open:
+
+- **Evaluation evidence.** `--evaluation SERIES=RUN_ID`, one per challenger series;
+  the run must have stored `forecast.accuracy` rows for that series of this
+  version, so another version's evaluation does not stand for it. A series that is
+  not a challenger of the version is refused. Accuracy is stored by VM-A8, so until
+  then only a version with no challengers, or a CMA, can be promoted.
+- **The CMA rule** is by family (`model_family = 'cma'`), not by the name
+  `us_cma_v1`: `--owner-review` with the owner's recorded review.
+- **The evidence** is recorded in `ops.ingestion_run` (`source = 'fafnir'`,
+  `endpoint = 'forecast_promote'`, the evaluations or the review and the version
+  superseded in `params`). No migration.
+- **Also refused:** a draft, and a version with no promoted daily or backfill run
+  (a research run does not qualify it).
+- **The prior version** is the superseded one promoted most recently. A published
+  version never promoted is not protected; `purge` takes it if asked.
+- **Removal order.** `purge` and the prune mark the rows (`removed_at`, not
+  current) and commit before deleting any file; `verify --repair` finishes a
+  removal a crash interrupted (a file whose row says it was removed). Both take the
+  loader's advisory lock.
+- **Artifact directories** are removed by `forecast.run.loaded_at`, not by the
+  directory's mtime, and only those named for a run the database holds.
+- **The mirror** copies every registered file not removed, current or not, and
+  replaces a bad copy from the store when the store's file matches the register.
+  A deletion's *why* is `retention` when the run had been superseded for the
+  retention period when the store removed the file, `purge` otherwise. In
+  `backup_dump.sh` a problem is a warning (the script exits 4 at the end), and
+  the step is skipped while the store directory does not exist.
+- **Scheduling.** `--prune-superseded` is for the forecast nightly (VM-A12); until
+  then it is run by hand.
 
 ### The backup mirror
 
@@ -1597,7 +1634,7 @@ Implements: ADR 0041. Blocked by: A3.1 released.
 
 **A3.3 — `panel_dq_flags`: the bulk point-in-time read of data-quality flags** ([#395](https://github.com/rtrimble13/fafnir/issues/395))
 Labels: `op-forecasts`, `milestone:VM-A3`. Implements: ADR 0042 §1.
-Built in 3.47.0, migration 0066 ([as built](#as-built-panel_dq_flags-the-bulk-read-of-dq-flags-on-bars-a33)).
+Built in 3.46.0, migration 0066 ([as built](#as-built-panel_dq_flags-the-bulk-read-of-dq-flags-on-bars-a33)).
 - [ ] The read, its mart function and grants, a migration.
 - [ ] Integration tests: open, resolved, and resolved-after-t flags; severity filter; `security_ids` filter.
 - [ ] The data dictionary and `doc/duk.md` updated.
