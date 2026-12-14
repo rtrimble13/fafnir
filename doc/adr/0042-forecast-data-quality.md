@@ -1,6 +1,10 @@
 # ADR 0042: Forecast data quality: input flags carried, dorq primary for per-series anomalies in its own namespace, SQL for the set-based checks
 
 - Status: Accepted (G1, 2026-12-06)
+- Status note (2026-12-14, #395): **§1's bulk read built** in fafnir 3.44.0
+  (migration 0066): `duk panel dq-flags` / `panels.panel_dq_flags`, every flag on a
+  bar in a range, open or since resolved, with `detected_at` and `resolved_at`, so
+  norn applies "open at the origin" itself.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q4 and Q4b)

@@ -80,6 +80,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`mart.v_industry_fundamentals`](#martv_industry_fundamentals--the-panel-by-sector-and-industry-view) | view | `(group_level, as_of_date, sector_name, industry_name)` | — | — |
 | [`mart.security_fundamentals_latest`](#martsecurity_fundamentals_latest--each-securitys-factors-now-materialized-view) | materialized view | `security_id` | `db refresh-marts` | 5.4k |
 | [`mart.v_security_dq_open`](#martv_security_dq_open--open-dq-flags-per-security-view) | view | open `dq_flag_id` with a security | — | — |
+| [`mart.v_dq_flag_bar`](#data-quality-flags-on-bars-view-function) | view | `dq_flag_id` on a bar, open or resolved | — | — |
 | [`mart.security_latest`](#martsecurity_latest--screening-snapshot-materialized-view) | materialized view | `security_id` | `db refresh-marts` | 33.9k |
 | [`mart.v_treasury_rate`, `mart.v_treasury_rate_vintage`, `mart.v_treasury_rate_state`](#treasury-rates-views-and-functions) | views | `(series_code, obs_date)`; `(series_code, obs_date, vintage_date)`; `series_code` | — | — |
 | [`mart.v_indicator_*`, `mart.v_nber_turn_announcement`, `mart.fn_indicator_*`](#economic-indicators-views-and-functions) | views and functions | see the section | — | — |
@@ -116,8 +117,8 @@ The mart functions are `mart.fn_statements_as_of` (two forms),
 `mart.fn_fundamentals_ttm`, `mart.fn_fundamental_panel`,
 `mart.fn_fundamental_snapshot`, `mart.fn_ratio`, `mart.fn_growth`,
 `mart.fn_security_betas`, `mart.fn_daily_market_cap`,
-`mart.fn_total_return_panel` and `mart.fn_bars_panel`, described with the views
-they serve.
+`mart.fn_total_return_panel`, `mart.fn_bars_panel` and `mart.fn_dq_flags_panel`,
+described with the views they serve.
 
 ## Roles and privileges
 
@@ -2049,6 +2050,35 @@ and the views it reads are as 0053 left them.
   the one view that depends on `core.adjustment_factor`'s numeric columns (0020's
   rule).
 
+### Data-quality flags on bars (VIEW, FUNCTION)
+
+Migration 0066, [ADR 0042](adr/0042-forecast-data-quality.md) §1, fafnir#395. What
+duk's `panel_dq_flags` reads ([duk.md](duk.md#dq-flags--data-quality-flags-on-bars)),
+for norn's input rule: every flag on a bar in a range, **open or since resolved**, so a
+reader at `t` applies "open as of t" from `detected_at` and `resolved_at` without
+look-ahead. The view is definer-rights (never `security_invoker`) and the only mart
+relation with resolved flags; the function is a plain `STABLE PARALLEL SAFE` SQL
+function over it, never `SECURITY DEFINER`, with EXECUTE revoked from `PUBLIC` and
+granted to `fafnir_read`, `fafnir_app` and `fafnir_ops`.
+
+| Object | One row per | Columns |
+|---|---|---|
+| `mart.v_dq_flag_bar` (VIEW) | flag in `ops.data_quality_flag` on a bar | `flag_id` (`dq_flag_id`), `security_id`, `trade_date`, `check_name`, `severity`, `detected_at`, `resolved_at` |
+| `mart.fn_dq_flags_panel(start_date DATE, end_date DATE, security_ids BIGINT[] DEFAULT NULL, min_severity TEXT DEFAULT 'error')` (FUNCTION) | flag on a bar in the range, of `security_ids` (NULL: all), at `min_severity` or above (`info` < `warn` < `error`) | the view's, ordered by `security_id`, `trade_date`, `flag_id` |
+| `ops.dq_flag_bar_date(record_key JSONB)` (FUNCTION) | — | the date `record_key`'s `trade_date` (else `date`) names; NULL for another key or text that is not a calendar date. `IMMUTABLE`, never raises |
+| `ops.ix_dq_flag_bar` (INDEX) | — | `(ops.dq_flag_bar_date(record_key), security_id)` where `table_name = 'core.daily_price'` and `security_id` is set |
+
+- **On a bar**: `table_name = 'core.daily_price'`, `security_id` set, and a key naming
+  a real date (`gap`, `outlier`, `price_*`, `dorq_*`). `stale` (`last_date`),
+  `sparse_coverage`, `vendor_*` and cohort rows are not.
+- **Not on the seam**: `detail`, `record_key`, `resolved_by`, `resolution_note`,
+  `accepted_*` and `judgement_basis`. With resolved rows in the view, the column list
+  is what keeps the human judgements off it (`test_the_bar_flag_seam_shows_resolved_flags_without_their_judgements`).
+- **The index** makes a range read an index range scan rather than a pass over the
+  queue (36 ms for two years of a synthetic 1.5 M-flag queue). Its expression never
+  raises, so no key can abort the insert of a flag.
+  `ops.dq_flag_bar_date` keeps `PUBLIC`'s EXECUTE: the view's readers call it.
+
 ### SEC filings and the attribute snapshot (VIEWS)
 
 Migration 0054, [ADR 0030](adr/0030-estimation-universe-attributes-point-in-time.md).
@@ -2259,6 +2289,9 @@ has no rows.
 - `ix_dq_flag_open`: `(check_name, detected_at DESC)` where open.
 - `ix_dq_flag_resolved`: `resolved_at DESC` where closed.
 - `ix_dq_flag_security`: `security_id` where set.
+- `ix_dq_flag_bar` (0066): `(ops.dq_flag_bar_date(record_key), security_id)` where
+  `table_name = 'core.daily_price'` and a security is set: the range read of
+  [`mart.fn_dq_flags_panel`](#data-quality-flags-on-bars-view-function).
 
 **Size.** On 2026-10-31: 1,562,483 rows (1.95 GB), of which 10,988 open and 462,829
 accepted.

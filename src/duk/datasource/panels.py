@@ -26,6 +26,9 @@ dates, for a set of fields, with what it read recorded. Each read here returns a
   stored Treasury curve (as known on a date, or as revised), the rows of
   ``db.calendar_days`` and ``db.treasury_rates`` with a lineage block
   (fafnir#396, for norn's manifests; those two reads keep their shape).
+- ``panel_dq_flags``: the data-quality flags on bars in a range, open or since
+  resolved, with when each was detected and resolved, so a reader applies "open
+  as of t" itself (ADR 0042 §1, fafnir#395).
 
 Numbers are float64 here: the consumer is a statistical model. The exact reads
 portfolio accounting uses (``--exact``) are unchanged. Every lineage block is built
@@ -1203,6 +1206,128 @@ def panel_treasury_rates(
     )
 
 
+# ---------------------------------------------------------------------------
+# panel_dq_flags (ADR 0042 §1, migration 0066, fafnir#395)
+# ---------------------------------------------------------------------------
+#: The severities a flag carries, lowest first.
+SEVERITIES = ("info", "warn", "error")
+
+_DQ_FLAGS_SQL = """
+    SELECT flag_id, security_id, trade_date, check_name, severity, detected_at,
+           resolved_at
+      FROM mart.fn_dq_flags_panel(%(start)s, %(end)s, %(ids)s::bigint[],
+                                  %(severity)s)
+"""
+
+
+def _dq_flag_columns():
+    import pyarrow as pa
+
+    return [
+        ("flag_id", pa.int64()),
+        ("security_id", pa.int64()),
+        ("trade_date", pa.date32()),
+        ("check_name", pa.string()),
+        ("severity", pa.string()),
+        ("detected_at", pa.timestamp("us", tz="UTC")),
+        ("resolved_at", pa.timestamp("us", tz="UTC")),
+    ]
+
+
+def _severity(min_severity) -> str:
+    value = str(min_severity or "").strip().lower()
+    if value not in SEVERITIES:
+        raise DataSourceError(
+            f"min_severity must be one of {', '.join(SEVERITIES)}, not {min_severity!r}"
+        )
+    return value
+
+
+def _api_rows(result) -> None:
+    """An answer over :data:`API_PANEL_ROWS` rows is refused over the API: the
+    flags in a range cannot be counted from the arguments."""
+    rows = result.table.num_rows
+    if rows > API_PANEL_ROWS:
+        raise DataSourceError(
+            f"panel_dq_flags returned {rows:,} rows, more than the fafnir API "
+            f"answers ({API_PANEL_ROWS:,}). Read it over a database connection on "
+            "the host (FAFNIR_DSN), or narrow the range or the securities"
+        )
+
+
+@_served(check=_api_rows)
+def panel_dq_flags(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+    security_ids: Optional[list[int]] = None,
+    min_severity: str = "error",
+) -> Panel:
+    """The data-quality flags on bars in the range, open or since resolved.
+
+    Columns: ``flag_id`` (``ops.data_quality_flag``'s id), ``security_id``,
+    ``trade_date`` (the bar the flag names), ``check_name``, ``severity``
+    (``info``, ``warn`` or ``error``), ``detected_at`` and ``resolved_at`` (UTC;
+    ``resolved_at`` NULL while the flag is open). One row per flag, ordered by
+    security, date and flag: a ``price_*`` flag repeats once per re-detection, so a
+    bar can carry several of one check.
+
+    Resolved flags are returned so that a reader at origin ``t`` decides "open as
+    of t" itself, with no look-ahead: ``detected_at <= t`` and (``resolved_at`` is
+    NULL or ``> t``) (ADR 0042 §1). A flag is on a bar when it is about
+    ``core.daily_price``, names a security, and its key names a date (``gap``,
+    ``outlier``, ``price_*``, ``dorq_*``); ``stale``, ``sparse_coverage`` and the
+    vendor checks are not. ``min_severity`` keeps that severity and above
+    (default ``error``, the level norn's input rule reads). ``security_ids`` None
+    reads every security.
+
+    The lineage block's source is the queue as this answer saw it: the rows
+    returned, the highest flag id among them (``max_flag_id``) and the latest
+    detection or resolution among them (``latest_loaded_at``). A flag detected
+    later is a new id; one resolved later changes ``resolved_at``, which a reader
+    applying "as of t" for a past t does not see.
+    """
+    start, end = _range(start_date, end_date, "panel_dq_flags")
+    ids = _ids(security_ids)
+    severity = _severity(min_severity)
+    columns = _dq_flag_columns()
+    with _connect(dsn) as conn:
+        table = _read(
+            conn,
+            _DQ_FLAGS_SQL,
+            {"start": start, "end": end, "ids": ids, "severity": severity},
+            columns,
+        )
+    import pyarrow.compute as pc
+
+    def top(name):
+        return pc.max(table.column(name)).as_py() if table.num_rows else None
+
+    changes = [t for t in (top("detected_at"), top("resolved_at")) if t is not None]
+    source = _lineage_source(
+        "ops.data_quality_flag",
+        None,
+        max(changes) if changes else None,
+        rows=table.num_rows,
+        max_flag_id=top("flag_id"),
+    )
+    return Panel(
+        table,
+        _lineage(
+            "panel_dq_flags",
+            ["mart.fn_dq_flags_panel", "mart.v_dq_flag_bar"],
+            [source],
+            {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "security_ids": ids,
+                "min_severity": severity,
+            },
+        ),
+    )
+
+
 #: The bulk reads by the name ``duk panel`` takes.
 PANELS = {
     "prices": panel_prices,
@@ -1215,4 +1340,5 @@ PANELS = {
     "bars": panel_bars,
     "calendar": panel_calendar,
     "treasury-rates": panel_treasury_rates,
+    "dq-flags": panel_dq_flags,
 }

@@ -897,6 +897,7 @@ panel NAME` command:
 | `bars` | `panel_bars(start_date, end_date, security_ids=None)` | security and bar | Adjusted open, high, low and close under today's factors; the previous bar as `prices` finds it ([below](#bars--adjusted-open-high-low-and-close); fafnir 3.23.0, [ADR 0041](adr/0041-panel-bars-bulk-ohlc-read.md)) |
 | `calendar` | `panel_calendar(start_date, end_date, exchange="NYSE")` | day the venue's calendar marks | `duk tc`'s rows; the calendar has no history, so its state is a digest ([below](#calendar-and-treasury-rates--the-calendar-and-the-curve-with-a-lineage-block); fafnir#396) |
 | `treasury-rates` | `panel_treasury_rates(start_date, end_date, as_of=None)` | observation date and tenor | `duk yc -S db`'s rows; with `as_of`, each value at its latest vintage published on or before it ([below](#calendar-and-treasury-rates--the-calendar-and-the-curve-with-a-lineage-block); fafnir#396) |
+| `dq-flags` | `panel_dq_flags(start_date, end_date, security_ids=None, min_severity="error")` | data-quality flag on a bar | Open and resolved flags with `detected_at` and `resolved_at`: the reader applies "open as of t" itself ([below](#dq-flags--data-quality-flags-on-bars); fafnir#395, [ADR 0042](adr/0042-forecast-data-quality.md) §1) |
 
 ```bash
 duk panel prices -s 2024-01-01 -e 2024-12-31 -o panels/
@@ -1122,6 +1123,57 @@ calendar, lineage = panels.panel_calendar(dsn=dsn, start_date="2024-01-01",
                                           end_date="2024-12-31")
 lineage["sources"][0]["content_sha256"]
 ```
+
+### `dq-flags` — data-quality flags on bars
+
+What norn's input rule reads ([ADR 0042](adr/0042-forecast-data-quality.md) §1,
+fafnir#395, migration 0066, `mart.fn_dq_flags_panel`): a forecast whose origin or fit
+window holds a bar with an error-level flag **open at the origin** is marked
+`input_dq`, and its lineage lists the flags. One row per flag:
+
+| Column | What |
+|---|---|
+| `flag_id` | `ops.data_quality_flag`'s id |
+| `security_id`, `trade_date` | the bar the flag names |
+| `check_name`, `severity` | which check, and `info`, `warn` or `error` |
+| `detected_at`, `resolved_at` | UTC; `resolved_at` is None while the flag is open |
+
+**Resolved flags are returned.** A reader at origin `t` takes the flags open then,
+with no look-ahead: `detected_at <= t` and (`resolved_at` is None or `> t`). A flag
+resolved after `t` was open at `t`; one detected after `t` was not yet known. A
+backfill sees today's queue: flags from before the DQ checks existed cannot be
+reconstructed (ADR 0042 §1).
+
+**On a bar** means about `core.daily_price`, naming a security, with a key that names
+a date: `gap`, `outlier`, the `price_*` quarantines and `dorq_*`. `stale`,
+`sparse_coverage`, the vendor checks and cohort rows (no security) are not on a bar
+and are not read. A `price_*` flag repeats once per re-detection, so one bar can carry
+several rows of one check, each its own `flag_id`. `min_severity` keeps that severity
+and above (default `error`). No `detail`, key or closure note is returned: the read
+goes through `mart.v_dq_flag_bar`, which carries none of them.
+
+```bash
+duk panel dq-flags -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel dq-flags -s 2024-01-01 -e 2024-12-31 --min-severity warn --security-ids 2,5 --json
+```
+
+```python
+import pandas as pd
+from duk.datasource import panels
+
+table, lineage = panels.panel_dq_flags(dsn=dsn, start_date="2024-01-01",
+                                       end_date="2024-12-31")
+flags = table.to_pandas()
+t = pd.Timestamp("2024-06-28 21:00", tz="UTC")
+open_at_t = flags[(flags.detected_at <= t)
+                  & (flags.resolved_at.isna() | (flags.resolved_at > t))]
+```
+
+The lineage block names `mart.fn_dq_flags_panel` and `mart.v_dq_flag_bar`; its source
+is the queue as the answer saw it: the rows returned, the highest `flag_id` among them
+(`max_flag_id`) and the latest detection or resolution among them
+(`latest_loaded_at`). Over the HTTP API an answer over 250,000 rows is refused; it is
+not an MCP tool.
 
 ## `factor` — the factor API
 
