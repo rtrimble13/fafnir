@@ -57,6 +57,7 @@ from fafnir.dq.checks import (
     NAV_LAGGING_ASSET_TYPES,
     NAV_PRICED_PREDICATE,
     RATE_DETECTORS,
+    REGIME_DETECTORS,
     STALE_PAST_LAG_PARAMS,
     delivery_lag_ctes,
     delivery_lag_params,
@@ -281,6 +282,7 @@ def _redetect_sql(check: str) -> str:
         **CLASSIFICATION_DETECTORS,
         **ATTRIBUTE_DETECTORS,
         **INDICATOR_DETECTORS,
+        **REGIME_DETECTORS,
     }[check]
     return f"""
 WITH detected AS ({detect()})
@@ -513,6 +515,12 @@ RECHECKABLE: dict[str, _Rule] = {
         "the release's next date (a late load: ALFRED dates it by its release), or "
         "the date is no longer the one expected for it (the calendar changed, or "
         "the series is not active on it)",
+    ),
+    "regime_run_missing": _Rule(
+        _redetect_sql("regime_run_missing"),
+        ("indicator_today",),
+        "a daily or backfill run after the vintage has loaded (the loader closes it "
+        "too), or the model has no daily run any more",
     ),
     "indicator_stale": _Rule(
         _redetect_sql("indicator_stale"),

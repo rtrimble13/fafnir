@@ -1091,6 +1091,56 @@ trigger holds the row to its composite, version and computation date.
 are [the mart objects](#economic-indicators-views-and-functions) (migration 0058). The
 trigger functions are callable by no role.
 
+#### Regime runs (migration 0065, EI-14)
+
+The business-cycle regime model's runs, loaded from fu's run artifacts by
+`fafnir regime load` ([ADR 0036](adr/0036-regime-probabilities-from-fu-artifacts.md);
+the contract is [`regime-manifest.schema.json`](../doc/schemas/regime-manifest.schema.json),
+its rules in [schemas/README.md](schemas/README.md)). fu estimates a two-state
+Markov-switching model on a composite as known at each as-of date T, on the
+expanding window ending at T; fafnir stores the **filtered probability of the run's
+reference month**, the last month the composite had as of T, and nothing else: no
+in-sample path, no smoothed and no projected probability (EI-R15). Every table is
+append-only: a trigger refuses `UPDATE` and `DELETE` (a different result is a
+different run).
+
+`core.regime_model`: **Grain:** `model_id`; unique `(name, version)` and unique
+`config_hash`. A regime model version, registered from the first manifest that names
+it. `config_hash` is the sha256 of the canonical JSON of `document` (the model
+document: input, specification, window, estimation, starts, refusal rules; the
+version label is not in it), recomputed by the loader. `input_code` is the series
+read (`document.input.code`). A label is one document and a document one label: a
+manifest that disagrees with either is refused.
+
+`core.regime_run`: **Grain:** `run_id` (fu's). One daily and one backfill run per
+`(model, as_of)` (a partial unique index); research runs may repeat a date.
+
+| Column | Type | Notes |
+|---|---|---|
+| `run_id` | UUID PK | fu's run id. |
+| `model_id` | BIGINT FK | `core.regime_model`. |
+| `run_type` | TEXT CHECK | `daily`, `backfill` or `research`. |
+| `as_of` | DATE | T: every value the run read had `available_on < T`. |
+| `reference_month` | DATE, CHECK first of a month, `< as_of` | The month the probabilities describe. |
+| `reference_age_months` | INTEGER ≥ 0 | Months from it to T's month. |
+| `real_time`, `dated_by_rule` | TEXT, INTEGER | `strict` and 0 for a daily or backfill run (CHECK); only research reads values a lag rule dated. |
+| `input` | JSONB | The input record: the read (code, derivation version, transform, grid, real-time mode) and what it returned (first and last month, months, latest `realtime_start`, rows dated by rule, `values_sha256`). The loader repeated the read as of T and found the same. |
+| `estimation_window` | JSONB | The expanding window: rule, first and last month, months. |
+| `convergence` | JSONB | The optimizer's record: status (`converged`; a refused run is never loaded), the chosen start, agreeing starts, log-likelihood, gradient norm, every start. |
+| `parameters` | JSONB | Each of the six parameters (`mu_*`, `sigma_*`, `p_*_stay`) with its estimate and standard error. No read projects the staying probabilities forward. |
+| `fu_version`, `fu_git_sha` | TEXT | The code. |
+| `inputs` | JSONB | The lineage block of every read, as duk returned it. |
+| `manifest`, `artifact_sha256` | JSONB, TEXT | The manifest as loaded and the sha256 of its bytes (the idempotency check). |
+| `host`, `ingestion_run_id`, `loaded_at` | | Where it ran, the load's `ops.ingestion_run` (`fu/regime_load`), when. |
+
+`core.regime_probability`: **Grain:** `(run_id, state)`, `state` `contraction` or
+`expansion`, `probability` in [0, 1] (CHECK). The loader also requires the two to
+sum to 1 within 1e-9 (`regime_probability_invalid`).
+
+**Privileges:** as the composites': `fafnir_ingest` writes, `fafnir_read` and
+`fafnir_ops` read the `core` tables, `fafnir_app` reads only
+[the mart views](#regime-runs-views).
+
 ### Classification history (migration 0052, ADR 0028)
 
 Each security's industry over time, from the SIC code the SEC assigned it, read from
@@ -1958,6 +2008,21 @@ month after the peak, both through the trough's month, as FRED defines the two
 series. A peak announced
 before its trough reads as a recession that continues. Where no known turn
 answers, the stored value is returned with `hindsight = true` (strict: a gap).
+
+### Regime runs (VIEWS)
+
+Migration 0065, [ADR 0036](adr/0036-regime-probabilities-from-fu-artifacts.md) §2
+and §6. Over [the regime tables](#regime-runs-migration-0065-ei-14); `fafnir_read`,
+`fafnir_app` and `fafnir_ops` read them. Every probability here is a **filtered
+probability; not a forecast**: the state of a month already observed at the as-of
+date, estimated with parameters fitted then.
+
+| View | Grain | What it is |
+|---|---|---|
+| `mart.v_regime_model` | `model_id` | The model versions: name, version, hash, document, input code. |
+| `mart.v_regime_run` | `run_id` | Every loaded run with its model's name and version, as `core.regime_run` without the manifest, lineage and host. |
+| `mart.v_regime_probability` | `(run_id, state)` | Every run's probabilities, research runs included, with the run's model, type, as-of date and reference month. |
+| `mart.v_regime_realtime` | `(model, as_of, state)` | **The real-time path.** Per model version and as-of date, the daily run's probabilities, or the backfill run's where there is no daily one; research runs are not on it. Every row is what was known at its own as-of date, so the path is free of look-ahead by construction. |
 
 ### Classification history (VIEWS and FUNCTION)
 

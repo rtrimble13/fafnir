@@ -134,6 +134,8 @@ CLEAN_TABLES = (
     # The composites' lineage (0062), append-only the same way.
     "core.indicator_composite_value", "core.indicator_composite_read",
     "core.indicator_composite_computation",
+    # The regime runs (0065), append-only the same way.
+    "core.regime_probability", "core.regime_run", "core.regime_model",
     # ref is otherwise kept (it is seeded reference data), but the declared
     # universe is per-test state, not reference data.
     "ref.tracked_symbol",
@@ -203,8 +205,14 @@ def db(migrated_dsn, _dirty_probe):
         yield database
 
 
-#: The indicator tables (migrations 0057 and 0058), children first.
+#: The indicator tables (migrations 0057, 0058 and 0062) and the regime runs on them
+#: (0065), children first.
 INDICATOR_TABLES = (
+    # The regime runs (0065) read the composites; 0065's down refuses while they
+    # hold anything, as 0057's does.
+    "core.regime_probability",
+    "core.regime_run",
+    "core.regime_model",
     "core.indicator_vintage",
     "landing.economic_payload",
     "core.indicator_release_date",

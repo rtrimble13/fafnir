@@ -2626,6 +2626,85 @@ INDICATOR_CHECKS = {
 
 
 # ---------------------------------------------------------------------------
+# Regime runs (core.regime_*; ADR 0036 §5, migration 0065)
+#
+# ``regime_input_mismatch`` and ``regime_probability_invalid`` are written by
+# ``fafnir regime load`` (fafnir.regime.load), which refuses the run: they are in
+# REGIME_LOADER_CHECKS and are not re-detected here. ``regime_run_missing`` is a
+# query: a model version the nightly step runs (one with a daily run) whose input
+# composite gained a vintage that no daily or backfill run has used since. A
+# vintage available on D is first read by a run as of D + 1 (``available_on < as_of``),
+# so the condition is judged from D + 2 on, a night's grace. The loader closes the
+# flag when a run after it loads; ``dq recheck`` closes it by the same query.
+# ---------------------------------------------------------------------------
+#: The flags ``fafnir regime load`` writes, not ``dq run``.
+REGIME_LOADER_CHECKS = ("regime_input_mismatch", "regime_probability_invalid")
+
+
+def regime_tables_exist(db: Database) -> bool:
+    """Whether the regime tables exist (migration 0065)."""
+    return bool(db.fetchval("SELECT to_regclass('core.regime_run') IS NOT NULL"))
+
+
+def detect_regime_run_missing() -> str:
+    """A composite vintage no run of its model has used (``warn``), keyed by the
+    model (``name@version``) and the vintage's ``available_on``. Takes the date
+    judged on as its parameter."""
+    return """
+        WITH models AS (
+            SELECT m.model_id, m.name || '@' || m.version AS model, m.input_code,
+                   (m.document #>> '{input,derivation_version}')::int
+                       AS derivation_version
+              FROM core.regime_model m
+             WHERE EXISTS (SELECT 1 FROM core.regime_run r
+                            WHERE r.model_id = m.model_id AND r.run_type = 'daily')
+        ),
+        latest AS (
+            SELECT mo.*,
+                   (SELECT max(v.available_on)
+                      FROM core.indicator_vintage v
+                      JOIN core.indicator_series s ON s.indicator_id = v.indicator_id
+                     WHERE s.code = mo.input_code
+                       AND v.derivation_version = mo.derivation_version)
+                       AS available_on,
+                   (SELECT max(r.as_of) FROM core.regime_run r
+                     WHERE r.model_id = mo.model_id
+                       AND r.run_type IN ('daily', 'backfill')) AS last_as_of
+              FROM models mo
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.regime_run' AS table_name,
+               jsonb_build_object('model', l.model,
+                                  'available_on', l.available_on) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('input_code', l.input_code,
+                                  'derivation_version', l.derivation_version,
+                                  'last_run_as_of', l.last_as_of) AS detail
+          FROM latest l
+         WHERE l.available_on IS NOT NULL
+           AND l.available_on < %s::date - 1
+           AND (l.last_as_of IS NULL OR l.last_as_of <= l.available_on)
+        """
+
+
+def check_regime_run_missing(db: Database, today: Optional[_dt.date] = None) -> int:
+    """:func:`detect_regime_run_missing`, written once per open condition."""
+    return _write_flags(
+        db,
+        "regime_run_missing",
+        detect_regime_run_missing(),
+        (today or indicator_today(),),
+        what="composite vintages no regime run has used",
+    )
+
+
+#: The regime check with the query that detects it, for ``dq recheck``.
+REGIME_DETECTORS = {"regime_run_missing": detect_regime_run_missing}
+#: The regime checks, in the order ``run_all`` runs them: its last keys.
+REGIME_CHECKS = {"regime_run_missing": check_regime_run_missing}
+
+
+# ---------------------------------------------------------------------------
 # Classification history (core.security_classification_history; ADR 0028,
 # migration 0052)
 #
@@ -3055,6 +3134,7 @@ def run_all(
     include_factors: bool = True,
     factor_store_dir: Optional[str] = None,
     include_indicators: bool = True,
+    include_regime: bool = True,
     today: Optional[_dt.date] = None,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
@@ -3073,9 +3153,11 @@ def run_all(
     (``include_classification``, migration 0052), the attribute snapshot's after
     those (``include_attributes``, migration 0054), and the factor checks' come last
     (``include_factors``, migration 0049; ``factor_store_dir`` is the store the
-    checks that read files use). The indicator checks' keys follow them, the
-    last (``include_indicators``, migration 0057, ADR 0035 §4; ``today`` is the
-    date they judge on, US Eastern today by default).
+    checks that read files use). The indicator checks' keys follow them
+    (``include_indicators``, migration 0057, ADR 0035 §4; ``today`` is the date
+    they judge on, US Eastern today by default), and the regime check's is the last
+    (``include_regime``, migration 0065, ADR 0036 §5; it needs the indicator tables
+    too, and judges on the same date).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -3112,4 +3194,8 @@ def run_all(
     day = (today or indicator_today()) if run_ind else None
     for key, check in INDICATOR_CHECKS.items():
         out[key] = check(db, day) if run_ind else 0
+    # The regime check's key comes last (0065), on the same terms.
+    run_regime = include_regime and run_ind and regime_tables_exist(db)
+    for key, check in REGIME_CHECKS.items():
+        out[key] = check(db, day) if run_regime else 0
     return out
