@@ -633,6 +633,9 @@ def test_0062_refuses_to_roll_back_over_a_stored_computation_then_goes(built, in
 
     built.history(months=30)
     invoke("update")
+    # The migrations after 0062 (0063, the regime runs) go first; they hold nothing.
+    later = [mig.version for mig in m.discover_migrations() if mig.version > "0062"]
+    assert m.rollback(built.db.dsn, steps=len(later)) == later[::-1]
     with pytest.raises(Exception, match="purge them before rolling 0062 back"):
         m.rollback(built.db.dsn, steps=1)
     empty(built.db)
@@ -646,4 +649,4 @@ def test_0062_refuses_to_roll_back_over_a_stored_computation_then_goes(built, in
             _mart(built.db, day("2016-01-01"))
         empty(built.db)
     finally:
-        assert m.migrate(built.db.dsn) == ["0062"]
+        assert m.migrate(built.db.dsn) == ["0062", *later]
