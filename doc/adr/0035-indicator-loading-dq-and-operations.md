@@ -233,3 +233,23 @@ threshold for one series.
 dated 1961-08-29 for August 1961 by ALFRED. Amendment 3 of 2026-12-09 decides the
 surveys: an exemption declared in the inventory, a separate change.
 
+## Amendment 2026-12-15: surveys published within their period (3.49.0)
+
+Decision 3 of 2026-12-09 is built. The core load's first `dq run` (2026-12-15) gave
+`indicator_vintage_chain` 403 `available_before_period_end` errors on the two surveys:
+UMCSENT 264 and NOCDFSA066MSFRBPHI 139. Each is exactly an ALFRED vintage dated inside
+its own month: Michigan's final reading 1 to 12 days before the month ends (median 4),
+the Philadelphia Fed's survey on the third Thursday, 3 to 16 days before (median 12).
+FRED's one-month delay for UMCSENT does not reach its archived vintages, so the pilot's
+question is answered: the rule is needed.
+
+- The inventory declares `published_within_period = true` on the two series, with that
+  evidence. Migration 0069 holds it in `core.indicator_series` (false for every other
+  row), and `fafnir indicators sync` writes it, as an update the owner authorises.
+- For a declared series, `available_before_period_end` means known before the
+  observation's own date (the first day of a month), not before its period's end. A
+  vintage known before its month began is still an error, and every undeclared series
+  is judged as before: the check is not loosened.
+- The two remaining errors, a vintage of PAYEMS and one of UNRATE that ALFRED dates
+  1961-08-29 for August 1961, are not surveys of this kind and are left to the owner.
+

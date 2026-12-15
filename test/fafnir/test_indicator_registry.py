@@ -187,6 +187,30 @@ def test_a_changed_field_is_an_update_with_before_and_after():
     }
 
 
+def test_declaring_a_survey_published_within_period_is_an_update():
+    """Migration 0069 adds the column false for every registered series; the
+    inventory's declaration then reaches the registry through sync, as an update
+    the owner authorises (ADR 0031), and nothing else changes."""
+    inventory = samples.parse(
+        samples.edit(
+            samples.SAMPLE,
+            "TESTA",
+            "lag_rule_days = 35",
+            "lag_rule_days = 35\npublished_within_period = true",
+        )
+    )
+    plan = reg.plan_sync(inventory, _synced(samples.parse()))
+    (change,) = plan.changes
+    assert (change.code, change.action, change.fields) == (
+        "TESTA",
+        "update",
+        {"published_within_period": True},
+    )
+    assert change.event_change() == {
+        "fields": {"published_within_period": {"before": False, "after": True}}
+    }
+
+
 def test_a_source_stated_field_the_file_leaves_out_is_left_alone():
     """Units are recorded from the source by the loader (EI-3); a file that does
     not state them must not clear them."""

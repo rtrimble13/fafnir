@@ -2065,6 +2065,30 @@ Its down migration refuses while any composite computation is stored: purge the
 composites first. It restores every replaced function and view as 0057 and 0058
 wrote them (a test compares the texts).
 
+### Applying migration 0069
+
+`0069_indicator_published_within_period` (3.49.0) adds one column,
+`core.indicator_series.published_within_period` (false for every row), the
+place of the inventory's rule for a survey that publishes its month before it ends
+([ADR 0035](adr/0035-indicator-loading-dq-and-operations.md#amendment-2026-12-15-surveys-published-within-their-period-3490),
+decision 3 of 2026-12-09). It writes no row, so it takes seconds. The inventory
+declares UMCSENT and NOCDFSA066MSFRBPHI; the registry learns it from a sync, which
+needs the owner's authorisation (ADR 0031):
+
+```bash
+F="sudo -u fafnir /opt/fafnir/.venv/bin/fafnir"
+$F db status                                       # 0069 pending
+$F db migrate                                      # the operator's
+$F indicators sync --dry-run                       # 2 updates: published_within_period false -> true
+$F indicators sync --yes --pr N --reason "..."     # with the owner's authorisation text
+$F dq recheck --check indicator_vintage_chain --dry-run
+```
+
+On the core load the recheck closes the surveys' 403 `available_before_period_end`
+errors (UMCSENT 264, the Philadelphia Fed's 139) and leaves the two vintages ALFRED
+dates 1961-08-29 for August 1961 (PAYEMS, UNRATE), which are the owner's. Its down
+migration drops the column; the next `dq run` then flags the surveys again.
+
 ### Applying migration 0065
 
 `0065_regime` (3.44.0, EI-14) adds the regime tables (`core.regime_model`,
@@ -2600,7 +2624,7 @@ like any other, keyed by series code (`security_id` is empty).
 | `indicator_stale` | the day after the next period's end plus the series' `lag_rule_days` has passed with no value for it | warn | `series_code`, `last_obs_date` |
 | `indicator_out_of_range` | any vintage's value outside the registry's `bound_low`..`bound_high` (a value on a bound is inside) | error | `series_code`, `obs_date`, `realtime_start` |
 | `indicator_rebased` | one vintage restates at least 12 observations, and 90% of those held just before it, by nearly one ratio (10th to 90th percentile within 0.5% of the median) that is not 1 (at least 0.5% from it) | warn | `series_code`, `realtime_start` |
-| `indicator_vintage_chain` | an `available_on` before the period's end (`reason: available_before_period_end`), or a vintage not after the one before it (`out_of_order`) | error | `series_code`, `obs_date`, `realtime_start`, `reason` |
+| `indicator_vintage_chain` | an `available_on` before the period's end (`reason: available_before_period_end`; for a series the inventory declares `published_within_period`, before the observation's own date), or a vintage not after the one before it (`out_of_order`) | error | `series_code`, `obs_date`, `realtime_start`, `reason` |
 | `indicator_revision_outlier` | a revision (new value less the previous, or the log ratio where every value is positive) more than 10 robust deviations (1.4826 x MAD) from the series' median revision, over more than 20 revisions, and more than 10 units in the last decimal the two values state; a vintage on an annual or benchmark release date, or one revising 12 or more observations at once (a restatement), left out of both (ADR 0035, 2026-12-15) | warn | `series_code`, `obs_date`, `realtime_start` |
 | `indicator_rejected` | the loader quarantined a value (EI-3) | error | `series_code`, `obs_date`, `realtime_start` |
 | `indicator_metadata_drift` | the source's title, units, frequency or adjustment differs from the registry's (EI-3) | error | `series_code`, `field` |

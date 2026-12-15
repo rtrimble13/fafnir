@@ -258,6 +258,7 @@ units = "Index 1966:Q1=100"  # as FRED states them (measure-lags, 2026-12-11)
 seasonal_adjustment = "NSA"  # as FRED states it
 release_id = 91  # Surveys of Consumers (FRED)
 lag_rule_days = 35  # longest first-release lag 27 d (2018-03-01, first valued 2018-04-27) + 7, rounded up to a week; n = 339, median -3 d, p90 1 d
+published_within_period = true  # ADR 0035 (2026-12-09 decision 3; 2026-12-15 surveys): Michigan publishes its month before it ends; on the core load 264 of ALFRED's vintages are dated inside their own month, 1 to 12 days before its end (median 4)
 bounds = ["10", "150"]  # every vintage's values 44.8 .. 112.0, widened by half the range
 empirical = { method = "tp-phase0", peaks_median = -13.0, peaks_n = 5, troughs_median = -4.0, troughs_n = 5 }
 first_obs = "1952-11-01"
@@ -284,6 +285,7 @@ units = "Index"  # as FRED states them (measure-lags, 2026-12-11)
 seasonal_adjustment = "SA"  # as FRED states it
 release_id = 351  # Manufacturing Business Outlook Survey (FRED)
 lag_rule_days = 28  # longest first-release lag 18 d (2015-05-01, first valued 2015-06-18) + 7, rounded up to a week; n = 139, median -12 d, p90 -10 d
+published_within_period = true  # ADR 0035 (2026-12-09 decision 3; 2026-12-15 surveys): the Philadelphia Fed publishes its survey on the third Thursday of the month it describes; on the core load 139 of ALFRED's vintages are dated inside their own month, 3 to 16 days before its end (median 12)
 bounds = ["-140", "120"]  # every vintage's values -70.90000 .. 56.20000, widened by half the range
 empirical = { method = "tp-phase0", peaks_median = -16.0, peaks_n = 5, troughs_median = -4.0, troughs_n = 8 }
 first_obs = "1968-05-01"

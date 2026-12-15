@@ -2525,10 +2525,17 @@ def detect_indicator_vintage_chain() -> str:
       could not choose.
 
     A derived row is ordered among its own derivation version's.
+
+    A series the inventory declares ``published_within_period`` (a survey whose
+    month closes before it ends: UMCSENT, the Philadelphia Fed's) may be known
+    before its period ends, but never before the observation's own date: such a
+    vintage is ``available_before_period_end`` only if it precedes ``obs_date``
+    (ADR 0035, amendments of 2026-12-09 and 2026-12-15 (surveys)). The check is not loosened
+    for any other series.
     """
     return f"""
         WITH chained AS (
-            SELECT v.*, s.code,
+            SELECT v.*, s.code, s.published_within_period,
                    lag(v.available_on) OVER w AS prev_available_on,
                    lag(v.realtime_start) OVER w AS prev_realtime_start
               FROM core.indicator_vintage v
@@ -2538,7 +2545,9 @@ def detect_indicator_vintage_chain() -> str:
         ),
         broken AS (
             SELECT c.*, 'available_before_period_end' AS reason
-              FROM chained c WHERE c.available_on < c.period_end
+              FROM chained c
+             WHERE c.available_on < CASE WHEN c.published_within_period
+                                         THEN c.obs_date ELSE c.period_end END
             UNION ALL
             SELECT c.*, 'out_of_order' AS reason
               FROM chained c WHERE c.available_on <= c.prev_available_on

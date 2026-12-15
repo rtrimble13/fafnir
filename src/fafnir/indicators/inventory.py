@@ -95,6 +95,7 @@ _SERIES_KEYS = (
     "release_id",
     "release_time_et",
     "lag_rule_days",
+    "published_within_period",
     "bounds",
     "retired_from",
     "active_from",
@@ -136,6 +137,7 @@ SERIES_FIELDS = (
     "release",
     "release_time_et",
     "lag_rule_days",
+    "published_within_period",
     "bound_low",
     "bound_high",
     "derivation",
@@ -190,6 +192,10 @@ class Series:
     release: Optional[str] = None
     release_time_et: Optional[str] = None
     lag_rule_days: Optional[int] = None
+    #: The source publishes an observation before its period ends (a survey):
+    #: indicator_vintage_chain accepts such a vintage from the observation's own
+    #: date (ADR 0035, amendments of 2026-12-09 and 2026-12-15 (surveys)).
+    published_within_period: bool = False
     bound_low: Optional[Decimal] = None
     bound_high: Optional[Decimal] = None
     derivation: Optional[str] = None
@@ -441,6 +447,15 @@ def _parse_series(
             f"{where}: lag_rule_days is {lag}; ADR 0032 §2 rounds it up to a week, "
             "so it is a multiple of 7"
         )
+    within = raw.get("published_within_period", False)
+    if not isinstance(within, bool):
+        problems.append(f"{where}: published_within_period must be true or false")
+        within = False
+    elif within and source == "derived":
+        problems.append(
+            f"{where}: published_within_period is for a fetched series; a derived "
+            "one is available when its inputs are"
+        )
     empirical = _empirical(raw, where, problems)
     dates = _dates(raw, where, problems)
     for key in ("first_obs", "alfred_from"):
@@ -475,6 +490,7 @@ def _parse_series(
         release=release,
         release_time_et=release_time,
         lag_rule_days=lag,
+        published_within_period=within,
         bound_low=bounds[0] if bounds else None,
         bound_high=bounds[1] if bounds else None,
         derivation=derivation,
