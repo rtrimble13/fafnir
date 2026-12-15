@@ -192,3 +192,44 @@ release, about twenty) and change-only: a held date stays, nothing is deleted. T
 composite step (EI-13) and the regime step (EI-14) follow `ingest indicators` when
 they are built.
 
+## Amendment 2026-12-15: what an ordinary revision is (3.48.1)
+
+§4's `indicator_revision_outlier` left out "vintages on release dates the calendar
+marks `annual` or `benchmark`". Nothing marks them: FRED does not supply a release
+date's kind, and the reviewed file 0057 made room for was never written. The first
+`dq run` over the full core load (2026-12-15) therefore judged every restatement
+observation by observation, as if it were one month's revision: 177,297 warnings,
+98% of them in vintages that revised a dozen observations or more (INDPRO's base
+years, GDPC1's comprehensive revisions, PAYEMS's benchmarks, NFCI's weekly
+re-estimation of its whole history). Under amendment 1 of 2026-12-09 (thresholds are
+calibrated from the data), the check now reads two things from the vintages
+themselves:
+
+1. **A restatement is not an ordinary revision.** A vintage that revises at least
+   12 observations at once (`INDICATOR_REVISION_RESTATEMENT`, the same twelve as
+   `indicator_rebased`'s minimum) is left out of both the judging and the history,
+   as the calendar's marks were to do. An ordinary vintage revises one to six: on
+   PAYEMS, INDPRO, GDPC1, ICSA and PI the 90th percentile is 1 to 6, the 95th 22 to
+   1,639. A calendar mark still excludes a vintage of any breadth, if one is ever
+   written. `indicator_rebased` still judges the uniform restatement.
+2. **No revision is judged finer than its values state.** A revision is an outlier
+   only if it is also more than 10 units in the last decimal of the coarser of its
+   two values (relative to the smaller value on the log scale). NFCI was published
+   to two decimals until 2020 and to five since; against the five-decimal MAD
+   (0.00033), each two-decimal revision of one unit scored about 20 robust scales.
+
+Measured on the host's vintages with the new query: about 271 warnings instead of
+177,297 (BUSLOANS 197, TOTALSL 30, ICSA 16, ULCMFG 8, CMRMTSPL 6, PI 6, W875RX1 4,
+PAYEMS 2, NEWORDER 2; NFCI, INDPRO, USPHCI and GDPC1 none). NFCI is no longer judged
+at all: every one of its vintages restates its history, so it has no ordinary
+revision to compare one with, and dorq's shadow profile reads its latest vintage.
+BUSLOANS's are small revisions (0.14% to 0.9%) against a very tight ordinary history
+(MAD 0.009%), about six a year: real, and left to the reviewer rather than to a
+threshold for one series.
+
+`indicator_vintage_chain` is unchanged. Its 405 errors of 2026-12-15 are
+`available_before_period_end` on UMCSENT (264) and the Philadelphia Fed's survey
+(139), which publish within their month, and one vintage each of PAYEMS and UNRATE
+dated 1961-08-29 for August 1961 by ALFRED. Amendment 3 of 2026-12-09 decides the
+surveys: an exemption declared in the inventory, a separate change.
+

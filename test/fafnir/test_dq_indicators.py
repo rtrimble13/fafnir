@@ -405,6 +405,67 @@ def test_revision_outlier_fires_far_outside_its_history_but_not_on_an_annual_dat
     assert float(detail["robust_scales"]) > checks.INDICATOR_REVISION_OUTLIER_SCALES
 
 
+def _ordinary_revisions(b, code, obs, step):
+    """A first release of each observation, then one revision of it on a day of
+    its own (a vintage that revises one observation): -step for the first 15,
+    +step for the next 15. Values cross zero, so the difference scale."""
+    for i, day in enumerate(obs):
+        first = -1 + 0.05 * i
+        b.vintage(code, day, day + dt.timedelta(days=45), f"{first:.4f}")
+        if i < 30:
+            rev = -step if i < 15 else step
+            b.vintage(code, day, day + dt.timedelta(days=400), f"{first + rev:.4f}")
+
+
+@pytest.mark.integration
+def test_a_restatement_is_neither_judged_nor_the_history(indicator_db):
+    """FRED marks no release date annual or benchmark, so the restatement is known
+    by its breadth: a vintage revising INDICATOR_REVISION_RESTATEMENT (12)
+    observations at once is not an ordinary revision. Eleven are: the same
+    revisions on eleven observations are judged, and are outliers."""
+    assert checks.INDICATOR_REVISION_RESTATEMENT == 12
+    b = Book(indicator_db)
+    for code, width in (("RSTX", 12), ("RSTY", 11)):
+        b.series(code)
+        obs = months("2018-01-01", 30 + width)
+        _ordinary_revisions(b, code, obs, 0.1)
+        for j, day in enumerate(obs[30:]):
+            first = -1 + 0.05 * (30 + j)
+            b.vintage(code, day, D("2024-06-03"), f"{first + 5 + 0.1 * j:.4f}")
+    got = _keys(indicator_db, "indicator_revision_outlier")
+    assert {k["series_code"] for k, _ in got} == {"RSTY"}
+    assert len(got) == 11
+    assert checks.check_indicator_revision_outlier(indicator_db) == 11
+    detail = _flags(indicator_db, "indicator_revision_outlier")[0]["detail"]
+    # RSTY's history holds its eleven with its thirty ordinary revisions.
+    assert detail["revisions"] == 41
+    assert detail["vintage_breadth"] == 11
+
+
+@pytest.mark.integration
+def test_a_revision_is_never_judged_finer_than_its_values_state(indicator_db):
+    """NFCI's case: five-decimal revisions make a tiny MAD, against which a
+    two-decimal revision of one unit (0.01) once scored ~20 robust scales. It must
+    also exceed INDICATOR_REVISION_OUTLIER_SCALES units of the coarser value's last
+    decimal: 0.01 does not (10 x 0.01), 0.25 does."""
+    b = Book(indicator_db)
+    b.series("PRCX")
+    obs = months("2015-01-01", 32)
+    _ordinary_revisions(b, "PRCX", obs[:30], 0.0002)
+    # Two observations published to two decimals, each revised once on its own day.
+    for day, first, second in ((obs[30], "-0.45", "-0.44"), (obs[31], "0.31", "0.56")):
+        b.vintage("PRCX", day, day + dt.timedelta(days=45), first)
+        b.vintage("PRCX", day, day + dt.timedelta(days=400), second)
+    got = _keys(indicator_db, "indicator_revision_outlier")
+    assert [k["obs_date"] for k, _ in got] == [obs[31].isoformat()]
+    assert checks.check_indicator_revision_outlier(indicator_db) == 1
+    detail = _flags(indicator_db, "indicator_revision_outlier")[0]["detail"]
+    assert float(detail["quantum"]) == 0.01
+    # By the MAD alone, the 0.01 revision is an outlier too: the floor is what spares it.
+    mad = float(detail["mad"])
+    assert abs(0.01 - float(detail["median"])) > 10 * 1.4826 * mad
+
+
 @pytest.mark.integration
 def test_a_short_revision_history_is_not_judged(indicator_db):
     b = Book(indicator_db)
