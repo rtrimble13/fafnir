@@ -1863,6 +1863,7 @@ code; it is NULL for the factor level, reserved for Phase B.
 | `mart.v_forecast_aggregate_state` | Daily next-session variance of aggregates and asset classes, with model, series and entity codes. Every derivable horizon comes from it (ADR 0038 §3). | `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `level`, `entity_id`, `entity_code`, `origin_date`, `var_h1`, `param_id`, `input_dq`, `flags`, `run_id`, `provenance` |
 | `mart.v_forecast_aggregate_forecast` | Stored month-end horizons of aggregates and asset classes, with model, series and entity codes. variance is cumulative over the horizon. | `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `level`, `entity_id`, `entity_code`, `origin_date`, `horizon_sessions`, `variance`, `long_run_variance`, `blend_weight`, `input_dq`, `flags`, `run_id`, `provenance` |
 | `mart.v_forecast_cma` | Capital market assumptions per model version, class, origin, horizon and statistic, with the class's code and gap_note (what is absent and why, printed with every CMA table). | `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `asset_class_id`, `asset_class_code`, `origin_date`, `horizon_sessions`, `statistic`, `value`, `assumptions`, `gap_note`, `run_id`, `provenance` |
+| `mart.v_forecast_cma_implied` | The reverse-optimization cross-check per model version, class and month-end, with the class's code: implied returns beside the CMAs, never in their place. | `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `asset_class_id`, `asset_class_code`, `origin_date`, `reference_weight`, `in_matrix`, `weight`, `implied_excess`, `delta`, `run_id`, `provenance` |
 | `mart.v_forecast_asset_class_covariance` | The asset-class covariance per model version, method and month-end: the upper triangle, row-major, in classes order, with the classes also as codes (class_codes). Monthly; a reader annualizes by x12. | `model_id`, `model_name`, `model_version`, `series_id`, `series_code`, `method`, `origin_date`, `n_classes`, `classes`, `class_codes`, `packed_upper`, `n_months`, `shrinkage`, `psd_min_eig`, `run_id`, `provenance` |
 | `mart.v_forecast_aggregate_target` | Realized targets of aggregates and asset classes, with the entity's code. A pending target reads as pending, with NULL values: never a zero. | `level`, `entity_id`, `entity_code`, `origin_date`, `horizon_sessions`, `matured_on`, `realized_log_return`, `realized_variance`, `pending`, `pending_reason`, `n_members`, `n_members_pending`, `run_id` |
 | `mart.v_forecast_pending_target` | Security targets waiting on a delisting return (and, once resolved, the run that scored them). | `security_id`, `origin_date`, `horizon_sessions`, `delisting_date`, `reason`, `run_id`, `resolved_run_id`, `resolved_at` |
@@ -3242,18 +3243,36 @@ Stored horizons for aggregates and asset classes, month-end: the ones with no cl
 
 #### `forecast.cma`
 
-Capital market assumptions. Grain: (model_id, asset_class_id, origin_date, horizon_sessions, statistic). Holds the designated run's rows only. Every row states its assumptions: until Phase C inflation and real growth are fixed in the model configuration, and are assumptions, not data (ADR 0037 §6).
+Capital market assumptions. Grain: (model_id, series_id, asset_class_id, origin_date, horizon_sessions, statistic): US equity has two series, its full total and its total without the valuation term (norn methodology §8.2). Holds the designated run's rows only. Every row states its assumptions: until Phase C inflation and real growth are fixed in the model configuration, and are assumptions, not data (ADR 0037 §6). Two kinds of band, never merged (§8.6): outcome quantiles, which describe randomness, and equity's assumption band. Reshaped by migration 0068.
 
 | Column | Type | Notes |
 |---|---|---|
 | `model_id` | BIGINT FK | The model version (us_cma_v1). References `forecast.model_def`. |
-| `series_id` | BIGINT FK | The method: ac_cma_building_block, ac_cma_yield_rolldown, ac_cma_cash. References `forecast.series_def`. |
+| `series_id` | BIGINT FK | The method: ac_cma_building_block (equity's full total), ac_cma_building_block_exval (without the valuation term), ac_cma_yield_rolldown, ac_cma_cash; ac_cma_trailing, the benchmark, every class's trailing history (norn methodology §8.9). References `forecast.series_def`. |
 | `asset_class_id` | BIGINT FK | The asset class. References `forecast.asset_class_def`. |
 | `origin_date` | DATE | The origin, a month-end session. |
 | `horizon_sessions` | INTEGER CHECK | 756, 1,260 or 2,520 sessions: 3, 5 or 10 years. |
-| `statistic` | TEXT CHECK | exp_return_geo, exp_return_arith, volatility, band_low, band_high. |
-| `value` | DOUBLE PRECISION CHECK | Annual, decimal (0.06 is 6%). The band is around exp_return_geo. Finite. |
-| `assumptions` | JSONB CHECK | The building blocks and every stated assumption: inflation and real_growth (fixed, from the config, until Phase C), yield, roll-down, valuation term, band coverage; source "assumption" on each non-data input. |
+| `statistic` | TEXT CHECK | exp_return_geo, exp_return_arith, volatility, outcome_p05, outcome_p25, outcome_p75, outcome_p95, assumption_low, assumption_high. The outcome quantiles are of the realized annualized geometric return over the horizon if the CMA were exactly right, under iid lognormal returns; the assumption band, equity's alone, is the range of exp_return_geo as inflation and real growth move by the configured step and the valuation term runs from none to full. |
+| `value` | DOUBLE PRECISION CHECK | Annual, decimal (0.06 is 6%). outcome_p25 <= exp_return_geo <= outcome_p75, and assumption_low <= exp_return_geo <= assumption_high. Finite. |
+| `assumptions` | JSONB CHECK | The building blocks and every stated assumption: inflation and real_growth (fixed, from the config, until Phase C), yield, roll-down, valuation term, the outcome bands' probabilities, the setting behind each end of the assumption band; source "assumption" on each non-data input. |
+| `run_id` | UUID FK | The run that produced the row. References `forecast.run`. |
+| `provenance` | TEXT CHECK | live, backfilled: the run's for this origin. |
+
+#### `forecast.cma_implied`
+
+The reverse-optimization cross-check (norn methodology §8.8): the annual arithmetic excess returns that make the stated reference weights mean-variance optimal under the origin's Ledoit-Wolf covariance, Pi = delta Sigma w. Grain: (model_id, series_id, asset_class_id, origin_date), month-end, one row per class the weights name, held by the matrix or not. Reported beside the CMAs, never in their place. Holds the designated run's rows only. Added by migration 0068.
+
+| Column | Type | Notes |
+|---|---|---|
+| `model_id` | BIGINT FK | The model version (us_cma_v1). References `forecast.model_def`. |
+| `series_id` | BIGINT FK | The cross-check's series: ac_ro_implied. References `forecast.series_def`. |
+| `asset_class_id` | BIGINT FK | The asset class. References `forecast.asset_class_def`. |
+| `origin_date` | DATE | The origin, a month-end session. |
+| `reference_weight` | DOUBLE PRECISION CHECK | The weight the model configuration states for the class (ro_reference_weights), 0 to 1. |
+| `in_matrix` | BOOLEAN | Whether the origin's covariance holds the class. A class it does not hold (absent, or excluded for a short history) is listed with no weight and no implied return. |
+| `weight` | DOUBLE PRECISION CHECK | The weight used: the stated weights of the classes held, renormalized to one. NULL when the matrix does not hold the class. |
+| `implied_excess` | DOUBLE PRECISION CHECK | Pi for the class: an annual arithmetic excess return over cash, implied, never a CMA. NULL when the matrix does not hold the class. Finite. |
+| `delta` | DOUBLE PRECISION CHECK | The risk aversion used (ro_delta), positive. |
 | `run_id` | UUID FK | The run that produced the row. References `forecast.run`. |
 | `provenance` | TEXT CHECK | live, backfilled: the run's for this origin. |
 

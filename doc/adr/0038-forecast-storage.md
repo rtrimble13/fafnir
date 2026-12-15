@@ -8,6 +8,13 @@
 - Status note (2026-12-14, #362): **§5 and §6 built** in fafnir 3.45.0 (merged as 3.44.0, which #430 had released; VM-A7,
   A7.2): `fafnir forecast promote` and `purge`, `verify --prune-superseded`, and the
   register-driven backup mirror in `scripts/backup_dump.sh`.
+- Status note (2026-12-15, norn#21, norn#23): **`forecast.cma` reshaped and
+  `forecast.cma_implied` added** in fafnir  (migration 0068; the owner's decision of
+  2026-12-15): `series_id` joins the CMA key, so US equity's full and ex-valuation
+  totals are two series; `band_low` and `band_high` give way to the outcome quantiles
+  (`outcome_p05` … `outcome_p95`) and equity's assumption band (`assumption_low`,
+  `assumption_high`), never merged (norn methodology §8.6); and the reverse-optimization
+  cross-check has a table of its own, beside the CMAs and never in their place (§8.8).
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (a), (b) and (f), Q5 and Q8)

@@ -412,8 +412,10 @@ def check_term_structure_monthend(frame, *, path: str) -> list[Condition]:
 
 
 def check_cma(frame, *, path: str = "cma") -> list[Condition]:
-    """CMAs (the ``cma`` table's long form: one row per entity, origin, horizon and
-    statistic): ``band_low ≤ exp_return_geo ≤ band_high`` and
+    """CMAs (the ``cma`` table's long form: one row per series, entity, origin,
+    horizon and statistic; migration 0068, norn methodology §8.6). The outcome
+    quantiles increase and the median, ``exp_return_geo``, lies between the central
+    two; equity's assumption band holds ``exp_return_geo``; and
     ``exp_return_arith ≥ exp_return_geo``."""
     keys = [
         c
@@ -437,21 +439,18 @@ def check_cma(frame, *, path: str = "cma") -> list[Condition]:
             )
 
     have = set(wide.columns)
-    if {"band_low", "exp_return_geo"} <= have:
-        rule(
-            "band_low > exp_return_geo",
-            wide["band_low"] > wide["exp_return_geo"] + CMA_ABS_TOL,
-        )
-    if {"band_high", "exp_return_geo"} <= have:
-        rule(
-            "exp_return_geo > band_high",
-            wide["exp_return_geo"] > wide["band_high"] + CMA_ABS_TOL,
-        )
-    if {"exp_return_arith", "exp_return_geo"} <= have:
-        rule(
-            "exp_return_arith < exp_return_geo",
-            wide["exp_return_arith"] < wide["exp_return_geo"] - CMA_ABS_TOL,
-        )
+    # (lower, upper): lower ≤ upper on every row that has both.
+    for lower, upper in (
+        ("outcome_p05", "outcome_p25"),
+        ("outcome_p25", "exp_return_geo"),
+        ("exp_return_geo", "outcome_p75"),
+        ("outcome_p75", "outcome_p95"),
+        ("assumption_low", "exp_return_geo"),
+        ("exp_return_geo", "assumption_high"),
+        ("exp_return_geo", "exp_return_arith"),
+    ):
+        if {lower, upper} <= have:
+            rule(f"{lower} > {upper}", wide[lower] > wide[upper] + CMA_ABS_TOL)
     return out
 
 

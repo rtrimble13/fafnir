@@ -392,17 +392,35 @@ def test_term_structure_trips_on_a_cma_outside_its_band():
         )
 
     good = dict(
-        exp_return_geo=0.06, exp_return_arith=0.07, band_low=0.03, band_high=0.09
+        exp_return_geo=0.06,
+        exp_return_arith=0.07,
+        outcome_p05=-0.02,
+        outcome_p25=0.03,
+        outcome_p75=0.09,
+        outcome_p95=0.14,
+        assumption_low=0.04,
+        assumption_high=0.08,
     )
     assert fc.check_cma(cma(**good)) == []
     rules = {
         c.key["rule"]
-        for c in fc.check_cma(cma(**dict(good, band_low=0.065, exp_return_arith=0.05)))
+        for c in fc.check_cma(
+            cma(**dict(good, outcome_p25=0.065, exp_return_arith=0.05))
+        )
     }
-    assert rules == {"band_low > exp_return_geo", "exp_return_arith < exp_return_geo"}
-    assert fc.check_cma(cma(**dict(good, band_high=0.05)))[0].key["rule"] == (
-        "exp_return_geo > band_high"
+    assert rules == {
+        "outcome_p25 > exp_return_geo",
+        "exp_return_geo > exp_return_arith",
+    }
+    assert fc.check_cma(cma(**dict(good, outcome_p95=0.08)))[0].key["rule"] == (
+        "outcome_p75 > outcome_p95"
     )
+    assert fc.check_cma(cma(**dict(good, assumption_high=0.05)))[0].key["rule"] == (
+        "exp_return_geo > assumption_high"
+    )
+    # A class without an assumption band (a bucket, cash) is checked on the rest.
+    bucket = {k: v for k, v in good.items() if not k.startswith("assumption")}
+    assert fc.check_cma(cma(**bucket)) == []
 
 
 # -- forecast_covariance_psd -------------------------------------------------------------

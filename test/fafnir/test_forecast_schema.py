@@ -77,6 +77,10 @@ VIEWS = tuple(
         "diagnostic",
     )
 )
+#: The forecast objects later migrations add, which the database at head also holds:
+#: the reverse-optimization cross-check (0068).
+LATER_TABLES = ("cma_implied",)
+LATER_VIEWS = ("mart.v_forecast_cma_implied",)
 
 
 def _version() -> str:
@@ -753,7 +757,7 @@ def test_every_table_states_its_grain_and_every_column_is_commented(db):
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'forecast' AND c.relkind = 'r'
         """)
-    assert {t["relname"] for t in tables} == set(TABLES)
+    assert {t["relname"] for t in tables} == set(TABLES + LATER_TABLES)
     assert not [t["relname"] for t in tables if "Grain:" not in (t["comment"] or "")]
     uncommented = db.fetchall("""
         SELECT c.relname, a.attname
@@ -770,7 +774,7 @@ def test_every_table_states_its_grain_and_every_column_is_commented(db):
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'mart' AND c.relname LIKE 'v\\_forecast\\_%'
         """)
-    assert sorted(f"mart.{v['relname']}" for v in views) == sorted(VIEWS)
+    assert sorted(f"mart.{v['relname']}" for v in views) == sorted(VIEWS + LATER_VIEWS)
     assert all(v["comment"] for v in views), views
 
 
