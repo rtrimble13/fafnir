@@ -193,7 +193,8 @@ def test_skipped_role_comments_are_reported(least_privilege_dsn, caplog):
 # ---------------------------------------------------------------------------
 
 # The forecast schema (the forecast_schema migration, ADR 0038; VM-A2): its
-# seventeen tables and the sixteen mart views over them.
+# seventeen tables and the sixteen mart views over them, and the cross-checks table
+# and view (0068).
 FORECAST_TABLES = (
     "model_def",
     "series_def",
@@ -207,6 +208,7 @@ FORECAST_TABLES = (
     "aggregate_state",
     "aggregate_forecast",
     "cma",
+    "cma_implied",
     "asset_class_covariance",
     "aggregate_target",
     "pending_target",
@@ -225,6 +227,7 @@ FORECAST_VIEWS = (
     "aggregate_state",
     "aggregate_forecast",
     "cma",
+    "cma_implied",
     "asset_class_covariance",
     "aggregate_target",
     "pending_target",

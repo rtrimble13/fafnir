@@ -8,6 +8,11 @@
 - Status note (2026-12-14, #362): **§5 built** in fafnir 3.45.0 (VM-A7, A7.2; merged as 3.44.0, which #430 had released):
   `fafnir forecast promote` (with the evaluation report per challenger, or a CMA's
   owner review, recorded in `ops.ingestion_run`) and `purge`.
+- Status note (2026-12-15, norn#23): the manifest's datasets gain `cma_implied`
+  (fafnir , migration 0068), a small table refused whole until the small-table load
+  of VM-A7, as `cma` is. The change is additive, every manifest valid before is valid
+  after, so it stays `contract_version` 1 under decision 2 ("a breaking change is a new
+  version"); norn vendors the new copy byte for byte.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (c), (d) and (e), and Q10)

@@ -416,19 +416,37 @@ horizon_sessions)` PK.
 | `blend_weight` | DOUBLE PRECISION, CHECK 0–1 | Weight on the long-run variance at this horizon |
 | `input_dq`, `flags`, `run_id`, `provenance` | | as `aggregate_state` |
 
-`forecast.cma` — capital market assumptions. **Grain:** `(model_id,
-asset_class_id, origin_date, horizon_sessions, statistic)` PK.
+`forecast.cma` — capital market assumptions. **Grain:** `(model_id, series_id,
+asset_class_id, origin_date, horizon_sessions, statistic)` PK (migration 0068: US
+equity's full and ex-valuation totals are two series; norn methodology §8.6).
 
 | Column | Type | Notes |
 |---|---|---|
 | `model_id` | BIGINT NOT NULL FK | `us_cma_v1` |
-| `series_id` | BIGINT NOT NULL FK | The method (`ac_cma_building_block`, `ac_cma_yield_rolldown`, `ac_cma_cash`) |
+| `series_id` | BIGINT NOT NULL FK | The method (`ac_cma_building_block`, `ac_cma_building_block_exval`, `ac_cma_yield_rolldown`, `ac_cma_cash`) |
 | `asset_class_id` | BIGINT NOT NULL FK → `asset_class_def` | |
 | `origin_date` | DATE NOT NULL | A month-end |
 | `horizon_sessions` | INTEGER NOT NULL, CHECK IN (756, 1260, 2520) | 3, 5, 10 years |
-| `statistic` | TEXT NOT NULL, CHECK | `exp_return_geo`, `exp_return_arith`, `volatility`, `band_low`, `band_high` |
-| `value` | DOUBLE PRECISION NOT NULL | Annual decimal; the band is around `exp_return_geo` |
+| `statistic` | TEXT NOT NULL, CHECK | `exp_return_geo`, `exp_return_arith`, `volatility`; the outcome quantiles `outcome_p05`, `outcome_p25`, `outcome_p75`, `outcome_p95`; equity's assumption band `assumption_low`, `assumption_high` (two kinds of band, never merged) |
+| `value` | DOUBLE PRECISION NOT NULL | Annual decimal; `exp_return_geo` lies between `outcome_p25` and `outcome_p75`, and within the assumption band |
 | `assumptions` | JSONB NOT NULL | The building blocks and every stated assumption: `inflation` and `real_growth` (fixed, from the config, until Phase C), yield, roll-down, valuation term, band coverage; `source: "assumption"` on each non-data input |
+| `run_id`, `provenance` | | |
+
+`forecast.cma_implied` — the reverse-optimization cross-check (norn methodology §8.8;
+migration 0068). **Grain:** `(model_id, series_id, asset_class_id, origin_date)` PK;
+one row per class the reference weights name, month-end. Beside the CMAs, never in
+their place.
+
+| Column | Type | Notes |
+|---|---|---|
+| `model_id`, `series_id` | BIGINT NOT NULL FK | `us_cma_v1`; `ac_ro_implied` |
+| `asset_class_id` | BIGINT NOT NULL FK → `asset_class_def` | |
+| `origin_date` | DATE NOT NULL | A month-end |
+| `reference_weight` | DOUBLE PRECISION NOT NULL, CHECK 0–1 | The stated weight (`ro_reference_weights`) |
+| `in_matrix` | BOOLEAN NOT NULL | Whether the origin's covariance holds the class |
+| `weight` | DOUBLE PRECISION, CHECK 0–1 | The stated weights of the classes held, renormalized; NULL when not held |
+| `implied_excess` | DOUBLE PRECISION, finite | Π = δ Σ̂_LW w, annual arithmetic excess over cash; NULL when not held |
+| `delta` | DOUBLE PRECISION NOT NULL, CHECK > 0 | `ro_delta` |
 | `run_id`, `provenance` | | |
 
 `forecast.asset_class_covariance` — **Grain:** `(model_id, series_id,
@@ -541,6 +559,7 @@ Definer rights, never `security_invoker` (ADR 0009; 0049's header says why).
 | `mart.v_forecast_param` | `param`, codes joined | |
 | `mart.v_forecast_aggregate_state`, `mart.v_forecast_aggregate_forecast` | with model, series and entity codes | |
 | `mart.v_forecast_cma` | `cma` with class code and `gap_note` | |
+| `mart.v_forecast_cma_implied` | `cma_implied` with class code (migration 0068) | |
 | `mart.v_forecast_asset_class_covariance` | with `classes` also as codes (`class_codes TEXT[]`) | |
 | `mart.v_forecast_aggregate_target`, `mart.v_forecast_pending_target` | | |
 | `mart.v_forecast_accuracy`, `mart.v_forecast_diagnostic` | codes joined | |
@@ -823,7 +842,7 @@ tolerance, so it can be ported.
 | `forecast_finite` | Every value a row claims is finite; null only where the contract allows |
 | `forecast_variance_positive` | Every variance > 0 |
 | `forecast_params` | Parameters inside their constraints: φ = α + β + γκ < 1 where horizons are derived, 0 ≤ κ ≤ 1, ν > 2, `converged` false only with a `fallback_reason`; **`training_end ≤` origin** for every row a parameter set serves (ADR 0040 §1) |
-| `forecast_term_structure` | Stored horizon variances non-decreasing in h; a stored horizon consistent with the derived ones it borders; for CMAs, `band_low ≤ exp_return_geo ≤ band_high` and `exp_return_arith ≥ exp_return_geo` |
+| `forecast_term_structure` | Stored horizon variances non-decreasing in h; a stored horizon consistent with the derived ones it borders; for CMAs, the outcome quantiles increasing with `outcome_p25 ≤ exp_return_geo ≤ outcome_p75`, `assumption_low ≤ exp_return_geo ≤ assumption_high`, and `exp_return_arith ≥ exp_return_geo` (migration 0068) |
 | `forecast_covariance_psd` | Every asset-class covariance positive semi-definite, recomputed by the loader (smallest eigenvalue ≥ −1e-12 × trace), not trusted from `psd_min_eig`; refused, never repaired |
 | `forecast_ewma_floor` | Within the run, each EWMA variance ≥ λ × the previous session's (σ_{t+1}/σ_t ≥ √λ): S3's deterministic equivalent of dorq's spike judgement for EWMA |
 
@@ -1092,7 +1111,7 @@ below come before the lineage columns.
 | `duk forecast vol SYMBOL… \| --date D \| --aggregate CODE… \| --class CODE…` | `--annualize` (default horizons 1, 21, 63, 252) | `security_id`/`entity_code`, `symbol`, `origin_date`, `series_code`, `horizon_sessions`, `variance`, `volatility`, `volatility_ann`, `source` (`derived`\|`stored`), `blend_weight`, `refit_date`, `training_end`, `flags` |
 | `duk forecast var SYMBOL… \| --date D` | `--horizon 1\|10`, `--confidence 0.95,0.99` | `security_id`, `symbol`, `origin_date`, `series_code`, `horizon_sessions`, `confidence`, `var`, `es` (losses as positive decimal log returns), `distribution`, `approximation` |
 | `duk forecast returns SYMBOL… \| --date D` | `--horizon 21\|63\|126\|252` | `security_id`, `symbol`, `origin_date`, `series_code`, `horizon_sessions`, `exp_log_return`, `exp_return_ann`, `pred_sd`, `beta`, `rf_component`, `erp` |
-| `duk forecast cma` | `--date D` (a month-end; default the latest), `--horizon 3y\|5y\|10y`, `--class CODE…` | `class_code`, `class_name`, `origin_date`, `horizon_years`, `exp_return_geo`, `exp_return_arith`, `volatility`, `band_low`, `band_high`, `inflation_assumption`, `real_growth_assumption`, `gap_note`; absent classes in the notes |
+| `duk forecast cma` | `--date D` (a month-end; default the latest), `--horizon 3y\|5y\|10y`, `--class CODE…` | `class_code`, `class_name`, `origin_date`, `horizon_years`, `exp_return_geo`, `exp_return_arith`, `volatility`, the outcome quantiles and, for equity, the assumption band (migration 0068), `inflation_assumption`, `real_growth_assumption`, `gap_note`; absent classes in the notes |
 | `duk forecast covariance` | `--date D`, `--correlation`, `--annualize` (the method by `:METHOD`, `lw` or `ewma`) | The matrix labelled by class code; `n_months`, `psd_min_eig`, `shrinkage` in the provenance block |
 | `duk forecast accuracy` | `--entity`, `--slice`, `-s/-e` (months) | `series_code`, `benchmark_code`, `horizon_sessions`, `level`, `entity_code`, `slice`, `origin_month`, `measure`, `value`, `n`, `n_pending`, `n_refused`, `n_flagged_input`, `complete_through`; live and backfilled always separate rows |
 | `duk forecast diagnostics` | `--scope fit\|evaluation\|output`, `--breached` | `origin_date`, `series_code`, `scope`, `name`, `entity_code`, `value`, `threshold`, `breached` |
