@@ -339,6 +339,96 @@ def test_density_threshold_is_a_parameter(db):
     assert _flags(db, sid, "gap") != []
 
 
+def _density_window(db, sid, sessions, density):
+    """Bars on ``sessions`` open sessions from 2023-01-03 at about ``density``:
+    first and last session kept, so the window is the whole span."""
+    days = _sessions(db, dt.date(2023, 1, 3), sessions)
+    keep = round(sessions * density)
+    step = (sessions - 1) / (keep - 1)
+    kept = sorted({days[round(i * step)] for i in range(keep)})
+    repo.upsert_daily_prices(db, [_flat_bar(sid, d) for d in kept])
+    return days, kept
+
+
+def _accept_sparse(db, sid):
+    ids = [
+        int(r["dq_flag_id"])
+        for r in db.fetchall(
+            "SELECT dq_flag_id FROM ops.data_quality_flag "
+            "WHERE check_name = 'sparse_coverage' AND security_id = %s "
+            "AND resolved_at IS NULL",
+            (sid,),
+        )
+    ]
+    assert len(ids) == 1
+    repo.accept_dq_flags(
+        db,
+        repo.DqFilter(state="open", flag_ids=ids),
+        note="thin by nature: test",
+        accepted_by="test",
+    )
+
+
+def test_known_sparse_security_does_not_flip_on_one_bar(db):
+    """The Enveric case: an accepted sparse history crossing 0.80 by a hair.
+
+    6,303 bars over 7,879 sessions became 6,304 over 7,880 with one ordinary bar,
+    and 1,576 missing sessions of its thin years were flagged at once. Inside the
+    band a security already known to be sparse stays on the sparse path.
+    """
+    sid = _mk_security(db, "BAND")
+    days, kept = _density_window(db, sid, 200, 0.75)
+    checks.check_gaps(db, exchange_code="NASDAQ")
+    _accept_sparse(db, sid)
+
+    # fill missing sessions until the density sits in the band, 0.80-0.85
+    missing = [d for d in days if d not in set(kept)]
+    need = round(200 * 0.82) - len(kept)
+    repo.upsert_daily_prices(db, [_flat_bar(sid, d) for d in missing[:need]])
+
+    checks.check_gaps(db, exchange_code="NASDAQ")
+
+    assert _flags(db, sid, "gap") == []
+    # the accepted flag stands for the condition: no new open one either
+    assert _flags(db, sid, "sparse_coverage") == []
+
+
+def test_known_sparse_security_leaves_the_band_at_the_exit(db):
+    """Past the band's exit the security is checked per session again."""
+    sid = _mk_security(db, "BEXT")
+    days, kept = _density_window(db, sid, 200, 0.75)
+    checks.check_gaps(db, exchange_code="NASDAQ")
+    _accept_sparse(db, sid)
+
+    missing = [d for d in days if d not in set(kept)]
+    need = round(200 * 0.90) - len(kept)
+    repo.upsert_daily_prices(db, [_flat_bar(sid, d) for d in missing[:need]])
+
+    checks.check_gaps(db, exchange_code="NASDAQ")
+
+    assert len(_flags(db, sid, "gap")) == 200 - round(200 * 0.90)
+
+
+def test_band_never_hides_a_security_not_known_sparse(db):
+    """Without a sparse_coverage flag the line is 0.80, exactly as before: a dense
+    security that loses a run of bars is flagged per session, not excused."""
+    sid = _mk_security(db, "BNEW")
+    _density_window(db, sid, 200, 0.82)
+
+    checks.check_gaps(db, exchange_code="NASDAQ")
+
+    assert _flags(db, sid, "sparse_coverage") == []
+    assert len(_flags(db, sid, "gap")) == 200 - round(200 * 0.82)
+
+
+def test_band_exit_below_entry_is_refused(db):
+    with pytest.raises(ValueError, match="exit_density"):
+        checks.check_gaps(db, exchange_code="NASDAQ", exit_density=0.7)
+    # unset, the exit follows a raised entry rather than refusing it
+    assert checks.gap_exit_density(0.9) == 0.9
+    assert checks.gap_exit_density(0.8) == checks.GAP_SPARSE_EXIT_DENSITY
+
+
 def test_outlier_check_flags_unexplained_jump(db):
     sid = _mk_security(db, "EEE")
     rows = _prices(

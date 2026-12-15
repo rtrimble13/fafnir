@@ -110,6 +110,15 @@ and no per-session `gap` flags at all. Windows shorter than
 `GAP_MIN_SESSIONS_FOR_DENSITY` (60 sessions) are always treated as dense, so a
 newly-listed symbol is still checked per session.
 
+**A security already known to be sparse keeps that until 0.85**
+(`GAP_SPARSE_EXIT_DENSITY`). Known means an open or accepted `sparse_coverage` flag.
+Density is over the whole window, so a thin history that now trades daily climbs by
+a hair a night. Without the band it crossed 0.80 on one ordinary bar and every
+missing session of its thin years was flagged at once: Enveric (sid 10989) wrote
+1,576 gap flags for 1997-2017 on 2026-12-15 at exactly 0.80000. A security with no
+sparse flag still crosses at 0.80. Gap flags written by such a crossing are what
+`dq recheck --check gap` closes ("no longer checked per session").
+
 **A session within the security's delivery lag is no gap yet:** its bar is still
 expected. `gap` waits until a missing session is more than the security's
 allowance (below, under `stale`) old, and `dq recheck --check gap` closes a gap
@@ -182,9 +191,10 @@ the same of the vendor's file
 strength of the flag alone. Nothing has been repaired: the condition is still true
 the next night, and closing it only frees the slot for `dq run` to rewrite.
 
-**Escalate when** the density is high (near the 0.80 line) on a liquid name — that
-is not thinness, and the per-session check was silenced for it. Read the two
-constants in `src/fafnir/dq/checks.py` before arguing with the classification.
+**Escalate when** the density is high (near the 0.80 line, or inside the 0.80-0.85
+band for a security flagged sparse before) on a liquid name. That is not thinness,
+and the per-session check was silenced for it. Read the three constants in
+`src/fafnir/dq/checks.py` before arguing with the classification.
 
 **Zero-volume share is not a liquidity measure.** FMP usually sends *no bar* on a
 no-trade day rather than a zero-volume one, so the zero-volume count says almost
@@ -208,8 +218,9 @@ the bound the query walks every partition and times out.
   junk: it is often the only copy of a delisted company (see the survivorship check
   in `outlier-classification.md`). When a new listing's pre-launch segment *is*
   junk, deleting it (bars before the first real bar create no `gap` flags) lets
-  `dq recheck --check sparse_coverage` close this flag — CAPA, PBL and HBTC on
-  2026-09-15.
+  `dq recheck --check sparse_coverage` close this flag once the density reaches
+  0.85, the band's exit (an open flag makes the security known-sparse) — CAPA, PBL
+  and HBTC on 2026-09-15.
 - **Leave open** — a heavily traded name near 0.80 by median volume since a recent
   date. Per the escalation above, the per-session check was silenced for a security
   that should have it.

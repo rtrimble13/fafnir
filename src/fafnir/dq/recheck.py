@@ -62,7 +62,10 @@ from fafnir.dq.checks import (
     delivery_lag_ctes,
     delivery_lag_params,
     gap_awaited_sql,
+    gap_exit_density,
     indicator_today,
+    known_sparse_sql,
+    sparse_sql,
     stale_past_lag_sql,
     stale_sessions_required,
 )
@@ -135,9 +138,15 @@ SELECT f.dq_flag_id
        -- only range check_gaps ever looks at
     OR f.d < cov.dmin OR f.d > cov.dmax
        -- or the security is no longer dense enough to be checked per session, so
-       -- check_gaps would write sparse_coverage for it instead
-    OR (cov.sessions >= %s
-        AND cov.bars::numeric / nullif(cov.sessions, 0) < %s)
+       -- check_gaps would write sparse_coverage for it instead (its own
+       -- predicate, the known-sparse band included)
+    OR """
+    + sparse_sql(
+        "cov.sessions",
+        "cov.bars::numeric / nullif(cov.sessions, 0)",
+        known_sparse_sql("f.security_id"),
+    )
+    + """
        -- or the session is within the security's delivery lag: its bar is still
        -- expected, and check_gaps waits for it (#285)
     OR """
@@ -249,7 +258,9 @@ SELECT b.dq_flag_id
  -- The security trades densely enough to be checked per session again, so
  -- check_gaps no longer describes it this way. Without this the flag outlives the
  -- classification: a security that crosses back over the line keeps an open flag
- -- asserting a density it no longer has, while also accruing gap flags.
+ -- asserting a density it no longer has, while also accruing gap flags. An open
+ -- flag makes the security known-sparse, so the line is the band's exit,
+ -- GAP_SPARSE_EXIT_DENSITY, not GAP_MIN_SESSION_DENSITY.
  WHERE s.sessions < %s
     OR b.bars::numeric / nullif(s.sessions, 0) >= %s
 """
@@ -329,7 +340,14 @@ class _Rule(NamedTuple):
 RECHECKABLE: dict[str, _Rule] = {
     "gap": _Rule(
         _GAP_SQL,
-        ("delivery_lag", "exch", "exch", "min_sessions", "min_density"),
+        (
+            "delivery_lag",
+            "exch",
+            "exch",
+            "min_sessions",
+            "min_density",
+            "exit_density",
+        ),
         "a bar now exists for that session, or the calendar no longer calls it a "
         "session, or the security is no longer checked per session, or the session "
         "is within the security's delivery lag (its bar is still expected)",
@@ -365,7 +383,7 @@ RECHECKABLE: dict[str, _Rule] = {
     ),
     "sparse_coverage": _Rule(
         _SPARSE_SQL,
-        ("exch", "min_sessions", "min_density"),
+        ("exch", "min_sessions", "exit_density"),
         "the security now holds bars for enough of its own sessions to be checked "
         "per session again",
     ),
@@ -592,6 +610,7 @@ def recheck(
     outlier_threshold: float = DEFAULT_OUTLIER_THRESHOLD,
     min_density: float = GAP_MIN_SESSION_DENSITY,
     min_sessions: int = GAP_MIN_SESSIONS_FOR_DENSITY,
+    exit_density: Optional[float] = None,
     today: Optional[_dt.date] = None,
 ) -> list[RecheckResult]:
     """Re-evaluate each supported check against its own open flags.
@@ -615,6 +634,7 @@ def recheck(
         "threshold": outlier_threshold,
         "min_density": min_density,
         "min_sessions": min_sessions,
+        "exit_density": gap_exit_density(min_density, exit_density),
         # Not caller settings: check_freshness takes none, so its negation must
         # not either, or a recheck could judge against a threshold the check never
         # used.
