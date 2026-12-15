@@ -2113,6 +2113,18 @@ INDICATOR_REVISION_MIN_HISTORY = 20
 #: A revision more than this many robust standard deviations (1.4826 x the median
 #: absolute deviation) from the series' median revision is an outlier.
 INDICATOR_REVISION_OUTLIER_SCALES = 10
+#: A vintage that revises at least this many observations at once restates the
+#: series (an annual, benchmark or comprehensive revision, a new base year or a
+#: re-estimated history), and its revisions are not ordinary ones. The calendar's
+#: ``annual`` and ``benchmark`` marks were to say so (ADR 0035 §4), but FRED does
+#: not supply them and no reviewed file does yet: on the core load (2026-12-15)
+#: every one of its 15,905 dates was unmarked, and the check judged each
+#: observation of a restatement as an ordinary revision (177,297 flags, 98% of
+#: them in vintages that revised a dozen observations or more). An ordinary vintage
+#: revises one to six (PAYEMS, INDPRO, GDPC1, ICSA, PI: the 90th percentile is 1 to
+#: 6, the 95th 22 to 1,639). The same twelve as INDICATOR_REBASE_MIN_OBSERVATIONS:
+#: a rebasing is the uniform case of a restatement, and that check judges it.
+INDICATOR_REVISION_RESTATEMENT = 12
 #: A vintage that restates at least this many observations ...
 INDICATOR_REBASE_MIN_OBSERVATIONS = 12
 #: ... and at least this share of those the series held just before it ...
@@ -2181,7 +2193,10 @@ _INDICATOR_LATEST = """
 #: Every revision of a fetched series: a vintage with a value whose observation
 #: held a value in the vintage before it, on the series' scale (log where every
 #: value it holds is positive, else the difference), with whether it came out on a
-#: release date the calendar marks annual or benchmark.
+#: release date the calendar marks annual or benchmark, how many observations its
+#: vintage revised (``breadth``), and the smallest revision the two values' stated
+#: precision can show (``quantum``, on the same scale: one unit in the last decimal
+#: of the coarser of the two, relative to the smaller value on the log scale).
 _INDICATOR_REVISIONS = """
         WITH chained AS (
             SELECT v.indicator_id, v.obs_date, v.realtime_start, v.release_date_id,
@@ -2205,6 +2220,12 @@ _INDICATOR_REVISIONS = """
                c.prev_value, sc.scale,
                CASE WHEN sc.scale = 'log' THEN ln(c.value / c.prev_value)
                     ELSE c.value - c.prev_value END AS revision,
+               count(*) OVER (PARTITION BY c.indicator_id, c.realtime_start)
+                   AS breadth,
+               power(10::numeric, -least(scale(c.value), scale(c.prev_value)))
+                   / CASE WHEN sc.scale = 'log'
+                          THEN least(abs(c.value), abs(c.prev_value)) ELSE 1 END
+                   AS quantum,
                EXISTS (
                    SELECT 1 FROM core.indicator_release_date d
                     WHERE d.kind IN ('annual', 'benchmark')
@@ -2549,16 +2570,33 @@ def detect_indicator_revision_outlier() -> str:
     scale (the log change where every value it holds is positive, else the
     difference).
 
-    Vintages that came out on a release date the calendar marks ``annual`` or
-    ``benchmark`` are excluded, from the judging and from the history alike: an
-    annual or benchmark revision is expected to be large (ADR 0035 §4). A series
-    with fewer than ``INDICATOR_REVISION_MIN_HISTORY`` other revisions, or whose
-    revisions do not vary (a MAD of 0), is not judged.
+    Only ordinary revisions are judged, and only they make the history. Two kinds
+    are not ordinary (ADR 0035 §4, amended 2026-12-15):
+
+    * a vintage that came out on a release date the calendar marks ``annual`` or
+      ``benchmark``: such a revision is expected to be large;
+    * a vintage that revised at least ``INDICATOR_REVISION_RESTATEMENT``
+      observations at once: a restatement, which the calendar's marks were to
+      name and do not (FRED does not supply them). ``indicator_rebased`` judges
+      the uniform case.
+
+    The scale is never finer than the values can show: a revision must also be
+    more than ``INDICATOR_REVISION_OUTLIER_SCALES`` units in the last decimal the
+    two values state (``quantum``). NFCI was published to two decimals until 2020
+    and to five since: its five-decimal revisions set a MAD of 0.00033, against
+    which every two-decimal revision (0.01 at least) scored about 20 scales.
+
+    A series with fewer than ``INDICATOR_REVISION_MIN_HISTORY`` ordinary
+    revisions, or whose revisions do not vary (a MAD of 0), is not judged: NFCI
+    re-estimates its whole history every week, so it has hardly any.
     """
     k = INDICATOR_REVISION_OUTLIER_SCALES
     return f"""
         WITH revisions AS ({_INDICATOR_REVISIONS}),
-        ordinary AS (SELECT * FROM revisions WHERE NOT on_annual),
+        ordinary AS (
+            SELECT * FROM revisions
+             WHERE NOT on_annual AND breadth < {INDICATOR_REVISION_RESTATEMENT}
+        ),
         centre AS (
             SELECT indicator_id, count(*) AS n,
                    percentile_disc(0.5) WITHIN GROUP (ORDER BY revision) AS median
@@ -2585,7 +2623,9 @@ def detect_indicator_revision_outlier() -> str:
                    'revision', round(o.revision, 12)::text,
                    'median', round(sp.median, 12)::text,
                    'mad', round(sp.mad, 12)::text,
+                   'quantum', round(o.quantum, 12)::text,
                    'revisions', sp.n,
+                   'vintage_breadth', o.breadth,
                    'robust_scales',
                    round(abs(o.revision - sp.median) / (1.4826 * sp.mad), 2)::text)
                    AS detail
@@ -2593,6 +2633,7 @@ def detect_indicator_revision_outlier() -> str:
           JOIN spread sp USING (indicator_id)
          WHERE sp.n > {INDICATOR_REVISION_MIN_HISTORY} AND sp.mad > 0
            AND abs(o.revision - sp.median) > {k} * 1.4826 * sp.mad
+           AND abs(o.revision - sp.median) > {k} * o.quantum
         """
 
 
