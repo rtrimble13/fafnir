@@ -59,6 +59,7 @@ def test_every_rule_binds_the_settings_its_sql_asks_for():
             "threshold",
             "min_density",
             "min_sessions",
+            "exit_density",
             "stale_listed",
             "stale_nav",
             "nav_types",
@@ -311,6 +312,93 @@ def test_sparse_coverage_clears_when_the_security_becomes_dense(db):
     for d in days:  # fill it in: now 100%
         _bar(db, sid, d)
     assert flag in _stale_ids(db, "sparse_coverage")
+
+
+def _band_days(db, count=200):
+    return [
+        r["trade_date"]
+        for r in db.fetchall(
+            "SELECT trade_date FROM ref.trading_calendar WHERE exchange_code='NASDAQ' "
+            "AND is_open AND trade_date >= %s ORDER BY trade_date LIMIT %s",
+            (dt.date(2023, 1, 3), count),
+        )
+    ]
+
+
+def _keep_every(days, density):
+    """First and last day kept, about ``density`` of the rest evenly."""
+    keep = round(len(days) * density)
+    step = (len(days) - 1) / (keep - 1)
+    return sorted({days[round(i * step)] for i in range(keep)})
+
+
+@pytest.mark.integration
+def test_sparse_coverage_holds_inside_the_band(db):
+    """An open sparse flag is the security known to be sparse: it stays open until
+    the band's exit, the same line check_gaps uses, not at 0.80."""
+    sid = _mk(db, "RBAND")
+    days = _band_days(db)
+    kept = _keep_every(days, 0.75)
+    for d in kept:
+        _bar(db, sid, d)
+    missing = [d for d in days if d not in set(kept)]
+    checks.check_gaps(db)
+    flag = int(
+        db.fetchval(
+            "SELECT dq_flag_id FROM ops.data_quality_flag "
+            "WHERE check_name = 'sparse_coverage' AND security_id = %s",
+            (sid,),
+        )
+    )
+    for d in missing[: round(200 * 0.82) - len(kept)]:  # now 0.82, in the band
+        _bar(db, sid, d)
+    assert flag not in _stale_ids(db, "sparse_coverage")
+    checks.check_gaps(db)
+    open_gaps = db.fetchval(
+        "SELECT count(*) FROM ops.data_quality_flag "
+        "WHERE check_name = 'gap' AND security_id = %s AND resolved_at IS NULL",
+        (sid,),
+    )
+    assert open_gaps == 0
+
+    for d in missing[: round(200 * 0.90) - len(kept)]:  # now 0.90, past the exit
+        _bar(db, sid, d)
+    assert flag in _stale_ids(db, "sparse_coverage")
+
+
+@pytest.mark.integration
+def test_gap_flags_on_a_known_sparse_security_in_the_band_clear(db):
+    """The Enveric repair: gap flags written when a known-sparse history crossed
+    0.80 by one bar are what check_gaps would no longer write, so they recheck
+    away; the same flags on a security not known to be sparse stay."""
+    known = _mk(db, "RBKN")
+    plain = _mk(db, "RBPL")
+    days = _band_days(db)
+    first = _keep_every(days, 0.75)
+    for d in first:
+        _bar(db, known, d)
+    checks.check_gaps(db)  # writes known's sparse_coverage, the shape it holds
+    repo.accept_dq_flags(
+        db,
+        repo.DqFilter(state="open", checks=("sparse_coverage",), security_ids=(known,)),
+        note="thin by nature",
+        accepted_by="test",
+    )
+    held = [d for d in days if d not in set(first)]
+    kept = sorted(first + held[: round(200 * 0.82) - len(first)])  # 0.82
+    missing = [d for d in days if d not in set(kept)]
+    gaps = {}
+    for sid in (known, plain):
+        for d in kept:
+            _bar(db, sid, d)
+        gaps[sid] = [
+            _flag(db, check="gap", sid=sid, record_key={"trade_date": d.isoformat()})
+            for d in missing[:3]
+        ]
+
+    stale = _stale_ids(db, "gap")
+    assert set(gaps[known]) <= stale
+    assert not set(gaps[plain]) & stale
 
 
 @pytest.mark.integration

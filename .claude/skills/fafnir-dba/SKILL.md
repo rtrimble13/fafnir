@@ -456,7 +456,7 @@ ones: `price_*` re-reads, money-market weekend zeros on a warehouse predating th
 non-session fix, and new `stale` flags for anything the vendor publishes late. After
 bar deletes, add the `gap` flag each deleted interior session will get, and the
 `sparse_coverage` flag a security gets once it holds bars for under 80% of its
-sessions.
+sessions (one already flagged sparse stays so until 85%).
 
 **Own a mistake in the report it is found in.** When a later check shows an earlier
 batch was wrong — a deleted segment that was the only copy of a company, a

@@ -74,6 +74,24 @@ DEFAULT_OUTLIER_THRESHOLD = 0.5  # 50% close-to-close move flags for review
 # starts flagging thin ones per session again.
 GAP_MIN_SESSION_DENSITY = 0.80
 
+# Density at which a security already known to be sparse is checked per session
+# again: a band above GAP_MIN_SESSION_DENSITY, so a long thin history does not flip
+# on one bar.
+#
+# Density is bars over sessions across the security's whole window, so a sparse
+# security that now trades daily climbs by a hair each night. Without a band it
+# crosses 0.80 on one ordinary bar and every missing session of its thin years is
+# flagged at once: Enveric (sid 10989) went from 6,303 bars over 7,879 sessions
+# (0.79997) to 6,304 over 7,880 (0.80000) on 2026-12-14 and wrote 1,576 gap flags
+# for 1997-2017, a history whose sparse_coverage flag was accepted on 2026-09-10.
+# "Known to be sparse" is an open or accepted sparse_coverage flag, which is the
+# state the check itself records. A security with neither crosses at 0.80 exactly
+# as before, so a dense security is never hidden by the band. The cost is the
+# other direction: a known-sparse history with a long thin era (Enveric needs about
+# 2,600 more daily bars to reach 0.85) keeps one flag instead of per-session flags
+# for its recent missing days. Those are still what sparse_coverage reports.
+GAP_SPARSE_EXIT_DENSITY = 0.85
+
 # Sessions a security's window must span before its density means anything.
 #
 # Density over a handful of sessions is noise: a security with two bars and one
@@ -364,12 +382,53 @@ def gap_awaited_sql(session: str) -> str:
     return f"COALESCE(dl.allowance IS NOT NULL AND {since} <= dl.allowance, FALSE)"
 
 
+def gap_exit_density(min_density: float, exit_density: Optional[float] = None) -> float:
+    """The density at which a known-sparse security leaves the sparse path:
+    ``exit_density`` as given, else :data:`GAP_SPARSE_EXIT_DENSITY`, never below
+    ``min_density``. An exit below the entry would let a known-sparse security
+    leave the sparse path before a new one joins it, so that is refused."""
+    if exit_density is None:
+        return max(GAP_SPARSE_EXIT_DENSITY, min_density)
+    if exit_density < min_density:
+        raise ValueError(
+            f"exit_density {exit_density} is below min_density {min_density}: "
+            "a known-sparse security would leave the sparse path before a new one "
+            "joins it"
+        )
+    return exit_density
+
+
+def known_sparse_sql(security_id: str) -> str:
+    """SQL true when the security ``security_id`` names is already known to be
+    sparse: it holds an open or an accepted ``sparse_coverage`` flag. Binds
+    nothing. Shared by :func:`check_gaps` and its recheck negations, so the band of
+    :data:`GAP_SPARSE_EXIT_DENSITY` cannot be read two ways."""
+    return (
+        "EXISTS (SELECT 1 FROM ops.data_quality_flag sc"
+        " WHERE sc.check_name = 'sparse_coverage'"
+        f" AND sc.security_id = {security_id}"
+        " AND (sc.resolved_at IS NULL OR sc.accepted_at IS NOT NULL))"
+    )
+
+
+def sparse_sql(sessions: str, density: str, known_sparse: str) -> str:
+    """SQL true when a window of ``sessions`` at ``density`` is sparse: long enough
+    for density to mean anything, and under :data:`GAP_MIN_SESSION_DENSITY`, or
+    under :data:`GAP_SPARSE_EXIT_DENSITY` for a security ``known_sparse`` already.
+    Binds, in order: min_sessions, min_density, exit_density."""
+    return (
+        f"({sessions} >= %s AND ({density} < %s"
+        f" OR ({known_sparse} AND {density} < %s)))"
+    )
+
+
 def check_gaps(
     db: Database,
     exchange_code: str = "NASDAQ",
     limit_securities: int = 0,
     min_density: float = GAP_MIN_SESSION_DENSITY,
     min_sessions: int = GAP_MIN_SESSIONS_FOR_DENSITY,
+    exit_density: Optional[float] = None,
 ) -> int:
     """Flag trading days (per the calendar) missing from core.daily_price.
 
@@ -386,6 +445,7 @@ def check_gaps(
     Returns the number of new flags written, of both kinds -- a condition already
     open in the queue is not flagged again.
     """
+    exit_density = gap_exit_density(min_density, exit_density)
     limit_clause = f"LIMIT {int(limit_securities)}" if limit_securities else ""
     row = db.fetchone(
         f"""
@@ -404,16 +464,20 @@ def check_gaps(
              AND c.trade_date BETWEEN b.dmin AND b.dmax
             GROUP BY 1, 2, 3, 4
         ),
+        measured AS (
+            SELECT *, bars::numeric / nullif(sessions, 0) AS density,
+                   {known_sparse_sql("coverage.security_id")} AS known_sparse
+            FROM coverage
+        ),
         classified AS (
-            SELECT *, bars::numeric / nullif(sessions, 0) AS density FROM coverage
+            SELECT *, {sparse_sql("sessions", "density", "known_sparse")} AS is_sparse
+            FROM measured
         ),
         dense AS (
-            SELECT * FROM classified
-             WHERE sessions < %s OR density >= %s
+            SELECT * FROM classified WHERE NOT is_sparse
         ),
         sparse AS (
-            SELECT * FROM classified
-             WHERE sessions >= %s AND density < %s
+            SELECT * FROM classified WHERE is_sparse
         ),
         detected AS (
             SELECT d.security_id,
@@ -502,8 +566,7 @@ def check_gaps(
             exchange_code,
             min_sessions,
             min_density,
-            min_sessions,
-            min_density,
+            exit_density,
             exchange_code,
             exchange_code,
             exchange_code,
