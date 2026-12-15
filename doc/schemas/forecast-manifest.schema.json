@@ -240,7 +240,7 @@
           "enum": [
             "security_realized", "security_target", "security_state",
             "security_monthend", "security_param",
-            "param", "aggregate_state", "aggregate_forecast", "cma",
+            "param", "aggregate_state", "aggregate_forecast", "cma", "cma_implied",
             "asset_class_covariance", "aggregate_target", "pending_target",
             "accuracy", "diagnostic"
           ],
@@ -288,11 +288,11 @@
           }
         },
         {
-          "if": { "properties": { "dataset": { "enum": ["param", "aggregate_state", "aggregate_forecast", "cma", "asset_class_covariance", "aggregate_target", "pending_target", "accuracy", "diagnostic"] } } },
+          "if": { "properties": { "dataset": { "enum": ["param", "aggregate_state", "aggregate_forecast", "cma", "cma_implied", "asset_class_covariance", "aggregate_target", "pending_target", "accuracy", "diagnostic"] } } },
           "then": {
             "properties": {
               "year": { "type": "null" },
-              "path": { "pattern": "^(param|aggregate_state|aggregate_forecast|cma|asset_class_covariance|aggregate_target|pending_target|accuracy|diagnostic)\\.parquet$" }
+              "path": { "pattern": "^(param|aggregate_state|aggregate_forecast|cma|cma_implied|asset_class_covariance|aggregate_target|pending_target|accuracy|diagnostic)\\.parquet$" }
             }
           }
         }

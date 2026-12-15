@@ -76,6 +76,7 @@ NOT_LOADED_YET = {
     "aggregate_state": "the small-table load of VM-A7",
     "aggregate_forecast": "the small-table load of VM-A7",
     "cma": "the small-table load of VM-A7",
+    "cma_implied": "the small-table load of VM-A7",
     "asset_class_covariance": "the small-table load of VM-A7",
 }
 

@@ -192,7 +192,7 @@ release, about twenty) and change-only: a held date stays, nothing is deleted. T
 composite step (EI-13) and the regime step (EI-14) follow `ingest indicators` when
 they are built.
 
-## Amendment 2026-12-15: what an ordinary revision is (3.47.2)
+## Amendment 2026-12-15: what an ordinary revision is (3.48.1)
 
 §4's `indicator_revision_outlier` left out "vintages on release dates the calendar
 marks `annual` or `benchmark`". Nothing marks them: FRED does not supply a release
