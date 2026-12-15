@@ -3248,7 +3248,7 @@ Capital market assumptions. Grain: (model_id, series_id, asset_class_id, origin_
 | Column | Type | Notes |
 |---|---|---|
 | `model_id` | BIGINT FK | The model version (us_cma_v1). References `forecast.model_def`. |
-| `series_id` | BIGINT FK | The method: ac_cma_building_block (equity's full total), ac_cma_building_block_exval (without the valuation term), ac_cma_yield_rolldown, ac_cma_cash. References `forecast.series_def`. |
+| `series_id` | BIGINT FK | The method: ac_cma_building_block (equity's full total), ac_cma_building_block_exval (without the valuation term), ac_cma_yield_rolldown, ac_cma_cash; ac_cma_trailing, the benchmark, every class's trailing history (norn methodology §8.9). References `forecast.series_def`. |
 | `asset_class_id` | BIGINT FK | The asset class. References `forecast.asset_class_def`. |
 | `origin_date` | DATE | The origin, a month-end session. |
 | `horizon_sessions` | INTEGER CHECK | 756, 1,260 or 2,520 sessions: 3, 5 or 10 years. |

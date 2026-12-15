@@ -65,7 +65,8 @@ COMMENT ON TABLE forecast.cma IS
 COMMENT ON COLUMN forecast.cma.series_id IS
     'The method: ac_cma_building_block (equity''s full total), '
     'ac_cma_building_block_exval (without the valuation term), ac_cma_yield_rolldown, '
-    'ac_cma_cash.';
+    'ac_cma_cash; ac_cma_trailing, the benchmark, every class''s trailing history '
+    '(norn methodology §8.9).';
 COMMENT ON COLUMN forecast.cma.statistic IS
     'exp_return_geo | exp_return_arith | volatility | outcome_p05 | outcome_p25 | '
     'outcome_p75 | outcome_p95 | assumption_low | assumption_high. The outcome '
