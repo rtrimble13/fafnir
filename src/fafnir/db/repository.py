@@ -10245,6 +10245,7 @@ _INDICATOR_COLUMNS = {
     "release": "r.source_release_id",
     "release_time_et": "to_char(s.release_time_et, 'HH24:MI')",
     "lag_rule_days": "s.lag_rule_days",
+    "published_within_period": "s.published_within_period",
     "bound_low": "s.bound_low",
     "bound_high": "s.bound_high",
     "derivation": "s.derivation",

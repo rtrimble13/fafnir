@@ -145,10 +145,31 @@ def _problems(text: str) -> str:
         ("TESTD", '"indicator:TESTB"', '"fred:TESTB"', "treasury:CODE or indicator"),
         ("TESTB", 'tier = "extended"', 'tier = "core"\ntier2 = 1', "unknown key"),
         ("EI_LEADING", "min_member_share = 0.5", "min_member_share = 1.5", "at most 1"),
+        (
+            "TESTA",
+            "lag_rule_days = 35",
+            'lag_rule_days = 35\npublished_within_period = "yes"',
+            "published_within_period must be true or false",
+        ),
+        (
+            "TESTD",
+            'source = "derived"',
+            'source = "derived"\npublished_within_period = true',
+            "published_within_period is for a fetched series",
+        ),
     ],
 )
 def test_a_malformed_entry_is_refused_naming_it(code, old, new, problem):
     assert problem in _problems(samples.edit(samples.SAMPLE, code, old, new))
+
+
+def test_the_real_inventory_declares_the_two_surveys_published_within_period():
+    """ADR 0035 (2026-12-09 decision 3; 2026-12-15 surveys): Michigan's sentiment
+    and the Philadelphia Fed's survey publish their month before it ends, and no
+    other core series does."""
+    inventory = inv.load(inv.find_inventory())
+    declared = {c for c, s in inventory.series.items() if s.published_within_period}
+    assert declared == {"UMCSENT", "NOCDFSA066MSFRBPHI"}
 
 
 def test_every_problem_is_listed_at_once():

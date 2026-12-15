@@ -195,6 +195,49 @@ def test_vintage_chain_fires_before_the_period_ends_and_out_of_order(indicator_d
     assert detail["previous_available_on"] == "2024-05-03"
 
 
+@pytest.mark.integration
+def test_a_survey_published_within_its_period_is_not_known_too_early(indicator_db):
+    """ADR 0035 (2026-12-09 decision 3; 2026-12-15 surveys): a series the
+    inventory declares published_within_period may be known before its period
+    ends, from the observation's own date, and no earlier. The rule is declared,
+    not a looser check: the same vintage on an undeclared series is still an
+    error."""
+    b = Book(indicator_db)
+    for code in ("SRVX", "HRDX"):
+        b.series(code)
+        # Michigan's final reading: four days before the month ends.
+        b.vintage(code, "2024-01-01", "2024-01-27", "71.2")
+        # The month's first day: still within it.
+        b.vintage(code, "2024-02-01", "2024-02-01", "72.0")
+        # Known before the month began: never.
+        b.vintage(code, "2024-03-01", "2024-02-28", "73.0")
+    indicator_db.execute(
+        "UPDATE core.indicator_series SET published_within_period = true "
+        "WHERE code = 'SRVX'"
+    )
+    got = _keys(indicator_db, "indicator_vintage_chain")
+    assert [(k["series_code"], k["obs_date"]) for k, _ in got] == [
+        ("HRDX", "2024-01-01"),
+        ("HRDX", "2024-02-01"),
+        ("HRDX", "2024-03-01"),
+        ("SRVX", "2024-03-01"),
+    ]
+    assert {k["reason"] for k, _ in got} == {"available_before_period_end"}
+
+
+@pytest.mark.integration
+def test_published_within_period_defaults_to_false(indicator_db):
+    b = Book(indicator_db)
+    b.series("DFLX")
+    assert (
+        indicator_db.fetchval(
+            "SELECT published_within_period FROM core.indicator_series "
+            "WHERE code = 'DFLX'"
+        )
+        is False
+    )
+
+
 # ---------------------------------------------------------------------------
 # indicator_stale
 # ---------------------------------------------------------------------------
