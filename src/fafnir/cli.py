@@ -5901,6 +5901,225 @@ def prices_rescale(
     click.echo(f"Undo with `fafnir override revoke {edit_id}`. " + _BAR_EDIT_HINT)
 
 
+@prices.command("fund-seams")
+@click.option("--symbol", help="One security by ticker.")
+@click.option("--security-id", type=int, help="One security by id.")
+@click.option(
+    "--asset-type",
+    "asset_types",
+    multiple=True,
+    type=click.Choice(["fund", "etf", "equity", "other"]),
+    help="The securities to read (repeatable)  [default: fund]",
+)
+@click.option(
+    "--verdict",
+    "verdicts",
+    multiple=True,
+    type=click.Choice(["seam", "raw", "adjusted_throughout", "mixed", "unclear"]),
+    help="Show only these verdicts (repeatable).",
+)
+@click.option("--limit", type=int, default=0, help="Stop after N classified.")
+@click.option("--json", "as_json", is_flag=True, help="One JSON object per line.")
+@click.pass_context
+def prices_fund_seams(ctx, symbol, security_id, asset_types, verdicts, limit, as_json):
+    """Find funds whose FMP NAV is distribution-adjusted before a seam (#381).
+
+    \b
+      fafnir prices fund-seams --verdict seam
+      fafnir prices fund-seams --symbol CGOAX
+
+    Reads only. A fund's verdict is `seam` when its closes are off the cent (FMP's
+    six-decimal adjusted NAV) up to one date and whole cents after it, and its
+    large distributions' ex-date drops agree: adjusted-like before the seam,
+    raw-like after. `raw` has no close off the cent. `adjusted_throughout`,
+    `mixed` and `unclear` are left for an operator. A `seam` fund is repaired with
+    `fafnir prices unadjust-fund`. Every fund with an FMP close off the cent is
+    read, once: on the host, a few minutes.
+    """
+    import json
+
+    from fafnir.ingest import fund_nav
+
+    with Database(ctx.obj["config"].dsn) as database:
+        sid = None
+        if symbol or security_id:
+            sid, _ = _resolve_one_security(database, symbol, security_id)
+        found = fund_nav.find_seams(
+            database,
+            asset_types=asset_types or fund_nav.DEFAULT_ASSET_TYPES,
+            security_id=sid,
+            limit=limit,
+        )
+        if sid is not None and not found:
+            seam = fund_nav.classify_security(database, sid)
+            found = [seam] if seam is not None else []
+    shown = [f for f in found if not verdicts or f.verdict in verdicts]
+    if as_json:
+        for f in shown:
+            click.echo(json.dumps(f.as_dict()))
+        return
+    counts: dict = {}
+    for f in found:
+        counts[f.verdict] = counts.get(f.verdict, 0) + 1
+    click.echo(
+        f"{_plural(len(found), 'security', 'securities')} classified: "
+        + (", ".join(f"{n} {v}" for v, n in sorted(counts.items())) or "none")
+        + "."
+    )
+    if not shown:
+        return
+
+    def drops(d: dict) -> str:
+        return f"{d.get('adjusted', 0)}/{d.get('raw', 0)}" if d else "-"
+
+    _echo_table(
+        [
+            "SECURITY",
+            "SYMBOL",
+            "VERDICT",
+            "SEAM",
+            "BEFORE",
+            "OFF CENT",
+            "AFTER",
+            "ADJ/RAW BEFORE",
+            "ADJ/RAW AFTER",
+        ],
+        [
+            [
+                str(f.security_id),
+                f.symbol,
+                f.verdict,
+                str(f.seam or "-"),
+                str(f.adjusted_bars),
+                f"{float(f.off_cent_share):.1%}" if f.off_cent_share else "-",
+                str(f.raw_bars),
+                drops(f.drops_before),
+                drops(f.drops_after),
+            ]
+            for f in shown
+        ],
+        right=(0, 4, 5, 6),
+    )
+
+
+@prices.command("unadjust-fund")
+@click.option("--symbol", help="Security by ticker.")
+@click.option("--security-id", type=int, help="Security by id (unambiguous).")
+@click.option(
+    "--all-seams",
+    is_flag=True,
+    help="Every fund `prices fund-seams` gives verdict seam, one edit each.",
+)
+@click.option(
+    "--note",
+    "-m",
+    required=True,
+    help="The evidence: the seam, and the raw NAV checked against. Required.",
+)
+@click.option("--by", "created_by", help="Who  [default: the OS user]")
+@_reason_option
+@click.option(
+    "--dry-run", is_flag=True, help="Make the change, show it, and roll it back."
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def prices_unadjust_fund(
+    ctx, symbol, security_id, all_seams, note, created_by, reason, dry_run, yes
+):
+    """Rebuild a fund's raw NAV before the seam where FMP's adjusted NAV ends (#381).
+
+    \b
+      fafnir prices unadjust-fund --symbol CGOAX \\
+          -m "FMP adjusted NAV before 2021-12-07; checked against Yahoo's raw close" \\
+          --dry-run
+      fafnir prices unadjust-fund --all-seams -m "#381" --dry-run
+
+    Each bar before the seam is divided by FMP's distribution factors from its date
+    to the seam (close_ex / (close_ex + amount) per distribution) and rounded to the
+    cent; volume is unchanged. The dry run prints the multiplier on the first bar,
+    the join at the seam, and the ex-date drops once repaired, which should be
+    raw-like. Check a sample against an outside raw NAV before writing.
+
+    It is a bar edit, as `prices rescale` is: the vendor's bars are kept whole in
+    ops.operator_override, the price loader sets them aside, and `fafnir override
+    revoke <edit>` restores them. Adjustment factors are recomputed. With
+    --all-seams each fund is its own edit and is committed as it is written, so a
+    stopped run is resumed by running it again (a repaired fund is `raw`).
+    """
+    from fafnir.db import repository as repo
+    from fafnir.ingest import adjustments, fund_nav, price_edits
+
+    if all_seams == bool(symbol or security_id):
+        raise click.ClickException(
+            "Give one of --symbol, --security-id or --all-seams."
+        )
+    created_by = created_by or _os_user()
+    with Database(ctx.obj["config"].dsn) as database:
+        if all_seams:
+            seams = [f for f in fund_nav.find_seams(database) if f.verdict == "seam"]
+        else:
+            sid, _ = _resolve_one_security(database, symbol, security_id)
+            one = fund_nav.classify_security(database, sid)
+            if one is None:
+                raise click.ClickException(f"Security {sid} has no stored bars.")
+            seams = [one]
+        if not seams:
+            click.echo("No fund has verdict seam: nothing to unadjust.")
+            return
+        if all_seams and not dry_run and not yes:
+            click.confirm(
+                f"Unadjust {_plural(len(seams), 'fund')}, one edit each?", abort=True
+            )
+        written = bars = refused = 0
+        for seam in seams:
+            plan = fund_nav.plan_unadjust(database, seam.security_id, seam)
+            n = len(plan.changes)
+            click.echo(
+                f"{seam.symbol} (security {seam.security_id}): unadjust "
+                f"{_plural(n, 'bar')} before {seam.seam or '-'} "
+                f"({plan.params.get('distributions', 0)} distributions)"
+            )
+            if all_seams and not plan.ok:
+                # One fund refused is that fund's, not the run's: say why, go on.
+                for note_line in plan.notes:
+                    _echo_wrapped(f"Note: {note_line}")
+                for refusal in plan.refusals or ["No bars to change."]:
+                    _echo_wrapped(f"Refused: {refusal}")
+                refused += 1
+                continue
+            _echo_plan_refusals(plan)
+            if not all_seams and not dry_run and not yes:
+                click.confirm(f"Unadjust {_plural(n, 'bar')}?", abort=True)
+            try:
+                edit_id, override_ids, _ = price_edits.apply_plan(
+                    database, plan, note=note, created_by=created_by, reason=reason
+                )
+            except repo.OverrideRefused as exc:
+                raise click.ClickException(str(exc)) from exc
+            adjustments.compute_for_security(database, seam.security_id)
+            if dry_run:
+                database.rollback()
+            else:
+                database.commit()
+                click.echo(
+                    f"  edit {edit_id} ({_plural(len(override_ids), 'override')}); "
+                    f"undo with `fafnir override revoke {edit_id}`."
+                )
+            written += 1
+            bars += n
+    verb = "would be" if dry_run else "were"
+    click.echo(
+        f"{_plural(written, 'fund')} {verb} unadjusted ({_plural(bars, 'bar')})"
+        + (f", {refused} refused" if refused else "")
+        + (". Dry run: nothing changed." if dry_run else ".")
+    )
+    if not dry_run and written:
+        click.echo(
+            "Adjustment factors recomputed. Resolve the dividend_exceeds_price flags "
+            "this settles with `fafnir dq resolve`, then `fafnir db refresh-marts`."
+        )
+
+
 @prices.command("set")
 @click.option("--symbol", help="Security by ticker.")
 @click.option("--security-id", type=int, help="Security by id (unambiguous).")
