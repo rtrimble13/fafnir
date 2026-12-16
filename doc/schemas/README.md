@@ -34,6 +34,19 @@ version 1, so fu's vendored copy need not change, but fafnir's loader refuses it
 ([ADR 0026, amendment of 2026-12-04](../adr/0026-factor-outputs-load-from-run-artifacts.md)):
 fu 0.6.0 and later write version 2.
 
+**Forecast contract 1, amendment of 2026-12-16** (additive; `contract_version` stays
+1): an input may be a `norn_run`, a run whose forecasts a `norn score` run scored, by
+its `run_id`, the sha256 of its `manifest.json`, its model (name, version,
+`config_hash`) and the provenance its forecasts were scored as (`live` or
+`backfilled`). A score run's accuracy artifact lists each run it scored this way, beside
+the lineage blocks of its `duk` reads, so the accuracy rows trace to the forecasts
+behind them (norn invariant 6). Every other input is a `norn_state` or a lineage block,
+as before. A run `norn score` writes also states its `purpose`: `score`, or
+`rescore_pending` for a run that scores targets left pending once fu's delisting return
+is loaded ([ADR 0040 §8](../adr/0040-forecast-point-in-time-rules.md)). A compute run
+has none, and a run with a purpose writes only targets, the pending register, accuracy
+and diagnostics.
+
 The manifest's paths are relative to the artifact directory. An exposure file's
 `model=` path segment is `<name>.<version>` (`model=us_equity_v1.1`; ADR 0026,
 amendment); the loader identifies the model by the manifest's `model` object (name,

@@ -170,3 +170,22 @@ from one method), and the owner wants that without a schema change (RV7).
 
 - Column lists and the canonical model document: the schemas at VM-A2.
 - norn's commands and run state: norn's ADRs and roadmap.
+
+## Amendment (2026-12-16): a score run names the runs it scored
+
+A `norn score` run reads earlier forecast runs' artifacts from disk, not through
+`duk`, so its inputs were neither a lineage block nor a `norn_state`. Contract 1 gains
+a third kind of input, additively: `norn_run`, with the scored run's `run_id`, the
+sha256 of its `manifest.json`, its model (name, version, `config_hash`) and the
+provenance its forecasts were scored as. A score run's accuracy artifact lists every
+run it scored this way, beside its reads' lineage blocks
+([schemas README](../schemas/README.md)). `contract_version` stays 1: every manifest
+valid before is valid now, and the loader stores the inputs as it stores the others.
+
+The same amendment adds an optional top-level `purpose`, `score` or `rescore_pending`,
+which only a score run carries. The loader keys the pending rescoring of ADR 0040 §8 off
+`rescore_pending` rather than inferring it from the rows. A run with a purpose writes
+only `security_target`, `aggregate_target`, `pending_target`, `accuracy` and
+`diagnostic`. The contract keeps accuracy out of a realized-set run, so a score run is
+two runs: its targets with model null, and its accuracy per model, each with the same
+purpose.

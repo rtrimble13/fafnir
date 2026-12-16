@@ -995,11 +995,12 @@ VM-A7; norn VM-A8.
   (fu's M9, or any later fu run), the target becomes resolvable:
   1. `fafnir forecast status` counts `pending_resolvable`: pending rows whose
      delisting return `duk factor specific` now serves.
-  2. The nightly plan ([VM-A12](#what-a-night-does)) asks for `norn score
-     --pending`, which writes a realized-set run (`run_type backfill`, manifest
-     `purpose: rescore_pending`) holding only the resolved target rows, the
-     affected aggregate targets, and recomputed accuracy rows for each affected
-     `origin_month`.
+  2. The nightly plan ([VM-A12](#what-a-night-does)) asks for a rescoring `norn
+     score` (manifest `purpose: rescore_pending`, contract 1's amendment of
+     2026-12-16), which writes two runs: a realized-set run holding the resolved
+     target rows and the affected aggregate targets, and, per model, a run of
+     recomputed accuracy rows for each affected `origin_month` (the contract keeps
+     accuracy out of a realized-set run).
   3. The load sets `resolved_run_id` and `resolved_at`, replaces the accuracy
      rows, and leaves the earlier target files current: the reader keeps the
      latest-loaded row per key.
