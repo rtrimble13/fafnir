@@ -817,6 +817,12 @@ den/num), and `detail` then carries `split_price_factor` and `post_split_close`.
 A flag there with a pre-split-looking amount is `dividend_split_basis_suspect`'s
 case: restate the amount (below).
 
+**A mutual fund first:** if the closes before the ex-date carry six decimals, the
+fund's history is FMP's distribution-adjusted NAV before a seam (#381), and the
+distribution exceeds an *adjusted* close. `fafnir prices fund-seams --symbol <SYM>`
+says so (verdict `seam`); repair with `prices unadjust-fund` (operations.md), then
+resolve the flag.
+
 **Resolve when** it is a genuine special or liquidating distribution (these exist,
 and are large). Verify against the vendor payload and the price around the
 ex-date. **Escalate otherwise**: a dividend an order of magnitude over the price

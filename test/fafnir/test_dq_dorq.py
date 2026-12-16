@@ -313,9 +313,11 @@ def _sessions(db, start=dt.date(2023, 1, 3), end=dt.date(2024, 12, 31)):
     ]
 
 
-def _walk(db, sid, days, start=50.0, seed=1, bad=None):
+def _walk(db, sid, days, start=50.0, seed=1, bad=None, write_from=None):
     """A quiet random walk on ~1M shares a day. ``bad`` maps a date to a factor
-    the whole bar is multiplied by: a bad print, which the series reverts from."""
+    the whole bar is multiplied by: a bad print, which the series reverts from.
+    ``write_from`` writes only the bars from that date: the next session's load,
+    which leaves the older bars' ``loaded_at`` as it was."""
     state = seed
     price = start
     rows = []
@@ -336,6 +338,8 @@ def _walk(db, sid, days, start=50.0, seed=1, bad=None):
                 "volume": 1_000_000 + (state % 200_000),
             }
         )
+    if write_from is not None:
+        rows = [r for r in rows if r["trade_date"] >= write_from]
     repo.upsert_daily_prices(db, rows)
 
 
@@ -1108,7 +1112,7 @@ def test_a_skipped_night_leaves_nothing_out_of_the_next_nights_pass(
     skipped = dorq.run(db, settings, "NASDAQ", shadow=True)
     assert skipped.judged_by is not None
 
-    _walk(db, old, days[:301])
+    _walk(db, old, days[:301], write_from=days[300])
     _walk(db, new, days[:301], seed=3, bad={days[100]: 3.0})
     out = dorq.run(db, settings, "NASDAQ", shadow=True)
     assert out.judged_by is None and out.window.as_of == days[300]
@@ -1166,7 +1170,7 @@ def _backfill_world(db, fake_dorq, tmp_path, monkeypatch):
 
     new = _mk(db, "DQBFN")
     _walk(db, new, days[:301], seed=3, bad={days[100]: 3.0})
-    _walk(db, old, days[:301])
+    _walk(db, old, days[:301], write_from=days[300])
     _emit(
         fake_dorq,
         [
@@ -1207,6 +1211,9 @@ def test_a_new_securitys_history_behind_the_window_is_judged(
         "security_ids": [new],
         "before": since.isoformat(),
         "reports": 1,
+        # Minted since, so its older bars were all loaded since too.
+        "reasons": {"new": 1, "loaded": 1},
+        "deliberate": 1,
     }
     assert out.backfill == expected
     assert (
@@ -1227,7 +1234,8 @@ def test_a_new_securitys_history_behind_the_window_is_judged(
     assert sent == {str(new)}
 
     # The next night it is not new.
-    _walk(db, old, days[:302])
+    _walk(db, old, days[:302], write_from=days[301])
+    _walk(db, new, days[:302], seed=3, bad={days[100]: 3.0}, write_from=days[301])
     nxt = dorq.run(db, settings, "NASDAQ", shadow=True)
     assert nxt.backfill["securities"] == 0
     assert len((fake_dorq.parent / "calls.txt").read_text().splitlines()) == 3
@@ -1262,7 +1270,7 @@ def test_the_queue_run_takes_the_pass_too(db, fake_dorq, tmp_path, monkeypatch):
 
 
 @pytest.mark.integration
-def test_over_the_cap_the_pass_is_skipped_with_a_warning(
+def test_over_the_cap_the_pass_judges_none_and_says_which_it_left_out(
     db, fake_dorq, tmp_path, monkeypatch, caplog
 ):
     import dataclasses
@@ -1275,9 +1283,136 @@ def test_over_the_cap_the_pass_is_skipped_with_a_warning(
     assert "dorq_backfill_max" in caplog.text
     assert out.backfill["securities"] == 1
     assert out.backfill["security_ids"] == []
-    assert out.backfill["skipped"] == "over dorq_backfill_max (0)"
+    assert out.backfill["left_out"] == [new]
     assert _reports(out.shadow_file) == [("dorq_bad_print", new, days[298].isoformat())]
     assert len((fake_dorq.parent / "calls.txt").read_text().splitlines()) == 1
+
+
+@pytest.mark.integration
+def test_over_the_cap_deliberate_rewrites_go_first_then_the_most_bars(
+    db, fake_dorq, tmp_path, monkeypatch
+):
+    """DE-24: a capped pass takes an operator's or a correction's rewrite before a
+    vendor's own revisions, and among those the security with most bars written."""
+    import dataclasses
+
+    days = _sessions(db)
+    few, many, edited = (_mk(db, n) for n in ("DQCPF", "DQCPM", "DQCPE"))
+    for i, sid in enumerate((few, many, edited)):
+        _walk(db, sid, days[:300], seed=i + 1)
+    settings = dorq.DorqSettings(path=str(fake_dorq), shadow_dir=str(tmp_path / "sh"))
+    dorq.write_watermark(db, dorq.WATERMARK_SHADOW, days[290])
+    dorq.run(db, settings, "NASDAQ", shadow=True)
+
+    for i, sid in enumerate((few, many, edited)):
+        _walk(db, sid, days[:301], seed=i + 1, write_from=days[300])
+    _walk(db, few, days[:45], seed=1, write_from=days[40])  # 5 older bars
+    _walk(db, many, days[:300], seed=2, write_from=days[10])
+    repo.delete_operator_bars(
+        db, security_id=edited, trade_dates=[days[50]], note="bad", created_by="t"
+    )
+
+    window = dorq.nightly_window(db, "NASDAQ", 260, dorq.WATERMARK_SHADOW)
+    order = dorq.rewritten(db, dorq.WATERMARK_SHADOW, window)
+    assert [c.security_id for c in order] == [edited, many, few]
+    assert order[0].reasons == {"override"} and order[0].deliberate
+    assert order[1].reasons == {"loaded"} and not order[1].deliberate
+    assert order[1].bars > order[2].bars > 0
+
+    capped = dataclasses.replace(settings, backfill_max=2)
+    out = dorq.run(db, capped, "NASDAQ", shadow=True)
+    assert out.backfill["security_ids"] == [edited, many]
+    assert out.backfill["left_out"] == [few]
+    assert out.backfill["reasons"] == {"override": 1, "loaded": 2}
+    assert out.backfill["deliberate"] == 1
+
+
+@pytest.mark.integration
+def test_a_vendor_rewrite_behind_the_window_puts_its_security_in_the_pass(
+    db, fake_dorq, tmp_path
+):
+    """DE-24 (#273): on 2026-11-20 `vendor correct` rewrote 351 securities'
+    histories and the next night's pass took none of them. A correction, its
+    revert, a merge and a re-pull of older bars each put the security in."""
+    days = _sessions(db)
+    names = ("DQVCC", "DQVCR", "DQVMS", "DQVMV", "DQVRP", "DQVQT", "DQVWN")
+    corrected, reverted, survivor, victim, repulled, quiet, inside = (
+        _mk(db, n) for n in names
+    )
+    for i, sid in enumerate((corrected, reverted, survivor, quiet, inside, repulled)):
+        _walk(db, sid, days[:300], seed=i + 1)
+    # A duplicate holding an older era the survivor lacks.
+    _walk(db, victim, days[:300], seed=4)
+    db.execute(
+        "DELETE FROM core.daily_price WHERE security_id = %s AND trade_date >= %s",
+        (victim, days[60]),
+    )
+    db.execute(
+        "DELETE FROM core.daily_price WHERE security_id = %s AND trade_date < %s",
+        (survivor, days[60]),
+    )
+    # A correction made before the last night, reverted after it.
+    old_bar = repo.stored_bars(db, reverted, days[30], days[30])[0]
+    repo.upsert_daily_prices(
+        db,
+        [{**old_bar, "security_id": reverted, "volume": 7}],
+        source="sharadar",
+        correct=True,
+        reason="reconcile_divergence",
+    )
+    settings = dorq.DorqSettings(path=str(fake_dorq), shadow_dir=str(tmp_path / "sh"))
+    dorq.write_watermark(db, dorq.WATERMARK_SHADOW, days[290])
+    dorq.run(db, settings, "NASDAQ", shadow=True)
+
+    for i, sid in enumerate((corrected, reverted, survivor, quiet, inside, repulled)):
+        _walk(db, sid, days[:301], seed=i + 1, write_from=days[300])
+    # vendor correct: another vendor's bars over a window of FMP's.
+    bars = repo.stored_bars(db, corrected, days[20], days[25])
+    repo.upsert_daily_prices(
+        db,
+        [{**b, "security_id": corrected, "volume": 9} for b in bars],
+        source="sharadar",
+        correct=True,
+        reason="reconcile_divergence",
+    )
+    # The revert of the older correction: its old row back, its old loaded_at.
+    db.execute(
+        "UPDATE ops.vendor_correction SET reverted_at = now(), reverted_by = 't'"
+        " WHERE security_id = %s",
+        (reverted,),
+    )
+    db.execute(
+        "UPDATE core.daily_price SET loaded_at = now() - interval '30 days'"
+        " WHERE security_id = %s",
+        (reverted,),
+    )
+    # A merge: the victim's older era moves onto the survivor.
+    report = repo.merge_security(db, victim_id=victim, survivor_id=survivor, force=True)
+    assert report.bars_moved == 60
+    # A re-pull of one security's whole history.
+    _walk(db, repulled, days[:301], seed=6)
+    # A bar rewritten inside the window: the nightly run judges it itself.
+    _walk(db, inside, days[:301], seed=5, write_from=days[296])
+
+    window = dorq.nightly_window(db, "NASDAQ", 260, dorq.WATERMARK_SHADOW)
+    found = {
+        c.security_id: c for c in dorq.rewritten(db, dorq.WATERMARK_SHADOW, window)
+    }
+    assert set(found) == {corrected, reverted, survivor, repulled}
+    assert found[corrected].reasons == {"correction", "loaded"}
+    assert found[corrected].bars == len(bars)
+    assert found[reverted].reasons == {"correction"}
+    assert found[survivor].reasons == {"merge"}
+    assert found[repulled].reasons == {"loaded"}
+    assert found[repulled].bars == len([d for d in days[:301] if d < window.since])
+    merge = db.fetchone(
+        "SELECT params, window_from, rows_inserted FROM ops.ingestion_run"
+        " WHERE source = 'operator' AND endpoint = %s",
+        (repo.MERGE_BARS_ENDPOINT,),
+    )
+    assert merge["params"]["survivor_id"] == survivor
+    assert merge["params"]["victim_id"] == victim
+    assert merge["window_from"] == days[0] and merge["rows_inserted"] == 60
 
 
 @pytest.mark.integration
@@ -1332,7 +1467,7 @@ def test_an_operator_rewrite_behind_the_window_puts_its_security_in_the_pass(
         " WHERE override_id = %s",
         (undone,),
     )
-    _walk(db, quiet, days[:301], seed=6)  # the next session
+    _walk(db, quiet, days[:301], seed=6, write_from=days[300])  # the next session
 
     window = dorq.nightly_window(db, "NASDAQ", 260, dorq.WATERMARK_SHADOW)
     assert dorq.backfill_securities(db, dorq.WATERMARK_SHADOW, window) == sorted(

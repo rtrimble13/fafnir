@@ -50,6 +50,7 @@ from typing import Iterable, Iterator, Optional, Sequence
 
 from psycopg import sql
 
+from fafnir.db import repository as repo
 from fafnir.db.connection import Database
 from fafnir.dq.checks import NAV_LAGGING_ASSET_TYPES, NAV_PRICED_PREDICATE
 from fafnir.logging_config import get_logger
@@ -1280,22 +1281,60 @@ def stream_copy(
 # its first night. Without this pass dorq never would.
 
 
-def backfill_securities(db: Database, endpoint: str, window: Window) -> list[int]:
-    """The securities whose history before ``window`` is new or was rewritten since
-    the run for the previous night started (:func:`previous_night_start`).
+#: Why a security's history before the window is judged again (:func:`rewritten`).
+#: The first four are deliberate writes, an operator's or a vendor correction's;
+#: ``loaded`` is any other write of an older bar, a vendor's own revision or a
+#: re-pull. Over ``[dq] dorq_backfill_max`` the deliberate ones go first
+#: (:data:`BACKFILL_FIRST`).
+BACKFILL_REASONS = ("new", "override", "correction", "merge", "loaded")
+BACKFILL_FIRST = frozenset({"new", "override", "correction", "merge"})
 
-    * **New:** minted since (``core.security.first_seen_at``), with bars before the
+#: The ``ops.ingestion_run`` endpoint a merge that moves bars records
+#: (:func:`fafnir.db.repository.merge_security`): the only dated trace a merge
+#: leaves, since the bars it moves keep their own ``loaded_at``.
+MERGE_ENDPOINT = repo.MERGE_BARS_ENDPOINT
+
+
+@dataclass(frozen=True)
+class Rewritten:
+    """A security whose history before a night's window is new or was rewritten
+    since the previous night started, and why (:data:`BACKFILL_REASONS`).
+    ``bars`` counts its bars before the window written since (reason ``loaded``)."""
+
+    security_id: int
+    reasons: frozenset
+    bars: int = 0
+
+    @property
+    def deliberate(self) -> bool:
+        return bool(self.reasons & BACKFILL_FIRST)
+
+
+def rewritten(db: Database, endpoint: str, window: Window) -> list[Rewritten]:
+    """The securities whose history before ``window`` is new or was rewritten since
+    the run for the previous night started (:func:`previous_night_start`), in the
+    order a capped pass takes them (:func:`backfill`).
+
+    * **new:** minted since (``core.security.first_seen_at``), with bars before the
       window. A listing with no older bars is the window's alone.
-    * **Rewritten:** an operator override made or revoked since, on a date before
+    * **override:** an operator override made or revoked since, on a date before
       the window: ``prices delete|shift|rescale``, ``actions add|delete|redate``,
       ``security split-history`` -- the source, and the destination its overrides
       name.
+    * **correction:** a ``vendor correct`` of a bar before the window made or
+      reverted since (``ops.vendor_correction``). A revert puts the old row back
+      with its old ``loaded_at``, so only this record dates it.
+    * **merge:** a ``security merge``, ``merge-rename``, ``dedupe`` or merge across
+      vendors that moved bars onto it since (the run :func:`merge_security
+      <fafnir.db.repository.merge_security>` records). The bars it moves keep their
+      ``loaded_at``.
+    * **loaded:** any bar before the window written since
+      (``core.daily_price.loaded_at``): a vendor revising its own history, a
+      re-pull, a gap fill, a correction's new rows.
 
-    Not caught: ``security merge`` (and ``merge-rename``, ``dedupe``), which moves
-    one security's bars onto another and leaves no dated record; nor a history
-    re-pulled for a security that already had one. Those want ``--full``.
-
-    Empty on the first night, and on a ``--full`` window: there is no "before".
+    Deliberate rewrites come first, then the rest by how many older bars were
+    written, most first; ties by security. Empty on the first night, and on a
+    ``--full`` window: there is no "before".
     """
     horizon = window.since or window.bars_from
     if window.as_of is None or horizon is None:
@@ -1309,22 +1348,59 @@ def backfill_securities(db: Database, endpoint: str, window: Window) -> list[int
             SELECT security_id, detail FROM ops.operator_override
              WHERE (created_at > %(after)s OR revoked_at > %(after)s)
                AND key_date < %(horizon)s
+        ),
+        why AS (
+            SELECT s.security_id, 'new' AS reason, 0::bigint AS bars
+              FROM core.security s
+             WHERE s.first_seen_at > %(after)s
+               AND EXISTS (SELECT 1 FROM core.daily_price p
+                            WHERE p.security_id = s.security_id
+                              AND p.trade_date < %(horizon)s)
+            UNION ALL
+            SELECT security_id, 'override', 0 FROM touched
+            UNION ALL
+            SELECT (detail->'split'->>'destination_security_id')::bigint,
+                   'override', 0
+              FROM touched
+             WHERE detail->'split'->>'destination_security_id' IS NOT NULL
+            UNION ALL
+            SELECT security_id, 'correction', 0 FROM ops.vendor_correction
+             WHERE target = 'daily_price' AND key_date < %(horizon)s
+               AND (corrected_at > %(after)s OR reverted_at > %(after)s)
+            UNION ALL
+            SELECT (params->>'survivor_id')::bigint, 'merge', 0
+              FROM ops.ingestion_run
+             WHERE source = 'operator' AND endpoint = %(merge)s
+               AND status = 'success' AND started_at > %(after)s
+               AND (params->>'first_date')::date < %(horizon)s
+            UNION ALL
+            SELECT security_id, 'loaded', count(*)
+              FROM core.daily_price
+             WHERE trade_date < %(horizon)s AND loaded_at > %(after)s
+             GROUP BY security_id
         )
-        SELECT s.security_id FROM core.security s
-         WHERE s.first_seen_at > %(after)s
-           AND EXISTS (SELECT 1 FROM core.daily_price p
-                        WHERE p.security_id = s.security_id
-                          AND p.trade_date < %(horizon)s)
-        UNION
-        SELECT security_id FROM touched
-        UNION
-        SELECT (detail->'split'->>'destination_security_id')::bigint FROM touched
-         WHERE detail->'split'->>'destination_security_id' IS NOT NULL
-        ORDER BY 1
+        SELECT w.security_id, array_agg(DISTINCT w.reason) AS reasons,
+               max(w.bars) AS bars
+          FROM why w
+          JOIN core.security s ON s.security_id = w.security_id
+         GROUP BY w.security_id
         """,
-        {"after": after, "horizon": horizon},
+        {"after": after, "horizon": horizon, "merge": MERGE_ENDPOINT},
     )
-    return [int(r["security_id"]) for r in rows]
+    out = [
+        Rewritten(
+            security_id=int(r["security_id"]),
+            reasons=frozenset(r["reasons"]),
+            bars=int(r["bars"] or 0),
+        )
+        for r in rows
+    ]
+    return sorted(out, key=lambda c: (not c.deliberate, -c.bars, c.security_id))
+
+
+def backfill_securities(db: Database, endpoint: str, window: Window) -> list[int]:
+    """The securities :func:`rewritten` names, in order of security."""
+    return sorted(c.security_id for c in rewritten(db, endpoint, window))
 
 
 def report_date(record: dict) -> Optional[dt.date]:
@@ -1533,40 +1609,55 @@ def backfill(
     settings: DorqSettings,
     exchange_code: str,
     window: Window,
-    security_ids: Sequence[int],
+    candidates: Sequence,
     records: Sequence[dict],
 ) -> tuple[list[dict], dict]:
-    """Judge the whole history of ``security_ids`` and add what it finds before the
-    window to the night's ``records``. Returns the records and what the pass did,
-    for the run's ``params``.
+    """Judge the whole history of ``candidates`` (:class:`Rewritten`, or bare
+    security ids) and add what it finds before the window to the night's
+    ``records``. Returns the records and what the pass did, for the run's
+    ``params``.
 
     It is the call ``dq recheck`` makes: every bar of those securities, no
     ``--since``. Of its reports it keeps those dated before the window -- the
     window's own dates are the nightly run's to judge, with the context it had --
     less :data:`BACKFILL_LEFT_OUT`, and less any the night already holds.
 
-    Above ``settings.backfill_max`` securities it logs a warning and judges none.
+    It judges at most ``settings.backfill_max`` securities, the first in the order
+    given (:func:`rewritten`'s: deliberate rewrites, then the most bars written),
+    logs a warning naming how many it left out, and records them in ``left_out``.
     """
     before = window.since or window.bars_from
+    rewrites = [
+        c if isinstance(c, Rewritten) else Rewritten(int(c), frozenset())
+        for c in candidates
+    ]
+    reasons: dict[str, int] = {}
+    for c in rewrites:
+        for why in c.reasons:
+            reasons[why] = reasons.get(why, 0) + 1
+    taken = rewrites[: max(settings.backfill_max, 0)]
+    left = rewrites[len(taken) :]
+    security_ids = [c.security_id for c in taken]
     info: dict = {
-        "securities": len(security_ids),
-        "security_ids": list(security_ids),
+        "securities": len(rewrites),
+        "security_ids": security_ids,
         "before": before.isoformat() if before else None,
         "reports": 0,
+        "reasons": {k: reasons[k] for k in BACKFILL_REASONS if k in reasons},
+        "deliberate": sum(1 for c in rewrites if c.deliberate),
     }
-    if not security_ids or before is None:
-        return list(records), info
-    if len(security_ids) > settings.backfill_max:
+    if left:
+        info["left_out"] = [c.security_id for c in left]
         logger.warning(
             "dorq: %d securities have new or rewritten history before %s, over "
-            "[dq] dorq_backfill_max (%d): their history is not judged tonight. "
+            "[dq] dorq_backfill_max (%d): the history of %d is not judged tonight. "
             "A universe rebuild wants `fafnir dq run --engine dorq --full`.",
-            len(security_ids),
+            len(rewrites),
             before,
             settings.backfill_max,
+            len(left),
         )
-        info["security_ids"] = []
-        info["skipped"] = f"over dorq_backfill_max ({settings.backfill_max})"
+    if not security_ids or before is None:
         return list(records), info
     result = run_dorq(
         db,
@@ -1856,7 +1947,7 @@ def run(
     stopped.
 
     A nightly run then judges the history before its window that is new or was
-    rewritten (:func:`backfill_securities`, :func:`backfill`), and records which
+    rewritten (:func:`rewritten`, :func:`backfill`), and records which
     securities in ``params.backfill``. A failure there fails the run, so the
     watermark stays and the next night takes the same securities again.
 
@@ -1904,7 +1995,7 @@ def run(
                 settings,
                 exchange_code,
                 window,
-                backfill_securities(db, endpoint, window),
+                rewritten(db, endpoint, window),
                 records,
             )
         shadow_file = None
