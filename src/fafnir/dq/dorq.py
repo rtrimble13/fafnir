@@ -114,6 +114,105 @@ WATERMARK_SOURCE = "dorq"
 WATERMARK_QUEUE = "dq-run"
 WATERMARK_SHADOW = "dq-shadow"
 
+#: The market reference dorq judges each move net of (``--market``; DE-25): SPDR's
+#: S&P 500 ETF, the most traded US fund, listed since 1993 and never split, so its
+#: raw closes are a level series back to the start of the warehouse. Its ex-dates
+#: drop it by a quarterly dividend of about 0.3%, inside a day's ordinary move.
+DEFAULT_MARKET = "SPY"
+
+#: A fund's family (``peer_group`` in ``--meta``; DE-25) is the sponsor's brand
+#: that starts its name (:func:`fund_family`). The brands of more than one word,
+#: longest first, so "First Trust" is not "First".
+FAMILY_BRANDS = (
+    "abrdn",
+    "allspring",
+    "american century",
+    "angel oak",
+    "cohen & steers",
+    "eaton vance",
+    "first trust",
+    "flaherty & crumrine",
+    "franklin templeton",
+    "global x",
+    "goldman sachs",
+    "john hancock",
+    "kayne anderson",
+    "leverage shares",
+    "liberty all-star",
+    "neuberger berman",
+    "state street",
+    "t. rowe price",
+    "tuttle capital",
+    "volatility shares",
+    "western asset",
+)
+
+#: Brands named inside the name rather than at its start: "Financial Select
+#: Sector SPDR Fund" is State Street's SPDR family, as "SPDR S&P 500 ETF Trust" is.
+FAMILY_INSIDE = ("spdr",)
+
+#: First words that name no sponsor: a name that starts with one has no family.
+FAMILY_NOT_A_BRAND = frozenset(
+    {
+        "the", "a", "us", "u.s.", "usa", "s&p", "msci", "ftse", "dow", "nasdaq",
+        "russell", "ultra", "ultrashort", "ultrapro", "daily", "short", "long",
+        "inverse", "leveraged", "etf", "etn", "fund", "trust", "series", "index",
+        "1x", "2x", "3x", "-1x", "-2x", "-3x", "gold", "silver", "oil", "bitcoin",
+        "ether", "ethereum", "crypto", "global", "international", "emerging",
+        "high", "low", "total", "core", "select", "first", "new", "american",
+    }
+)  # fmt: skip
+
+#: A family with fewer members is none: DQ601's sibling evidence needs siblings,
+#: and a pair sharing a first word is as often chance as a sponsor.
+FAMILY_MIN_MEMBERS = 3
+
+
+def fund_family(name: Optional[str]) -> Optional[str]:
+    """The sponsor's brand a fund's name starts with, lower case: "ProShares
+    UltraPro QQQ" is ``proshares``, "First Trust Dow Jones Internet Index Fund"
+    ``first trust``, "Technology Select Sector SPDR Fund" ``spdr``, "The Gabelli
+    Equity Trust" ``gabelli``. None for a name that starts with no brand (:data:`FAMILY_NOT_A_BRAND`).
+
+    A derivation, since no vendor field holds the sponsor: core.security has the
+    vendor's name and Sharadar's TICKERS no sponsor column. A family is passed
+    only with :data:`FAMILY_MIN_MEMBERS` (:func:`fund_families`)."""
+    if not name:
+        return None
+    text = " ".join(name.lower().replace(",", " ").split())
+    if text.startswith("the "):
+        text = text[4:]
+    for brand in FAMILY_BRANDS:
+        if text == brand or text.startswith(brand + " "):
+            return brand
+    words = text.split(" ")
+    for brand in FAMILY_INSIDE:
+        if brand in words:
+            return brand
+    first = words[0]
+    if first in FAMILY_NOT_A_BRAND or len(first) < 3 or not first[0].isalpha():
+        return None
+    return first
+
+
+def fund_families(rows: Iterable[dict]) -> dict[int, str]:
+    """``{security_id: family}`` for the funds of ``rows`` (``security_id``,
+    ``name``, ``is_fund_like``) whose family has :data:`FAMILY_MIN_MEMBERS` or more
+    members among them."""
+    named = {
+        int(r["security_id"]): fund_family(r["name"]) for r in rows if r["is_fund_like"]
+    }
+    size: dict[str, int] = {}
+    for fam in named.values():
+        if fam:
+            size[fam] = size.get(fam, 0) + 1
+    return {
+        sid: fam
+        for sid, fam in named.items()
+        if fam and size[fam] >= FAMILY_MIN_MEMBERS
+    }
+
+
 # Columns of the temporary table, in the order the fafnir format names them.
 _FLAG_COLUMNS = ("security_id", "table_name", "record_key", "check_name", "severity")
 
@@ -144,6 +243,9 @@ class DorqSettings:
     #: Where Sharadar's bulk files are (``[sharadar] bulk_dir``): the statements
     #: run reads the ACTIONS file SF1's share counts were stored by (DE-15).
     sharadar_bulk_dir: str = ""
+    #: The ticker whose raw bars go to dorq as ``--market`` (``[dq] dorq_market``,
+    #: DE-25); empty sends none. See :func:`write_market`.
+    market: str = DEFAULT_MARKET
 
     def base_args(self, config: Optional[str] = None) -> list[str]:
         """``dorq check`` with ``config`` (the bars run's by default)."""
@@ -168,6 +270,7 @@ def settings_from(cfg) -> DorqSettings:
         work_dir=cfg.dorq_work_dir,
         statements_info=cfg.dorq_statements_info,
         sharadar_bulk_dir=cfg.sharadar_bulk_dir,
+        market=cfg.dorq_market,
     )
 
 
@@ -570,8 +673,10 @@ def export_context(
     workdir: Path,
     exchange_code: str,
     security_ids: Optional[Sequence[int]] = None,
+    market: str = DEFAULT_MARKET,
 ) -> dict[str, Path]:
-    """Write the calendar, corporate actions and security metadata dorq reads.
+    """Write the calendar, corporate actions, security metadata and market
+    reference dorq reads.
 
     The calendar is ``ref.trading_calendar`` for the venue -- the same sessions
     `gap` judges against. Actions are ``core.corporate_action`` as stored: dorq
@@ -579,7 +684,9 @@ def export_context(
     tell a split that is right from one that is misdated, inverted or applied
     twice (DQ701-DQ704). The metadata carries ``nav_priced`` by the loader's own
     rule (:data:`fafnir.dq.checks.NAV_PRICED_PREDICATE`), which dorq's profiles
-    match on.
+    match on, and a fund's family as ``peer_group`` (:func:`fund_families`). The
+    market is ``market``'s raw bars (:func:`write_market`), under ``"market"``
+    when a security holds the ticker; ``""`` writes none.
     """
     paths = {
         "calendar": workdir / "calendar.csv",
@@ -601,6 +708,24 @@ def export_context(
 
     write_actions(db, paths["actions"], security_ids)
 
+    # Families over the whole security master, so a pass over a few securities
+    # names the same family a night over every one does.
+    families = fund_families(db.fetchall("""
+            SELECT s.security_id,
+                   COALESCE(s.company_name, v.name) AS name,
+                   (s.asset_type IN ('etf', 'fund') OR s.is_etf OR s.is_fund)
+                       AS is_fund_like
+              FROM core.security s
+              LEFT JOIN LATERAL (
+                  SELECT vs.name FROM core.security_vendor_xref x
+                    JOIN core.vendor_security vs
+                      ON vs.vendor = x.vendor AND vs.vendor_key = x.vendor_key
+                   WHERE x.security_id = s.security_id AND vs.name IS NOT NULL
+                   ORDER BY x.valid_to IS NULL DESC, x.valid_from DESC,
+                            vs.vendor_table
+                   LIMIT 1
+              ) v ON TRUE
+            """))
     where, params = _scope(security_ids, "s")
     meta = db.fetchall(
         f"""
@@ -614,18 +739,63 @@ def export_context(
     )
     write_csv(
         paths["meta"],
-        ("security_id", "asset_type", "nav_priced", "exchange"),
+        META_COLUMNS,
         (
             (
                 r["security_id"],
                 r["asset_type"],
                 "true" if r["nav_priced"] else "false",
                 r["exchange_code"],
+                families.get(int(r["security_id"])),
             )
             for r in meta
         ),
     )
+    if market:
+        market_id = repo.resolve_security_id(db, market)
+        if market_id is None:
+            logger.warning(
+                "dorq: no security holds the market ticker %s ([dq] dorq_market); "
+                "the run judges moves without the market",
+                market,
+            )
+        elif write_market(db, workdir / "market.csv", market_id):
+            paths["market"] = workdir / "market.csv"
     return paths
+
+
+#: The ``--meta`` columns of a bars run, in dorq's names (doc/dorq.md, Export).
+#: ``tick_size`` is not among them: fafnir holds no tick, and dorq's own, from the
+#: date and price (Rule 612's grid), is the one a tick column would repeat.
+META_COLUMNS = ("security_id", "asset_type", "nav_priced", "exchange", "peer_group")
+
+
+def write_market(db: Database, path: Path, security_id: int) -> int:
+    """The market reference's raw bars, all of them, in the shape of the bars
+    input: what ``--market`` reads (DE-25). Returns the rows written."""
+    rows = db.fetchall(
+        """
+        SELECT security_id, trade_date, open, high, low, close, volume
+          FROM core.daily_price WHERE security_id = %s ORDER BY trade_date
+        """,
+        (security_id,),
+    )
+    return write_csv(
+        path,
+        ("security_id", "trade_date", "open", "high", "low", "close", "volume"),
+        (
+            (
+                r["security_id"],
+                r["trade_date"],
+                r["open"],
+                r["high"],
+                r["low"],
+                r["close"],
+                r["volume"],
+            )
+            for r in rows
+        ),
+    )
 
 
 def bars_copy_statement(
@@ -711,7 +881,9 @@ def run_dorq(
     version = dorq_version(settings)
     require_supported(version)
     with work_dir(settings) as workdir:
-        paths = export_context(db, workdir, exchange_code, security_ids)
+        paths = export_context(
+            db, workdir, exchange_code, security_ids, market=settings.market
+        )
         args = settings.base_args() + [
             "-",
             "--format",
@@ -726,6 +898,8 @@ def run_dorq(
             "--meta",
             str(paths["meta"]),
         ]
+        if "market" in paths:
+            args += ["--market", str(paths["market"])]
         if window.as_of is not None:
             args += ["--as-of", window.as_of.isoformat()]
         if window.since is not None:
