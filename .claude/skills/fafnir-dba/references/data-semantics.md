@@ -511,3 +511,6 @@ ACTIONS stay events, and nothing converts them.
 > (`mart.v_corporate_action.split_kind`, `actions list` shows `spin factor`); `fafnir
 > actions mark-spins --dry-run --all` lists what is marked by evidence and what is
 > left to classify with `actions kind` (operations.md, "Marking spin factors").
+> A ratio below 1 on a spin-off's date is a reverse split, not a spin factor (#384);
+> a reverse split and a spin-off on one date are two rows, a share split and a spin
+> factor (0070, #392).

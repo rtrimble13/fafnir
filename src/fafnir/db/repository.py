@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Iterable, NamedTuple, Optional, Sequence
 
 import psycopg
@@ -1575,9 +1576,11 @@ def merge_security(
             "AND ex_date >= %s",
             (victim_id, actions_before),
         )
-    # Corporate actions carry UNIQUE (security_id, action_type, ex_date), so the
-    # victim's duplicates of actions the survivor already has must go before the
-    # repoint rather than aborting it.
+    # The victim's actions on a date where the survivor already has one of that type
+    # go before the repoint: the survivor's history wins on the date. Matched without
+    # the kind (the key since 0070, #392): a victim's spin factor beside a survivor's
+    # share split could be a second copy of a spin-off the survivor's row already
+    # folds in, and that is an operator's call, not a merge's.
     actions_dropped += db.execute(
         """
         DELETE FROM core.corporate_action v
@@ -3079,7 +3082,9 @@ def upsert_corporate_action(
     reports 0 rows and leaves `loaded_at` / `ingestion_run_id` alone, which is what
     makes "this run touched these securities" a true statement rather than "this
     run looked at these securities". A row is compared on its mutable columns only;
-    the three identity columns are the conflict key and cannot differ.
+    the key columns cannot differ. An ex-date that holds a share split and a spin
+    factor (0070, #392) is written on the writer's own row there, or else on the
+    share split.
 
     ``ingestion_run_id`` is updated too (it was not before), so it names the run
     that last *changed* the row -- the question anyone reading lineage is asking.
@@ -3115,14 +3120,19 @@ def upsert_corporate_action(
     ):
         tally("skipped_suppressed")
         return False
+    # The row this write lands on. An ex-date can hold a share split and a spin
+    # factor (0070, #392): a writer revises the row its own source holds there, and
+    # otherwise meets the share split, never an operator's spin factor beside it.
     existing = db.fetchone(
         f"""
         SELECT corporate_action_id, source, ingestion_run_id, loaded_at,
                {", ".join(_ACTION_VALUES)}
           FROM core.corporate_action
          WHERE security_id = %s AND action_type = %s AND ex_date = %s
+         ORDER BY source = %s DESC, split_kind = %s DESC
+         LIMIT 1
         """,
-        (security_id, action_type, ex_date),
+        (security_id, action_type, ex_date, source, SPLIT_KIND_SHARES),
     )
     if existing is not None and existing["source"] != source:
         differs = db.fetchval(
@@ -3168,6 +3178,29 @@ def upsert_corporate_action(
         if replaced:
             tally("corrected")
         return replaced > 0
+    if existing is not None:
+        # The writer's own row: revised in place, whatever its kind (a vendor's
+        # revision of a row marked spin_factor keeps the mark, 0048), and only when
+        # a value moved, so an unchanged reload reports nothing.
+        return (
+            db.execute(
+                f"""
+            UPDATE core.corporate_action
+               SET {", ".join(f"{f} = %s" for f in _ACTION_VALUES)},
+                   ingestion_run_id = %s, loaded_at = now()
+             WHERE corporate_action_id = %s
+               AND ({", ".join(_ACTION_VALUES)}) IS DISTINCT FROM
+                   ({", ".join(f"%s::{t}" for t in _ACTION_TYPES)})
+            """,
+                (
+                    *(values[f] for f in _ACTION_VALUES),
+                    ingestion_run_id,
+                    existing["corporate_action_id"],
+                    *(values[f] for f in _ACTION_VALUES),
+                ),
+            )
+            > 0
+        )
     return (
         db.execute(
             """
@@ -3176,32 +3209,7 @@ def upsert_corporate_action(
              declaration_date, split_numerator, split_denominator, dividend_amount,
              currency, source, ingestion_run_id, loaded_at)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
-        ON CONFLICT (security_id, action_type, ex_date) DO UPDATE SET
-            record_date = EXCLUDED.record_date,
-            payment_date = EXCLUDED.payment_date,
-            declaration_date = EXCLUDED.declaration_date,
-            split_numerator = EXCLUDED.split_numerator,
-            split_denominator = EXCLUDED.split_denominator,
-            dividend_amount = EXCLUDED.dividend_amount,
-            currency = EXCLUDED.currency,
-            ingestion_run_id = EXCLUDED.ingestion_run_id,
-            loaded_at = now()
-        WHERE core.corporate_action.source = EXCLUDED.source
-          AND (core.corporate_action.record_date,
-               core.corporate_action.payment_date,
-               core.corporate_action.declaration_date,
-               core.corporate_action.split_numerator,
-               core.corporate_action.split_denominator,
-               core.corporate_action.dividend_amount,
-               core.corporate_action.currency)
-              IS DISTINCT FROM
-              (EXCLUDED.record_date,
-               EXCLUDED.payment_date,
-               EXCLUDED.declaration_date,
-               EXCLUDED.split_numerator,
-               EXCLUDED.split_denominator,
-               EXCLUDED.dividend_amount,
-               EXCLUDED.currency)
+        ON CONFLICT (security_id, action_type, ex_date, split_kind) DO NOTHING
         """,
             (
                 security_id,
@@ -3480,16 +3488,27 @@ def corporate_action_by_id(db: Database, corporate_action_id: int) -> Optional[d
 
 
 def corporate_action_at(
-    db: Database, *, security_id: int, action_type: str, ex_date: date
+    db: Database,
+    *,
+    security_id: int,
+    action_type: str,
+    ex_date: date,
+    split_kind: Optional[str] = None,
 ) -> Optional[dict]:
+    """The action at a key, or None. An ex-date can hold a share split and a spin
+    factor (0070, #392): ``split_kind`` picks one, and without it the share split
+    comes first."""
     return db.fetchone(
         """
         SELECT corporate_action_id, action_type, ex_date, split_numerator,
                split_denominator, dividend_amount, source, split_kind
           FROM core.corporate_action
          WHERE security_id = %s AND action_type = %s AND ex_date = %s
+           AND (%s::text IS NULL OR split_kind = %s::text)
+         ORDER BY split_kind = 'shares' DESC
+         LIMIT 1
         """,
-        (security_id, action_type, ex_date),
+        (security_id, action_type, ex_date, split_kind, split_kind),
     )
 
 
@@ -3642,6 +3661,32 @@ SPIN_EVENT_NEAR_DAYS = 7
 #: The shape #283 counted candidates by: a ratio with a side of 1,000 or more. An
 #: upper bound on the spin factors: odd real splits and stock dividends have it too.
 SPIN_SHAPE_MIN = 1000
+#: A reverse ratio whose sides, in lowest terms, are both at most this is a round
+#: share consolidation (1:2, 1:3, 2:5), not a vendor's arithmetic (#384).
+SPIN_ROUND_SIDE_MAX = 10
+#: Why a candidate on a spin-off's ex-date is not marked (#384). A spin factor's
+#: ratio is (P_ex + value) / P_ex, above 1: the price falls by what was spun off.
+#: A ratio below 1 is a share consolidation, so the row is the date's share split
+#: (``reverse_split``: EXPE 1:2 and TripAdvisor, SBRA 1:3, ENOV 1:3 and ESAB), or a
+#: vendor's product of a consolidation and the spin factor (``combined``: MSI
+#: 400:1617, LDOS 81:200, HLT 250:513, DD 189:400), which an operator splits into a
+#: share split and a spin factor on the same date (0070, #392).
+SPIN_REASON_REVERSE = "reverse_split"
+SPIN_REASON_COMBINED = "combined"
+
+
+def _reverse_ratio_reason(numerator, denominator) -> Optional[str]:
+    """:data:`SPIN_REASON_REVERSE` or :data:`SPIN_REASON_COMBINED` for a ratio
+    below 1, None for any other."""
+    try:
+        ratio = Fraction(Decimal(numerator)) / Fraction(Decimal(denominator))
+    except (TypeError, ArithmeticError, ValueError):
+        return None
+    if ratio <= 0 or ratio >= 1:
+        return None
+    if max(ratio.numerator, ratio.denominator) <= SPIN_ROUND_SIDE_MAX:
+        return SPIN_REASON_REVERSE
+    return SPIN_REASON_COMBINED
 
 
 def spin_factor_candidates(
@@ -3653,15 +3698,21 @@ def spin_factor_candidates(
     - ``operator_note``: an operator row whose active add's note names a spin-off.
     - ``sharadar_spinoff``: an FMP row on the ex-date of a spin-off in Sharadar's
       ACTIONS (``core.vendor_security_event``, :data:`SPINOFF_ACTIONS`) of a key
-      linked to the security, open or closed.
+      linked to the security, open or closed, whose ratio is above 1, as a spin
+      factor's is. One below 1 is a share consolidation on the spin-off's date
+      (#384) and is left for an operator, with ``reason`` saying which kind
+      (:data:`SPIN_REASON_REVERSE`, :data:`SPIN_REASON_COMBINED`).
     - None: any other split with a side of :data:`SPIN_SHAPE_MIN` or more, or with a
       spin-off within :data:`SPIN_EVENT_NEAR_DAYS`: an odd split, a stock dividend,
       or a spin factor no rule can tell.
 
     Each row has ``event`` (the nearest spin-off event, or None), ``noted`` (the
-    add override's id and note, or None) and ``dividend_same_day``: a cash dividend
-    on the ex-date, the one case whose adjusted prices a marking moves (the dividend
-    is no longer re-based by the ratio). Rows already marked are not candidates.
+    add override's id and note, or None), ``reason`` (above, or None) and
+    ``dividend_same_day``: a cash dividend on the ex-date, the one case whose
+    adjusted prices a marking moves (the dividend is no longer re-based by the
+    ratio). Rows already marked are not candidates, and neither is a row whose kind
+    an operator set (``actions kind``, basis ``operator``): that decision is final,
+    so no later run undoes it (#384).
     """
     rows = db.fetchall(
         """
@@ -3672,6 +3723,10 @@ def spin_factor_candidates(
               JOIN core.security s USING (security_id)
              WHERE ca.action_type = 'split' AND ca.split_kind = %(shares)s
                AND (%(sid)s::bigint IS NULL OR ca.security_id = %(sid)s::bigint)
+               -- An operator's `actions kind` is final (#384).
+               AND NOT EXISTS (SELECT 1 FROM ops.split_kind_change k
+                                WHERE k.corporate_action_id = ca.corporate_action_id
+                                  AND k.basis = 'operator')
         ),
         spin AS (
             SELECT DISTINCT ON (x.corporate_action_id)
@@ -3745,6 +3800,7 @@ def spin_factor_candidates(
             if r["override_id"] is not None
             else None
         )
+        reason = None
         if noted is not None:
             basis = "operator_note"
         elif (
@@ -3752,7 +3808,8 @@ def spin_factor_candidates(
             and event["event_date"] == r["ex_date"]
             and r["source"] == "fmp"
         ):
-            basis = "sharadar_spinoff"
+            reason = _reverse_ratio_reason(r["split_numerator"], r["split_denominator"])
+            basis = "sharadar_spinoff" if reason is None else None
         else:
             basis = None
         out.append(
@@ -3765,12 +3822,68 @@ def spin_factor_candidates(
                 "split_denominator": r["split_denominator"],
                 "source": r["source"],
                 "basis": basis,
+                "reason": reason,
                 "event": event,
                 "noted": noted,
                 "dividend_same_day": bool(r["dividend_same_day"]),
             }
         )
     return out
+
+
+def spin_factors_to_recheck(
+    db: Database, *, security_id: Optional[int] = None
+) -> list[dict]:
+    """Rows ``actions mark-spins`` marked spin_factor (basis ``sharadar_spinoff``)
+    whose ratio is below 1: a share consolidation on the spin-off's date, which the
+    rule marks no longer (#384). Each has ``reason``
+    (:data:`SPIN_REASON_REVERSE`, :data:`SPIN_REASON_COMBINED`) and ``change_id``,
+    the marking's. A row an operator has since set by hand is not listed.
+
+    The repair is an operator's: ``actions kind --shares`` for the row, and for a
+    spin-off whose value the row does not carry, ``actions add --spin-factor`` on
+    the same date (#392).
+    """
+    rows = db.fetchall(
+        """
+        SELECT DISTINCT ON (ca.corporate_action_id)
+               ca.corporate_action_id, ca.security_id, s.primary_symbol, ca.ex_date,
+               ca.split_numerator, ca.split_denominator, ca.source,
+               k.change_id, k.basis
+          FROM core.corporate_action ca
+          JOIN core.security s USING (security_id)
+          JOIN ops.split_kind_change k USING (corporate_action_id)
+         WHERE ca.action_type = 'split' AND ca.split_kind = %(spin)s
+           AND ca.split_numerator < ca.split_denominator
+           AND (%(sid)s::bigint IS NULL OR ca.security_id = %(sid)s::bigint)
+         ORDER BY ca.corporate_action_id, k.change_id DESC
+        """,
+        {"spin": SPLIT_KIND_SPIN, "sid": security_id},
+    )
+    out = []
+    for r in rows:
+        if r["basis"] != "sharadar_spinoff":
+            continue  # the latest change is an operator's, or a note's
+        reason = _reverse_ratio_reason(r["split_numerator"], r["split_denominator"])
+        if reason is None:
+            continue
+        out.append(
+            {
+                k: r[k]
+                for k in (
+                    "corporate_action_id",
+                    "security_id",
+                    "primary_symbol",
+                    "ex_date",
+                    "split_numerator",
+                    "split_denominator",
+                    "source",
+                    "change_id",
+                )
+            }
+            | {"reason": reason}
+        )
+    return sorted(out, key=lambda r: (r["security_id"], r["ex_date"]))
 
 
 def suppressed_action_keys(
@@ -3933,7 +4046,8 @@ def add_operator_action(
     """Write a corporate action the feed has wrong or missing.
 
     Returns ``(corporate_action_id, override_id)``. Refuses a key that already holds
-    a row -- delete that one first, so the record says what was replaced -- and a
+    a row of the same kind -- delete that one first, so the record says what was
+    replaced; a spin factor beside the date's share split is no clash (#392) -- and a
     future ex-date, for the reason the loader refuses one (see the module docstring of
     fafnir.ingest.corporate_actions). ``split_kind`` is a split's
     (:data:`SPLIT_KINDS`): ``spin_factor`` for a spin-off stored as a split.
@@ -3962,14 +4076,27 @@ def add_operator_action(
             f"{ex_date} is in the future. A future ex-date back-adjusts today's "
             "prices for an event that has not happened; add it once it has gone ex."
         )
+    # A share split and a spin factor may share an ex-date (0070, #392): only a row
+    # of the same kind is in the way.
     existing = corporate_action_at(
-        db, security_id=security_id, action_type=action_type, ex_date=ex_date
+        db,
+        security_id=security_id,
+        action_type=action_type,
+        ex_date=ex_date,
+        split_kind=split_kind,
     )
     if existing is not None:
+        what = "spin factor" if split_kind == SPLIT_KIND_SPIN else action_type
         raise OverrideRefused(
-            f"Security {security_id} already has a {action_type} on {ex_date} "
+            f"Security {security_id} already has a {what} on {ex_date} "
             f"(corporate action {existing['corporate_action_id']}, source "
-            f"{existing['source']}). Delete it first with `fafnir actions delete`."
+            f"{existing['source']}). Delete it first with `fafnir actions delete`"
+            + (
+                ", or mark it a share split with `fafnir actions kind --shares` if "
+                "it is the date's share change."
+                if split_kind == SPLIT_KIND_SPIN
+                else "."
+            )
         )
     action_id = int(
         db.fetchval(
@@ -4056,6 +4183,7 @@ def redate_operator_action(
         security_id=row["security_id"],
         action_type=row["action_type"],
         ex_date=new_ex_date,
+        split_kind=row["split_kind"],
     )
     if clash is not None:
         raise OverrideRefused(
@@ -4554,13 +4682,12 @@ def revoke_price_edit(
         db, security_id=security_id, edit_id=edit_id
     )
     for r in [a for a in action_rows if a["operation"] == "add"]:
-        db.execute(
-            """
-            DELETE FROM core.corporate_action
-             WHERE security_id = %s AND action_type = %s AND ex_date = %s
-               AND source = %s
-            """,
-            (security_id, r["action_type"], r["key_date"], OPERATOR_SOURCE),
+        _delete_operator_add(
+            db,
+            security_id=security_id,
+            action_type=r["action_type"],
+            key_date=r["key_date"],
+            detail=r["detail"],
         )
     for r in [a for a in action_rows if a["operation"] == "delete"]:
         row = (r["detail"] or {}).get("row") or {}
@@ -4573,7 +4700,7 @@ def revoke_price_edit(
                  split_kind)
             VALUES (%s,%s,%s,%s,%s,%s,%s::numeric,%s::numeric,%s::numeric,%s,%s,%s,
                     COALESCE(%s::timestamptz, now()), %s)
-            ON CONFLICT (security_id, action_type, ex_date) DO NOTHING
+            ON CONFLICT (security_id, action_type, ex_date, split_kind) DO NOTHING
             """,
             (
                 security_id,
@@ -4632,6 +4759,39 @@ def list_operator_overrides(
          ORDER BY o.override_id
         """,
         params,
+    )
+
+
+def _delete_operator_add(
+    db: Database, *, security_id: int, action_type: str, key_date: date, detail
+) -> int:
+    """Remove the operator's row an 'add' override wrote. Returns the rows removed.
+
+    By the id the add recorded, when it still names a row at that key: an ex-date
+    can hold two operator rows, a share split and a spin factor (0070, #392), and
+    undoing one must leave the other. An add recorded without an id, or whose row
+    has since been re-written under another, removes the operator's rows at the
+    key, as before 0070.
+    """
+    row_id = ((detail or {}).get("row") or {}).get("corporate_action_id")
+    if row_id is not None:
+        removed = db.execute(
+            """
+            DELETE FROM core.corporate_action
+             WHERE corporate_action_id = %s AND security_id = %s
+               AND action_type = %s AND ex_date = %s AND source = %s
+            """,
+            (int(row_id), security_id, action_type, key_date, OPERATOR_SOURCE),
+        )
+        if removed:
+            return removed
+    return db.execute(
+        """
+        DELETE FROM core.corporate_action
+         WHERE security_id = %s AND action_type = %s AND ex_date = %s
+           AND source = %s
+        """,
+        (security_id, action_type, key_date, OPERATOR_SOURCE),
     )
 
 
@@ -4695,13 +4855,12 @@ def revoke_operator_override(
                 "add is written only by `prices shift|rescale`, which always names "
                 "its edit."
             )
-        db.execute(
-            """
-            DELETE FROM core.corporate_action
-             WHERE security_id = %s AND action_type = %s AND ex_date = %s
-               AND source = %s
-            """,
-            (row["security_id"], row["action_type"], row["key_date"], OPERATOR_SOURCE),
+        _delete_operator_add(
+            db,
+            security_id=row["security_id"],
+            action_type=row["action_type"],
+            key_date=row["key_date"],
+            detail=row["detail"],
         )
     db.execute(
         """
@@ -5988,13 +6147,12 @@ def undo_history_split(
             returned_dates.append(d)
         elif o["operation"] == "add":
             # The destination's operator copy of a moved action.
-            db.execute(
-                """
-                DELETE FROM core.corporate_action
-                 WHERE security_id = %s AND action_type = %s AND ex_date = %s
-                   AND source = %s
-                """,
-                (destination_id, o["action_type"], d, OPERATOR_SOURCE),
+            _delete_operator_add(
+                db,
+                security_id=destination_id,
+                action_type=o["action_type"],
+                key_date=d,
+                detail=o["detail"],
             )
             _revoke(o["override_id"])
         else:
@@ -6007,7 +6165,7 @@ def undo_history_split(
                      split_kind)
                 VALUES (%s,%s,%s,%s,%s,%s,%s::numeric,%s::numeric,%s::numeric,%s,%s,
                         %s, COALESCE(%s::timestamptz, now()), %s)
-                ON CONFLICT (security_id, action_type, ex_date) DO NOTHING
+                ON CONFLICT (security_id, action_type, ex_date, split_kind) DO NOTHING
                 """,
                 (
                     source_id,
