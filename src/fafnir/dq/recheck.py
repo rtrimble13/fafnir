@@ -484,6 +484,11 @@ RECHECKABLE: dict[str, _Rule] = {
         (),
         "the codes agree now (a new header, or the vendor's row changed)",
     ),
+    "security_cik_conflict": _Rule(
+        _redetect_sql("security_cik_conflict"),
+        (),
+        "the master's CIK and the Sharadar row's agree now, or one of them is gone",
+    ),
     "attribute_snapshot_stale": _Rule(
         _redetect_sql("attribute_snapshot_stale"),
         (),
