@@ -1059,6 +1059,50 @@ traded price. The vendor's payload has the same defect, so a re-fetch changes no
   mis-scaling *new* bars is not fixed by an edit of the past; those arrive on dates
   the edit does not cover.
 
+#### A fund's NAV stored distribution-adjusted before a seam: `prices unadjust-fund`
+
+About one FMP-fed mutual fund in ten stores FMP's *distribution-adjusted* NAV before
+some date and the raw NAV from it on (#381). `fafnir adjust` then counts every
+distribution before that seam twice, and the raw closes understate the NAV (CGOAX,
+2016-03-31: 7.755337 stored for a NAV of 15.68). Since v3.51.0:
+
+```bash
+fafnir prices fund-seams --verdict seam            # reads only; a few minutes
+fafnir prices fund-seams --symbol CGOAX --json
+fafnir prices unadjust-fund --symbol CGOAX -m "<seam, the raw NAV checked against>" --dry-run
+fafnir prices unadjust-fund --all-seams -m "#381" --dry-run
+```
+
+- **The verdict.** `seam`: the closes are off the cent (FMP's six-decimal adjusted
+  NAV) up to one date and whole cents after it, and the large distributions'
+  ex-date drops agree (adjusted-like before, raw-like after; the table shows
+  `adjusted/raw` counts each side). `raw`: no close off the cent. `adjusted_throughout`
+  (off the cent to the end), `mixed` (off the cent only here and there) and `unclear`
+  (the drops disagree with the decimals) are not repaired: look at them by hand.
+- **The repair.** FMP's adjusted NAV is the raw NAV times one factor per
+  distribution between the bar and the seam, `close_ex / (close_ex + amount)` on the
+  raw ex-date close. Walking back from the seam's raw bar undoes it. On CGOAX this
+  gives Yahoo's raw close to the cent (15.68, 18.96, 31.22 on 2016-03-31,
+  2019-12-31, 2021-09-30). Prices are rounded to the cent and volume is unchanged.
+- **Before writing,** read the dry run's notes: the multiplier on the first bar, the
+  join at the seam (the last repaired close against the seam's raw one, an ordinary
+  session's move), and the ex-date drops once repaired, which should all be
+  raw-like. Check one or two funds against an outside raw NAV (Yahoo's chart API
+  `close`, not `adjclose`).
+- **Refused:** a split on or before the seam, bars before it from another vendor,
+  or bars an operator already edited. FMP's adjusted series is then not this one
+  transform of the stored bars.
+- **Durable and undoable,** as a rescale: one edit per fund (kind `unadjust`),
+  `fafnir override revoke <edit>` restores FMP's bars. `--all-seams` commits each
+  fund as it goes; run it again to resume (a repaired fund reads `raw`).
+- **Size.** Each bar is two `ops.operator_override` rows. The dry run of
+  `--all-seams` gives the bar count; at several hundred bytes a row, check the
+  database volume's free space first, and run it in batches with `--symbol` if it
+  is tight.
+- **Follow with** `fafnir dq resolve` for the `dividend_exceeds_price` flags #381
+  left open (CGOAX, ENGIX, ENGLX, HIMGX, MMSRX, NESGX), which the recompute no
+  longer raises, then `fafnir db refresh-marts`.
+
 #### One wrong bar on a real session: `prices set`
 
 **Use `set`, not `delete`,** when the session traded, the stored bar's values are

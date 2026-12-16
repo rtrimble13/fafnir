@@ -4162,9 +4162,10 @@ def delete_operator_bars(
 # ---------------------------------------------------------------------------
 # Bar transforms: `fafnir prices shift|rescale` (migration 0026)
 # ---------------------------------------------------------------------------
-#: `prices shift`, `prices rescale`, and `prices set` (one bar replaced from a cited
-#: source, #297).
-PRICE_TRANSFORM_KINDS = ("shift", "rescale", "set")
+#: `prices shift`, `prices rescale`, `prices set` (one bar replaced from a cited
+#: source, #297), and `prices unadjust-fund` (a fund's raw NAV rebuilt before the
+#: seam where FMP's distribution-adjusted NAV ends, #381).
+PRICE_TRANSFORM_KINDS = ("shift", "rescale", "set", "unadjust")
 
 _BAR_COLUMNS = (
     "trade_date, open, high, low, close, volume, vwap, source, ingestion_run_id, "
