@@ -1954,8 +1954,8 @@ fafnir dq run                                 # rate_gap, rate_out_of_range, rat
 
 Expect some `rate_gap` flags from the history: an `info` flag for each stretch of
 years the source did not publish a tenor, and a `warn` for each day the bond market
-closed and the stock market did not, other than Columbus Day and Veterans Day
-(which the check knows). Accept those with the reason
+closed and the stock market did not, other than Columbus Day, Veterans Day and
+MLK Day 1990–97 (which the check knows: `checks.RATE_BOND_HOLIDAYS`). Accept those with the reason
 ([playbook](../.claude/skills/fafnir-dba/references/dq-playbooks.md#rate_gap--sessions-with-no-rate)).
 
 ### Every night
@@ -2002,7 +2002,8 @@ migration 0058) are mart views and functions, read through `duk.datasource.macro
 `fafnir indicators nber-sync` (the turns before 1980, known from a stated date,
 need migration 0060). The checks are EI-5; the nightly step is
 EI-9. The Treasury rates above are untouched: a separate family of tables,
-unchanged byte for byte.
+unchanged byte for byte. The Phase 3 checks that close the operation, and an index of
+every indicator document, are [the Phase 3 validation](indicators/validation.md).
 
 ### Applying migration 0057
 
@@ -2251,10 +2252,10 @@ panel of use, vintages held) and what `sync` would do. `--format json` adds
 `in_sync`. It exits 0 either way. An agent on the host may run it and
 `sync --dry-run`; it may run a sync only with the owner's authorisation for that
 change, recorded with `--authorised-by` (ADR 0031 §2). The MCP `ops` profile's
-read-only `indicator_registry_status` tool is not built yet: it arrives with the
-other indicator MCP tools (EI-6,
-[#342](https://github.com/rtrimble13/fafnir/issues/342)), when the registry holds
-series to report.
+read-only `macro_registry_status` tool reports the same registry: each series' state,
+last availability and age, and licence as served (EI-6,
+[#342](https://github.com/rtrimble13/fafnir/issues/342);
+[agent.md](agent.md)).
 
 ### `fafnir indicators measure-lags`
 

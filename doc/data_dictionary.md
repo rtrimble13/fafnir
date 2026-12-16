@@ -1918,7 +1918,8 @@ computed.
   first stated the simple form `d/100/360 × days`; the two differ in the seventh
   decimal place per day.
 - **`rate_carried`.** True when `rate_obs_date` is older than two sessions back: the
-  bond market was closed on a stock-market session (Columbus Day, Veterans Day), or
+  bond market was closed on a stock-market session (Columbus Day, Veterans Day, and
+  MLK Day before 1998), or
   a load was late. The last rate is carried, and said to be.
 - **No rate.** A session with no rate published before it (before the series is
   loaded) has NULL `rate_pct` and `rf_return`: never zero. `days` is NULL on the
