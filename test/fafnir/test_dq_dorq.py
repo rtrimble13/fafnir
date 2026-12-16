@@ -40,7 +40,7 @@ _FAKE = """#!{python}
 import csv, io, json, os, sys, pathlib, time
 here = pathlib.Path(__file__).parent
 if "--version" in sys.argv:
-    print("9.9.9-fake")
+    print(os.environ.get("FAKE_DORQ_VERSION") or "9.9.9-fake")
     sys.exit(0)
 time.sleep(float(os.environ.get("FAKE_DORQ_SLEEP") or 0))
 data = sys.stdin.buffer.read()
@@ -82,6 +82,7 @@ def fake_dorq(tmp_path, monkeypatch):
     monkeypatch.delenv("FAKE_DORQ_FAIL", raising=False)
     monkeypatch.delenv("FAKE_DORQ_SLEEP", raising=False)
     monkeypatch.delenv("FAKE_DORQ_FILTER", raising=False)
+    monkeypatch.delenv("FAKE_DORQ_VERSION", raising=False)
     return path
 
 
@@ -203,6 +204,52 @@ def test_the_bars_are_ordered_by_security_then_date():
     assert "ORDER BY security_id, trade_date" in stmt
     assert "trade_date >= '2024-01-02'" in stmt
     assert "ARRAY[3, 1]" in stmt or "'{3,1}'" in stmt
+
+
+def test_a_dorq_that_reads_them_is_sent_each_bars_source_and_load_day():
+    """DE-26: ``source`` and the UTC date of ``loaded_at``, as dorq 0.19 reads them."""
+    plain = dorq.bars_copy_statement(None, None).as_string(None)
+    assert "source" not in plain and "loaded_on" not in plain
+    stmt = dorq.bars_copy_statement(None, None, provenance=True).as_string(None)
+    assert (
+        "SELECT security_id, trade_date, open, high, low, close, volume, source,"
+        " (loaded_at AT TIME ZONE 'UTC')::date AS loaded_on FROM core.daily_price"
+    ) in stmt
+    assert "ORDER BY security_id, trade_date" in stmt
+
+
+@pytest.mark.parametrize(
+    "version, reads",
+    [
+        ("0.13.0", False),
+        ("0.18.0", False),
+        ("0.19.0-dev", True),
+        ("0.19.0", True),
+        ("1.0.0", True),
+        ("9.9.9-fake", True),
+        ("not a version", False),
+    ],
+)
+def test_the_provenance_columns_go_only_to_a_dorq_that_reads_them(version, reads):
+    assert dorq.reads_provenance(version) is reads
+
+
+def test_a_load_cohort_is_one_condition_a_load_day_whatever_its_members():
+    """DQ306 keys its report on the load day; its members change as the nights
+    re-judge it, and must not make it a new condition."""
+
+    def cohort(members):
+        return {
+            "security_id": None,
+            "check_name": dorq.LOAD_COHORT_CHECK,
+            "record_key": {"trade_date": "2026-11-21"},
+            "detail": {"detail": {"codes": "carry", "members": members}},
+        }
+
+    assert dorq.condition_key(cohort("1,2,3")) == dorq.condition_key(cohort("1,2"))
+    assert dorq.condition_record_key(cohort("1,2,3")) == {"trade_date": "2026-11-21"}
+    assert dorq.LOAD_COHORT_CHECK in dorq.CROSS_SECTIONAL_CHECKS
+    assert dorq.LOAD_COHORT_CHECK in dorq.BACKFILL_LEFT_OUT
 
 
 def test_shadow_files_are_named_by_as_of_date(tmp_path):
@@ -353,11 +400,12 @@ def _sessions(db, start=dt.date(2023, 1, 3), end=dt.date(2024, 12, 31)):
     ]
 
 
-def _walk(db, sid, days, start=50.0, seed=1, bad=None, write_from=None):
+def _walk(db, sid, days, start=50.0, seed=1, bad=None, write_from=None, source="fmp"):
     """A quiet random walk on ~1M shares a day. ``bad`` maps a date to a factor
     the whole bar is multiplied by: a bad print, which the series reverts from.
     ``write_from`` writes only the bars from that date: the next session's load,
-    which leaves the older bars' ``loaded_at`` as it was."""
+    which leaves the older bars' ``loaded_at`` as it was. ``source`` is the
+    writer."""
     state = seed
     price = start
     rows = []
@@ -380,7 +428,7 @@ def _walk(db, sid, days, start=50.0, seed=1, bad=None, write_from=None):
         )
     if write_from is not None:
         rows = [r for r in rows if r["trade_date"] >= write_from]
-    repo.upsert_daily_prices(db, rows)
+    repo.upsert_daily_prices(db, rows, source=source)
 
 
 @pytest.mark.integration
@@ -407,8 +455,12 @@ def test_export_writes_calendar_actions_and_nav_metadata(db, fake_dorq):
     assert args[args.index("--as-of") + 1] == days[29].isoformat()
     assert "--since" not in args
     bars = (here / "stdin.csv").read_text().splitlines()
-    assert bars[0] == "security_id,trade_date,open,high,low,close,volume"
+    assert bars[0] == (
+        "security_id,trade_date,open,high,low,close,volume,source,loaded_on"
+    )
     assert len(bars) == 61
+    today = db.fetchone("SELECT (now() AT TIME ZONE 'UTC')::date AS d")["d"]
+    assert all(b.endswith(f",fmp,{today.isoformat()}") for b in bars[1:])
     assert [int(b.split(",")[0]) for b in bars[1:]] == sorted(
         int(b.split(",")[0]) for b in bars[1:]
     )
@@ -863,6 +915,73 @@ def test_real_dorq_finds_a_bad_print_and_is_deterministic(db, tmp_path):
     assert [r["check_name"] for r in hits] == ["dorq_bad_print"]
     assert dorq.ingest(db, a.records)["dorq_bad_print"] >= 1
     assert dorq.ingest(db, a.records) == {}
+
+
+@pytest.mark.integration
+def test_an_older_dorq_is_sent_the_bars_as_before(db, fake_dorq, monkeypatch):
+    monkeypatch.setenv("FAKE_DORQ_VERSION", "0.18.0")
+    sid = _mk(db, "DQOLD")
+    days = _sessions(db)
+    _walk(db, sid, days[:10])
+    settings = dorq.DorqSettings(path=str(fake_dorq))
+    dorq.run_dorq(db, settings, "NASDAQ", dorq.Window(as_of=days[9]))
+    bars = (fake_dorq.parent / "stdin.csv").read_text().splitlines()
+    assert bars[0] == "security_id,trade_date,open,high,low,close,volume"
+
+
+def _real_dorq_reads_provenance() -> bool:
+    if not REAL_DORQ:
+        return False
+    return dorq.reads_provenance(dorq.dorq_version(dorq.DorqSettings(path=REAL_DORQ)))
+
+
+@real_dorq
+@pytest.mark.integration
+def test_real_dorq_reports_a_history_stitched_from_two_vendors(db):
+    """DE-26: a security's history before a seam is another vendor's, 18% above:
+    a step under every outlier screen, which dorq 0.19 reports where the source
+    changes (DQ205), and a real move nowhere else."""
+    if not _real_dorq_reads_provenance():
+        pytest.skip("FAFNIR_TEST_DORQ is older than dorq 0.19.0")
+    days = _sessions(db)
+    sids = [_mk(db, f"PV{i}") for i in range(4)]
+    seam = days[300]
+    for i, sid in enumerate(sids):
+        _walk(db, sid, days, start=40.0 + i, seed=i + 11)
+    # The first security's bars before the seam are sharadar's, at ×1.18.
+    old = db.fetchall(
+        "SELECT security_id, trade_date, open, high, low, close, volume"
+        " FROM core.daily_price WHERE security_id = %s AND trade_date < %s",
+        (sids[0], seam),
+    )
+    db.execute(
+        "DELETE FROM core.daily_price WHERE security_id = %s AND trade_date < %s",
+        (sids[0], seam),
+    )
+    repo.upsert_daily_prices(
+        db,
+        [
+            {
+                **r,
+                **{
+                    k: round(float(r[k]) * 1.18, 2)
+                    for k in ("open", "high", "low", "close")
+                },
+            }
+            for r in old
+        ],
+        source="sharadar",
+    )
+    settings = dorq.DorqSettings(path=REAL_DORQ, threads=1)
+    result = dorq.run_dorq(db, settings, "NASDAQ", dorq.full_window(db, "NASDAQ"))
+    at_seam = [
+        r
+        for r in result.records
+        if r["security_id"] == sids[0]
+        and r["record_key"] == {"trade_date": seam.isoformat()}
+    ]
+    assert [r["check_name"] for r in at_seam] == ["dorq_history_segment"]
+    assert "sharadar to fmp" in at_seam[0]["detail"]["message"]
 
 
 @real_dorq
