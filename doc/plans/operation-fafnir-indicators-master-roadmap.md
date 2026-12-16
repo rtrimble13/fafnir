@@ -1,10 +1,15 @@
 # Operation Fafnir: Economic Indicators — master roadmap
 
-- Status: **Approved at Gate B on 2026-12-06. In build; EI-12, the close-out, in
-  progress (2026-12-16).** Gate A was decided on 2026-12-05 and 2026-12-06. Every ADR
-  below is Accepted, and its number was claimed when its planning pull request merged.
-  The milestones and issues are on GitHub. Each migration number is claimed when the
-  pull request that adds the migration merges. What is left is in the
+- Status (2026-12-16): **Approved at Gate B on 2026-12-06. In build; EI-12, the
+  close-out, in progress.** fafnir's EI-2 to EI-6, EI-13 and EI-14's code are built and
+  their migrations applied (0057 to 0069); the full core load ran on 2026-12-12 (EI-8,
+  run 2027); EI-9's nightly step runs (runs 2049 and 2079, 2026-12-15 and 12-16). No
+  composite is computed yet and no regime version is published. Each milestone's
+  status is in [indicators-roadmap.md](indicators-roadmap.md#milestones). Gate A was
+  decided on 2026-12-05 and 2026-12-06. Every ADR below is Accepted, and its number was
+  claimed when its planning pull request merged. The milestones and issues are on
+  GitHub. Each migration number is claimed when the pull request that adds the
+  migration merges. What is left is in the
   [traceability table](#requirements-traceability) and the
   [Phase 3 validation](../indicators/validation.md).
 - This document covers the whole operation. Each repository has its own roadmap with
