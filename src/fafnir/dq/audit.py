@@ -76,6 +76,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, Iterable, Optional, Sequence
 
+from fafnir.db import repository as repo
 from fafnir.db.connection import Database
 from fafnir.dq import compare as cmp
 from fafnir.dq import compare_statements as cst
@@ -797,15 +798,33 @@ def neither_units(
 
 
 def _securities(db: Database, units: Sequence[Unit]) -> dict[int, dict]:
+    """The securities' rows, with the CIK and company name fafnir resolves
+    (``repository.security_identities``, #319) in place of the master's: a
+    verifier sent to the master's CIK reads another registrant's filings when it is
+    the stale value an FMP mint left (XTER, 2026-12-03-bars)."""
+    ids = sorted({u[0] for u in units})
     rows = db.fetchall(
         """
         SELECT security_id, primary_symbol, company_name, exchange_code, cik,
                asset_type, is_etf, is_fund, delisted_date, feed_frozen_on
           FROM core.security WHERE security_id = ANY(%s)
         """,
-        (sorted({u[0] for u in units}),),
+        (ids,),
     )
-    return {int(r["security_id"]): r for r in rows}
+    identity = repo.security_identities(db, ids)
+    out = {}
+    for r in rows:
+        sid = int(r["security_id"])
+        who = identity.get(sid) or {}
+        out[sid] = {
+            **r,
+            "cik": who.get("cik") or r["cik"],
+            "company_name": who.get("company_name") or r["company_name"],
+            "cik_conflict": bool(who.get("cik_conflict")),
+            "master_cik": who.get("master_cik"),
+            "master_company_name": who.get("master_company_name"),
+        }
+    return out
 
 
 def _tickers(db: Database, units: Sequence[Unit]) -> dict[tuple, list[str]]:
@@ -917,6 +936,16 @@ def _security_data(sec: dict, tickers: Optional[list[str]]) -> dict:
         "company": sec.get("company_name"),
         "exchange": sec.get("exchange_code"),
         "cik": sec.get("cik"),
+        # Only where the master disagrees: the CIK above is Sharadar's, and this is
+        # the one core.security still holds (#319).
+        **(
+            {
+                "cik_master": sec.get("master_cik"),
+                "company_master": sec.get("master_company_name"),
+            }
+            if sec.get("cik_conflict")
+            else {}
+        ),
         "asset_type": sec.get("asset_type"),
         "is_etf": sec.get("is_etf"),
         "is_fund": sec.get("is_fund"),

@@ -40,7 +40,9 @@ Each item is one `(security, date)` with `data`:
 - `before` / `after`: up to five stored bars either side (raw closes and volumes).
 - `actions`: corporate actions stored within 30 days (splits, dividends).
 - `ticker`, `tickers` (the ticker(s) on that day), `company`, `exchange`, `is_etf`,
-  `delisted`, `cik`.
+  `delisted`, `cik`. `cik` and `company` are the registrant on the security's Sharadar
+  row; where the security master still holds another (a value an FMP mint left), it
+  is shown as `cik_master` and `company_master`. Use `cik`.
 
 ## Reading the sources correctly
 

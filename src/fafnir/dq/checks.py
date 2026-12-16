@@ -3038,6 +3038,36 @@ def detect_classification_disagrees() -> str:
         """
 
 
+def detect_security_cik_conflict() -> str:
+    """A security whose master CIK (``core.security.cik``, the value it was minted
+    with) differs from its Sharadar row's (``info``, #319). The CIK fafnir reads is
+    the Sharadar row's (``repository.security_identities``); the master's still
+    names another registrant for any reader of ``core.security`` itself. Closed by
+    ``dq recheck`` once the two agree."""
+    from fafnir.db.repository import _resolved_cik_sql
+
+    return f"""
+        WITH c AS (SELECT s.security_id, {_resolved_cik_sql()})
+        SELECT c.security_id, 'core.security' AS table_name,
+               jsonb_build_object('master_cik', c.master_cik,
+                                  'sharadar_cik', c.vendor_cik) AS record_key,
+               'info' AS severity,
+               jsonb_build_object('sharadar_name', c.vendor_name) AS detail
+          FROM c
+         WHERE c.vendor_cik IS NOT NULL AND c.master_cik IS NOT NULL
+           AND c.vendor_cik <> c.master_cik
+        """
+
+
+def check_security_cik_conflict(db: Database) -> int:
+    return _write_flags(
+        db,
+        "security_cik_conflict",
+        detect_security_cik_conflict(),
+        what="securities whose master CIK is not their Sharadar row's",
+    )
+
+
 def check_classification_missing(db: Database) -> int:
     return _write_flags(
         db,
@@ -3100,6 +3130,8 @@ CLASSIFICATION_DETECTORS = {
     "classification_flip": detect_classification_flip,
     "classification_stale": detect_classification_stale,
     "classification_disagrees": detect_classification_disagrees,
+    # Not a classification as such, but the CIK classification reads (#319).
+    "security_cik_conflict": detect_security_cik_conflict,
 }
 
 #: The classification checks, in the order ``run_all`` runs them: its last keys.
@@ -3110,6 +3142,7 @@ CLASSIFICATION_CHECKS = {
     "classification_flip": check_classification_flip,
     "classification_stale": check_classification_stale,
     "classification_disagrees": check_classification_disagrees,
+    "security_cik_conflict": check_security_cik_conflict,
 }
 
 

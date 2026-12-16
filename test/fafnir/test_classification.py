@@ -1164,7 +1164,8 @@ def test_the_classification_checks_find_what_they_say_and_recheck_closes_them(db
         + len(checks.INDICATOR_CHECKS)
         + len(checks.REGIME_CHECKS)
     )
-    assert list(out)[-6 - tail : -tail] == list(checks.CLASSIFICATION_CHECKS)
+    n = len(checks.CLASSIFICATION_CHECKS)
+    assert list(out)[-n - tail : -tail] == list(checks.CLASSIFICATION_CHECKS)
     assert [f["security_id"] for f in _flags(db, "classification_missing")] == [loner]
     assert [f["record_key"]["code"] for f in _flags(db, "classification_unmapped")] == [
         "3661"
@@ -1201,3 +1202,83 @@ def test_quarters_count_and_read_as_written():
     assert cls.parse_quarter("1994q1") == (1994, 1)
     with pytest.raises(ValueError):
         cls.parse_quarter("1992Q4")
+
+
+# ---------------------------------------------------------------------------
+# The CIK fafnir resolves, and where the master disagrees (#319)
+# ---------------------------------------------------------------------------
+
+
+def _fmp_minted(db, symbol, master_cik, sharadar_cik, name):
+    """A security an FMP mint left with ``master_cik``, fed by a Sharadar row
+    with ``sharadar_cik``."""
+    sid = _security(db, symbol, master_cik)
+    db.execute(
+        "UPDATE core.vendor_security SET cik = %s, name = %s WHERE vendor_key = %s",
+        (sharadar_cik, name, f"9{sid:05d}"),
+    )
+    return sid
+
+
+@pytest.mark.integration
+def test_the_resolved_cik_is_sharadars_and_the_master_is_kept(db):
+    from fafnir.dq import audit
+
+    xter = _fmp_minted(db, "ZZXT", "0002016439", "0002134856", "XTERAX CORP II")
+    same = _fmp_minted(db, "ZZSM", "320193", "0000320193", "Same Corp")
+    alone = repo.upsert_security(
+        db, primary_symbol="ZZAL", company_name="Alone Corp", cik="12345"
+    )
+    got = repo.security_identities(db, [xter, same, alone])
+    assert got[xter] == {
+        "cik": "0002134856",
+        "company_name": "XTERAX CORP II",
+        "cik_source": "sharadar",
+        "cik_conflict": True,
+        "master_cik": "0002016439",
+        "master_company_name": "ZZXT Corp",
+    }
+    # One CIK, zero-padded differently: no conflict.
+    assert (got[same]["cik"], got[same]["cik_conflict"]) == ("0000320193", False)
+    # Sharadar does not describe it: the master's stands.
+    assert (got[alone]["cik"], got[alone]["cik_source"]) == ("0000012345", "master")
+    assert got[alone]["company_name"] == "Alone Corp"
+    # classification_securities reads the same CIK.
+    cls_rows = {r["security_id"]: r for r in repo.classification_securities(db)}
+    assert (cls_rows[xter]["cik"], cls_rows[xter]["cik_conflict"]) == (
+        "0002134856",
+        True,
+    )
+
+    # The audit worksheet sends a verifier to Sharadar's registrant, and names
+    # the master's where it differs.
+    secs = audit._securities(db, [(xter, date(2026, 12, 1), "x"), (same, None, "x")])
+    item = audit._security_data(secs[xter], None)
+    assert (item["cik"], item["company"]) == ("0002134856", "XTERAX CORP II")
+    assert (item["cik_master"], item["company_master"]) == (
+        "0002016439",
+        "ZZXT Corp",
+    )
+    assert "cik_master" not in audit._security_data(secs[same], None)
+
+
+@pytest.mark.integration
+def test_a_master_cik_that_is_not_sharadars_is_an_info_flag_until_they_agree(db):
+    xter = _fmp_minted(db, "ZZXT", "0002016439", "0002134856", "XTERAX CORP II")
+    _fmp_minted(db, "ZZSM", "320193", "0000320193", "Same Corp")
+    assert checks.check_security_cik_conflict(db) == 1
+    assert checks.check_security_cik_conflict(db) == 0
+    (flag,) = _flags(db, "security_cik_conflict")
+    assert flag["security_id"] == xter and flag["severity"] == "info"
+    assert flag["record_key"] == {
+        "master_cik": "0002016439",
+        "sharadar_cik": "0002134856",
+    }
+    db.execute(
+        "UPDATE core.security SET cik = '0002134856' WHERE security_id = %s", (xter,)
+    )
+    result = {
+        r.check_name: r
+        for r in dq_recheck.recheck(db, checks=["security_cik_conflict"])
+    }["security_cik_conflict"]
+    assert result.stale == 1
