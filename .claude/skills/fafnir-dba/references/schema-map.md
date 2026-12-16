@@ -30,7 +30,7 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `core.security` | one row per listed security (`security_id`; keyed on `(source, symbol)`). `source` is the party that minted it; the FMP loaders feed `source = 'fmp'` rows that no other vendor feeds (`repo.fmp_fed`, ADR 0015); `fafnir vendor feed` moves a feed (#98) |
 | `core.symbol_xref` | `(security_id, symbol, valid_from)` — ticker over time |
 | `core.daily_price` | `(security_id, trade_date)`, partitioned by year, **raw** |
-| `core.corporate_action` | `(security_id, action_type, ex_date)` |
+| `core.corporate_action` | `(security_id, action_type, ex_date, split_kind)`: a share split and a spin factor may share a date (0070) |
 | `core.adjustment_factor` | `(security_id, effective_date)` |
 | `core.symbol_change` | the durable rename queue; `status` is terminal at `applied`/`ignored`/`dismissed` |
 | `ops.ingestion_run` | one row per load |

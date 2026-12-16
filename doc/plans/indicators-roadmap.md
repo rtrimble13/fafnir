@@ -1,9 +1,10 @@
 # Economic indicators: fafnir's roadmap
 
-- Status (2026-12-16): **Approved at Gate B, 2026-12-06; in build** (see
-  [the milestone table](#milestones)). The milestones are
-  on GitHub, and every draft issue in the [appendix](#appendix-draft-issues) is filed;
-  each heading names its issue.
+- Status (2026-12-16): **Approved at Gate B, 2026-12-06. In build:** EI-2 to EI-6,
+  EI-8 and EI-13 built, EI-9 and EI-14 in progress, EI-12 (the close-out) in progress
+  (see [the milestone table](#milestones)). The milestones are on GitHub, and every
+  draft issue in the [appendix](#appendix-draft-issues) is filed; each heading names
+  its issue.
 - Scope: fafnir's milestones of
   [Operation Fafnir: Economic Indicators](operation-fafnir-indicators-master-roadmap.md),
   plus the operator's milestone. The other repositories' milestones are summarised
@@ -54,17 +55,17 @@
 
 | ID | Milestone | Depends on | R-IDs | Status |
 |---|---|---|---|---|
-| [EI-P1](https://github.com/rtrimble13/fafnir/milestone/18) | Operator readiness | dismal's first release (EI-1) | EI-R14 | in part: `dismal` 0.2.1 installed (every indicator run records it) and FRED reached from the host; the BLS and BEA keys and reads are not verified (#332) |
-| [EI-2](https://github.com/rtrimble13/fafnir/milestone/19) | Registry, lifecycle and vintage tables | — | EI-R1, EI-R2, EI-R4, EI-R7, EI-R8 | built (3.23.0, #379; the migration is 0057): #333, #334, #335; applied 2026-12-09 |
+| [EI-P1](https://github.com/rtrimble13/fafnir/milestone/18) | Operator readiness | dismal's first release (EI-1) | EI-R14 | in progress (#332): `dismal` 0.2.1 installed (every indicator run records it), FRED reached from the host, and the host's disk and memory measured at the pilot (#343); the BLS and BEA keys and reads are not verified |
+| [EI-2](https://github.com/rtrimble13/fafnir/milestone/19) | Registry, lifecycle and vintage tables | — | EI-R1, EI-R2, EI-R4, EI-R7, EI-R8 | built (3.23.0, #379; the migration is 0057, applied 2026-12-09): #333, #334, #335 |
 | [EI-3](https://github.com/rtrimble13/fafnir/milestone/20) | Loader and backfill command | EI-1, EI-2 | EI-R2, EI-R3, EI-R4, EI-R9 | built (3.25.0); the host steps are EI-8 |
 | [EI-4](https://github.com/rtrimble13/fafnir/milestone/21) | Mart panels | EI-2 | EI-R1, EI-R3, EI-R4 | built (3.26.0, migration 0058): #339, #383; the turns before 1980 are known from 1980-06-03, the owner's decision of 2026-12-07 (3.29.0, migration 0060) |
 | [EI-5](https://github.com/rtrimble13/fafnir/milestone/22) | Indicator DQ | EI-3 | EI-R10, EI-R13 | built (3.30.0): #340, eight of the ten checks and dorq in shadow; `indicator_composite_mismatch` came with the composites (EI-13, #347; 3.39.0), `indicator_mirror_disagreement` waits for the owner; the exit criteria are met at EI-8's pilot |
 | [EI-6](https://github.com/rtrimble13/fafnir/milestone/23) | `duk macro`, the API and MCP | EI-4 | EI-R5 | built (3.31.0, migration 0061): #341, #342; the API serves the reads once the operator migrates and restarts `fafnir-api` ([operations.md](../operations.md#applying-migration-0061)) |
-| [EI-8](https://github.com/rtrimble13/fafnir/milestone/24) | Backfill: pilot, review, full core | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 | in progress: the pilot ran and was reviewed 2026-12-12 (#343, recommendations agreed); the full core load ran 2026-12-12 (#344, run 2027); its revision-outlier flags are under review on #344 |
+| [EI-8](https://github.com/rtrimble13/fafnir/milestone/24) | Backfill: pilot, review, full core | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 | done 2026-12-12: the pilot ran and was reviewed (#343, recommendations agreed); the full core load (#344, run 2027) ran with the owner's confirmation after a logical dump, 1,163,434 vintages, replayed from landing; its revision-outlier flags are under review on #344 |
 | [EI-9](https://github.com/rtrimble13/fafnir/milestone/25) | Automation and the operations skill | EI-8 | EI-R9, EI-R12 | in progress: the nightly step (#345: calendar re-read and `ingest indicators`, 3.37.0) is built; the skill (#346) is drafted; the nightly step runs (2026-12-15 run 2049, 12-16 run 2079; night 3 is 12-17); exit: three clean nights after the full core load |
 | [EI-13](https://github.com/rtrimble13/fafnir/milestone/26) | Composites | EI-4, EI-8 (pilot) | EI-R1, EI-R3, EI-R4 | built (3.39.0, migration 0062): #347; the operator migrates, measures the bounds, syncs them by a reviewed inventory change, then runs `composite update` and `rebuild --verify` ([operations.md](../operations.md#the-composites-fafnir-indicators-composite)); the exit criteria wait for #344's load |
 | [EI-14](https://github.com/rtrimble13/fafnir/milestone/27) | Regime probabilities (fafnir's part) | EI-13; fu's regime model | EI-R1, EI-R3, EI-R4, EI-R5, EI-R15 | in progress: the contract (#348, #425), the tables, `fafnir regime load` and the DQ checks (#349, 3.44.0); the reads (`duk macro regime`, the API, MCP `macro_regime`; 3.45.0); the nightly step (`fafnir regime nightly` and `status`, the `fafnir-regime` unit; 3.47.0); open: the composites in the night (EI-9), the operator's backfill, the first version (#350) |
-| [EI-12](https://github.com/rtrimble13/fafnir/milestone/28) | Documentation and handover (fafnir's part) | all | EI-R8, EI-R11 | not started |
+| [EI-12](https://github.com/rtrimble13/fafnir/milestone/28) | Documentation and handover (fafnir's part) | all | EI-R8, EI-R11 | in progress (#351): the docs and the traceability evidence are complete for what is built; of Phase 3, the reproduction from landing has passed, and the real-time versus revised comparison (fu#18) and the lifecycle exercise are open ([validation](../indicators/validation.md)) |
 
 The other milestones belong to other repositories:
 
@@ -449,6 +450,9 @@ half is its ADR 0012.
   - a backfill reproduced from landing alone;
   - real-time versus revised on the core panel;
   - a series added, reclassified and retired end to end.
+- How each is run, what passes and where its evidence goes:
+  [the Phase 3 validation](../indicators/validation.md), which also indexes the
+  documentation for handover.
 
 ---
 

@@ -1059,6 +1059,50 @@ traded price. The vendor's payload has the same defect, so a re-fetch changes no
   mis-scaling *new* bars is not fixed by an edit of the past; those arrive on dates
   the edit does not cover.
 
+#### A fund's NAV stored distribution-adjusted before a seam: `prices unadjust-fund`
+
+About one FMP-fed mutual fund in ten stores FMP's *distribution-adjusted* NAV before
+some date and the raw NAV from it on (#381). `fafnir adjust` then counts every
+distribution before that seam twice, and the raw closes understate the NAV (CGOAX,
+2016-03-31: 7.755337 stored for a NAV of 15.68). Since v3.51.0:
+
+```bash
+fafnir prices fund-seams --verdict seam            # reads only; a few minutes
+fafnir prices fund-seams --symbol CGOAX --json
+fafnir prices unadjust-fund --symbol CGOAX -m "<seam, the raw NAV checked against>" --dry-run
+fafnir prices unadjust-fund --all-seams -m "#381" --dry-run
+```
+
+- **The verdict.** `seam`: the closes are off the cent (FMP's six-decimal adjusted
+  NAV) up to one date and whole cents after it, and the large distributions'
+  ex-date drops agree (adjusted-like before, raw-like after; the table shows
+  `adjusted/raw` counts each side). `raw`: no close off the cent. `adjusted_throughout`
+  (off the cent to the end), `mixed` (off the cent only here and there) and `unclear`
+  (the drops disagree with the decimals) are not repaired: look at them by hand.
+- **The repair.** FMP's adjusted NAV is the raw NAV times one factor per
+  distribution between the bar and the seam, `close_ex / (close_ex + amount)` on the
+  raw ex-date close. Walking back from the seam's raw bar undoes it. On CGOAX this
+  gives Yahoo's raw close to the cent (15.68, 18.96, 31.22 on 2016-03-31,
+  2019-12-31, 2021-09-30). Prices are rounded to the cent and volume is unchanged.
+- **Before writing,** read the dry run's notes: the multiplier on the first bar, the
+  join at the seam (the last repaired close against the seam's raw one, an ordinary
+  session's move), and the ex-date drops once repaired, which should all be
+  raw-like. Check one or two funds against an outside raw NAV (Yahoo's chart API
+  `close`, not `adjclose`).
+- **Refused:** a split on or before the seam, bars before it from another vendor,
+  or bars an operator already edited. FMP's adjusted series is then not this one
+  transform of the stored bars.
+- **Durable and undoable,** as a rescale: one edit per fund (kind `unadjust`),
+  `fafnir override revoke <edit>` restores FMP's bars. `--all-seams` commits each
+  fund as it goes; run it again to resume (a repaired fund reads `raw`).
+- **Size.** Each bar is two `ops.operator_override` rows. The dry run of
+  `--all-seams` gives the bar count; at several hundred bytes a row, check the
+  database volume's free space first, and run it in batches with `--symbol` if it
+  is tight.
+- **Follow with** `fafnir dq resolve` for the `dividend_exceeds_price` flags #381
+  left open (CGOAX, ENGIX, ENGLX, HIMGX, MMSRX, NESGX), which the recompute no
+  longer raises, then `fafnir db refresh-marts`.
+
 #### One wrong bar on a real session: `prices set`
 
 **Use `set`, not `delete`,** when the session traded, the stored bar's values are
@@ -1166,11 +1210,31 @@ evidence names:
   (the repairs above);
 - **`sharadar_spinoff`:** an FMP split on the ex-date of a `spinoff` or
   `spinoffdividend` in Sharadar's ACTIONS for the security's key
-  (`core.vendor_security_event`).
+  (`core.vendor_security_event`), whose ratio is above 1. A spin factor's ratio is
+  (P_ex + value) / P_ex, so it always is.
 
-Every other candidate is left a share split: a ratio with a side of 1,000 or more, or
-a spin-off event within 7 days of a split. `--all` lists them with the nearest
-event, to classify by hand with `actions kind`, from the filing:
+A ratio below 1 on a spin-off's date is a share consolidation, not a spin factor
+(since v3.50.0, #384): spin-offs are often paired with a reverse split. The rule
+leaves it a share split and `--all` says which case it is:
+
+- **`round reverse`** (sides of 10 or less in lowest terms: 1:2, 1:3): the date's
+  share split (EXPE 1:2 and TripAdvisor, 2011-12-21; SBRA 1:3, 2010-11-16). Leave it
+  `shares`; if the spin-off's value is not in the adjusted series, add it beside the
+  split (below).
+- **`spin folded in`** (any other reverse ratio): FMP's product of the share ratio
+  and the spin factor in one row (MSI 400:1617 is 1-for-7 with Motorola Mobility).
+  Split it in two from the filing: delete FMP's row, then add the share split and
+  the spin factor on the date.
+
+Every other candidate is left a share split too: a ratio with a side of 1,000 or
+more, or a spin-off event within 7 days of a split. `--all` lists them with the
+nearest event, to classify by hand with `actions kind`, from the filing.
+
+**An operator's `actions kind` is final.** A row whose kind an operator set (basis
+`operator` in `ops.split_kind_change`) is never a candidate again, so a later
+`mark-spins` does not undo `actions kind --shares`. Rows an earlier run marked
+`sharadar_spinoff` with a ratio below 1 (before v3.50.0) are listed on every run,
+until an operator sets each one:
 
 ```bash
 fafnir actions mark-spins --dry-run --all
@@ -1186,10 +1250,37 @@ fafnir db refresh-marts
   spin factor's ex-date is valued against the raw prior close, not re-based by the
   spin factor as a split's would be (#286's rule is for share splits).
 - A re-run marks only what is new, so run it after a spin-off reaches both feeds.
+- Rows that #384 names as likely the same case, to re-check from the filings: KSU
+  665666 (1:2, 2000-07-13), WBD 20269 (1:2, 2008-09-18), RRD 661736 (1:3,
+  2016-10-03; repaired by hand, below), ENOV 552001 (1:3, 2022-04-05) and HON 19605
+  (1:2, 2026-06-29).
   The kind is the row's, and no loader writes it: FMP revising a marked row's ratio
   keeps it, and `actions redate` and `security split-history` carry it. A row that
   is deleted and comes back from the feed (a revoked `actions delete`) comes back
   `shares`; `mark-spins` marks it again where a rule holds.
+
+#### A reverse split and a spin-off on one ex-date
+
+A security can hold a share split and a spin factor on the same ex-date (since
+v3.50.0, migration 0070, #392): `core.corporate_action` is unique on
+`(security_id, action_type, ex_date, split_kind)`. The adjusted prices multiply both
+in; adjusted volume and the share counts read the share split only. ENOV,
+2022-04-05 (Colfax 1-for-3, then 1 ESAB per post-split share; ESAB closed at 44.88):
+
+```bash
+fafnir actions kind 552001 --shares -m "Colfax 1-for-3 (8-K)"
+fafnir actions add --security-id 13992 --ex-date 2022-04-05 --split 163707:100000 \
+    --spin-factor -m "ESAB, 1 per post-split share: 70.45 / (70.45 + 44.88)" --dry-run
+```
+
+The adjusted ex-date move becomes −1.6%, not −40%. For a row with the spin folded in
+(MSI, LDOS, HLT, DD), delete FMP's row and add both halves: `actions add --split
+1:7` and `actions add --split <1/factor> --spin-factor` on the date. A loader's
+revision lands on its own row on the date, or on the share split, never on the
+operator's spin factor; `override revoke` of either add removes that row only.
+
+Before 0070 the spin factor had to go on a non-session day just before the ex-date
+(RRD's 8292735 on Sunday 2016-10-02). That covers the same bars and needs no change.
 
 ### A dividend on a split's ex-date is per post-split share
 
@@ -1907,8 +1998,8 @@ fafnir dq run                                 # rate_gap, rate_out_of_range, rat
 
 Expect some `rate_gap` flags from the history: an `info` flag for each stretch of
 years the source did not publish a tenor, and a `warn` for each day the bond market
-closed and the stock market did not, other than Columbus Day and Veterans Day
-(which the check knows). Accept those with the reason
+closed and the stock market did not, other than Columbus Day, Veterans Day and
+MLK Day 1990–97 (which the check knows: `checks.RATE_BOND_HOLIDAYS`). Accept those with the reason
 ([playbook](../.claude/skills/fafnir-dba/references/dq-playbooks.md#rate_gap--sessions-with-no-rate)).
 
 ### Every night
@@ -1955,7 +2046,8 @@ migration 0058) are mart views and functions, read through `duk.datasource.macro
 `fafnir indicators nber-sync` (the turns before 1980, known from a stated date,
 need migration 0060). The checks are EI-5; the nightly step is
 EI-9. The Treasury rates above are untouched: a separate family of tables,
-unchanged byte for byte.
+unchanged byte for byte. The Phase 3 checks that close the operation, and an index of
+every indicator document, are [the Phase 3 validation](indicators/validation.md).
 
 ### Applying migration 0057
 
@@ -2089,6 +2181,26 @@ errors (UMCSENT 264, the Philadelphia Fed's 139) and leaves the two vintages ALF
 dates 1961-08-29 for August 1961 (PAYEMS, UNRATE), which are the owner's. Its down
 migration drops the column; the next `dq run` then flags the surveys again.
 
+### Applying migration 0070
+
+`0070_split_and_spin_factor_on_one_date` (3.50.0, #392) changes two keys and no
+row: `core.corporate_action` becomes unique on `(security_id, action_type, ex_date,
+split_kind)`, so a share split and a spin factor can share an ex-date, and
+`ops.operator_override`'s one active add per key becomes one per key and kind. Both
+rebuild an index: about a minute on the host's 930k actions.
+
+```bash
+F="sudo -u fafnir /opt/fafnir/.venv/bin/fafnir"
+$F db status                                       # 0070 pending
+$F db migrate
+$F actions mark-spins --dry-run --all              # the rows to re-check (#384)
+```
+
+Then repair the cases #392 lists, one at a time, from the filings
+([A reverse split and a spin-off on one ex-date](#a-reverse-split-and-a-spin-off-on-one-ex-date)),
+and `fafnir db refresh-marts`. Its down migration refuses while any date holds both
+kinds: revoke the operator's half of each pair first.
+
 ### Applying migration 0065
 
 `0065_regime` (3.44.0, EI-14) adds the regime tables (`core.regime_model`,
@@ -2184,10 +2296,10 @@ panel of use, vintages held) and what `sync` would do. `--format json` adds
 `in_sync`. It exits 0 either way. An agent on the host may run it and
 `sync --dry-run`; it may run a sync only with the owner's authorisation for that
 change, recorded with `--authorised-by` (ADR 0031 §2). The MCP `ops` profile's
-read-only `indicator_registry_status` tool is not built yet: it arrives with the
-other indicator MCP tools (EI-6,
-[#342](https://github.com/rtrimble13/fafnir/issues/342)), when the registry holds
-series to report.
+read-only `macro_registry_status` tool reports the same registry: each series' state,
+last availability and age, and licence as served (EI-6,
+[#342](https://github.com/rtrimble13/fafnir/issues/342);
+[agent.md](agent.md)).
 
 ### `fafnir indicators measure-lags`
 

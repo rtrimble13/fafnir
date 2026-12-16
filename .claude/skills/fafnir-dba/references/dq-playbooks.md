@@ -817,6 +817,12 @@ den/num), and `detail` then carries `split_price_factor` and `post_split_close`.
 A flag there with a pre-split-looking amount is `dividend_split_basis_suspect`'s
 case: restate the amount (below).
 
+**A mutual fund first:** if the closes before the ex-date carry six decimals, the
+fund's history is FMP's distribution-adjusted NAV before a seam (#381), and the
+distribution exceeds an *adjusted* close. `fafnir prices fund-seams --symbol <SYM>`
+says so (verdict `seam`); repair with `prices unadjust-fund` (operations.md), then
+resolve the flag.
+
 **Resolve when** it is a genuine special or liquidating distribution (these exist,
 and are large). Verify against the vendor payload and the price around the
 ex-date. **Escalate otherwise**: a dividend an order of magnitude over the price
@@ -1951,7 +1957,8 @@ which it has no value. One flag per stretch (`record_key.from`, `to`;
 `detail.sessions`).
 
 - **One session** (`warn`): the bond market was closed and the stock market was
-  open. Columbus Day and Veterans Day are known to the check and never flagged;
+  open. Columbus Day, Veterans Day and MLK Day before 1998 (when the NYSE still
+  traded it) are known to the check (`checks.RATE_BOND_HOLIDAYS`) and never flagged;
   what reaches the queue is a closure no rule predicts. Confirm it was a bond-market
   closure (SIFMA's holiday schedule, or the same date missing across every series:
   `SELECT record_key->>'series_code' FROM ops.data_quality_flag WHERE check_name =

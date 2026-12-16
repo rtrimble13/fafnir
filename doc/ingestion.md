@@ -904,8 +904,8 @@ fafnir ingest sharadar-actions --backfill
 ```
 
 Where the whole population is already minted, measure all of it. The SQL checks
-judge every history each night. dorq's backfill pass skipped it (over
-`dorq_backfill_max`), so once the backfill is complete, run
+judge every history each night. dorq's backfill pass takes at most
+`dorq_backfill_max` securities a night, so once the backfill is complete, run
 `fafnir dq run --engine dorq --full`. What to do with the flags is in the fafnir-dba
 skill's sweep policy ("Dead Sharadar histories").
 

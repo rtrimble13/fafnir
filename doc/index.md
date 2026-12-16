@@ -117,8 +117,9 @@ read through the `duk` CLI.
     the [test strategy](plans/indicators-test-strategy.md), the
     [sizing report](plans/indicators-sizing.md), the
     [catalogue](indicators/catalogue.md) and its [inventory](indicators/inventory.toml),
-    [reading indicators as of a date](indicators.md) and
-    [NBER's turn dates](indicators/nber_turns.toml);
+    [reading indicators as of a date](indicators.md),
+    [NBER's turn dates](indicators/nber_turns.toml) and
+    [the Phase 3 validation and handover](indicators/validation.md);
     the inputs are the [current-state survey](plans/indicators-current-state.md) and
     the [decision brief](plans/indicators-decision-brief.md)
 - Architecture Decision Records:

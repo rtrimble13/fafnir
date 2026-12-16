@@ -4940,8 +4940,9 @@ def actions_add(
     reconciliation does not report it as withdrawn, so it survives every nightly.
     Adjustment factors are recomputed in the same transaction.
 
-    A key that already holds a row is refused: delete that row first, so the record
-    says what was replaced. To move a misdated action use `fafnir actions redate`.
+    A key that already holds a row of the same kind is refused: delete that row
+    first, so the record says what was replaced. To move a misdated action use
+    `fafnir actions redate`.
 
     A spin-off is a split row carrying its total-return factor (doc/operations.md,
     "A spin-off is a split row"); --spin-factor marks it as one, so the market cap,
@@ -4950,6 +4951,16 @@ def actions_add(
     \b
       fafnir actions add --security-id 14556 --ex-date 2007-03-27 --split 224278:100000 \\
           --spin-factor -m "<filing, prices, formula>" --dry-run
+
+    A spin factor may share its ex-date with a share split (#392): a reverse split
+    and a spin-off on one day are the split row, kind shares, and this one beside
+    it. For ENOV's 1-for-3 and ESAB on 2022-04-05:
+
+    \b
+      fafnir actions kind 552001 --shares -m "Colfax 1-for-3 (8-K)"
+      fafnir actions add --security-id 13992 --ex-date 2022-04-05 \\
+          --split 163707:100000 --spin-factor \\
+          -m "ESAB, 1 per post-split share; 70.45 / (70.45 + 44.88)" --dry-run
     """
     from decimal import Decimal, InvalidOperation
 
@@ -5358,6 +5369,13 @@ def _mark_note(candidate) -> str:
     )
 
 
+#: What a candidate's ``reason`` (repository.spin_factor_candidates) says.
+_SPIN_REASON_TEXT = {
+    "reverse_split": "round reverse: a share split",
+    "combined": "spin folded in: split in two",
+}
+
+
 @actions.command("mark-spins")
 @click.option("--symbol", help="One security by ticker.")
 @click.option("--security-id", type=int, help="One security by id.")
@@ -5366,7 +5384,8 @@ def _mark_note(candidate) -> str:
     "show_all",
     is_flag=True,
     help="Also list the candidates no rule marks (a ratio with a side of 1,000 or "
-    "more, or a spin-off within 7 days), for classifying by hand.",
+    "more, a spin-off within 7 days, or a reverse ratio on a spin-off's date), for "
+    "classifying by hand.",
 )
 @click.option("--by", "created_by", help="Who  [default: the OS user]")
 @click.option(
@@ -5387,13 +5406,22 @@ def actions_mark_spins(ctx, symbol, security_id, show_all, created_by, dry_run, 
       operator_note     an operator's split whose add names a spin-off in its note
                         (the spin-as-split repairs: HON, NVRI, CTVA, VHI);
       sharadar_spinoff  an FMP split on the ex-date of a spin-off in Sharadar's
-                        ACTIONS (spinoff, spinoffdividend) of the security's key.
+                        ACTIONS (spinoff, spinoffdividend) of the security's key,
+                        whose ratio is above 1, as a spin factor's is.
+
+    A ratio below 1 on a spin-off's date is a share consolidation (#384): a round
+    one (1:2, 1:3) is the date's share split, and any other is a vendor's product
+    of the consolidation and the spin factor, which an operator splits into two
+    rows on the date (#392). Neither is marked. A row whose kind an operator set
+    with `fafnir actions kind` is never a candidate again.
 
     Every other candidate stays a share split until an operator classifies it with
     `fafnir actions kind`: the ratio's shape cannot tell a spin factor from an odd
     split or a stock dividend (21:20 is a share change). --all lists them, with the
-    nearest spin-off event. Re-running marks only what is new. Adjustment factors
-    are recomputed in the same transaction; then `fafnir db refresh-marts`.
+    nearest spin-off event and why a spin-off date's row was not marked. Rows an
+    earlier run marked that the rule no longer would are listed for re-checking.
+    Re-running marks only what is new. Adjustment factors are recomputed in the
+    same transaction; then `fafnir db refresh-marts`.
     """
     from fafnir.db import repository as repo
 
@@ -5432,6 +5460,11 @@ def actions_mark_spins(ctx, symbol, security_id, show_all, created_by, dry_run, 
                             f"override {c['noted']['override_id']}"
                             if c["basis"] == "operator_note"
                             else _spin_event_text(c["event"])
+                            + (
+                                f"; {_SPIN_REASON_TEXT[c['reason']]}"
+                                if c.get("reason")
+                                else ""
+                            )
                         ),
                     ]
                     for c in rows
@@ -5456,6 +5489,33 @@ def actions_mark_spins(ctx, symbol, security_id, show_all, created_by, dry_run, 
         )
         if show_all and left:
             table(left)
+        recheck = repo.spin_factors_to_recheck(database, security_id=sid)
+        if recheck:
+            click.echo(
+                f"{_plural(len(recheck), 'split')} marked spin_factor by an earlier "
+                "run, on a spin-off's date, with a ratio below 1: a share "
+                "consolidation, which the rule no longer marks (#384). Re-check each "
+                "and set it with `fafnir actions kind --shares`; a spin-off whose "
+                "value the row does not carry is then added beside it with `actions "
+                "add --spin-factor` (#392):"
+            )
+            _echo_table(
+                ["ID", "SYMBOL", "SECURITY", "EX_DATE", "SPLIT", "MARKED BY", "WHY"],
+                [
+                    [
+                        str(r["corporate_action_id"]),
+                        r["primary_symbol"],
+                        str(r["security_id"]),
+                        str(r["ex_date"]),
+                        f"{_fmt_num(r['split_numerator'])}:"
+                        f"{_fmt_num(r['split_denominator'])}",
+                        f"change {r['change_id']}",
+                        _SPIN_REASON_TEXT[r["reason"]],
+                    ]
+                    for r in recheck
+                ],
+                right=(0, 2),
+            )
         if not marked:
             return
         if dry_run:
@@ -5839,6 +5899,225 @@ def prices_rescale(
     if has_actions:
         click.echo(f"Factors: {before} -> {after}.")
     click.echo(f"Undo with `fafnir override revoke {edit_id}`. " + _BAR_EDIT_HINT)
+
+
+@prices.command("fund-seams")
+@click.option("--symbol", help="One security by ticker.")
+@click.option("--security-id", type=int, help="One security by id.")
+@click.option(
+    "--asset-type",
+    "asset_types",
+    multiple=True,
+    type=click.Choice(["fund", "etf", "equity", "other"]),
+    help="The securities to read (repeatable)  [default: fund]",
+)
+@click.option(
+    "--verdict",
+    "verdicts",
+    multiple=True,
+    type=click.Choice(["seam", "raw", "adjusted_throughout", "mixed", "unclear"]),
+    help="Show only these verdicts (repeatable).",
+)
+@click.option("--limit", type=int, default=0, help="Stop after N classified.")
+@click.option("--json", "as_json", is_flag=True, help="One JSON object per line.")
+@click.pass_context
+def prices_fund_seams(ctx, symbol, security_id, asset_types, verdicts, limit, as_json):
+    """Find funds whose FMP NAV is distribution-adjusted before a seam (#381).
+
+    \b
+      fafnir prices fund-seams --verdict seam
+      fafnir prices fund-seams --symbol CGOAX
+
+    Reads only. A fund's verdict is `seam` when its closes are off the cent (FMP's
+    six-decimal adjusted NAV) up to one date and whole cents after it, and its
+    large distributions' ex-date drops agree: adjusted-like before the seam,
+    raw-like after. `raw` has no close off the cent. `adjusted_throughout`,
+    `mixed` and `unclear` are left for an operator. A `seam` fund is repaired with
+    `fafnir prices unadjust-fund`. Every fund with an FMP close off the cent is
+    read, once: on the host, a few minutes.
+    """
+    import json
+
+    from fafnir.ingest import fund_nav
+
+    with Database(ctx.obj["config"].dsn) as database:
+        sid = None
+        if symbol or security_id:
+            sid, _ = _resolve_one_security(database, symbol, security_id)
+        found = fund_nav.find_seams(
+            database,
+            asset_types=asset_types or fund_nav.DEFAULT_ASSET_TYPES,
+            security_id=sid,
+            limit=limit,
+        )
+        if sid is not None and not found:
+            seam = fund_nav.classify_security(database, sid)
+            found = [seam] if seam is not None else []
+    shown = [f for f in found if not verdicts or f.verdict in verdicts]
+    if as_json:
+        for f in shown:
+            click.echo(json.dumps(f.as_dict()))
+        return
+    counts: dict = {}
+    for f in found:
+        counts[f.verdict] = counts.get(f.verdict, 0) + 1
+    click.echo(
+        f"{_plural(len(found), 'security', 'securities')} classified: "
+        + (", ".join(f"{n} {v}" for v, n in sorted(counts.items())) or "none")
+        + "."
+    )
+    if not shown:
+        return
+
+    def drops(d: dict) -> str:
+        return f"{d.get('adjusted', 0)}/{d.get('raw', 0)}" if d else "-"
+
+    _echo_table(
+        [
+            "SECURITY",
+            "SYMBOL",
+            "VERDICT",
+            "SEAM",
+            "BEFORE",
+            "OFF CENT",
+            "AFTER",
+            "ADJ/RAW BEFORE",
+            "ADJ/RAW AFTER",
+        ],
+        [
+            [
+                str(f.security_id),
+                f.symbol,
+                f.verdict,
+                str(f.seam or "-"),
+                str(f.adjusted_bars),
+                f"{float(f.off_cent_share):.1%}" if f.off_cent_share else "-",
+                str(f.raw_bars),
+                drops(f.drops_before),
+                drops(f.drops_after),
+            ]
+            for f in shown
+        ],
+        right=(0, 4, 5, 6),
+    )
+
+
+@prices.command("unadjust-fund")
+@click.option("--symbol", help="Security by ticker.")
+@click.option("--security-id", type=int, help="Security by id (unambiguous).")
+@click.option(
+    "--all-seams",
+    is_flag=True,
+    help="Every fund `prices fund-seams` gives verdict seam, one edit each.",
+)
+@click.option(
+    "--note",
+    "-m",
+    required=True,
+    help="The evidence: the seam, and the raw NAV checked against. Required.",
+)
+@click.option("--by", "created_by", help="Who  [default: the OS user]")
+@_reason_option
+@click.option(
+    "--dry-run", is_flag=True, help="Make the change, show it, and roll it back."
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def prices_unadjust_fund(
+    ctx, symbol, security_id, all_seams, note, created_by, reason, dry_run, yes
+):
+    """Rebuild a fund's raw NAV before the seam where FMP's adjusted NAV ends (#381).
+
+    \b
+      fafnir prices unadjust-fund --symbol CGOAX \\
+          -m "FMP adjusted NAV before 2021-12-07; checked against Yahoo's raw close" \\
+          --dry-run
+      fafnir prices unadjust-fund --all-seams -m "#381" --dry-run
+
+    Each bar before the seam is divided by FMP's distribution factors from its date
+    to the seam (close_ex / (close_ex + amount) per distribution) and rounded to the
+    cent; volume is unchanged. The dry run prints the multiplier on the first bar,
+    the join at the seam, and the ex-date drops once repaired, which should be
+    raw-like. Check a sample against an outside raw NAV before writing.
+
+    It is a bar edit, as `prices rescale` is: the vendor's bars are kept whole in
+    ops.operator_override, the price loader sets them aside, and `fafnir override
+    revoke <edit>` restores them. Adjustment factors are recomputed. With
+    --all-seams each fund is its own edit and is committed as it is written, so a
+    stopped run is resumed by running it again (a repaired fund is `raw`).
+    """
+    from fafnir.db import repository as repo
+    from fafnir.ingest import adjustments, fund_nav, price_edits
+
+    if all_seams == bool(symbol or security_id):
+        raise click.ClickException(
+            "Give one of --symbol, --security-id or --all-seams."
+        )
+    created_by = created_by or _os_user()
+    with Database(ctx.obj["config"].dsn) as database:
+        if all_seams:
+            seams = [f for f in fund_nav.find_seams(database) if f.verdict == "seam"]
+        else:
+            sid, _ = _resolve_one_security(database, symbol, security_id)
+            one = fund_nav.classify_security(database, sid)
+            if one is None:
+                raise click.ClickException(f"Security {sid} has no stored bars.")
+            seams = [one]
+        if not seams:
+            click.echo("No fund has verdict seam: nothing to unadjust.")
+            return
+        if all_seams and not dry_run and not yes:
+            click.confirm(
+                f"Unadjust {_plural(len(seams), 'fund')}, one edit each?", abort=True
+            )
+        written = bars = refused = 0
+        for seam in seams:
+            plan = fund_nav.plan_unadjust(database, seam.security_id, seam)
+            n = len(plan.changes)
+            click.echo(
+                f"{seam.symbol} (security {seam.security_id}): unadjust "
+                f"{_plural(n, 'bar')} before {seam.seam or '-'} "
+                f"({plan.params.get('distributions', 0)} distributions)"
+            )
+            if all_seams and not plan.ok:
+                # One fund refused is that fund's, not the run's: say why, go on.
+                for note_line in plan.notes:
+                    _echo_wrapped(f"Note: {note_line}")
+                for refusal in plan.refusals or ["No bars to change."]:
+                    _echo_wrapped(f"Refused: {refusal}")
+                refused += 1
+                continue
+            _echo_plan_refusals(plan)
+            if not all_seams and not dry_run and not yes:
+                click.confirm(f"Unadjust {_plural(n, 'bar')}?", abort=True)
+            try:
+                edit_id, override_ids, _ = price_edits.apply_plan(
+                    database, plan, note=note, created_by=created_by, reason=reason
+                )
+            except repo.OverrideRefused as exc:
+                raise click.ClickException(str(exc)) from exc
+            adjustments.compute_for_security(database, seam.security_id)
+            if dry_run:
+                database.rollback()
+            else:
+                database.commit()
+                click.echo(
+                    f"  edit {edit_id} ({_plural(len(override_ids), 'override')}); "
+                    f"undo with `fafnir override revoke {edit_id}`."
+                )
+            written += 1
+            bars += n
+    verb = "would be" if dry_run else "were"
+    click.echo(
+        f"{_plural(written, 'fund')} {verb} unadjusted ({_plural(bars, 'bar')})"
+        + (f", {refused} refused" if refused else "")
+        + (". Dry run: nothing changed." if dry_run else ".")
+    )
+    if not dry_run and written:
+        click.echo(
+            "Adjustment factors recomputed. Resolve the dividend_exceeds_price flags "
+            "this settles with `fafnir dq resolve`, then `fafnir db refresh-marts`."
+        )
 
 
 @prices.command("set")
@@ -8280,14 +8559,20 @@ def _dq_run_bars(
         if b and b["securities"]:
             n = b["securities"]
             whose = f"{n} {'security' if n == 1 else 'securities'}"
+            why = ", ".join(f"{k} {v}" for k, v in (b.get("reasons") or {}).items())
+            left = len(b.get("left_out") or ())
             click.echo(
                 f"  backfill: {whose} with history before {b['before']} new or"
-                " rewritten -- "
+                " rewritten"
+                + (f" ({why})" if why else "")
+                + " -- "
                 + (
-                    f"not judged, {b['skipped']}; use --full"
-                    if b.get("skipped")
-                    else f"{_plural(b['reports'], 'violation')}, included above"
+                    f"{len(b['security_ids'])} judged, {left} left out over "
+                    "dorq_backfill_max; use --full for the rest -- "
+                    if left
+                    else ""
                 )
+                + f"{_plural(b['reports'], 'violation')}, included above"
             )
 
 
@@ -9948,6 +10233,128 @@ def _dq_filter_options(func):
     ):
         func = option(func)
     return func
+
+
+@dq.command("shadow-prune")
+@click.option(
+    "--domain",
+    type=click.Choice(["bars", "statements", "all"]),
+    default="all",
+    show_default=True,
+    help="Which shadow directory: bars (dorq_shadow_dir) or statements "
+    "(<dorq_shadow_dir>/statements).",
+)
+@click.option(
+    "--keep-recent",
+    type=click.IntRange(min=0),
+    default=14,
+    show_default=True,
+    help="Keep the newest N nights of each domain whatever else holds.",
+)
+@click.option(
+    "--keep",
+    "keep_days",
+    multiple=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Also keep this night (one compared by hand, say). Repeatable.",
+)
+@click.option(
+    "--before",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Only delete nights dated before this one.",
+)
+@click.option(
+    "--delete",
+    "do_delete",
+    is_flag=True,
+    help="Delete the files the plan marks. Without it, nothing is removed.",
+)
+@click.option("--yes", is_flag=True, help="With --delete: do not ask first.")
+@click.option("--json", "as_json", is_flag=True, help="The plan as JSON.")
+@click.pass_context
+def dq_shadow_prune(
+    ctx, domain, keep_recent, keep_days, before, do_delete, yes, as_json
+):
+    """Delete the dorq shadow nights the audit does not need (#331).
+
+    \b
+      fafnir dq shadow-prune                            # the plan; deletes nothing
+      fafnir dq shadow-prune --domain statements --before 2026-11-27
+      fafnir dq shadow-prune --domain statements --before 2026-11-27 --delete
+
+    Keeps, per domain: the night of every audit cycle (ops.dq_audit_cycle,
+    withdrawn ones too) and the night before it, which `dq compare` counts new
+    flags against; the newest --keep-recent nights; every --keep night; and, with
+    --before, every night on or after it. Only <YYYY-MM-DD>.jsonl files are nights:
+    labels, .tmp and .gz files are listed and left alone. A deleted night cannot
+    be compared or sampled again, so read the plan before --delete. See
+    doc/dorq.md, "Pruning the shadow directory".
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.dq import shadow_files as sf
+
+    cfg = ctx.obj["config"]
+    domains = sf.DOMAINS if domain == "all" else (domain,)
+    keep = [d.date() for d in keep_days]
+    with Database(cfg.dsn) as database:
+        plans = [
+            sf.plan(
+                database,
+                cfg.dorq_shadow_dir,
+                name,
+                keep_recent=keep_recent,
+                keep=keep,
+                before=before.date() if before else None,
+            )
+            for name in domains
+        ]
+    if as_json:
+        click.echo(json.dumps([p.as_dict() for p in plans], indent=2))
+    else:
+        for p in plans:
+            click.echo(
+                f"{p.domain}: {p.directory}: {len(p.nights)} file(s), "
+                f"{sf.human_bytes(p.total_bytes)}; delete {len(p.to_delete)}, "
+                f"freeing {sf.human_bytes(p.freed_bytes)}"
+            )
+            for n in p.kept:
+                name = n.night.isoformat() if n.night else Path(n.path).name
+                click.echo(
+                    f"  keep    {name:<12} {sf.human_bytes(n.bytes):>9}  "
+                    f"{'; '.join(n.keep)}"
+                )
+            for n in p.to_delete:
+                click.echo(
+                    f"  delete  {n.night.isoformat():<12} "
+                    f"{sf.human_bytes(n.bytes):>9}"
+                )
+            for m in p.missing:
+                click.echo(
+                    f"  note: cycle {m['cycle_id']}'s night {m['night']} is not on "
+                    f"disk ({m['shadow_file']})."
+                )
+    count = sum(len(p.to_delete) for p in plans)
+    if not do_delete:
+        if not as_json:
+            click.echo("Plan only: nothing deleted. Re-run with --delete to remove.")
+        return
+    if count == 0:
+        click.echo("Nothing to delete.", err=as_json)
+        return
+    if not yes:
+        click.confirm(
+            f"Delete {count} shadow night(s), "
+            f"{sf.human_bytes(sum(p.freed_bytes for p in plans))}? This cannot be "
+            "undone.",
+            abort=True,
+            err=as_json,
+        )
+    freed = sf.delete(plans)
+    click.echo(f"Deleted {count} night(s), freed {sf.human_bytes(freed)}.", err=as_json)
 
 
 @dq.command("list")

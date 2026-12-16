@@ -1,14 +1,17 @@
 # Operation Fafnir: Economic Indicators — master roadmap
 
-- Status (2026-12-16): **Approved at Gate B on 2026-12-06; in build.** fafnir's EI-2 to
-  EI-6, EI-13 and EI-14's code are built and their migrations applied (0057 to 0069);
-  the full core load ran on 2026-12-12 (EI-8, run 2027); EI-9's nightly step runs
-  (runs 2049 and 2079, 2026-12-15 and 12-16). No composite is computed yet and no
-  regime version is published. Each milestone's status is in
-  [indicators-roadmap.md](indicators-roadmap.md#milestones). Gate A was decided on
-  2026-12-05 and 2026-12-06. Every ADR below is Accepted, and its number was claimed
-  when its planning pull request merged. The milestones and issues are on GitHub. Each
-  migration number is claimed when the pull request that adds the migration merges.
+- Status (2026-12-16): **Approved at Gate B on 2026-12-06. In build; EI-12, the
+  close-out, in progress.** fafnir's EI-2 to EI-6, EI-13 and EI-14's code are built and
+  their migrations applied (0057 to 0069); the full core load ran on 2026-12-12 (EI-8,
+  run 2027); EI-9's nightly step runs (runs 2049 and 2079, 2026-12-15 and 12-16). No
+  composite is computed yet and no regime version is published. Each milestone's
+  status is in [indicators-roadmap.md](indicators-roadmap.md#milestones). Gate A was
+  decided on 2026-12-05 and 2026-12-06. Every ADR below is Accepted, and its number was
+  claimed when its planning pull request merged. The milestones and issues are on
+  GitHub. Each migration number is claimed when the pull request that adds the
+  migration merges. What is left is in the
+  [traceability table](#requirements-traceability) and the
+  [Phase 3 validation](../indicators/validation.md).
 - This document covers the whole operation. Each repository has its own roadmap with
   the detail:
 
@@ -252,25 +255,28 @@ the reads.
 
 ## Requirements traceability
 
-The evidence column is filled in as milestones close. EI-12 completes it.
+The evidence column is filled in as milestones close; EI-12 completed it on 2026-12-16
+for everything built (#351). Pull requests and issues are fafnir's unless a repository
+is named. **Open** names what a row still waits for. The host evidence is in
+[the Phase 3 validation](../indicators/validation.md).
 
 | ID | Requirement | Delivered by | Evidence |
 |---|---|---|---|
-| EI-R1 | Separate leading, coincident and lagging panels, point in time, with effective-dated membership | EI-2 (classification), EI-4 (panels), EI-13 (composites), EI-14 (regime) | — |
-| EI-R2 | Every vintage stored and never overwritten; as-known-at-T and latest reads | EI-1 (full-vintage mode), EI-2 (append-only table), EI-3, EI-4, EI-8 | — |
-| EI-R3 | Minimal look-ahead: availability date and time; panels align on availability; leakage tests | EI-2, EI-4 (fafnir's leakage test), EI-7 (fu's), EI-13, EI-14 | — |
-| EI-R4 | Lineage: source, release, vintage, ingestion run, landing payload, dismal version, lineage block | EI-2, EI-3, EI-4, EI-6, EI-13, EI-14 | — |
-| EI-R5 | `duk` connectivity: warehouse (DSN, HTTP API), vendor modes through dismal, MCP | EI-1, EI-6 | — |
-| EI-R6 | Statistical diagnostics for factor modelling | EI-7; EI-14 (regime-conditional premia) | — |
-| EI-R7 | Series lifecycle: add, retire, reclassify at any time, with no schema change, audited | EI-2; exercised on a real series in EI-12 | — |
-| EI-R8 | Complete documentation | EI-2 (catalogue and drift check), every milestone, EI-12 | — |
-| EI-R9 | Automation, agent-operable | EI-3, EI-9 | — |
-| EI-R10 | Thoughtful tests | the [test strategy](indicators-test-strategy.md); EI-1 to EI-7, EI-13, EI-14 | — |
-| EI-R11 | Planning artifacts in every affected repository | the planning set (this document and those it links) | the Phase 1 pull requests |
-| EI-R12 | Skills: operations in fafnir, analysis in alpha-tango | EI-9, EI-10 | — |
-| EI-R13 | DQ: dorq as far as possible without customising it for fafnir | EI-5 (shadow profiles, no dorq change) | — |
-| EI-R14 | Capacity sized | the [sizing report](indicators-sizing.md); measured at the pilot review | — |
-| EI-R15 | Scope: no change to dorq validation or the factor platform plans; no paid data; no forecasting models | all; the probit [dropped at Gate B](#decided-at-gate-b) | — |
+| EI-R1 | Separate leading, coincident and lagging panels, point in time, with effective-dated membership | EI-2 (classification), EI-4 (panels), EI-13 (composites), EI-14 (regime) | Classification records, effective-dated and append-only (#379, migration 0057); panel reads by the record in force at T (#387, migration 0058; `test_indicator_reads.py`); the composites `cb_style_v1` (#422, migration 0062); the regime tables and reads (#430, #431). 31 core series registered in production in their panels (#344). **Open:** the regime model's first version (#350) |
+| EI-R2 | Every vintage stored and never overwritten; as-known-at-T and latest reads | EI-1 (full-vintage mode), EI-2 (append-only table), EI-3, EI-4, EI-8 | dismal's full-vintage mode (rtrimble13/dismal#6); `core.indicator_vintage` append-only by trigger (#379); the loader and backfill (#386); as-of and latest reads (#387). Production: 1,163,434 vintages loaded with 0 quarantined, a second load adding 0; every fetched series stores exactly ALFRED's vintage dates, USREC and USRECM's extra dates explained as FRED's own (#344) |
+| EI-R3 | Minimal look-ahead: availability date and time; panels align on availability; leakage tests | EI-2, EI-4 (fafnir's leakage test), EI-7 (fu's), EI-13, EI-14 | `available_on` and the next-session rule (#379, #386; ADR 0032); fafnir's leakage test, `test_indicator_leakage.py` (#387); the composites' (`test_indicator_composite.py`, #422); the regime loader refuses smoothed and in-sample paths (`test_regime_artifact.py`, #430); fu's leakage test (rtrimble13/fu#15). On the host, 81 of 81 as-of reads match ALFRED's documents by hand (#344) |
+| EI-R4 | Lineage: source, release, vintage, ingestion run, landing payload, dismal version, lineage block | EI-2, EI-3, EI-4, EI-6, EI-13, EI-14 | Landed documents with contract, dismal version and sha256 (#379, #386); lineage blocks on every read (#387, #399); a composite's inputs per computation (#422); a regime run's manifest (#425, #430). A backfill reproduced from landing alone: 27 of 27 fetched series (#344; [validation](../indicators/validation.md#1-a-backfill-reproduced-from-landing-alone)) |
+| EI-R5 | `duk` connectivity: warehouse (DSN, HTTP API), vendor modes through dismal, MCP | EI-1, EI-6 | `duk macro` with its warehouse and vendor modes (#399, EI-6 #341); the HTTP API reads and the MCP `macro_*` tools (#399, #342); `duk macro regime` and MCP `macro_regime` (#431) |
+| EI-R6 | Statistical diagnostics for factor modelling | EI-7; EI-14 (regime-conditional premia) | fu's generic time-series layer and `fu.diagnostics.macro` (rtrimble13/fu#12 to #17), `fu macro premia` included (fu#17). **Open:** the first diagnostics on the warehouse and the owner's review, with the real-time versus revised comparison (rtrimble13/fu#18; [validation](../indicators/validation.md#2-real-time-versus-revised-on-the-core-panel)) |
+| EI-R7 | Series lifecycle: add, retire, reclassify at any time, with no schema change, audited | EI-2; exercised on a real series in EI-12 | `fafnir indicators sync\|add\|retire\|reclassify\|status` and the audit log (#379; `test_indicator_registry.py`); 31 adds in production, each with its event, pull request, inventory commit and the owner's authorisation (#343, #344). **Open:** the add, reclassify and retire of one real series ([validation](../indicators/validation.md#3-a-series-added-reclassified-and-retired-end-to-end)) |
+| EI-R8 | Complete documentation | EI-2 (catalogue and drift check), every milestone, EI-12 | The catalogue generated from the inventory, its CI drift check in `docs-gate` (#379); every milestone's docs in its pull request under the docs gate; the guide with examples ([indicators.md](../indicators.md)), the data dictionary, the runbooks ([operations.md](../operations.md#the-indicator-registry)), ADRs 0031 to 0036 with their amendments; the handover index ([validation](../indicators/validation.md#handover-where-everything-is)) (#351) |
+| EI-R9 | Automation, agent-operable | EI-3, EI-9 | The loader, restartable by series (#386); the nightly step after the rates (#417, 3.37.0); the `fafnir-indicators` skill (#420); `fafnir indicators report` in the morning email (#398); the regime's nightly step (#436). **Open:** three clean nights after the full core load (#345), and the skill's issue (#346) |
+| EI-R10 | Thoughtful tests | the [test strategy](indicators-test-strategy.md); EI-1 to EI-7, EI-13, EI-14 | dismal's contract tests on synthetic fixtures (rtrimble13/dismal#9); fafnir's schema, registry, loader, reads, leakage, DQ, serving, composite and regime tests (`test/fafnir/test_indicator*.py`, `test_regime*.py`), run on every pull request; fu's statistics against published values (rtrimble13/fu#12, #13) |
+| EI-R11 | Planning artifacts in every affected repository | the planning set (this document and those it links) | the Phase 1 pull requests (fafnir #330 and each repository's, linked [above](#operation-fafnir-economic-indicators--master-roadmap)); the fit and arima-garch notes (rtrimble13/fit#10, rtrimble13/arima-garch#160) |
+| EI-R12 | Skills: operations in fafnir, analysis in alpha-tango | EI-9, EI-10 | The `fafnir-indicators` operations skill (#420). **Open:** alpha-tango's `economic-dashboard`, `recession-indicators` and `business-cycle-regime` (rtrimble13/alpha-tango#11, #12, #13) |
+| EI-R13 | DQ: dorq as far as possible without customising it for fafnir | EI-5 (shadow profiles, no dorq change) | The SQL indicator checks and dorq's shadow profiles, with no dorq change (#398, #422, #439); dorq's shadow findings on the core load reported and every one explained (204 findings, #344; 96 at the pilot, #343) |
+| EI-R14 | Capacity sized | the [sizing report](indicators-sizing.md); measured at the pilot review | Measured at the pilot and the full core load: 1,231,127 vintage rows in 255 MB against an estimate of 0.3 million and 60 MB, NFCI being 77% of them; the host has room ([sizing report](indicators-sizing.md#measured-the-full-core-load-2026-12-12); #343, #344, #420). Nightly growth is measured over EI-9's three nights (#345) |
+| EI-R15 | Scope: no change to dorq validation or the factor platform plans; no paid data; no forecasting models | all; the probit [dropped at Gate B](#decided-at-gate-b) | No dorq change in the operation (dorq's row [above](#operation-fafnir-economic-indicators--master-roadmap)); FRED and public agencies only, each series' licence recorded (ADR 0034 and its amendment of 2026-12-09); the regime model is filtered only and no read projects a probability forward (ADR 0036; `test_regime_manifest_schema.py`, #425). **Open:** the regime model's review before its first version (#350) |
 
 ## Definition of done
 

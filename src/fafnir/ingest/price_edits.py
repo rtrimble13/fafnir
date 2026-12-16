@@ -1,6 +1,6 @@
 """
 Re-date, re-scale or replace bars the vendor has wrong: `fafnir prices
-shift|rescale|set`.
+shift|rescale|set` (and `unadjust-fund`, whose plan is fafnir.ingest.fund_nav's).
 
 Both are for histories whose bars are real prices stored under the wrong key or at the
 wrong scale, where deleting them throws the history away and a re-fetch returns the
@@ -104,6 +104,10 @@ def _listed(items: Sequence[str]) -> str:
     return shown + (f", and {more} more" if more > 0 else "")
 
 
+#: For another module's plan (fafnir.ingest.fund_nav).
+listed = _listed
+
+
 def _day(d: date) -> str:
     return f"{d} ({WEEKDAYS[d.weekday()]})"
 
@@ -136,6 +140,13 @@ def rescale_row(
             else None
         ),
     }
+    return checked_bar(bar)
+
+
+def checked_bar(bar: dict) -> tuple[Optional[dict], Optional[str]]:
+    """A bar an edit would write (``date``, prices, ``volume``, ``vwap``), as the
+    price loader would store it, or ``(None, reason)`` if the loader would refuse it:
+    :func:`daily_price._validate_bar`, then its scale-collapse test."""
     clean, reason = dp._validate_bar(bar)
     if reason:
         return None, reason
@@ -177,6 +188,11 @@ def _symbol(db: Database, security_id: int) -> str:
         "SELECT primary_symbol FROM core.security WHERE security_id = %s",
         (security_id,),
     ) or str(security_id)
+
+
+def refuse_operator_bars(db: Database, plan: EditPlan, bars: list[dict]) -> None:
+    """Refuse the plan if an operator already wrote any of these bars."""
+    _refuse_operator_bars(db, plan, bars)
 
 
 def _refuse_operator_bars(db: Database, plan: EditPlan, bars: list[dict]) -> None:
