@@ -4940,8 +4940,9 @@ def actions_add(
     reconciliation does not report it as withdrawn, so it survives every nightly.
     Adjustment factors are recomputed in the same transaction.
 
-    A key that already holds a row is refused: delete that row first, so the record
-    says what was replaced. To move a misdated action use `fafnir actions redate`.
+    A key that already holds a row of the same kind is refused: delete that row
+    first, so the record says what was replaced. To move a misdated action use
+    `fafnir actions redate`.
 
     A spin-off is a split row carrying its total-return factor (doc/operations.md,
     "A spin-off is a split row"); --spin-factor marks it as one, so the market cap,
@@ -4950,6 +4951,16 @@ def actions_add(
     \b
       fafnir actions add --security-id 14556 --ex-date 2007-03-27 --split 224278:100000 \\
           --spin-factor -m "<filing, prices, formula>" --dry-run
+
+    A spin factor may share its ex-date with a share split (#392): a reverse split
+    and a spin-off on one day are the split row, kind shares, and this one beside
+    it. For ENOV's 1-for-3 and ESAB on 2022-04-05:
+
+    \b
+      fafnir actions kind 552001 --shares -m "Colfax 1-for-3 (8-K)"
+      fafnir actions add --security-id 13992 --ex-date 2022-04-05 \\
+          --split 163707:100000 --spin-factor \\
+          -m "ESAB, 1 per post-split share; 70.45 / (70.45 + 44.88)" --dry-run
     """
     from decimal import Decimal, InvalidOperation
 
@@ -5358,6 +5369,13 @@ def _mark_note(candidate) -> str:
     )
 
 
+#: What a candidate's ``reason`` (repository.spin_factor_candidates) says.
+_SPIN_REASON_TEXT = {
+    "reverse_split": "round reverse: a share split",
+    "combined": "spin folded in: split in two",
+}
+
+
 @actions.command("mark-spins")
 @click.option("--symbol", help="One security by ticker.")
 @click.option("--security-id", type=int, help="One security by id.")
@@ -5366,7 +5384,8 @@ def _mark_note(candidate) -> str:
     "show_all",
     is_flag=True,
     help="Also list the candidates no rule marks (a ratio with a side of 1,000 or "
-    "more, or a spin-off within 7 days), for classifying by hand.",
+    "more, a spin-off within 7 days, or a reverse ratio on a spin-off's date), for "
+    "classifying by hand.",
 )
 @click.option("--by", "created_by", help="Who  [default: the OS user]")
 @click.option(
@@ -5387,13 +5406,22 @@ def actions_mark_spins(ctx, symbol, security_id, show_all, created_by, dry_run, 
       operator_note     an operator's split whose add names a spin-off in its note
                         (the spin-as-split repairs: HON, NVRI, CTVA, VHI);
       sharadar_spinoff  an FMP split on the ex-date of a spin-off in Sharadar's
-                        ACTIONS (spinoff, spinoffdividend) of the security's key.
+                        ACTIONS (spinoff, spinoffdividend) of the security's key,
+                        whose ratio is above 1, as a spin factor's is.
+
+    A ratio below 1 on a spin-off's date is a share consolidation (#384): a round
+    one (1:2, 1:3) is the date's share split, and any other is a vendor's product
+    of the consolidation and the spin factor, which an operator splits into two
+    rows on the date (#392). Neither is marked. A row whose kind an operator set
+    with `fafnir actions kind` is never a candidate again.
 
     Every other candidate stays a share split until an operator classifies it with
     `fafnir actions kind`: the ratio's shape cannot tell a spin factor from an odd
     split or a stock dividend (21:20 is a share change). --all lists them, with the
-    nearest spin-off event. Re-running marks only what is new. Adjustment factors
-    are recomputed in the same transaction; then `fafnir db refresh-marts`.
+    nearest spin-off event and why a spin-off date's row was not marked. Rows an
+    earlier run marked that the rule no longer would are listed for re-checking.
+    Re-running marks only what is new. Adjustment factors are recomputed in the
+    same transaction; then `fafnir db refresh-marts`.
     """
     from fafnir.db import repository as repo
 
@@ -5432,6 +5460,11 @@ def actions_mark_spins(ctx, symbol, security_id, show_all, created_by, dry_run, 
                             f"override {c['noted']['override_id']}"
                             if c["basis"] == "operator_note"
                             else _spin_event_text(c["event"])
+                            + (
+                                f"; {_SPIN_REASON_TEXT[c['reason']]}"
+                                if c.get("reason")
+                                else ""
+                            )
                         ),
                     ]
                     for c in rows
@@ -5456,6 +5489,33 @@ def actions_mark_spins(ctx, symbol, security_id, show_all, created_by, dry_run, 
         )
         if show_all and left:
             table(left)
+        recheck = repo.spin_factors_to_recheck(database, security_id=sid)
+        if recheck:
+            click.echo(
+                f"{_plural(len(recheck), 'split')} marked spin_factor by an earlier "
+                "run, on a spin-off's date, with a ratio below 1: a share "
+                "consolidation, which the rule no longer marks (#384). Re-check each "
+                "and set it with `fafnir actions kind --shares`; a spin-off whose "
+                "value the row does not carry is then added beside it with `actions "
+                "add --spin-factor` (#392):"
+            )
+            _echo_table(
+                ["ID", "SYMBOL", "SECURITY", "EX_DATE", "SPLIT", "MARKED BY", "WHY"],
+                [
+                    [
+                        str(r["corporate_action_id"]),
+                        r["primary_symbol"],
+                        str(r["security_id"]),
+                        str(r["ex_date"]),
+                        f"{_fmt_num(r['split_numerator'])}:"
+                        f"{_fmt_num(r['split_denominator'])}",
+                        f"change {r['change_id']}",
+                        _SPIN_REASON_TEXT[r["reason"]],
+                    ]
+                    for r in recheck
+                ],
+                right=(0, 2),
+            )
         if not marked:
             return
         if dry_run:

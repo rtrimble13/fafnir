@@ -1166,11 +1166,31 @@ evidence names:
   (the repairs above);
 - **`sharadar_spinoff`:** an FMP split on the ex-date of a `spinoff` or
   `spinoffdividend` in Sharadar's ACTIONS for the security's key
-  (`core.vendor_security_event`).
+  (`core.vendor_security_event`), whose ratio is above 1. A spin factor's ratio is
+  (P_ex + value) / P_ex, so it always is.
 
-Every other candidate is left a share split: a ratio with a side of 1,000 or more, or
-a spin-off event within 7 days of a split. `--all` lists them with the nearest
-event, to classify by hand with `actions kind`, from the filing:
+A ratio below 1 on a spin-off's date is a share consolidation, not a spin factor
+(since v3.50.0, #384): spin-offs are often paired with a reverse split. The rule
+leaves it a share split and `--all` says which case it is:
+
+- **`round reverse`** (sides of 10 or less in lowest terms: 1:2, 1:3): the date's
+  share split (EXPE 1:2 and TripAdvisor, 2011-12-21; SBRA 1:3, 2010-11-16). Leave it
+  `shares`; if the spin-off's value is not in the adjusted series, add it beside the
+  split (below).
+- **`spin folded in`** (any other reverse ratio): FMP's product of the share ratio
+  and the spin factor in one row (MSI 400:1617 is 1-for-7 with Motorola Mobility).
+  Split it in two from the filing: delete FMP's row, then add the share split and
+  the spin factor on the date.
+
+Every other candidate is left a share split too: a ratio with a side of 1,000 or
+more, or a spin-off event within 7 days of a split. `--all` lists them with the
+nearest event, to classify by hand with `actions kind`, from the filing.
+
+**An operator's `actions kind` is final.** A row whose kind an operator set (basis
+`operator` in `ops.split_kind_change`) is never a candidate again, so a later
+`mark-spins` does not undo `actions kind --shares`. Rows an earlier run marked
+`sharadar_spinoff` with a ratio below 1 (before v3.50.0) are listed on every run,
+until an operator sets each one:
 
 ```bash
 fafnir actions mark-spins --dry-run --all
@@ -1186,10 +1206,37 @@ fafnir db refresh-marts
   spin factor's ex-date is valued against the raw prior close, not re-based by the
   spin factor as a split's would be (#286's rule is for share splits).
 - A re-run marks only what is new, so run it after a spin-off reaches both feeds.
+- Rows that #384 names as likely the same case, to re-check from the filings: KSU
+  665666 (1:2, 2000-07-13), WBD 20269 (1:2, 2008-09-18), RRD 661736 (1:3,
+  2016-10-03; repaired by hand, below), ENOV 552001 (1:3, 2022-04-05) and HON 19605
+  (1:2, 2026-06-29).
   The kind is the row's, and no loader writes it: FMP revising a marked row's ratio
   keeps it, and `actions redate` and `security split-history` carry it. A row that
   is deleted and comes back from the feed (a revoked `actions delete`) comes back
   `shares`; `mark-spins` marks it again where a rule holds.
+
+#### A reverse split and a spin-off on one ex-date
+
+A security can hold a share split and a spin factor on the same ex-date (since
+v3.50.0, migration 0070, #392): `core.corporate_action` is unique on
+`(security_id, action_type, ex_date, split_kind)`. The adjusted prices multiply both
+in; adjusted volume and the share counts read the share split only. ENOV,
+2022-04-05 (Colfax 1-for-3, then 1 ESAB per post-split share; ESAB closed at 44.88):
+
+```bash
+fafnir actions kind 552001 --shares -m "Colfax 1-for-3 (8-K)"
+fafnir actions add --security-id 13992 --ex-date 2022-04-05 --split 163707:100000 \
+    --spin-factor -m "ESAB, 1 per post-split share: 70.45 / (70.45 + 44.88)" --dry-run
+```
+
+The adjusted ex-date move becomes −1.6%, not −40%. For a row with the spin folded in
+(MSI, LDOS, HLT, DD), delete FMP's row and add both halves: `actions add --split
+1:7` and `actions add --split <1/factor> --spin-factor` on the date. A loader's
+revision lands on its own row on the date, or on the share split, never on the
+operator's spin factor; `override revoke` of either add removes that row only.
+
+Before 0070 the spin factor had to go on a non-session day just before the ex-date
+(RRD's 8292735 on Sunday 2016-10-02). That covers the same bars and needs no change.
 
 ### A dividend on a split's ex-date is per post-split share
 
@@ -2088,6 +2135,26 @@ On the core load the recheck closes the surveys' 403 `available_before_period_en
 errors (UMCSENT 264, the Philadelphia Fed's 139) and leaves the two vintages ALFRED
 dates 1961-08-29 for August 1961 (PAYEMS, UNRATE), which are the owner's. Its down
 migration drops the column; the next `dq run` then flags the surveys again.
+
+### Applying migration 0070
+
+`0070_split_and_spin_factor_on_one_date` (3.50.0, #392) changes two keys and no
+row: `core.corporate_action` becomes unique on `(security_id, action_type, ex_date,
+split_kind)`, so a share split and a spin factor can share an ex-date, and
+`ops.operator_override`'s one active add per key becomes one per key and kind. Both
+rebuild an index: about a minute on the host's 930k actions.
+
+```bash
+F="sudo -u fafnir /opt/fafnir/.venv/bin/fafnir"
+$F db status                                       # 0070 pending
+$F db migrate
+$F actions mark-spins --dry-run --all              # the rows to re-check (#384)
+```
+
+Then repair the cases #392 lists, one at a time, from the filings
+([A reverse split and a spin-off on one ex-date](#a-reverse-split-and-a-spin-off-on-one-ex-date)),
+and `fafnir db refresh-marts`. Its down migration refuses while any date holds both
+kinds: revoke the operator's half of each pair first.
 
 ### Applying migration 0065
 
