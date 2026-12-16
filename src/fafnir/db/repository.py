@@ -10056,25 +10056,19 @@ _CIK10 = (
 )
 
 
-def classification_securities(db: Database) -> list[dict]:
-    """Every security with a CIK, and which one: ``security_id``, ``cik`` (ten
-    digits) and ``cik_conflict``.
-
-    The CIK of the security's Sharadar row wins, through its open link or else its
-    latest (ADR 0016: Sharadar is the identity authority); the master's
-    ``core.security.cik`` stands in for a security Sharadar does not describe.
-    ``cik_conflict`` is True where both exist and differ.
-    """
-    vendor = _CIK10.format(c="v.cik")
-    master = _CIK10.format(c="s.cik")
-    return db.fetchall(f"""
-        SELECT security_id, coalesce(vendor_cik, master_cik) AS cik,
-               (vendor_cik IS NOT NULL AND master_cik IS NOT NULL
-                AND vendor_cik <> master_cik) AS cik_conflict
-          FROM (
-            SELECT s.security_id,
+#: A security's CIK as fafnir resolves it (#319): its Sharadar row's, through its
+#: open link or else its latest (ADR 0016: Sharadar is the identity authority), or
+#: the master's ``core.security.cik`` for a security Sharadar does not describe.
+#: The master keeps the value it was minted with (FMP's, for an FMP-minted
+#: security), which can name another registrant. One SELECT list over
+#: ``core.security s``: ``master_cik``, ``vendor_cik`` (ten digits) and
+#: ``vendor_name``, the name on the same Sharadar row.
+_RESOLVED_CIK_COLUMNS = """
                    {master} AS master_cik,
-                   (SELECT {vendor}
+                   sv.vendor_cik, sv.vendor_name
+              FROM core.security s
+              LEFT JOIN LATERAL (
+                    SELECT {vendor} AS vendor_cik, v.name AS vendor_name
                       FROM core.security_vendor_xref x
                       JOIN core.vendor_security v
                         ON v.vendor = x.vendor AND v.vendor_key = x.vendor_key
@@ -10083,12 +10077,74 @@ def classification_securities(db: Database) -> list[dict]:
                        AND {vendor} IS NOT NULL
                      ORDER BY (x.valid_to IS NULL) DESC, x.valid_from DESC,
                               v.vendor_table
-                     LIMIT 1) AS vendor_cik
-              FROM core.security s
+                     LIMIT 1) sv ON true
+"""
+
+
+def _resolved_cik_sql() -> str:
+    return _RESOLVED_CIK_COLUMNS.format(
+        master=_CIK10.format(c="s.cik"), vendor=_CIK10.format(c="v.cik")
+    )
+
+
+def classification_securities(db: Database) -> list[dict]:
+    """Every security with a CIK, and which one: ``security_id``, ``cik`` (ten
+    digits) and ``cik_conflict``.
+
+    The CIK is the resolved one (:func:`security_identities`): the Sharadar row's,
+    or the master's for a security Sharadar does not describe. ``cik_conflict`` is
+    True where both exist and differ.
+    """
+    return db.fetchall(f"""
+        SELECT security_id, coalesce(vendor_cik, master_cik) AS cik,
+               (vendor_cik IS NOT NULL AND master_cik IS NOT NULL
+                AND vendor_cik <> master_cik) AS cik_conflict
+          FROM (
+            SELECT s.security_id, {_resolved_cik_sql()}
           ) c
          WHERE coalesce(vendor_cik, master_cik) IS NOT NULL
          ORDER BY security_id
         """)
+
+
+def security_identities(db: Database, security_ids: Sequence[int]) -> dict[int, dict]:
+    """The CIK and company name of each security as fafnir resolves them (#319),
+    for a reader that shows a person where to look: the audit worksheet, the
+    statement sample, an EDGAR link.
+
+    ``cik`` is the Sharadar row's CIK when it has one, else the master's, ten
+    digits (None when neither is a CIK). ``company_name`` is the name on that
+    Sharadar row, else the master's. ``master_cik`` and ``master_company_name`` are
+    ``core.security``'s as stored, which keep the values the security was minted
+    with; ``cik_conflict`` is True where the master's CIK and the Sharadar row's
+    both exist and differ (XTER: the master names Karman Line Acquisition Corp.,
+    Sharadar's row XTERAX CORP II). ``cik_source`` is ``sharadar``, ``master`` or
+    None.
+    """
+    ids = sorted({int(i) for i in security_ids})
+    if not ids:
+        return {}
+    rows = db.fetchall(
+        f"""
+        SELECT s.security_id, s.cik AS master_cik_raw,
+               s.company_name AS master_company_name, {_resolved_cik_sql()}
+         WHERE s.security_id = ANY(%s)
+        """,
+        (ids,),
+    )
+    out = {}
+    for r in rows:
+        vendor, master = r["vendor_cik"], r["master_cik"]
+        out[int(r["security_id"])] = {
+            "cik": vendor or master,
+            "company_name": (r["vendor_name"] if vendor and r["vendor_name"] else None)
+            or r["master_company_name"],
+            "cik_source": "sharadar" if vendor else ("master" if master else None),
+            "cik_conflict": bool(vendor and master and vendor != master),
+            "master_cik": r["master_cik_raw"],
+            "master_company_name": r["master_company_name"],
+        }
+    return out
 
 
 def classification_vendor_ciks(db: Database) -> set[str]:

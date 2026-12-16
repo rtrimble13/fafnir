@@ -26,6 +26,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Iterable, Optional, Sequence, TextIO
 
+from fafnir.db import repository as repo
 from fafnir.db.connection import Database
 from fafnir.dq import dorq as engine
 from fafnir.dq.compare_statements import StatementReport
@@ -48,6 +49,7 @@ COLUMNS = (
     "ticker",
     "company",
     "cik",
+    "cik_master",
     "statement",
     "period_type",
     "fiscal_date",
@@ -153,14 +155,27 @@ def _label_command(r: StatementReport, verdict: str) -> str:
 
 
 def _securities(db: Database, ids: Sequence[int]) -> dict[int, dict]:
+    """Ticker, and the CIK and company name fafnir resolves (#319): the Sharadar
+    row's, not a master value an FMP mint left, so the EDGAR link is the issuer's.
+    ``cik_master`` is the master's where it differs."""
     if not ids:
         return {}
     rows = db.fetchall(
-        "SELECT security_id, primary_symbol, company_name, cik FROM core.security"
+        "SELECT security_id, primary_symbol FROM core.security"
         " WHERE security_id = ANY(%s)",
         (list(ids),),
     )
-    return {int(r["security_id"]): r for r in rows}
+    identity = repo.security_identities(db, ids)
+    out = {}
+    for r in rows:
+        who = identity.get(int(r["security_id"])) or {}
+        out[int(r["security_id"])] = {
+            "primary_symbol": r["primary_symbol"],
+            "company_name": who.get("company_name"),
+            "cik": who.get("cik"),
+            "cik_master": who.get("master_cik") if who.get("cik_conflict") else None,
+        }
+    return out
 
 
 def rows(db: Database, sample: Sample) -> list[dict]:
@@ -188,6 +203,7 @@ def rows(db: Database, sample: Sample) -> list[dict]:
                 "ticker": security.get("primary_symbol"),
                 "company": security.get("company_name"),
                 "cik": cik,
+                "cik_master": security.get("cik_master"),
                 "statement": report.statement,
                 "period_type": report.period_type,
                 "fiscal_date": report.first.isoformat(),

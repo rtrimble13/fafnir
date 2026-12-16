@@ -2037,6 +2037,7 @@ it (`source_ref`); the filing itself is
 | `classification_flip` | `warn` | judgement on the two headers: `dq accept` with the evidence |
 | `classification_stale` | `warn` | **`dq recheck`** when a recent header lands; `dq accept` for a company that stopped filing |
 | `classification_disagrees` | `info` | **`dq recheck`** when they agree; else `dq accept`: disagreement is expected sometimes |
+| `security_cik_conflict` | `info` | **`dq recheck`** when they agree; else leave it open: it is the count of stale master CIKs (#319) |
 | `attribute_snapshot_stale` (0054) | `warn` | **`dq recheck`** once the snapshot has run again; never `dq accept`: a stopped snapshot is a defect |
 
 None is repaired by editing a row. A code is what the SEC's header gave; a wrong
@@ -2090,6 +2091,17 @@ not reaching the step. Repair is running it
 **`dq recheck`**. What it cannot repair: a change made while the snapshot was stopped
 is dated the day it is finally recorded. Say so in the resolve note; there is no
 back-filling it.
+
+### `security_cik_conflict`
+
+The security's master CIK (`core.security.cik`, what an FMP mint left) differs from
+the CIK on its Sharadar row (`record_key.master_cik`, `sharadar_cik`;
+`detail.sharadar_name`). fafnir reads Sharadar's (ADR 0016): classification, the
+audit worksheet (`cik`, with `cik_master` and `company_master` beside it) and the
+statement sample all do, so a verifier is sent to Sharadar's registrant. The flag is
+for any reader of `core.security.cik` itself (`duk ph cik:`, the MCP profile, a
+query by hand). Nothing to repair: leave it open as the count, or confirm the
+Sharadar row's registrant on EDGAR when it matters to a case.
 
 ### `classification_disagrees`
 

@@ -67,7 +67,10 @@ Each item is one `(security, period_type, fiscal_date)`: `period_type` is `quart
 - `items`: per statement, the line items to verify (the column names in `values`).
 - `periods`: the company's other periods on file within two years (label, fiscal date,
   filing date, number of versions) — useful to spot a duplicate or a missing period.
-- `cik`, `ticker`, `company`, `delisted`.
+- `cik`, `ticker`, `company`, `delisted`. `cik` and `company` are the registrant on the
+  security's Sharadar row, the one whose filings the statements came from; where the
+  security master still holds another (a value an FMP mint left), it is shown as
+  `cik_master` and `company_master`. Use `cik` for the EDGAR link.
 
 **What you judge:** each statement's **current version** (the highest `version_no`)
 against the filing it represents. Version 1: the original 10-Q/10-K (or 20-F/40-F, 6-K)
