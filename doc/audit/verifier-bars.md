@@ -352,6 +352,44 @@ The first sent one unit to a fresh re-judge. They follow the brief's wording.
   `bad_range` by the rule above when only the high or low is), and the note names the
   neighbouring date.
 
+The rules below were decided on Phase 1 cycle `2026-12-15-bars` (2026-12-16, #267).
+Every batch that met each case read it the same way except for the last two rules, which
+sent one unit to a fresh re-judge twice. They follow the brief's wording.
+
+- **An OTC stretch between two exchange listings is in the listed life.** A Form 25 alone
+  does not make a security gone when the same stock kept trading OTC and the issuer kept
+  filing (2026-12-04), so a session between a delisting and a later relisting is in the
+  listed life, and `missing_bar` applies when a trade is proven. A FINRA row under the
+  ticker the registrant's shares carried *on that day* (same EDGAR CIK, tied to it by the
+  issuer's own filings) proves it, as a former ticker's row does (2026-12-08).
+- **A successor ticker after a suspension.** An OTC ticker the same registrant's shares
+  took after an exchange suspended them (same CIK, named in the issuer's 6-K or 8-K) is a
+  successor ticker under the 2026-12-08 rule, as after an EDGAR rename or a SPAC's
+  completion.
+- **A recorded halt makes a zero evidence.** An issuer's or venue's notice that trading
+  was halted from a date, with no FINRA row that day, makes a source's zero (or missing
+  row) that day evidence: a stored zero-volume bar there is `matches_source` (a halted
+  day) and a null unit is `correct` / `no_trading`.
+- **An ex-date from a record date under T+1.** From 2024-05-28 a regular-way cash
+  dividend's ex-date is its record date, so an issuer's declaration of the amount and the
+  record date states the ex-date, unless the venue sets it otherwise (a distribution of
+  25% or more of the price goes ex after the payable date). Two dividends declared for
+  one date are confirmed by one stored row carrying their sum.
+- **No daily row at all: intraday bars alone do not confirm a high, low or volume.** The
+  daily sources' high and low stand over an intraday series' extremes (2026-12-03). Where
+  no daily source has a row for the date, an intraday series can show the open (the first
+  traded print) and the close (the last print), but not the high, low or volume. If one
+  of those can be checked against no daily source and is not shown wrong, the unit is
+  `unverifiable`.
+- **Aggregator and data sites are no source for a bar either.** The 2026-12-04 rule's
+  reason (they republish vendor feeds, possibly the very feed that was stored) holds for
+  prices and volumes as for a dividend, whichever data provider the page credits. They
+  neither confirm nor contradict a stored bar.
+- **Settled by the wording** (2026-12-15-bars): a volume within ~25% is measured against
+  the source's value; a match with the only source that covers a traded day is
+  `correct`; a bar identified as another instrument's after a conversion into another
+  CIK is `wrong_history`, not `phantom_bar`.
+
 ## Verdicts
 
 One JSON object per item, one per line, written to your output file:
