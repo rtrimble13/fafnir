@@ -172,7 +172,8 @@ def fund_family(name: Optional[str]) -> Optional[str]:
     """The sponsor's brand a fund's name starts with, lower case: "ProShares
     UltraPro QQQ" is ``proshares``, "First Trust Dow Jones Internet Index Fund"
     ``first trust``, "Technology Select Sector SPDR Fund" ``spdr``, "The Gabelli
-    Equity Trust" ``gabelli``. None for a name that starts with no brand (:data:`FAMILY_NOT_A_BRAND`).
+    Equity Trust" ``gabelli``. None for a name that starts with no brand
+    (:data:`FAMILY_NOT_A_BRAND`).
 
     A derivation, since no vendor field holds the sponsor: core.security has the
     vendor's name and Sharadar's TICKERS no sponsor column. A family is passed
