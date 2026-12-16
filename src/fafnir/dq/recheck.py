@@ -40,17 +40,33 @@ returned the first time.
 
 from __future__ import annotations
 
+import datetime as _dt
 from typing import NamedTuple, Optional, Sequence
 
 from fafnir.db.connection import Database
 from fafnir.dq.checks import (
+    ATTRIBUTE_DETECTORS,
+    CLASSIFICATION_DETECTORS,
     DEFAULT_OUTLIER_THRESHOLD,
     FRESHNESS_CUTOFF_CTES,
     FUNDAMENTALS_DETECTORS,
     GAP_MIN_SESSION_DENSITY,
     GAP_MIN_SESSIONS_FOR_DENSITY,
+    INDICATOR_DETECTORS,
+    MARKET_LATEST,
     NAV_LAGGING_ASSET_TYPES,
     NAV_PRICED_PREDICATE,
+    RATE_DETECTORS,
+    REGIME_DETECTORS,
+    STALE_PAST_LAG_PARAMS,
+    delivery_lag_ctes,
+    delivery_lag_params,
+    gap_awaited_sql,
+    gap_exit_density,
+    indicator_today,
+    known_sparse_sql,
+    sparse_sql,
+    stale_past_lag_sql,
     stale_sessions_required,
 )
 from fafnir.logging_config import get_logger
@@ -59,12 +75,15 @@ logger = get_logger("dq")
 
 
 class RecheckResult(NamedTuple):
-    """What one check's re-evaluation found."""
+    """What one check's re-evaluation found. ``kind`` is ``rekeyed`` for the flags
+    a dorq release reports under another key (:func:`recheck_dorq`): their
+    condition holds, and the queue has it under the new key."""
 
     check_name: str
     open_flags: int
     stale_flag_ids: Sequence[int]
     reason: str
+    kind: str = ""
 
     @property
     def stale(self) -> int:
@@ -76,8 +95,12 @@ class RecheckResult(NamedTuple):
 # lands in the resolution note, and it names the predicate rather than the repair
 # -- the repair is whatever the operator did, and the note should say what was
 # *observed*, not what is assumed to have caused it.
-_GAP_SQL = """
-WITH f AS (
+# The delivery lag is check_gaps' own CTEs, verbatim (#285).
+_GAP_SQL = (
+    "WITH "
+    + delivery_lag_ctes()
+    + """,
+f AS (
     SELECT dq_flag_id, security_id, (record_key->>'trade_date')::date AS d
       FROM ops.data_quality_flag
      WHERE check_name = 'gap' AND resolved_at IS NULL
@@ -99,6 +122,7 @@ cov AS (
 SELECT f.dq_flag_id
   FROM f
   LEFT JOIN cov ON cov.security_id = f.security_id
+  LEFT JOIN delivery_lag dl ON dl.security_id = f.security_id
  WHERE
        -- the bar arrived
        EXISTS (SELECT 1 FROM core.daily_price p
@@ -114,10 +138,22 @@ SELECT f.dq_flag_id
        -- only range check_gaps ever looks at
     OR f.d < cov.dmin OR f.d > cov.dmax
        -- or the security is no longer dense enough to be checked per session, so
-       -- check_gaps would write sparse_coverage for it instead
-    OR (cov.sessions >= %s
-        AND cov.bars::numeric / nullif(cov.sessions, 0) < %s)
+       -- check_gaps would write sparse_coverage for it instead (its own
+       -- predicate, the known-sparse band included)
+    OR """
+    + sparse_sql(
+        "cov.sessions",
+        "cov.bars::numeric / nullif(cov.sessions, 0)",
+        known_sparse_sql("f.security_id"),
+    )
+    + """
+       -- or the session is within the security's delivery lag: its bar is still
+       -- expected, and check_gaps waits for it (#285)
+    OR """
+    + gap_awaited_sql("f.d")
+    + """
 """
+)
 
 _DIVIDEND_SQL = """
 SELECT f.dq_flag_id
@@ -161,18 +197,26 @@ SELECT m.dq_flag_id
 _STALE_SQL = (
     "WITH "
     + FRESHNESS_CUTOFF_CTES
+    + ","
+    + delivery_lag_ctes(MARKET_LATEST)
     + """
 SELECT f.dq_flag_id
   FROM ops.data_quality_flag f
   LEFT JOIN core.security s ON s.security_id = f.security_id
+  LEFT JOIN delivery_lag dl ON dl.security_id = f.security_id
  CROSS JOIN cutoff co
  CROSS JOIN LATERAL (
      SELECT max(p.trade_date) AS d FROM core.daily_price p
       WHERE p.security_id = f.security_id) lb
+ CROSS JOIN LATERAL (SELECT """
+    + NAV_PRICED_PREDICATE
+    + """ AS nav) nv
  WHERE f.check_name = 'stale' AND f.resolved_at IS NULL
    AND (
         -- the security stopped trading, so check_freshness no longer considers it
         NOT COALESCE(s.is_actively_trading, FALSE)
+        -- or nothing feeds it any more (ADR 0020): frozen, not stale
+     OR s.feed_frozen_on IS NOT NULL
         -- or it has taken a bar since. The flag is keyed on the last_date it had
         -- when written, so a later bar ends THAT occurrence: a security that falls
         -- behind again is a new record_key and a new flag.
@@ -181,11 +225,14 @@ SELECT f.dq_flag_id
         -- flag was written under an earlier, one-session threshold, or it is a fund
         -- that has only now been recognised as NAV-priced
      OR COALESCE(lb.d, DATE '1900-01-01') >= CASE
-            WHEN """
-    + NAV_PRICED_PREDICATE
-    + """ THEN co.nav_d
+            WHEN nv.nav THEN co.nav_d
             ELSE co.listed_d
         END
+        -- or it is within its own delivery lag: its vendor delivers its bars that
+        -- late (#285)
+     OR NOT """
+    + stale_past_lag_sql("COALESCE(lb.d, DATE '1900-01-01')", "nv.nav")
+    + """
    )
 """
 )
@@ -211,7 +258,9 @@ SELECT b.dq_flag_id
  -- The security trades densely enough to be checked per session again, so
  -- check_gaps no longer describes it this way. Without this the flag outlives the
  -- classification: a security that crosses back over the line keeps an open flag
- -- asserting a density it no longer has, while also accruing gap flags.
+ -- asserting a density it no longer has, while also accruing gap flags. An open
+ -- flag makes the security known-sparse, so the line is the band's exit,
+ -- GAP_SPARSE_EXIT_DENSITY, not GAP_MIN_SESSION_DENSITY.
  WHERE s.sessions < %s
     OR b.bars::numeric / nullif(s.sessions, 0) >= %s
 """
@@ -238,8 +287,16 @@ SELECT f.dq_flag_id
 # write again at that one). The query is the check's, not a copy, so the two cannot
 # drift.
 def _redetect_sql(check: str) -> str:
+    detect = {
+        **FUNDAMENTALS_DETECTORS,
+        **RATE_DETECTORS,
+        **CLASSIFICATION_DETECTORS,
+        **ATTRIBUTE_DETECTORS,
+        **INDICATOR_DETECTORS,
+        **REGIME_DETECTORS,
+    }[check]
     return f"""
-WITH detected AS ({FUNDAMENTALS_DETECTORS[check]()})
+WITH detected AS ({detect()})
 SELECT f.dq_flag_id
   FROM ops.data_quality_flag f
  WHERE f.check_name = '{check}' AND f.resolved_at IS NULL
@@ -283,9 +340,17 @@ class _Rule(NamedTuple):
 RECHECKABLE: dict[str, _Rule] = {
     "gap": _Rule(
         _GAP_SQL,
-        ("exch", "exch", "min_sessions", "min_density"),
+        (
+            "delivery_lag",
+            "exch",
+            "exch",
+            "min_sessions",
+            "min_density",
+            "exit_density",
+        ),
         "a bar now exists for that session, or the calendar no longer calls it a "
-        "session, or the security is no longer checked per session",
+        "session, or the security is no longer checked per session, or the session "
+        "is within the security's delivery lag (its bar is still expected)",
     ),
     "dividend_no_prior_close": _Rule(
         _DIVIDEND_SQL,
@@ -301,14 +366,24 @@ RECHECKABLE: dict[str, _Rule] = {
     ),
     "stale": _Rule(
         _STALE_SQL,
-        ("exch", "exch", "stale_listed", "exch", "stale_nav", "nav_types"),
+        (
+            "exch",
+            "exch",
+            "stale_listed",
+            "exch",
+            "stale_nav",
+            "delivery_lag_after_market",
+            "nav_types",
+            "stale_past_lag",
+        ),
         "the security has taken a bar later than the last_date this flag records, "
-        "or is no longer far enough behind the market to be stale, or is no longer "
-        "actively trading",
+        "or is no longer far enough behind the market to be stale (its vendor's "
+        "delivery lag included), or is no longer actively trading, or no vendor "
+        "feeds it any more (frozen, ADR 0020)",
     ),
     "sparse_coverage": _Rule(
         _SPARSE_SQL,
-        ("exch", "min_sessions", "min_density"),
+        ("exch", "min_sessions", "exit_density"),
         "the security now holds bars for enough of its own sessions to be checked "
         "per session again",
     ),
@@ -358,6 +433,62 @@ RECHECKABLE: dict[str, _Rule] = {
         "negative revenue, which the check now judges info (the next run writes it "
         "again at that severity)",
     ),
+    "rate_gap": _Rule(
+        _redetect_sql("rate_gap"),
+        (),
+        "the series now holds an observation in the stretch (the flag was keyed by "
+        "the stretch as it was), or the stretch is judged at another severity",
+    ),
+    "rate_out_of_range": _Rule(
+        _redetect_sql("rate_out_of_range"),
+        (),
+        "the observation's latest vintage is inside the band and within the daily "
+        "move of the one before it: the source revised it",
+    ),
+    "rate_stale": _Rule(
+        _redetect_sql("rate_stale"),
+        (),
+        "the series has an observation within the allowed sessions again",
+    ),
+    "classification_missing": _Rule(
+        _redetect_sql("classification_missing"),
+        (),
+        "the security has an interval covering today, or has left the coverage "
+        "universe",
+    ),
+    "classification_coverage_low": _Rule(
+        _redetect_sql("classification_coverage_low"),
+        (),
+        "coverage is at the minimum again (the flag was keyed by the universe, "
+        "so the next run writes a new one if it falls again)",
+    ),
+    "classification_unmapped": _Rule(
+        _redetect_sql("classification_unmapped"),
+        (),
+        "a later map version maps the code, or no interval holds it any more",
+    ),
+    "classification_flip": _Rule(
+        _redetect_sql("classification_flip"),
+        (),
+        "the intervals no longer change and change back there: a rebuild after "
+        "further headers landed",
+    ),
+    "classification_stale": _Rule(
+        _redetect_sql("classification_stale"),
+        (),
+        "a header filed within the allowed days has landed, or the security no "
+        "longer trades",
+    ),
+    "classification_disagrees": _Rule(
+        _redetect_sql("classification_disagrees"),
+        (),
+        "the codes agree now (a new header, or the vendor's row changed)",
+    ),
+    "attribute_snapshot_stale": _Rule(
+        _redetect_sql("attribute_snapshot_stale"),
+        (),
+        "the snapshot has succeeded within the allowed days",
+    ),
     "fundamentals_gap": _Rule(
         _redetect_sql("fundamentals_gap"),
         (),
@@ -394,6 +525,51 @@ RECHECKABLE: dict[str, _Rule] = {
         (),
         "the period's current versions chain now: each known_to the next "
         "known_from, only the last open (the repair on the host)",
+    ),
+    "indicator_release_missed": _Rule(
+        _redetect_sql("indicator_release_missed"),
+        ("indicator_today",),
+        "the series now holds a vintage current from the release date and before "
+        "the release's next date (a late load: ALFRED dates it by its release), or "
+        "the date is no longer the one expected for it (the calendar changed, or "
+        "the series is not active on it)",
+    ),
+    "regime_run_missing": _Rule(
+        _redetect_sql("regime_run_missing"),
+        ("indicator_today",),
+        "a daily or backfill run after the vintage has loaded (the loader closes it "
+        "too), or the model has no daily run any more",
+    ),
+    "indicator_stale": _Rule(
+        _redetect_sql("indicator_stale"),
+        ("indicator_today",),
+        "the series holds a later observation, or is no longer overdue by its lag "
+        "rule (the rule was widened), or is no longer active",
+    ),
+    "indicator_out_of_range": _Rule(
+        _redetect_sql("indicator_out_of_range"),
+        (),
+        "the series' bounds now hold the value (the registry's bounds were synced "
+        "wider): the vintage itself is append-only and never changes",
+    ),
+    "indicator_rebased": _Rule(
+        _redetect_sql("indicator_rebased"),
+        (),
+        "the vintage no longer restates the history by one ratio as the check "
+        "judges it (a recalibration of the check, or a purge)",
+    ),
+    "indicator_vintage_chain": _Rule(
+        _redetect_sql("indicator_vintage_chain"),
+        (),
+        "the vintage is no longer known before its period's end or out of order "
+        "(only a purge and reload changes stored vintages)",
+    ),
+    "indicator_revision_outlier": _Rule(
+        _redetect_sql("indicator_revision_outlier"),
+        (),
+        "the revision is within the series' revision history as it now stands "
+        "(more revisions widened it), or its release date is now marked annual or "
+        "benchmark",
     ),
     "fundamentals_coverage": _Rule(
         _FUNDAMENTALS_COVERAGE_SQL,
@@ -434,6 +610,8 @@ def recheck(
     outlier_threshold: float = DEFAULT_OUTLIER_THRESHOLD,
     min_density: float = GAP_MIN_SESSION_DENSITY,
     min_sessions: int = GAP_MIN_SESSIONS_FOR_DENSITY,
+    exit_density: Optional[float] = None,
+    today: Optional[_dt.date] = None,
 ) -> list[RecheckResult]:
     """Re-evaluate each supported check against its own open flags.
 
@@ -456,18 +634,33 @@ def recheck(
         "threshold": outlier_threshold,
         "min_density": min_density,
         "min_sessions": min_sessions,
+        "exit_density": gap_exit_density(min_density, exit_density),
         # Not caller settings: check_freshness takes none, so its negation must
         # not either, or a recheck could judge against a threshold the check never
         # used.
         "stale_listed": stale_sessions_required(False),
         "stale_nav": stale_sessions_required(True),
         "nav_types": list(NAV_LAGGING_ASSET_TYPES),
+        # Several values each: the delivery lag's CTEs and the stale test on it
+        # (#285), both check_freshness's and check_gaps' own.
+        "delivery_lag": delivery_lag_params(exchange_code),
+        "delivery_lag_after_market": delivery_lag_params(
+            exchange_code, own_reference=False
+        ),
+        "stale_past_lag": STALE_PAST_LAG_PARAMS,
+        # The date the dated indicator checks judge on: the check's own default,
+        # US Eastern today (checks.indicator_today).
+        "indicator_today": today or indicator_today(),
     }
     out: list[RecheckResult] = []
     for name in wanted:
         rule = RECHECKABLE[name]
         sql, reason = rule.sql, rule.reason
-        params = tuple(settings[k] for k in rule.params)
+        params = tuple(
+            v
+            for k in rule.params
+            for v in (settings[k] if isinstance(settings[k], tuple) else (settings[k],))
+        )
         open_flags = int(
             db.fetchval(
                 """
@@ -629,6 +822,16 @@ def recheck_successors(
 # session (:func:`fafnir.dq.dorq_statements.run_statements`). Every other is re-run
 # on the bars. A flag is judged only by a run of its own kind, so a bars re-run
 # never closes a statement flag it could not have emitted.
+#
+# dorq 0.18.0 reports one condition once (its DE-12), and four statement checks'
+# keys changed with it (fafnir.dq.dorq.REKEYED_CHECKS). A flag an earlier dorq
+# wrote may not be emitted under its own key while its condition holds, folded
+# into a report under another: the re-run emits a report whose atoms
+# (fafnir.dq.dorq.condition_atoms) cover the flag's. Such a flag is not stale. It
+# stays open while the queue has no flag under the new key -- the statements
+# ingest withholds the report, the queue holding its condition already
+# (compare_statements.HeldUnderEarlierKeys) -- and once the new key's flag is
+# open, it is closed as re-keyed, its note naming the release.
 
 
 def dorq_recheck_excluded() -> frozenset[str]:
@@ -686,7 +889,11 @@ def recheck_dorq(
     flags = db.fetchall(
         """
         SELECT dq_flag_id, check_name, security_id, table_name, record_key,
-               detail->'dorq'->>'version' AS version
+               detail->'dorq'->>'version' AS version,
+               jsonb_build_object('detail', jsonb_build_object(
+                   'version_nos', detail->'detail'->'version_nos',
+                   'identities', detail->'detail'->'identities',
+                   'restated', detail->'detail'->'restated')) AS detail
           FROM ops.data_quality_flag
          WHERE check_name = ANY(%s) AND resolved_at IS NULL
            AND security_id IS NOT NULL
@@ -739,10 +946,39 @@ def recheck_dorq(
         emitted |= keys(statements_run.records)
     version = (run or statements_run).version
     statement_flags = {f["dq_flag_id"] for f in on_statements}
+    # The re-keyed checks' emitted reports by atom: what covers a flag an earlier
+    # dorq keyed otherwise.
+    covering: dict[tuple, set[tuple]] = {}
+    if statements_run is not None:
+        for r in statements_run.records:
+            if (
+                r.get("check_name") in dorq_engine.REKEYED_CHECKS
+                and r.get("security_id") is not None
+            ):
+                key = dorq_engine.condition_key(r)
+                for atom in dorq_engine.condition_atoms(r):
+                    covering.setdefault(atom, set()).add(key)
+    open_keys = {dorq_engine.condition_key(f) for f in flags}
+
+    def covered_by(f: dict) -> set[tuple]:
+        """The emitted reports whose atoms cover flag ``f``'s, if a re-keyed
+        check's statement flag."""
+        if f["check_name"] not in dorq_engine.REKEYED_CHECKS or (
+            f["dq_flag_id"] not in statement_flags
+        ):
+            return set()
+        found: Optional[set[tuple]] = None
+        for atom in dorq_engine.condition_atoms(f):
+            keys = covering.get(atom, set())
+            found = set(keys) if found is None else found & keys
+            if not found:
+                return set()
+        return found or set()
+
     out: list[RecheckResult] = []
     for name in sorted(wanted):
         mine = [f for f in flags if f["check_name"] == name]
-        stale = [
+        unemitted = [
             f
             for f in mine
             if (
@@ -752,6 +988,16 @@ def recheck_dorq(
             )
             not in emitted
         ]
+        stale = []
+        rekeyed = []
+        for f in unemitted:
+            by = covered_by(f)
+            if not by:
+                stale.append(f)
+            elif by & open_keys:
+                rekeyed.append(f)
+            # else: its condition holds under a key the queue does not have yet;
+            # the flag stays open and holds it.
         history = (
             "statements history"
             if mine and all(f["dq_flag_id"] in statement_flags for f in mine)
@@ -785,4 +1031,30 @@ def recheck_dorq(
                 name, len(mine), [int(f["dq_flag_id"]) for f in stale], reason
             )
         )
+        if rekeyed:
+            written_by = sorted({f["version"] for f in rekeyed if f["version"]})
+            logger.info(
+                "recheck %s: %d of %d open flags re-keyed by dorq %s",
+                name,
+                len(rekeyed),
+                len(mine),
+                version,
+            )
+            out.append(
+                RecheckResult(
+                    name,
+                    len(mine),
+                    [int(f["dq_flag_id"]) for f in rekeyed],
+                    f"re-running dorq {version} still reports the condition, as one "
+                    "report under another record_key, which the queue holds open: "
+                    f"dorq {dorq_engine.FOLDED_KEYS_VERSION} reports one condition "
+                    "once (its DE-12)"
+                    + (
+                        f"; written by dorq {', '.join(written_by)}"
+                        if written_by
+                        else ""
+                    ),
+                    kind="rekeyed",
+                )
+            )
     return out

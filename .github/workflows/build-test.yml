@@ -45,10 +45,27 @@ jobs:
         # read profile) and the error surface (our ToolError reaching the caller at
         # all) are both invisible to every other test in the suite.
         run: pip install -e .[dev,mcp]
-      - name: Unit tests (no database)
-        run: pytest test/ -v -m "not integration"
-      - name: Integration tests (Postgres)
-        run: pytest test/ -v -m integration
+      - name: Postgres without durability
+        # A throwaway database needs no crash safety, and the suite commits
+        # constantly (a TRUNCATE per test, migrations up and down): without the
+        # fsync on each commit the integration tests run in well under half the
+        # time. All three settings take effect on reload, no restart.
+        run: |
+          for setting in "fsync = off" "synchronous_commit = off" "full_page_writes = off"; do
+            psql -c "ALTER SYSTEM SET $setting"
+          done
+          psql -c "SELECT pg_reload_conf()"
+        env:
+          PGHOST: localhost
+          PGUSER: fafnir
+          PGPASSWORD: fafnir
+          PGDATABASE: fafnir
+      - name: Tests (unit and integration, in parallel)
+        # One pass over the whole suite on every core (test/conftest.py gives each
+        # pytest-xdist worker a database of its own). --dist loadfile keeps a module
+        # on one worker: some modules create roles and scratch databases under fixed
+        # names, which two workers running the same module would collide on.
+        run: pytest test/ -n auto --dist loadfile --durations=20
       - name: CLI smoke tests
         run: |
           fafnir --help

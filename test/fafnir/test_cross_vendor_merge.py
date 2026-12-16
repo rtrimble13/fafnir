@@ -420,3 +420,405 @@ def test_force_and_the_cross_vendor_options_do_not_mix(db, run_cli):
     assert out.exit_code != 0 and "--force does not apply" in out.output
     out = run_cli(victim, shell, "--unjoined", "drop", "--dry-run")
     assert out.exit_code != 0 and "need --across-vendors" in out.output
+
+
+# ---------------------------------------------------------------------------
+# The victim on a former ticker: FMP's row left on the ticker the vendor renamed
+# the fed key away from, the fed row already on the new one (MICS and RIME,
+# 2026-11; `vendor link`'s duplicate_of_linked).
+# ---------------------------------------------------------------------------
+
+FKEY = "900602"
+TOOK = date(2025, 6, 2)  # the vendor's rename INTO the victim's ticker
+VICTIM_END = date(2026, 4, 30)  # FMP's old-ticker row stops some weeks after
+
+
+def _former_pair(
+    db,
+    *,
+    events=True,
+    took=True,
+    related=("ZZANC", "ZZOLD"),
+    survivor_symbol="ZZNEW",
+    victim_cik="0000123456",
+    vendor_cik=None,
+    dead=False,
+):
+    """The fed ZZNEW, on the vendor's ticker since the rename, and FMP's ZZOLD,
+    delisted at it. ZZOLD holds a prefix ZZNEW lacks and shares its sessions to
+    :data:`VICTIM_END` half a cent apart."""
+    db.execute(
+        "INSERT INTO core.vendor_security (vendor, vendor_table, vendor_key, ticker, "
+        "name, category, exchange, is_delisted, first_price_date, last_price_date, "
+        "cik, related_tickers) VALUES ('sharadar', 'stocks', %s, 'ZZNEW', 'ZZ CORP', "
+        "'Domestic Common Stock', 'NYSE', %s, %s, %s, %s, %s)",
+        (FKEY, dead, FIRST, LAST, vendor_cik, list(related) if related else None),
+    )
+    renames = []
+    if took:
+        renames.append((TOOK, "ZZANC", "ZZOLD"))
+    if events:
+        renames.append((RENAMED, "ZZOLD", "ZZNEW"))
+    for day, old, new in renames:
+        for action, contra in (("tickerchangefrom", old), ("tickerchangeto", new)):
+            db.execute(
+                "INSERT INTO core.vendor_security_event (vendor, vendor_key, "
+                "event_date, action, ticker, contra_ticker, contra_name) "
+                "VALUES ('sharadar', %s, %s, %s, 'ZZNEW', %s, 'N/A')",
+                (FKEY, day, action, contra),
+            )
+    survivor = _security(
+        db,
+        survivor_symbol,
+        active=not dead,
+        cusip="333333333",
+        delisted=LAST if dead else None,
+    )
+    repo.insert_vendor_link(
+        db,
+        security_id=survivor,
+        vendor="sharadar",
+        vendor_key=FKEY,
+        valid_from=FIRST,
+        match_method="manual",
+        confidence=None,
+        evidence={},
+        created_by="tester",
+        is_feed=True,
+    )
+    _bars(db, survivor, SHELL_DAYS)
+    victim = _security(
+        db,
+        "ZZOLD",
+        active=False,
+        cusip="444444444",
+        cik=victim_cik,
+        delisted=RENAMED,
+    )
+    _bars(db, victim, PREFIX_DAYS)
+    _bars(
+        db,
+        victim,
+        [d for d in SHELL_DAYS if d <= VICTIM_END],
+        nudge=Decimal("0.005"),
+    )
+    repo.add_dq_flag_once(
+        db,
+        check_name="vendor_xref_ambiguous",
+        security_id=victim,
+        record_key={"vendor": "sharadar"},
+        detail={
+            "reason": "duplicate_of_linked",
+            "candidates": [{"vendor_key": FKEY, "linked_security": survivor}],
+        },
+    )
+    return survivor, victim
+
+
+def _periods(db, sid):
+    return [
+        (p["symbol"], p["valid_from"], p["valid_to"])
+        for p in db.fetchall(
+            "SELECT symbol, valid_from, valid_to FROM core.symbol_xref "
+            "WHERE security_id = %s ORDER BY valid_from, symbol",
+            (sid,),
+        )
+    ]
+
+
+def test_a_victim_on_a_former_ticker_is_planned_from_the_vendors_events(db):
+    survivor, victim = _former_pair(db)
+    plan = cvm.plan_cross_vendor_merge(db, victim_id=victim, survivor_id=survivor)
+    assert plan.blockers == []
+    assert plan.mode == cvm.MODE_FORMER
+    assert plan.former.rename == (RENAMED, "ZZOLD", "ZZNEW")
+    assert plan.former.dated_by == "events"
+    assert plan.former.period == ("ZZOLD", TOOK, RENAMED - timedelta(days=1))
+    assert plan.former.survivor_from == ("ZZNEW", date(1900, 1, 1), RENAMED)
+    assert plan.identifier_notes == ["cusip 333333333 vs 444444444"]
+    assert plan.joined == PREFIX_DAYS and plan.unjoined == []
+
+
+def test_the_re_mint_shape_is_planned_as_before(db):
+    shell, victim = _pair(db)
+    plan = cvm.plan_cross_vendor_merge(db, victim_id=victim, survivor_id=shell)
+    assert (plan.mode, plan.former) == (cvm.MODE_REMINT, None)
+
+
+def test_a_dry_run_of_a_former_ticker_shows_the_periods_and_changes_nothing(
+    db, run_cli
+):
+    survivor, victim = _former_pair(db)
+    out = run_cli(victim, survivor, "--across-vendors", "--dry-run")
+    assert out.exit_code == 0, out.output
+    text = _flat(out)
+    assert (
+        f"ZZOLD is a former ticker of {FKEY}: renamed ZZOLD -> ZZNEW on {RENAMED} "
+        "(sharadar's events)"
+    ) in text
+    assert (
+        f"records ZZOLD {TOOK}..{RENAMED - timedelta(days=1)} on the survivor" in text
+    )
+    assert f"the survivor's ZZNEW period starts {RENAMED} (was 1900-01-01)" in text
+    assert "Dry run: nothing changed." in text
+    assert "Relisted" not in text
+    assert _row(db, victim) is not None
+    assert _periods(db, survivor) == [("ZZNEW", date(1900, 1, 1), None)]
+
+
+def test_the_merge_keeps_the_survivors_identity_and_records_the_old_ticker(db, run_cli):
+    survivor, victim = _former_pair(db)
+    out = run_cli(victim, survivor, "--across-vendors", "-m", "one company", "--yes")
+    assert out.exit_code == 0, out.output
+    assert _row(db, victim) is None
+    row = _row(db, survivor)
+    # The current identity is the survivor's; the victim's is what it was.
+    assert (
+        row["primary_symbol"],
+        row["company_name"],
+        row["cusip"],
+        row["is_actively_trading"],
+        row["delisted_date"],
+    ) == ("ZZNEW", "ZZNEW Corp", "333333333", True, None)
+    assert _periods(db, survivor) == [
+        ("ZZOLD", TOOK, RENAMED - timedelta(days=1)),
+        ("ZZNEW", RENAMED, None),
+    ]
+    # The survivor's bars on the overlap; the victim's prefix joins them.
+    closes = {
+        r["trade_date"]: r["close"]
+        for r in db.fetchall(
+            "SELECT trade_date, close FROM core.daily_price WHERE security_id = %s",
+            (survivor,),
+        )
+    }
+    assert len(closes) == len(SHELL_DAYS) + len(PREFIX_DAYS)
+    assert closes[FIRST] == _close(FIRST).quantize(Decimal("0.000001"))
+    assert not db.fetchall(
+        "SELECT check_name FROM ops.data_quality_flag WHERE resolved_at IS NULL "
+        "AND check_name = 'vendor_xref_ambiguous'"
+    )
+    run = db.fetchone(
+        "SELECT * FROM ops.ingestion_run WHERE endpoint = "
+        "'security-merge-across-vendors'"
+    )
+    assert run["status"] == "success"
+    assert run["params"]["mode"] == cvm.MODE_FORMER
+    assert run["params"]["relisted"] is None
+    assert run["params"]["identity_after"] is None
+    assert run["params"]["former_ticker"]["rename"]["new"] == "ZZNEW"
+    assert [p["what"] for p in run["params"]["former_ticker"]["periods"]] == [
+        "recorded",
+        "moved",
+    ]
+
+
+def test_the_old_ticker_resolves_to_the_survivor_after_the_merge(db, run_cli):
+    survivor, victim = _former_pair(db)
+    out = run_cli(victim, survivor, "--across-vendors", "--yes")
+    assert out.exit_code == 0, out.output
+    assert db.fetchval(repo.HISTORICAL_XREF_RESOLVE_SQL, ("ZZOLD",)) == survivor
+    assert db.fetchval(repo.XREF_RESOLVE_SQL, ("ZZNEW",)) == survivor
+
+
+def test_without_a_rename_into_it_the_period_starts_at_the_victims_first_bar(
+    db, run_cli
+):
+    """The victim's own period starts at the 1900 placeholder; recorded from there,
+    it would claim every earlier issuer of the ticker's dates (CHK, 2026-11)."""
+    survivor, victim = _former_pair(db, took=False)
+    out = run_cli(victim, survivor, "--across-vendors", "--yes")
+    assert out.exit_code == 0, out.output
+    assert _periods(db, survivor)[0] == (
+        "ZZOLD",
+        PREFIX_DAYS[0],
+        RENAMED - timedelta(days=1),
+    )
+
+
+@pytest.mark.parametrize(
+    "held_from, held_to, refused",
+    [
+        # An earlier issuer of the ticker, gone before the victim's first bar.
+        (date(2010, 1, 4), date(2015, 6, 30), False),
+        # One whose dates the victim's period would overlap.
+        (date(2010, 1, 4), date(2025, 12, 31), True),
+    ],
+)
+def test_another_issuers_period_on_the_ticker_refuses_only_where_it_overlaps(
+    db, run_cli, held_from, held_to, refused
+):
+    survivor, victim = _former_pair(db, took=False)
+    other = repo.upsert_security(
+        db,
+        primary_symbol="ZZOLDQ",
+        company_name="An earlier ZZOLD",
+        asset_type="equity",
+        exchange_code="NYSE",
+        is_actively_trading=False,
+    )
+    assert repo.insert_symbol_period(
+        db,
+        security_id=other,
+        symbol="ZZOLD",
+        valid_from=held_from,
+        valid_to=held_to,
+        source="sharadar",
+    )
+    out = run_cli(victim, survivor, "--across-vendors", "--yes")
+    if refused:
+        assert out.exit_code != 0
+        assert (
+            f"security {other} holds a ZZOLD period from {held_from} to {held_to}"
+        ) in _flat(out), out.output
+        assert _row(db, victim) is not None
+    else:
+        assert out.exit_code == 0, out.output
+        assert _row(db, victim) is None
+    # The earlier issuer keeps its own period either way.
+    assert ("ZZOLD", held_from, held_to) in _periods(db, other)
+
+
+def test_a_related_ticker_the_events_do_not_date_needs_a_rename_date(db, run_cli):
+    survivor, victim = _former_pair(db, events=False)
+    out = run_cli(victim, survivor, "--across-vendors", "--yes")
+    assert out.exit_code != 0
+    assert "its events date no rename from it: pass --rename-date" in _flat(out)
+    assert _row(db, victim) is not None
+    out = run_cli(
+        victim, survivor, "--across-vendors", "--rename-date", RENAMED, "--yes"
+    )
+    assert out.exit_code == 0, out.output
+    assert _row(db, victim) is None
+    assert ("ZZNEW", RENAMED, None) in _periods(db, survivor)
+
+
+@pytest.mark.parametrize(
+    "case, blocker",
+    [
+        ("unrelated", f"lists {FKEY} as ZZNEW, not as the victim's ZZOLD"),
+        ("off_ticker", "is on ZZMID, not the ticker sharadar lists"),
+        ("cik", "cik differs"),
+        ("contradicted", "contradicts sharadar's own"),
+        ("taken", "holds a ZZOLD period from"),
+    ],
+)
+def test_the_former_ticker_guard_refuses(db, run_cli, case, blocker):
+    kwargs = {
+        "unrelated": {"events": False, "related": None},
+        "off_ticker": {"survivor_symbol": "ZZMID"},
+        # The vendor naming the victim's CIK proves a re-mint's new registrant,
+        # not that an older one was the key's.
+        "cik": {"victim_cik": "0000999999", "vendor_cik": "0000999999"},
+    }.get(case, {})
+    survivor, victim = _former_pair(db, **kwargs)
+    args = [victim, survivor, "--across-vendors"]
+    if case == "contradicted":
+        args += ["--rename-date", RENAMED + timedelta(days=7)]
+    if case == "taken":
+        other = repo.upsert_security(
+            db,
+            primary_symbol="ZZOLX",
+            company_name="Another ZZOLD",
+            asset_type="equity",
+            exchange_code="NYSE",
+            is_actively_trading=False,
+        )
+        assert repo.insert_symbol_period(
+            db,
+            security_id=other,
+            symbol="ZZOLD",
+            valid_from=TOOK,
+            valid_to=None,
+            source="fmp",
+        )
+    out = run_cli(*args, "--yes")
+    assert out.exit_code != 0
+    assert blocker in _flat(out), out.output
+    assert "Nothing was changed." in out.output
+    assert _row(db, victim) is not None and _row(db, survivor) is not None
+
+
+def test_a_dead_company_on_a_former_ticker_merges(db, run_cli):
+    """A delisted key refuses a re-mint, which would be relisted on it; a victim on
+    a former ticker is folded into the fed row as it stands (VBLT into NTBL)."""
+    survivor, victim = _former_pair(db, dead=True)
+    out = run_cli(victim, survivor, "--across-vendors", "--dry-run")
+    assert out.exit_code == 0, out.output
+    assert (
+        f"Note : sharadar lists {FKEY} as delisted: the survivor is folded into as "
+        "it stands, and nothing is relisted"
+    ) in _flat(out)
+    out = run_cli(victim, survivor, "--across-vendors", "-m", "dead company", "--yes")
+    assert out.exit_code == 0, out.output
+    assert _row(db, victim) is None
+    row = _row(db, survivor)
+    assert (row["is_actively_trading"], row["delisted_date"]) == (False, LAST)
+    # The vendor's ticker starts at the rename on a dead company too, though its
+    # period was closed at the delisting.
+    assert _periods(db, survivor) == [
+        ("ZZOLD", TOOK, RENAMED - timedelta(days=1)),
+        ("ZZNEW", RENAMED, LAST),
+    ]
+    run = db.fetchone(
+        "SELECT params FROM ops.ingestion_run WHERE endpoint = "
+        "'security-merge-across-vendors'"
+    )
+    assert run["params"]["remarks"]
+
+
+def test_a_delisted_key_still_refuses_a_re_mint(db, run_cli):
+    shell, victim = _pair(db)
+    db.execute(
+        "UPDATE core.vendor_security SET is_delisted = true WHERE vendor_key = %s",
+        (KEY,),
+    )
+    out = run_cli(victim, shell, "--across-vendors", "--yes")
+    assert out.exit_code != 0
+    assert f"sharadar lists {KEY} as delisted" in _flat(out), out.output
+    assert _row(db, victim) is not None
+
+
+def test_registrant_changed_lets_an_older_cik_fold_where_the_vendor_gives_the_new(
+    db, run_cli
+):
+    """A SPAC and the company it became (AGC into GRAB): one vendor key, two
+    registrants. The operator's --registrant-changed allows the difference only
+    where the vendor gives the key the survivor's CIK."""
+    survivor, victim = _former_pair(
+        db, victim_cik="0000999999", vendor_cik="0000123456"
+    )
+    out = run_cli(victim, survivor, "--across-vendors", "--yes")
+    assert out.exit_code != 0
+    text = _flat(out)
+    assert "cik differs" in text and "--registrant-changed says so" in text
+    assert _row(db, victim) is not None
+    out = run_cli(victim, survivor, "--across-vendors", "--registrant-changed", "--yes")
+    assert out.exit_code == 0, out.output
+    assert "the operator says it carries the victim's older registrant" in _flat(out)
+    assert _row(db, victim) is None
+    # The survivor keeps its own, current CIK.
+    assert _row(db, survivor)["cik"] == "0000123456"
+    run = db.fetchone(
+        "SELECT params FROM ops.ingestion_run WHERE endpoint = "
+        "'security-merge-across-vendors'"
+    )
+    assert run["params"]["registrant_changed"] is True
+
+
+def test_registrant_changed_does_not_lift_a_cik_the_vendor_gives_the_victim(
+    db, run_cli
+):
+    survivor, victim = _former_pair(
+        db, victim_cik="0000999999", vendor_cik="0000999999"
+    )
+    out = run_cli(victim, survivor, "--across-vendors", "--registrant-changed", "--yes")
+    assert out.exit_code != 0
+    assert "cik differs" in _flat(out), out.output
+    assert _row(db, victim) is not None
+
+
+def test_registrant_changed_needs_across_vendors(db, run_cli):
+    survivor, victim = _former_pair(db)
+    out = run_cli(victim, survivor, "--registrant-changed", "--dry-run")
+    assert out.exit_code != 0 and "need --across-vendors" in out.output

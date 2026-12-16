@@ -274,15 +274,28 @@ OPNW (VerifyMe → OpenWorld, 2026-09/10) carried two rows with the same record 
 payment dates: $0.15 ex 09-29 under VRME, and $1.50 "ex 10-01" under OPNW. That was
 one dividend counted twice, and it put the adjusted prices about 17% low.
 
-When a split and a dividend share an ex-date, the stored dividend must be in
-**pre-split** terms. The factor is valued against the prior raw close, which is the
-pre-split close. A post-split amount there is wrong either way. After a large
-enough reverse split, like OPNW's 1-for-10, it exceeds that close: the factor goes
-negative (`dividend_exceeds_price`) and the dividend is skipped. After a forward
-split it is silently too small, and nothing flags it.
+When a split and a dividend share an ex-date, the stored dividend is in
+**post-split** terms (since v3.4.0, #286). `fafnir adjust` puts the prior raw close
+on the same basis before valuing the dividend: it multiplies by the split's den/num,
+so a 1-for-2 reverse split doubles it. Before v3.4.0 the rule was the reverse, and
+OPNW's operator row ($0.15 ex 2026-09-29 alongside its 1-for-10) was entered
+pre-split. That row and any vendor row like it must now be restated: ×10 for OPNW.
+
+The vendors do not agree on a basis. AVZO's Sharadar row ($27.80 ex 2026-11-23,
+with a 1-for-2) is post-split. It was skipped as `dividend_exceeds_price` until
+v3.4.0, and the adjusted series showed −86% on a day a holder made about 3%. Since
+v3.4.0 it shows **+33%**: the dividend factor (P − D)/P gives an ex-date return of
+C₁ / (P − D) − 1, which equals a holder's (C₁ + D) / P − 1 only when the price falls by
+exactly D. A distribution worth 90% of the price magnifies the rest of the day's move.
+Do not read a large distribution's adjusted ex-date return as the holder's. Several
+FMP rows are pre-split. The tape decides it: a pre-split amount D on a split with
+price factor s opens near (P − D)·s, a post-split one near P·s − D.
+`dividend_split_basis_suspect` flags a row whose ex-day open fits the pre-split
+amount, or no dividend at all, better than the post-split one.
 
 > **Wrong answer:** two dividends with the same record and payment dates read as two
-> distributions, or the post-split amount "corrected" onto the split's ex-date.
+> distributions; or a pre-split amount left on a split's ex-date because "that was
+> the rule". Restate it per post-split share (`actions delete`, then `actions add`).
 
 ## 20. A venue transfer can arrive as a delisting
 
@@ -472,3 +485,32 @@ How to check a row:
   shares_outstanding_as_of × share_factor`, the same cap as `mart.fn_daily_market_cap`
   on the same day. EPS and issuance are per traded share. So a cap that is 5 times
   `close_raw × shares_outstanding_as_of` is an ADR's ratio, not an error.
+
+## 27. A spin-off is a split row whose ratio is not a share count
+
+The rule is spin-as-split: one split row on the ex-date whose ratio is the inverse of
+the total-return factor, `parent_close_ex / (parent_close_ex + value received)`
+([operations.md › A spin-off is a split
+row](../../../../doc/operations.md#a-spin-off-is-a-split-row)). FMP files its
+spin-offs this way (with a 1 − D/P factor); operator rows follow the formula (HON
+2026-06-29, NVRI 2026-06-01, CTVA 2026-10-01, VHI 2007-03-27). Sharadar's `spinoff`
+ACTIONS stay events, and nothing converts them.
+
+> **Wrong answer:** "VHI did a 2.24-for-1 split in 2007", or deleting a split row
+> because the raw close fell by something other than its ratio. Read an odd ratio
+> (10000:4109, 224278:100000) as a spin-off first, and look for a distribution in the
+> issuer's filings.
+
+> **Wrong answer:** trusting the share count or market cap across an unmarked one.
+> `core.corporate_action.split_kind` (v3.8.0, #283) says which split rows are spin
+> factors: `spin_factor` rows adjust prices and nothing else, and the market cap, the
+> screener, the factor panel and adjusted volume skip them. A row still `shares` is
+> read as a share change, so the cap is overstated by the ratio from the ex-date until
+> the next balance sheet is known (VHI 2007-03-27..05-07: 255.9M shares for 114.1M),
+> and adjusted volume before the date is scaled by it. Check the kind
+> (`mart.v_corporate_action.split_kind`, `actions list` shows `spin factor`); `fafnir
+> actions mark-spins --dry-run --all` lists what is marked by evidence and what is
+> left to classify with `actions kind` (operations.md, "Marking spin factors").
+> A ratio below 1 on a spin-off's date is a reverse split, not a spin factor (#384);
+> a reverse split and a spin-off on one date are two rows, a share split and a spin
+> factor (0070, #392).

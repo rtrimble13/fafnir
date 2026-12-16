@@ -14,12 +14,12 @@ from __future__ import annotations
 import hashlib
 from datetime import date
 from decimal import Decimal
+from test.fafnir import upgrade_rows
 
 import pytest
 
 from fafnir.db import migrate as m
 from fafnir.db import repository as repo
-from fafnir.ingest import adjustments
 from fafnir.ingest import fundamentals as fu
 
 pytestmark = pytest.mark.integration
@@ -127,17 +127,14 @@ def _security(db, symbol, key, *, source="sharadar"):
             " currency) VALUES ('sharadar', %s, %s, %s, 'USD')",
             (table, key, symbol),
         )
-    repo.insert_vendor_link(
-        db,
-        security_id=sid,
-        vendor="sharadar",
-        vendor_key=key,
-        valid_from=Y(1990, 1, 2),
-        match_method="minted" if source == "sharadar" else "identifier",
-        confidence=None,
-        evidence={},
-        created_by="tester",
-        is_feed=True,
+    # Written directly, not by repo.insert_vendor_link: the upgrade test builds this
+    # warehouse on the schema before 0035, and today's code reads columns added
+    # since (a feeding link thaws core.security.feed_frozen_on, 0045).
+    db.execute(
+        "INSERT INTO core.security_vendor_xref (security_id, vendor, vendor_key,"
+        " valid_from, match_method, confidence, evidence, created_by, is_feed)"
+        " VALUES (%s, 'sharadar', %s, %s, %s, NULL, '{}'::jsonb, 'tester', true)",
+        (sid, key, Y(1990, 1, 2), "minted" if source == "sharadar" else "identifier"),
     )
     return sid
 
@@ -337,14 +334,16 @@ def _tables(db) -> list[str]:
 
 
 def _fingerprint(db, tables) -> dict:
-    """Rows and an md5 of every row's text, per table, order-free."""
-    return {
-        t: db.fetchone(
-            f"SELECT count(*) AS n, md5(coalesce(string_agg(x.t, '|' ORDER BY x.t), ''))"
-            f" AS digest FROM (SELECT t::text AS t FROM {t} t) x"
-        )
-        for t in tables
-    }
+    """Every row of each table, column by column (:mod:`upgrade_rows`): a column a
+    later migration adds is not a moved row (0045)."""
+    return upgrade_rows.snapshot(db, tables)
+
+
+def _moved(a, b) -> set:
+    """The tables whose rows differ between ``a`` and ``b`` on the columns both
+    have, order-free."""
+    a, b = upgrade_rows.on_shared_columns(a, b)
+    return {t for t in a if a[t] != b[t]}
 
 
 def _warehouse(db, tmp_path):
@@ -380,22 +379,33 @@ def _warehouse(db, tmp_path):
             ],
             source="fmp" if sid == live else "sharadar",
         )
-    repo.upsert_corporate_action(
-        db,
-        security_id=live,
-        action_type="split",
-        ex_date=Y(2020, 8, 31),
-        split_numerator=4,
-        split_denominator=1,
+    # The two actions, and below the factors fafnir adjust derives from them, are
+    # written directly: this warehouse is built on a schema rolled back to before
+    # 0035, and today's loader and engine read core.corporate_action.split_kind
+    # (0048, and the key it is part of since 0070), which that schema lacks.
+    db.execute(
+        "INSERT INTO core.corporate_action (security_id, action_type, ex_date,"
+        " split_numerator, split_denominator, dividend_amount, source) VALUES"
+        " (%s, 'split', %s, 4, 1, NULL, 'fmp'), (%s, 'dividend', %s, NULL, NULL, 0.82, 'fmp')",
+        (live, Y(2020, 8, 31), live, Y(2020, 8, 28)),
     )
-    repo.upsert_corporate_action(
+    split, dividend = D("0.25"), (D("500.04") - D("0.82")) / D("500.04")
+    repo.replace_adjustment_factors(
         db,
-        security_id=live,
-        action_type="dividend",
-        ex_date=Y(2020, 8, 28),
-        dividend_amount=0.82,
+        live,
+        [
+            {
+                "effective_date": Y(2020, 8, 28),
+                "cumulative_price_factor": split * dividend,
+                "cumulative_volume_factor": D(4),
+            },
+            {
+                "effective_date": Y(2020, 8, 31),
+                "cumulative_price_factor": split,
+                "cumulative_volume_factor": D(4),
+            },
+        ],
     )
-    adjustments.adjust_all(db, security_ids=[live])
     repo.add_dq_flag_once(
         db, check_name="stale", security_id=dead, record_key={"last_date": "2021-03-31"}
     )
@@ -429,14 +439,13 @@ def test_the_upgrade_and_the_first_load_leave_every_existing_table_alone(
 
     # The upgrade: nothing that existed moves, meta's migration record aside.
     upgraded = _fingerprint(db, tables)
-    moved = {t for t in tables if upgraded[t] != before[t]}
-    assert moved == {"meta.schema_migration"}
+    assert _moved(upgraded, before) == {"meta.schema_migration"}
 
     # The first load writes the statements and its own bookkeeping, nothing else.
     result = fu.load(db, tmp_path, backfill=True, as_of=LOAD_DAY)
     assert result.written > 0
     loaded = _fingerprint(db, tables)
-    moved = {t for t in tables if loaded[t] != upgraded[t]}
+    moved = _moved(loaded, upgraded)
     assert moved <= {"ops.ingestion_run", "ops.data_quality_flag", "ops.load_watermark"}
     assert db.fetchval(
         "SELECT count(*) FROM core.income_statement WHERE security_id = %s", (live,)

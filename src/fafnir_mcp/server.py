@@ -46,6 +46,12 @@ Fundamentals are point in time. `statements_as_of(as_of=...)` and
 with what is known today, which includes later restatements. A backtest passes
 as_of.
 
+`factor_screen` screens the whole universe on the factor panel, as known on a date
+(the panel's month-end on or before `as_of`; omit it for the latest snapshot). Filters
+are structured, never SQL. It returns a shortlist (limit 50 by default) and a funnel of
+how many securities each step removed; `matched` is the count before the limit.
+Classification and open DQ flags are today's.
+
 Market cap over time is `market_cap_history`: each day's raw close x the shares
 known that day x SF1's share factor, never adjusted. For a cap-weighted index, pair
 it with `price_history(adjusted=true)` for the returns.
@@ -53,6 +59,17 @@ it with `price_history(adjusted=true)` for the returns.
 Tickers are reused and renamed. `ticker_history` shows which security a ticker
 named on each day, with its security_id; name that security to any other tool as
 `sid:<security_id>` to be sure which one you mean.
+
+Economic indicators (`macro_*`) are vintaged: every read states its time, as_of
+(what was known before that session -- a backtest's answer) or latest=true (the
+revised history, which a backtest must never use). Read lineage.as_of back. Values
+are decimal text. `macro_catalogue` lists the series and panels; `macro_series`
+with vintages=true is a series' revision history. Series under a third-party
+licence are withheld unless this server was started with --third-party, and the
+lineage lists them: say so, never treat them as missing data. `macro_regime` is the
+business-cycle regime model's filtered probability of the latest observed month, as
+known on each date: a classification of the present, never a forecast; do not project
+it forward.
 
 Nothing here writes. Changes to the warehouse go through the `fafnir` CLI.
 """
@@ -92,8 +109,16 @@ def _surfaced(fn: Callable) -> Callable:
     return wrapper
 
 
-def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
-    """Construct an MCP server exposing the tools for ``profile``."""
+def build_server(
+    *, dsn: str, profile: str = DEFAULT_PROFILE, third_party: bool = False
+):
+    """Construct an MCP server exposing the tools for ``profile``.
+
+    ``third_party`` says whether this server serves indicator series under a
+    third-party licence (fafnir ADR 0034 §4). The default withholds them: only the
+    owner's own server, started with ``--third-party``, is served them. A tool takes
+    no argument for it, so an agent cannot ask its way past the decision.
+    """
     if profile not in PROFILES:
         raise ValueError(
             f"unknown profile {profile!r}; expected one of {', '.join(PROFILES)}"
@@ -317,6 +342,32 @@ def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
 
     @server.tool()
     @_surfaced
+    def treasury_rates(
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        as_of: Optional[str] = None,
+        risk_free: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """US Treasury rates the warehouse stores, from FRED.
+
+        Default: the par curve, one row per date and tenor (month1 to year30),
+        percent per annum; as_of reads it as known on a date. risk_free=true:
+        one row per NYSE session from start_date to end_date with the 3-month
+        bill rate published before the session and the session's risk-free
+        return, plus a lineage block naming the load behind it.
+        """
+        return T.treasury_rates(
+            dsn=dsn,
+            start_date=start_date,
+            end_date=end_date,
+            as_of=as_of,
+            risk_free=risk_free,
+            limit=limit,
+        )
+
+    @server.tool()
+    @_surfaced
     def statements_as_of(
         symbol: str,
         statement: str = "income",
@@ -352,6 +403,270 @@ def build_server(*, dsn: str, profile: str = DEFAULT_PROFILE):
         known then.
         """
         return T.factor_row(dsn=dsn, symbol=symbol, as_of=as_of)
+
+    @server.tool()
+    @_surfaced
+    def factor_screen(
+        as_of: Optional[str] = None,
+        sector: Optional[list[str]] = None,
+        industry: Optional[list[str]] = None,
+        exchange: Optional[str] = None,
+        currency: Optional[str] = None,
+        min_market_cap: Optional[float] = None,
+        max_market_cap: Optional[float] = None,
+        exclude_currency_mismatch: bool = False,
+        exclude_estimated: bool = False,
+        exclude_dq: bool = False,
+        where: Optional[list[dict]] = None,
+        pct: Optional[list[str]] = None,
+        within: str = "sector",
+        columns: Optional[list[str]] = None,
+        sort: Optional[list[dict]] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Screen the whole universe on the factor panel, point in time.
+
+        as_of (YYYY-MM-DD): the panel's month-end on or before it, every input as
+        known then; omit for the latest snapshot.
+        where: [{"column": "roic", "op": ">", "value": "0.12"}], ANDed; op is
+        >, >=, < or <=; a NULL never passes. pct: factors to rank (adds
+        <col>_pct within sector, industry or universe), usable in where. sort:
+        [{"column": "fcf_yield", "descending": true}]. Returns a shortlist
+        (limit 50 by default), matched (the count before the limit) and a funnel
+        of what each step removed. Classification and DQ flags are today's;
+        filtering a historical screen on today's state is refused.
+        """
+        return T.factor_screen(
+            dsn=dsn,
+            as_of=as_of,
+            sector=sector,
+            industry=industry,
+            exchange=exchange,
+            currency=currency,
+            min_market_cap=min_market_cap,
+            max_market_cap=max_market_cap,
+            exclude_currency_mismatch=exclude_currency_mismatch,
+            exclude_estimated=exclude_estimated,
+            exclude_dq=exclude_dq,
+            where=where,
+            pct=pct,
+            within=within,
+            columns=columns,
+            sort=sort,
+            limit=limit,
+        )
+
+    # -- the factor API (roadmap M7): the reads behind `duk factor` -------------
+    @server.tool()
+    @_surfaced
+    def factor_models(model: Optional[str] = None) -> dict:
+        """The factor registry: each model version's factors in position order.
+
+        One row per model version and factor: the version's status (draft,
+        published, production, superseded) and configuration hash, and each
+        factor's role (market, industry, style) and first fully observed date
+        (null until measured). model is NAME or NAME@VERSION.
+        """
+        return T.factor_models(dsn=dsn, model=model)
+
+    @server.tool()
+    @_surfaced
+    def factor_exposures(
+        symbols: Optional[list[str]] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        model: Optional[str] = None,
+        raw: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Factor exposures per security and session, from fafnir's factor store.
+
+        symbols (tickers or cik:/isin:/cusip:/sid:) over start_date..end_date, or a
+        date for the whole cross-section (symbols narrow it). Per style: the final
+        exposure, its transformed exposure (null when imputed or when the model
+        declares no rule) and whether it was imputed; with in_estu and industry.
+        raw=true returns the raw descriptors instead. model defaults to the
+        production version. Read provenance.notes before using the numbers.
+        """
+        return T.factor_exposures(
+            dsn=dsn,
+            symbols=symbols,
+            date=date,
+            start_date=start_date,
+            end_date=end_date,
+            model=model,
+            raw=raw,
+            limit=limit,
+        )
+
+    @server.tool()
+    @_surfaced
+    def factor_returns(
+        start_date: str,
+        end_date: str,
+        model: Optional[str] = None,
+        factors: Optional[list[str]] = None,
+        cumulative: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Factor returns per session: decimal, with standard errors and
+        t-statistics; cumulative=true adds each factor's compounded return from
+        start_date. factors narrows to factor codes (see factor_models)."""
+        return T.factor_returns(
+            dsn=dsn,
+            start_date=start_date,
+            end_date=end_date,
+            model=model,
+            factors=factors,
+            cumulative=cumulative,
+            limit=limit,
+        )
+
+    @server.tool()
+    @_surfaced
+    def factor_covariance(
+        date: str, model: Optional[str] = None, correlation: bool = False
+    ) -> dict:
+        """The factor covariance matrix in force on a date (the latest stored on or
+        before it), daily variance units, one row and one column per factor in
+        position order; correlation=true gives correlations instead."""
+        return T.factor_covariance(
+            dsn=dsn, date=date, model=model, correlation=correlation
+        )
+
+    # -- economic indicators (EI-6): the reads behind `duk macro` ---------------
+    withhold = not third_party
+
+    @server.tool()
+    @_surfaced
+    def macro_catalogue(
+        codes: Optional[list[str]] = None, details: bool = False
+    ) -> dict:
+        """The indicator registry: every series with its title, units, frequency,
+        source, panel (leading, coincident, lagging, none) and lifecycle state now,
+        what it holds, and its licence. codes narrows it. details=true adds every
+        classification record (with the evidence: leads and lags measured on revised
+        data) and every lifecycle record, each with its dates."""
+        return T.macro_catalogue(dsn=dsn, codes=codes, details=details)
+
+    @server.tool()
+    @_surfaced
+    def macro_panel(
+        panel: Optional[str] = None,
+        codes: Optional[list[str]] = None,
+        as_of: Optional[str] = None,
+        latest: bool = False,
+        real_time: Optional[str] = None,
+        grid: str = "native",
+        transform: str = "level",
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """A panel's series (leading, coincident, lagging, none; and/or codes), as
+        known as_of a date or latest=true (one of the two is required).
+
+        real_time: 'strict' (only what was published then; a gap stays a gap) or
+        'dated' (back history dated by each series' lag rule, flagged) -- with as_of
+        only. grid: native, session (each NYSE session carries the last value known
+        before it) or month_end. transform: level, diff, pct, log_diff, yoy, applied
+        within one vintage. Values are decimal text."""
+        return T.macro_panel(
+            dsn=dsn,
+            panel=panel,
+            codes=codes,
+            as_of=as_of,
+            latest=latest,
+            real_time=real_time,
+            grid=grid,
+            transform=transform,
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
+            withhold_third_party=withhold,
+        )
+
+    @server.tool()
+    @_surfaced
+    def macro_series(
+        code: str,
+        as_of: Optional[str] = None,
+        latest: bool = False,
+        real_time: Optional[str] = None,
+        grid: str = "native",
+        transform: str = "level",
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        vintages: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """One indicator series as known as_of a date or latest=true (one of the two
+        is required), with macro_panel's real_time, grid and transform.
+
+        vintages=true returns its revision history instead: every value each
+        observation has had, with the date each became available -- as_of limits it
+        to what was known then, latest=true gives every vintage."""
+        return T.macro_series(
+            dsn=dsn,
+            code=code,
+            as_of=as_of,
+            latest=latest,
+            real_time=real_time,
+            grid=grid,
+            transform=transform,
+            start_date=start_date,
+            end_date=end_date,
+            vintages=vintages,
+            limit=limit,
+            withhold_third_party=withhold,
+        )
+
+    @server.tool()
+    @_surfaced
+    def macro_calendar(
+        start_date: str,
+        end_date: str,
+        codes: Optional[list[str]] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Scheduled release dates between start_date and end_date (both required),
+        with each release's name, the series it publishes and its kind where a
+        reviewed file declares one. codes narrows to releases of those series."""
+        return T.macro_calendar(
+            dsn=dsn, start_date=start_date, end_date=end_date, codes=codes, limit=limit
+        )
+
+    @server.tool()
+    @_surfaced
+    def macro_regime(
+        as_of: Optional[str] = None,
+        latest: bool = False,
+        path: str = "realtime",
+        model: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """The business-cycle regime model: a filtered probability; not a forecast.
+
+        Each row is the probability of contraction or expansion for a run's
+        reference_month (the last month the coincident composite had at the run's
+        as_of), estimated on data known then. It classifies a month already
+        observed; never project it forward. as_of (runs known at that date) or
+        latest=true is required. path: 'realtime' (one run per as-of date, daily
+        else backfill; start_date/end_date bound the as-of dates) or 'run' (the
+        last run known). model is name@version (the one loaded when only one is)."""
+        return T.macro_regime(
+            dsn=dsn,
+            as_of=as_of,
+            latest=latest,
+            path=path,
+            model=model,
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
+        )
 
     if profile == "ops":
         _register_ops_tools(server, dsn)
@@ -473,6 +788,47 @@ def _register_ops_tools(server, dsn: str) -> None:
         """
         return T.sharadar_files(
             dsn=dsn, table=table, kind=kind, status=status, limit=limit
+        )
+
+    @server.tool()
+    @_surfaced
+    def macro_registry_status(code: Optional[str] = None) -> dict:
+        """The indicator registry's state per series: panel and lifecycle state now,
+        what it holds, the last availability and its age in days, the highest
+        ingestion run and latest load, and its licence as served. code narrows it
+        to one series."""
+        return T.macro_registry_status(dsn=dsn, code=code)
+
+    @server.tool()
+    @_surfaced
+    def macro_ingestion_runs(
+        status: Optional[str] = None,
+        since: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """The indicator loads in the lineage log -- the nightly upkeep, the backfill
+        and the release calendar -- with timings, row counts and failures."""
+        return T.macro_ingestion_runs(dsn=dsn, status=status, since=since, limit=limit)
+
+    @server.tool()
+    @_surfaced
+    def macro_dq(
+        check_name: Optional[str] = None,
+        severity: Optional[str] = None,
+        state: str = "open",
+        since: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """The indicator checks' flags (indicator_*) with detail and resolution
+        history; check_name narrows to one check or an indicator_* glob. Resolving
+        is `fafnir dq resolve`."""
+        return T.macro_dq(
+            dsn=dsn,
+            check_name=check_name,
+            severity=severity,
+            state=state,
+            since=since,
+            limit=limit,
         )
 
     @server.tool()

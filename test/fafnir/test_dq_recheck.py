@@ -41,17 +41,32 @@ def test_recheck_never_covers_a_price_quarantine():
 
 
 def test_every_rule_binds_the_settings_its_sql_asks_for():
-    """A rule whose params do not match its placeholders binds the wrong value."""
+    """A rule whose params do not match its placeholders binds the wrong value.
+
+    Two settings bind several values each (#285): the delivery lag's CTEs and the
+    stale test on it."""
+    width = {
+        "delivery_lag": len(checks.delivery_lag_params("NASDAQ")),
+        "delivery_lag_after_market": len(
+            checks.delivery_lag_params("NASDAQ", own_reference=False)
+        ),
+        "stale_past_lag": len(checks.STALE_PAST_LAG_PARAMS),
+    }
     for name, rule in rc.RECHECKABLE.items():
-        assert rule.sql.count("%s") == len(rule.params), name
+        assert rule.sql.count("%s") == sum(width.get(k, 1) for k in rule.params), name
         assert set(rule.params) <= {
             "exch",
             "threshold",
             "min_density",
             "min_sessions",
+            "exit_density",
             "stale_listed",
             "stale_nav",
             "nav_types",
+            "delivery_lag",
+            "delivery_lag_after_market",
+            "stale_past_lag",
+            "indicator_today",
         }
 
 
@@ -78,6 +93,10 @@ def test_the_stale_negation_judges_against_the_checks_own_reference_dates():
     rule = rc.RECHECKABLE["stale"]
     assert checks.FRESHNESS_CUTOFF_CTES in rule.sql
     assert checks.NAV_PRICED_PREDICATE in rule.sql
+    # And the delivery lag the check adds (#285), verbatim, as check_gaps' is in
+    # the gap negation.
+    assert checks.delivery_lag_ctes(checks.MARKET_LATEST) in rule.sql
+    assert checks.delivery_lag_ctes() in rc.RECHECKABLE["gap"].sql
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +314,93 @@ def test_sparse_coverage_clears_when_the_security_becomes_dense(db):
     assert flag in _stale_ids(db, "sparse_coverage")
 
 
+def _band_days(db, count=200):
+    return [
+        r["trade_date"]
+        for r in db.fetchall(
+            "SELECT trade_date FROM ref.trading_calendar WHERE exchange_code='NASDAQ' "
+            "AND is_open AND trade_date >= %s ORDER BY trade_date LIMIT %s",
+            (dt.date(2023, 1, 3), count),
+        )
+    ]
+
+
+def _keep_every(days, density):
+    """First and last day kept, about ``density`` of the rest evenly."""
+    keep = round(len(days) * density)
+    step = (len(days) - 1) / (keep - 1)
+    return sorted({days[round(i * step)] for i in range(keep)})
+
+
+@pytest.mark.integration
+def test_sparse_coverage_holds_inside_the_band(db):
+    """An open sparse flag is the security known to be sparse: it stays open until
+    the band's exit, the same line check_gaps uses, not at 0.80."""
+    sid = _mk(db, "RBAND")
+    days = _band_days(db)
+    kept = _keep_every(days, 0.75)
+    for d in kept:
+        _bar(db, sid, d)
+    missing = [d for d in days if d not in set(kept)]
+    checks.check_gaps(db)
+    flag = int(
+        db.fetchval(
+            "SELECT dq_flag_id FROM ops.data_quality_flag "
+            "WHERE check_name = 'sparse_coverage' AND security_id = %s",
+            (sid,),
+        )
+    )
+    for d in missing[: round(200 * 0.82) - len(kept)]:  # now 0.82, in the band
+        _bar(db, sid, d)
+    assert flag not in _stale_ids(db, "sparse_coverage")
+    checks.check_gaps(db)
+    open_gaps = db.fetchval(
+        "SELECT count(*) FROM ops.data_quality_flag "
+        "WHERE check_name = 'gap' AND security_id = %s AND resolved_at IS NULL",
+        (sid,),
+    )
+    assert open_gaps == 0
+
+    for d in missing[: round(200 * 0.90) - len(kept)]:  # now 0.90, past the exit
+        _bar(db, sid, d)
+    assert flag in _stale_ids(db, "sparse_coverage")
+
+
+@pytest.mark.integration
+def test_gap_flags_on_a_known_sparse_security_in_the_band_clear(db):
+    """The Enveric repair: gap flags written when a known-sparse history crossed
+    0.80 by one bar are what check_gaps would no longer write, so they recheck
+    away; the same flags on a security not known to be sparse stay."""
+    known = _mk(db, "RBKN")
+    plain = _mk(db, "RBPL")
+    days = _band_days(db)
+    first = _keep_every(days, 0.75)
+    for d in first:
+        _bar(db, known, d)
+    checks.check_gaps(db)  # writes known's sparse_coverage, the shape it holds
+    repo.accept_dq_flags(
+        db,
+        repo.DqFilter(state="open", checks=("sparse_coverage",), security_ids=(known,)),
+        note="thin by nature",
+        accepted_by="test",
+    )
+    held = [d for d in days if d not in set(first)]
+    kept = sorted(first + held[: round(200 * 0.82) - len(first)])  # 0.82
+    missing = [d for d in days if d not in set(kept)]
+    gaps = {}
+    for sid in (known, plain):
+        for d in kept:
+            _bar(db, sid, d)
+        gaps[sid] = [
+            _flag(db, check="gap", sid=sid, record_key={"trade_date": d.isoformat()})
+            for d in missing[:3]
+        ]
+
+    stale = _stale_ids(db, "gap")
+    assert set(gaps[known]) <= stale
+    assert not set(gaps[plain]) & stale
+
+
 @pytest.mark.integration
 def test_classification_flag_clears_once_a_sector_lands(db):
     sid = _mk(db, "RCLS")
@@ -416,3 +522,155 @@ def test_recheck_reports_checks_with_nothing_stale(db):
     assert result.exit_code == 0, result.output
     for name in sorted(rc.RECHECKABLE):
         assert name in result.output
+
+
+def test_the_stale_negation_closes_a_frozen_security():
+    """A security nothing feeds is frozen, not stale (ADR 0020): the check skips it,
+    so the negation must close the flag written before the marker, or the recheck
+    and the check disagree about the same security."""
+    rule = rc.RECHECKABLE["stale"]
+    assert "s.feed_frozen_on IS NOT NULL" in rule.sql
+
+
+# ---------------------------------------------------------------------------
+# A security's delivery lag (#285)
+# ---------------------------------------------------------------------------
+
+
+def _sessions(db, count, *, through):
+    rows = db.fetchall(
+        "SELECT trade_date FROM ref.trading_calendar WHERE exchange_code = 'NASDAQ'"
+        " AND is_open AND trade_date <= %s ORDER BY trade_date DESC LIMIT %s",
+        (through, count),
+    )
+    return sorted(r["trade_date"] for r in rows)
+
+
+def _delivered(db, sid, sessions):
+    """Each of ``sid``'s bars loaded ``sessions`` open sessions after its trade date
+    (at 03:00 UTC), as a vendor that delivers it that late loads it."""
+    db.execute(
+        """
+        UPDATE core.daily_price p SET loaded_at = (
+            SELECT (c.trade_date + time '03:00') AT TIME ZONE 'UTC'
+              FROM ref.trading_calendar c
+             WHERE c.exchange_code = 'NASDAQ' AND c.is_open
+               AND c.trade_date > p.trade_date
+             ORDER BY c.trade_date OFFSET %s LIMIT 1)
+         WHERE p.security_id = %s
+        """,
+        (sessions - 1, sid),
+    )
+
+
+def _bulk_loaded(db, sid, day):
+    """Every bar of ``sid`` loaded on one day: a history load, not delivery."""
+    db.execute(
+        "UPDATE core.daily_price SET loaded_at = (%s::date + time '03:00')"
+        " AT TIME ZONE 'UTC' WHERE security_id = %s",
+        (day, sid),
+    )
+
+
+def _stale_on(db, sid):
+    return db.fetchall(
+        "SELECT record_key, detail FROM ops.data_quality_flag"
+        " WHERE check_name = 'stale' AND security_id = %s",
+        (sid,),
+    )
+
+
+@pytest.mark.integration
+def test_stale_waits_for_a_security_delivered_late_and_no_longer(db):
+    """A thin ETF whose vendor delivers its bars six sessions late is not stale four
+    sessions behind (#285); one delivered on time is, and so is one whose bars came
+    in one history load. Past its lag, or past the cap, it is stale."""
+    days = _sessions(db, 40, through=dt.date(2024, 6, 28))
+    leader = _mk(db, "RLAGL")
+    _bar(db, leader, days[-1])
+    late, on_time, loaded = _mk(db, "RLAGA"), _mk(db, "RLAGB"), _mk(db, "RLAGC")
+    for sid in (late, on_time, loaded):
+        for d in days[-25:-4]:  # the last bar four sessions behind the market
+            _bar(db, sid, d)
+    _delivered(db, late, 6)
+    _delivered(db, on_time, 1)
+    _bulk_loaded(db, loaded, days[-2])
+
+    checks.check_freshness(db)
+    assert _stale_on(db, late) == []
+    assert len(_stale_on(db, on_time)) == 1
+    assert len(_stale_on(db, loaded)) == 1
+
+    # Its lag is 6, so it waits 5 sessions more than an on-time one: 2 + 5 = 7.
+    db.execute("DELETE FROM core.daily_price WHERE security_id = %s", (late,))
+    for d in days[-30:-7]:  # seven behind
+        _bar(db, late, d)
+    _delivered(db, late, 6)
+    checks.check_freshness(db)
+    (flag,) = _stale_on(db, late)
+    assert flag["detail"]["delivery_lag_sessions"] == 5
+
+
+@pytest.mark.integration
+def test_stale_is_capped_whatever_the_lag(db):
+    """A feed that really stopped is caught within STALE_MAX_SESSIONS_BEHIND."""
+    days = _sessions(db, 60, through=dt.date(2024, 6, 28))
+    leader = _mk(db, "RCAPL")
+    _bar(db, leader, days[-1])
+    slow = _mk(db, "RCAPA")
+    for d in days[-40 : -checks.STALE_MAX_SESSIONS_BEHIND]:
+        _bar(db, slow, d)
+    # Delivered 15 sessions late: an allowance of 8, the most there is; 2 + 8 = 10.
+    _delivered(db, slow, 15)
+    checks.check_freshness(db)
+    assert len(_stale_on(db, slow)) == 1
+
+
+@pytest.mark.integration
+def test_gap_waits_for_a_session_within_the_lag_and_recheck_agrees(db):
+    """A missing session within a late-delivered security's lag is awaited, not a
+    gap (#285); one older than the lag is a gap. ``dq recheck`` closes a gap or a
+    stale flag the lag explains, and keeps the rest."""
+    days = _sessions(db, 30, through=dt.date(2024, 6, 28))
+    late, on_time = _mk(db, "RGLGA"), _mk(db, "RGLGB")
+    awaited, old = days[-4], days[-10]  # 3 and 9 sessions before the latest
+    for sid in (late, on_time):
+        for d in days:
+            if d not in (awaited, old):
+                _bar(db, sid, d)
+    _delivered(db, late, 6)
+    _delivered(db, on_time, 1)
+
+    checks.check_gaps(db)
+    gaps = {
+        (r["security_id"], r["record_key"]["trade_date"]): r["detail"]
+        for r in db.fetchall(
+            "SELECT security_id, record_key, detail FROM ops.data_quality_flag"
+            " WHERE check_name = 'gap'"
+        )
+    }
+    assert set(gaps) == {
+        (late, old.isoformat()),
+        (on_time, awaited.isoformat()),
+        (on_time, old.isoformat()),
+    }
+    assert gaps[(late, old.isoformat())]["delivery_lag_sessions"] == 5
+    assert "delivery_lag_sessions" not in gaps[(on_time, old.isoformat())]
+
+    # A gap and a stale flag written before the lag counted (by hand here): the
+    # recheck closes them, and keeps the gap the lag does not explain.
+    early = _flag(db, check="gap", sid=late, record_key={"trade_date": str(awaited)})
+    kept = db.fetchval(
+        "SELECT dq_flag_id FROM ops.data_quality_flag WHERE check_name = 'gap'"
+        " AND security_id = %s AND record_key->>'trade_date' = %s",
+        (late, old.isoformat()),
+    )
+    closed = _stale_ids(db, "gap")
+    assert early in closed and kept not in closed
+
+    db.execute(
+        "DELETE FROM core.daily_price WHERE security_id = %s AND trade_date > %s",
+        (late, days[-5]),
+    )
+    behind = _flag(db, check="stale", sid=late, record_key={"last_date": str(days[-5])})
+    assert behind in _stale_ids(db, "stale")

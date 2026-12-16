@@ -22,7 +22,12 @@ These are not style guidance. Each one is a way this system gets damaged.
    writer will re-detect is the most common way this queue churns.
 2. **Never resolve by filter without showing its own dry run first.** Run the
    identical command with `--dry-run`, show the output, and only then run it for
-   real. Never put `--dry-run` and `--yes` in the same turn.
+   real. Outside an approved plan, never put `--dry-run` and `--yes` in the same
+   turn. **Inside one** — the operator has approved a plan whose steps and
+   predicted counts you stated — run each step's dry run and its real command in
+   one turn when the dry run's count equals the prediction, and stop the step and
+   everything after it when it does not (`references/sweep-policy.md`, "Approved
+   plans").
 3. **Every resolve carries evidence and an owner.** Always
    `--by claude --note "<what was checked, what was concluded>"`. Never `--note
    "resolved"`. The note is what the next person has instead of you.
@@ -56,7 +61,11 @@ These are not style guidance. Each one is a way this system gets damaged.
    (ADR 0014), delete nothing, and each is undone by the other; `relist` lists a
    fed row held inactive trading again, on the vendor's ticker, and `delist` takes
    it back. Like `security merge`, they are yours to run after showing the dry run
-   and getting an explicit yes.
+   and getting an explicit yes. So are **`fafnir security freeze --unfed`** and
+   **`security thaw`** (ADR 0020): a marker on a security nothing feeds, which the
+   freshness check then skips; the night stamps it itself while
+   `fmp_secondary` is false and clears it when FMP feeds again (`fmp_secondary`
+   true, or FMP mode), and neither touches a bar, a flag or a ticker.
 7. **The server checkout is deployed, not developed.** `/opt/fafnir` is a git
    checkout the venv installs from. Editing it to fix tonight's problem is
    invisible to the repo, destroyed by the next `git pull`, and leaves the
@@ -186,6 +195,8 @@ a revoke that in fact left the security with none.
 | A price series | `price_history` (say raw or adjusted) |
 | A statement as known on a date | `statements_as_of` (pass `as_of` for anything historical) |
 | A security's factors, now or at a month-end | `factor_row` |
+| Treasury rates, or the risk-free return per session | `treasury_rates` (`risk_free=true` for the return) |
+| Which securities pass a factor screen, as known on a date | `factor_screen` (`duk sc`) |
 | Live names FMP stopped serving (FMP-fed only) | `fafnir source vendor-gaps` (reads only) |
 | dorq against the SQL checks and the labels | `fafnir dq compare --labels-from-db` (reads only) |
 | Timers, journal, disk, backups | `scripts/monitor.sh` (changes nothing) |
@@ -235,7 +246,26 @@ the flags individually is the wrong answer to it.
 ## Labels: record what you judged
 
 dorq is measured against labels (`fafnir dq compare --labels-from-db`; doc/dorq.md),
-and the labels are the decisions this queue records. A label is derived on its own
+and the labels are the decisions this queue records. Whether dorq replaces the SQL
+checks is decided by an audit, not by these labels: `doc/plans/dorq-efficacy.md`
+(#267). An audit label is verified by Claude on an outside source, cited in its note,
+and never judged from either engine's output; read that plan before labelling for it.
+The cycle is `dq sample --domain` → `dq audit worksheet` → `dq audit verdicts` →
+`dq compare --audit` (doc/dorq.md, "The audit"). **A session coordinating a cycle
+follows `doc/audit/coordinator.md` step by step**: an ordinary night, the freeze,
+packs, verifiers, rulings by fresh agents, import, and a gate judged on the night's
+scope (plan decisions 9 and 10). **A verifier works from the
+worksheet and outside sources only**: it does not read `ops.dq_audit_item.engines`
+or `strata`, the flag queue, or a shadow file for the units it judges, though the
+ops tier could. **A session that has seen the queue coordinates a cycle; it does not
+judge one.** It fetches the outside sources into packs, and fresh agents judge from
+the packs and the briefs, `doc/audit/verifier-bars.md` and
+`doc/audit/verifier-statements.md`. The second verification is a separate fresh
+agent with the `--second` worksheet only, which fetches for itself and reads nothing
+the first pass wrote (keep it out of the session scratchpad, where the first pass's
+working files are). Give every verifier the same written rules: on DE-05 two batches
+read `cash_and_equivalents` differently until the brief said which. A label is
+derived on its own
 only where the disposition is unambiguous: a repair (`reason` data_error), an
 outlier or `dorq_*` flag accepted or resolved. Everything else is stated, and the
 moment to state it is when you judge:
@@ -389,6 +419,16 @@ the full sort order, with the queries.
 
 ## Reference
 
+- [`../fafnir-factors/SKILL.md`](../fafnir-factors/SKILL.md) — the factor platform's
+  nightly step, its triage and its operator boundaries. Use it for anything about
+  `fafnir factor …`, `fu` on the host or a factor run; the `factor_*` flags'
+  playbooks stay in `references/dq-playbooks.md`.
+- [`../fafnir-indicators/SKILL.md`](../fafnir-indicators/SKILL.md) — the economic
+  indicators: the nightly indicator step and its report section, the `indicator_*`
+  flags, the registry's file-and-sync workflow, and the operator's backfills, calendar
+  loads and purges. Use it for anything about `fafnir indicators …`,
+  `fafnir ingest indicators`, dismal or FRED vintages on the host.
+
 - `references/dq-playbooks.md` — every `check_name`: what it means, how to tell a
   defect from a market event, the repair, and when resolving is allowed. **Read
   this before resolving anything.**
@@ -416,7 +456,7 @@ ones: `price_*` re-reads, money-market weekend zeros on a warehouse predating th
 non-session fix, and new `stale` flags for anything the vendor publishes late. After
 bar deletes, add the `gap` flag each deleted interior session will get, and the
 `sparse_coverage` flag a security gets once it holds bars for under 80% of its
-sessions.
+sessions (one already flagged sparse stays so until 85%).
 
 **Own a mistake in the report it is found in.** When a later check shows an earlier
 batch was wrong — a deleted segment that was the only copy of a company, a

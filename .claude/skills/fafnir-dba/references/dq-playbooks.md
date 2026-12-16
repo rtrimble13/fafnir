@@ -59,7 +59,13 @@ and they are not interchangeable:
 |---|---|---|---|---|---|
 | `gap`, `sparse_coverage`, `outlier`, `stale`, `security_duplicate_identity`, `security_missing_classification` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes — except `security_duplicate_identity` |
 | `balance_sheet_identity`, `cash_flow_tie`, `cash_balance_tie`, `fundamentals_gap`, `fundamentals_stale`, `fundamentals_currency_mismatch`, `fundamentals_coverage`, `fundamentals_ttm_incomplete`, `fundamentals_negative_impossible`, `fundamentals_suspicious_zero`, `fundamentals_implausible_filing_lag`, `fundamentals_ytd_suspect`, `fundamentals_version_chain` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes: the check's own query, run again (a flag at another severity, or keyed per version, closes) |
-| `dividend_no_prior_close`, `dividend_exceeds_price`, `adjustment_factor_extreme`, `adjustment_failed` | `adjust` | `add_dq_flag_once` | the next `adjust` of that security | yes | `dividend_no_prior_close` only |
+| `rate_gap`, `rate_out_of_range`, `rate_stale` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes |
+| `indicator_release_missed`, `indicator_stale`, `indicator_out_of_range`, `indicator_rebased`, `indicator_vintage_chain`, `indicator_revision_outlier` | nightly `dq run` (migration 0057; EI-5) | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes (the first two on the US Eastern date) |
+| `indicator_rejected`, `indicator_metadata_drift` | `ingest indicators`, `indicators backfill` (EI-3) | `add_dq_flag_once` | the next load of that series, while the source still sends it | yes | no |
+| `rate_rejected` | `ingest rates` | `add_dq_flag_once` | the next load that reads that date, while FRED still sends the value | yes | no |
+| `factor_coverage`, `factor_estu_size`, `factor_standardization`, `factor_industry_constraint`, `factor_index_consistency`, `factor_return_outlier`, `factor_imputation_rate` | nightly `dq run` (a model's stored series, for the models whose runs loaded in the last 7 days); `factor load` (a loaded run's warnings) | `repo.write_factor_flags` (the open/accepted guards) | the next `dq run` within the 7 days, if the condition still holds | yes | **no**: they read Parquet files, not a query; close with `dq resolve` once the corrected run is loaded |
+| `factor_store_register`, `factor_run_gap` | nightly `dq run` | `repo.write_factor_flags` | every `dq run` while the condition holds | yes | no: `fafnir factor verify` is the re-check |
+| `dividend_no_prior_close`, `dividend_exceeds_price`, `dividend_split_basis_suspect`, `adjustment_factor_extreme`, `adjustment_failed` | `adjust` | `add_dq_flag_once` | the next `adjust` of that security | yes | `dividend_no_prior_close` only |
 | `price_scale_collapse` | price loader | `add_dq_flag_once` | a re-read of that bar | yes | no |
 | `price_restatement_conflict` | nightly price load (not `--from`) | `add_dq_flag_once` | a nightly re-read of that date while the vendor still restates it beyond the guard. An explicit `ingest prices --from` re-fetch of the date **resolves it itself** | yes | no |
 | `price_split_scale_mismatch` | price loader | `add_dq_flag` (**no dedupe**: a quarantine) | every re-read of that bar | **no** | no |
@@ -103,6 +109,21 @@ sessions in its own window gets one `sparse_coverage` flag instead — see below
 and no per-session `gap` flags at all. Windows shorter than
 `GAP_MIN_SESSIONS_FOR_DENSITY` (60 sessions) are always treated as dense, so a
 newly-listed symbol is still checked per session.
+
+**A security already known to be sparse keeps that until 0.85**
+(`GAP_SPARSE_EXIT_DENSITY`). Known means an open or accepted `sparse_coverage` flag.
+Density is over the whole window, so a thin history that now trades daily climbs by
+a hair a night. Without the band it crossed 0.80 on one ordinary bar and every
+missing session of its thin years was flagged at once: Enveric (sid 10989) wrote
+1,576 gap flags for 1997-2017 on 2026-12-15 at exactly 0.80000. A security with no
+sparse flag still crosses at 0.80. Gap flags written by such a crossing are what
+`dq recheck --check gap` closes ("no longer checked per session").
+
+**A session within the security's delivery lag is no gap yet:** its bar is still
+expected. `gap` waits until a missing session is more than the security's
+allowance (below, under `stale`) old, and `dq recheck --check gap` closes a gap
+flag the allowance now covers. A gap on a late-delivered security that keeps
+reopening after the bar lands is what this stops (#285).
 
 **Diagnose.** Count securities per gap date first (the query in SKILL.md). Then:
 
@@ -170,9 +191,10 @@ the same of the vendor's file
 strength of the flag alone. Nothing has been repaired: the condition is still true
 the next night, and closing it only frees the slot for `dq run` to rewrite.
 
-**Escalate when** the density is high (near the 0.80 line) on a liquid name — that
-is not thinness, and the per-session check was silenced for it. Read the two
-constants in `src/fafnir/dq/checks.py` before arguing with the classification.
+**Escalate when** the density is high (near the 0.80 line, or inside the 0.80-0.85
+band for a security flagged sparse before) on a liquid name. That is not thinness,
+and the per-session check was silenced for it. Read the three constants in
+`src/fafnir/dq/checks.py` before arguing with the classification.
 
 **Zero-volume share is not a liquidity measure.** FMP usually sends *no bar* on a
 no-trade day rather than a zero-volume one, so the zero-volume count says almost
@@ -196,8 +218,9 @@ the bound the query walks every partition and times out.
   junk: it is often the only copy of a delisted company (see the survivorship check
   in `outlier-classification.md`). When a new listing's pre-launch segment *is*
   junk, deleting it (bars before the first real bar create no `gap` flags) lets
-  `dq recheck --check sparse_coverage` close this flag — CAPA, PBL and HBTC on
-  2026-09-15.
+  `dq recheck --check sparse_coverage` close this flag once the density reaches
+  0.85, the band's exit (an open flag makes the security known-sparse) — CAPA, PBL
+  and HBTC on 2026-09-15.
 - **Leave open** — a heavily traded name near 0.80 by median volume since a recent
   date. Per the escalation above, the per-session check was silenced for a security
   that should have it.
@@ -393,6 +416,7 @@ Written by `fafnir dq run` (freshness, against a venue's calendar).
 
 ```sql
 SELECT s.primary_symbol, s.is_actively_trading, s.delisted_date, s.is_fund,
+       s.feed_frozen_on, s.source,
        (SELECT max(trade_date) FROM core.daily_price p
          WHERE p.security_id = s.security_id) AS last_bar,
        (SELECT last_loaded_date FROM ops.load_watermark w
@@ -415,6 +439,14 @@ SELECT s.primary_symbol, s.is_actively_trading, s.delisted_date, s.is_fund,
 - **A live, liquid name** → **never resolve.** The loader is failing for it. Look
   at `ingestion_runs` and the watermark; a watermark stuck behind a quarantined
   bar is the usual cause, and the fix is the `price_*` playbook below.
+- **A name nothing feeds** (`core.security.feed_frozen_on` set, or FMP-minted with
+  no feeding link while `fafnir config get fmp_secondary` is false) → it is
+  **frozen, not stale** (ADR 0020). The check skips a marked security; a flag on
+  one was written before the marker, and `dq recheck --check stale` closes it. An
+  unmarked one means the night's `security freeze --unfed` has not run since the
+  flag flipped: run `sudo -u fafnir /opt/fafnir/.venv/bin/fafnir security freeze
+  --unfed --dry-run`, then with `--yes`, then the recheck. Never resolve or accept
+  it: both record a fact about the feed as if it were one about the security.
 
 **The threshold, and why one-session flags are not yours to close.** A security is
 stale once it is missing `STALE_MIN_SESSIONS_BEHIND` (2) open sessions counting the
@@ -422,6 +454,46 @@ market's latest; a NAV-priced one gets `NAV_LAG_TRADING_DAYS` (1) more. FMP
 publishes thin names' bars a day late often enough that a lower threshold turned
 the vendor's lag into a queue. Anything that clears itself overnight is not a
 defect: **recheck it the next day, do not accept it.**
+
+**A security its vendor delivers late** (#285) gets its own **delivery lag**.
+Some thin Sharadar ETFs (SFP) take their bars days late: on 2026-11-25 the 26
+flagged stale had bars loaded a median of 5 days after the trade date, p90 11. A
+late bar is not a missing one. The lag is measured from the security's own bars,
+`delivery_lag_ctes` in `fafnir.dq.checks`:
+
+- a bar's lag is the open sessions between its trade date and the day (UTC) it was
+  loaded (`core.daily_price.loaded_at`): 0 or 1 for a bar delivered that night;
+- over the security's last `DELIVERY_LAG_BARS` (20) bars from the last
+  `DELIVERY_LAG_WINDOW_DAYS` (90) days, the lag's 90th percentile, less the one
+  session of an on-time bar, is its **allowance**, at most
+  `DELIVERY_LAG_MAX_ALLOWANCE` (8) sessions;
+- only delivery counts: a bar loaded more than `DELIVERY_LAG_HORIZON` (20) sessions
+  late was a backfill or a correction, and a day that loaded more than
+  `DELIVERY_LAG_BULK_BARS` (5) of the security's window was a history load (a mint,
+  a re-pull). Fewer than `DELIVERY_LAG_MIN_BARS` (5) such bars, or a 90th
+  percentile under 2 sessions, and there is no allowance.
+
+The flag's `detail.delivery_lag_sessions` carries the allowance where there is
+one. To see a security's lags:
+
+```sql
+SELECT p.trade_date, (p.loaded_at AT TIME ZONE 'UTC')::date AS loaded,
+       (SELECT count(*) FROM ref.trading_calendar c
+         WHERE c.exchange_code = 'NASDAQ' AND c.is_open
+           AND c.trade_date > p.trade_date
+           AND c.trade_date <= (p.loaded_at AT TIME ZONE 'UTC')::date) AS lag_sessions
+  FROM core.daily_price p
+ WHERE p.security_id = <id> AND p.trade_date > current_date - 90
+ ORDER BY p.trade_date DESC LIMIT 20;
+```
+
+`stale` adds the allowance to the threshold, at most `STALE_MAX_SESSIONS_BEHIND`
+(10) sessions in all, so a feed that really stopped is still flagged within two
+weeks. A stale flag on a security with an allowance is past it: the feed is later
+than even its own vendor's habit. Before #285 these reopened every time a late bar
+landed, and `prior_resolutions >= 2` stopped the sweep on them; a flag still open
+from then is closed by `dq recheck --check stale` once its security's allowance
+covers it.
 
 **To test whether the screener still lists a name**, read `core.security.updated_at`
 — the nightly security-master load stamps it. `landing.fmp_raw` does **not** keep
@@ -740,11 +812,65 @@ change.
 
 ## `dividend_exceeds_price` — dividend larger than the prior raw close
 
+On a split's ex-date the prior close is first put on the post-split basis (×
+den/num), and `detail` then carries `split_price_factor` and `post_split_close`.
+A flag there with a pre-split-looking amount is `dividend_split_basis_suspect`'s
+case: restate the amount (below).
+
+**A mutual fund first:** if the closes before the ex-date carry six decimals, the
+fund's history is FMP's distribution-adjusted NAV before a seam (#381), and the
+distribution exceeds an *adjusted* close. `fafnir prices fund-seams --symbol <SYM>`
+says so (verdict `seam`); repair with `prices unadjust-fund` (operations.md), then
+resolve the flag.
+
 **Resolve when** it is a genuine special or liquidating distribution (these exist,
 and are large). Verify against the vendor payload and the price around the
 ex-date. **Escalate otherwise**: a dividend an order of magnitude over the price
 is usually a units error (cents reported as dollars), and loading it will poison
 the adjustment factor chain for the whole history.
+
+---
+
+## `dividend_split_basis_suspect` — a dividend on a split's ex-date the tape says is not per post-split share
+
+Warn, once per ex-date. Since v3.4.0 (#286), a dividend that shares its ex-date with
+a split is read as an amount per **post-split** share, and valued against the prior
+raw close × the split's den/num (data-semantics.md §19). `adjust` reads the first
+open on or after the ex-date (within 10 days). It flags the dividend when that open
+is nearer to a different reading's prediction:
+
+| `fits` | Predicted open | Means |
+|---|---|---|
+| `post_split` (not flagged) | P·s − D | the amount is per post-split share |
+| `pre_split` | (P − D)·s | the amount is per pre-split share: the factor undervalues it on a reverse split and overvalues it on a forward one |
+| `no_dividend` | P·s | the shares did not go ex at all: a phantom row, often one distribution filed twice |
+
+`detail` has `fits`, `dividend`, `prior_close` (raw), `split_price_factor` (s),
+`ex_open` and the three `predicted_open`s. It is not flagged when the two bases
+predict within 5% of each other: a small regular dividend cannot be read off an open.
+
+**Diagnose.** Read the filing for the per-share amount and its basis. An open moves
+on news as well as on the dividend, so `fits` is evidence, not proof, when the
+predictions are close.
+
+**Repair.**
+- `pre_split`: restate the amount per post-split share. Run `actions delete <id>`,
+  then `actions add` with D × s (s = den/num: ×10 for a 1-for-10, ×½ for a 2-for-1),
+  on the same ex-date, citing the filing. Take D from the filing, because a vendor
+  amount can be on neither basis (RIG 2007: FMP's 23.11 is $33.03 × 0.6996). An
+  operator row is replaced with `override revoke` on its add, then `actions add`.
+  The 2026-11-25 batch restated TMUS, JBIO, TRML, RIG, VXRT (Nabi) and OPNW.
+- `pre_split` that the filing contradicts: **accept**, citing the filing (EFSH
+  2022-08-03 was declared per post-split share). A resolve is written again by the
+  next `adjust`, because the open has not changed.
+- `no_dividend`: find where the distribution really went ex. A second row elsewhere
+  is the real one: delete this one. A dividend that never happened: delete it.
+
+`actions delete` recomputes the factors in the same transaction. Then resolve with
+the evidence: once the row is gone or restated, nothing writes the flag again.
+`ingest sharadar-actions --prune-outside-span` closes it with the dividend it
+removes. **Accept** only a real distribution whose open is moved by something
+else, named in the note.
 
 ---
 
@@ -1257,11 +1383,25 @@ Warn. `fafnir vendor link` could not choose. `detail.reason`:
   vendor's current ticker). This row is another `security_id` for the same issuer,
   almost always a rename the loader missed: the old ticker's row and the new
   one's, each holding the history FMP serves under both. Fold it into the linked
-  security with `security merge <security_id> <linked_security>`, after a dry run
-  and an explicit yes. The merge moves the link and the history the linked row
-  lacks. It refuses when an identifier differs (a rename's new CUSIP) or the
-  overlapping bars disagree, which it did for 306 of 319 in #64: propose `--force`
-  only with the blockers read and the operator's yes, never as a batch.
+  security, after a dry run and an explicit yes:
+  - **FMP's row on a ticker the vendor renamed the key away from** (the usual
+    shape: 909 of 929 on 2026-11-11; MICS into RIME) →
+    `security merge <security_id> <linked_security> --across-vendors`. The guard
+    reads the vendor's rename away from the victim's ticker, the CIK and the last
+    shared prices; the survivor keeps its identifiers, and the victim's ticker
+    period is recorded in its history up to the rename (operations.md, "An FMP row
+    left on a former ticker"). A CUSIP that differs is reported, not a blocker; a
+    delisted key is fine. A CIK that differs (a SPAC and the company it became)
+    needs `--registrant-changed`, which is the operator's decision, not yours.
+  - **Otherwise** → plain `security merge <security_id> <linked_security>`. It
+    moves the link and the history the linked row lacks, and refuses when an
+    identifier differs (a rename's new CUSIP) or the overlapping bars disagree,
+    which it did for 306 of 319 in #64: propose `--force` only with the blockers
+    read and the operator's yes, never as a batch.
+
+  Both: read the dry run's victim-only bars and actions before the yes. On
+  2026-11-11 the plain dry run of MICS showed FMP's 1995 11:10 split "already held"
+  on RIME, so the operator's 6:5 replacement was not overwritten.
 - **`key_claimed_twice`:** as above, but no claimant is live on the current ticker
   (a chain of delisted rows, usually), so none was linked. `candidates` names the
   key and `also_claimed_by`. Fold the rows, then the next `vendor link` links the
@@ -1327,6 +1467,18 @@ the product of the ACTIONS splits after each date. On some bars SEP's own
 rounding, so those bars were recovered with the vendor's ratio instead and still
 loaded. Record key `{"vendor": "sharadar", "vendor_key": K}`; `detail` has the bar
 count and the first and last such dates.
+
+Only the bars a run *writes* are counted. A row it reads and does not write
+(another vendor's bar kept on a fed security, a date set aside or quarantined, a
+bar compared `--as-if-fed`) is counted `ratio_mismatch_unwritten` in the run's
+`params.counts`, and not flagged. Before that fix, the revisions the nightly reads
+for old dates flagged securities whose stored bars were all FMP's. So for a flag
+raised before it, look first at the source of the stored bars on `first` and
+`last`. If they are FMP's, nothing was recovered with the vendor's ratio, and a
+`dq resolve` saying so stays closed.
+
+The key is the security, not a bar: a flag back after a resolve may name other
+dates. Compare `detail` with the closed flag's before calling it the same condition.
 
 **Diagnose.** A constant ratio over a date range that ends at a date is a split
 ACTIONS lacks (or records on another date): the stored raw bars are right, and the
@@ -1632,6 +1784,12 @@ with `load_as_of` before the run reproduces what fafnir held. Resolve once read.
 correction that moves `known_from` (a corrected filing date) moves what a backtest
 could know, so say so in the note.
 
+An entry whose `moved` is `fiscal_date` is a **re-dated period**: SF1 moved the
+period's end by days, the filing unchanged, and the loader moved its versions to the
+new date (or, with `detail.redated` from a `fundamentals:redated` run, retired the
+old date a load before the rule kept). Nothing a backtest could know moved. Resolve
+once read.
+
 ### `fundamentals_estimated_knowledge_date` — a restated period with no first report
 
 SF1 holds only the restated row, so the period is known from the issuer's next
@@ -1727,6 +1885,13 @@ the fiscal year there. Accept a fiscal-year change; a missing quarter is a cover
 question for SF1. A year whose quarters are Q2 and Q4 alone is a half-yearly
 reporter's, and not judged.
 
+**Two quarters under one label, days apart, filed the same day** (GAP's 2013-01-29
+and 2013-02-02) are one period SF1 re-dated that a load before the re-dating rule
+kept twice, not a fiscal-year change. Never accept it: run
+`fafnir ingest fundamentals --redated --dry-run`, then for real on a yes, and
+`dq recheck --check fundamentals_ttm_incomplete` (and the cash ties, which the
+duplicate also breaks) closes what it caused.
+
 ### `fundamentals_negative_impossible` — a negative revenue, total assets or share count
 
 `error`, per current version and statement. Almost always a vendor sign or unit
@@ -1775,6 +1940,229 @@ point-in-time reads over the break see two versions, or none.
 
 ---
 
+## The `rate_*` flags — Treasury rates from FRED
+
+Flags on `core.economic_observation` (migration 0050, ADR 0027). They carry no
+`security_id`: the series is in `record_key.series_code`. Three are conditions of
+the stored series, written by `dq run` and closed by **`dq recheck`** once the
+check's own query no longer selects them; the fourth is the loader's quarantine.
+All are judged on the latest vintage of each observation. Read the rates through
+`mart.v_treasury_rate` (latest) or `mart.fn_treasury_rate_as_of(date)`; the vintages
+are in `core.economic_observation` (`vintage_date`, `vintage_source`).
+
+| Check | From | Severity | Closes by |
+|---|---|---|---|
+| `rate_gap` | `dq run` | `warn` up to 5 sessions, `info` beyond | **`dq recheck`** if the days arrive; else `dq accept` with the reason |
+| `rate_out_of_range` | `dq run` | `warn` | **`dq recheck`** once FRED revises it; else `dq accept` if the rate is real |
+| `rate_stale` | `dq run` | `error` | repair the load, then **`dq recheck`** |
+| `rate_rejected` | `ingest rates` | `warn` | judgement, after reading what FRED sent |
+
+None of them is repaired by editing a row. A rate is what FRED published; if FRED
+is wrong the fix is FRED's revision, which the nightly stores as a new vintage.
+
+### `rate_gap` — sessions with no rate
+
+A stretch of consecutive NYSE sessions, before a series' latest observation, on
+which it has no value. One flag per stretch (`record_key.from`, `to`;
+`detail.sessions`).
+
+- **One session** (`warn`): the bond market was closed and the stock market was
+  open. Columbus Day, Veterans Day and MLK Day before 1998 (when the NYSE still
+  traded it) are known to the check (`checks.RATE_BOND_HOLIDAYS`) and never flagged;
+  what reaches the queue is a closure no rule predicts. Confirm it was a bond-market
+  closure (SIFMA's holiday schedule, or the same date missing across every series:
+  `SELECT record_key->>'series_code' FROM ops.data_quality_flag WHERE check_name =
+  'rate_gap' AND record_key->>'from' = '<date>'`), then `dq accept` with that
+  evidence. `mart.fn_risk_free` carries the last rate over the day and marks
+  `rate_carried`.
+- **A few sessions, one series only** (`warn`): FRED has not published them, or a
+  load failed part-way. Run `fafnir ingest rates --series <CODE> --since <from>
+  --estimate-vintage`, then `dq recheck --check rate_gap`.
+- **Hundreds of sessions** (`info`): the source did not publish that tenor for
+  years (the Treasury has stopped and restarted issuing some maturities). Confirm
+  on FRED's page for the series that the stretch is empty there too, then
+  `dq accept`. Do not fill it from another tenor.
+
+Sessions before the trading calendar's first day (1990) are not judged.
+
+### `rate_out_of_range` — a rate outside the band, or a jump
+
+`detail.reason` is `range` (below −1 or above 25 percent) or `change` (more than
+1.5 points from the series' previous observation); `detail.value` and
+`detail.prev_value` are the numbers. A jump produces two flags, the day in and the
+day out.
+
+Compare the neighbouring tenors on that date
+(`SELECT yc_tenor, value FROM mart.v_treasury_rate WHERE obs_date = '<date>'`): a
+real move shows across the curve, a bad print in one series only. A real one
+(the short end in a crisis can move this much) is `dq accept` with the curve as
+evidence. A bad print is FRED's to correct: leave the flag open, and `dq recheck`
+closes it when the corrected value arrives as a new vintage. If the series is the
+risk-free one, say so in the report: `mart.fn_risk_free` is reading that value.
+
+### `rate_stale` — a series has stopped advancing
+
+Its latest observation is more than five sessions old (`detail.last_obs_date`,
+`detail.sessions_behind`). A series that holds nothing is not flagged: that is a
+first load not run. Read the last run:
+
+```sql
+SELECT started_at, status, error_message,
+       params->'failed_series' AS failed, params->>'dismal' AS dismal
+  FROM ops.ingestion_run
+ WHERE source = 'fred' AND endpoint = 'rates'
+ ORDER BY started_at DESC LIMIT 5;
+```
+
+A missing key or a missing `dismal` fails every series (operations.md › *Treasury
+rates*); one series failing alone is usually FRED having discontinued or renamed
+it. Repair the load, run `fafnir ingest rates`, then `dq recheck --check
+rate_stale`. Never resolve it while the series is still behind: for `DTB3` the
+risk-free return is being computed from an old rate.
+
+### `rate_rejected` — the loader refused a value
+
+`detail.value` is the text FRED sent: not a number, outside −10 to 100 percent, or
+dated after the load. It was not stored. One or two are a bad row at the source;
+many at once mean `dismal`'s output changed shape, which is a code fix (a branch
+and a PR, standing rule 7), not a queue to clear.
+
+## The `classification_*` flags — SIC history from EDGAR
+
+Flags on the classification history (migration 0052, ADR 0028). All six are
+conditions of the history as it stands, written by `dq run` and closed by
+**`dq recheck`** once the check's own query no longer selects them. Overlapping
+intervals are not a flag: the table refuses them at commit. Read a security's
+history with `fafnir classification show <SYM>` (or `sid:<id>`), and the headers it
+was built from in `landing.edgar_filing_header` (`cik`, `accession_no`,
+`filing_date`, `sic_code`, `header_layout`). Every interval names the filing behind
+it (`source_ref`); the filing itself is
+`https://www.sec.gov/Archives/edgar/data/<cik>/<accession_no>.txt`.
+
+| Check | Severity | Closes by |
+|---|---|---|
+| `classification_missing` | `info` | **`dq recheck`** when the security has an interval; else `dq accept` (no CIK, never filed) |
+| `classification_coverage_low` | `warn` | **`dq recheck`** when coverage is back at 90% |
+| `classification_unmapped` | `warn` | **`dq recheck`** once a newer map version maps the code |
+| `classification_flip` | `warn` | judgement on the two headers: `dq accept` with the evidence |
+| `classification_stale` | `warn` | **`dq recheck`** when a recent header lands; `dq accept` for a company that stopped filing |
+| `classification_disagrees` | `info` | **`dq recheck`** when they agree; else `dq accept`: disagreement is expected sometimes |
+| `attribute_snapshot_stale` (0054) | `warn` | **`dq recheck`** once the snapshot has run again; never `dq accept`: a stopped snapshot is a defect |
+
+None is repaired by editing a row. A code is what the SEC's header gave; a wrong
+interval is fixed by the building rules (a branch and a PR, standing rule 7) and
+`fafnir ingest classification --rebuild`.
+
+### `classification_missing` and `classification_coverage_low`
+
+`missing` is one flag per security trading today, with statements (a Sharadar
+`fundamentals` row), and no interval covering today. Their count is the coverage
+statistic; `coverage_low` is the one flag that says it fell under 90%. Sort the
+missing by cause: no CIK at all (`core.security.cik` and the Sharadar row both
+empty): accept with that reason; a CIK with no landed header: the backfill or the
+nightly has not reached it, so check the watermarks before anything else; headers
+landed with `sic_code` NULL: read one on EDGAR. Many at once is a load not run, not
+many problems.
+
+### `classification_unmapped`
+
+A code in the history that the latest `published` or `grouped` map version does not
+map (`record_key.map_version`, `code`; `detail.securities`). Not judged while no
+such version is loaded. The fix is a new map version (`fafnir classification map
+load`); never edit `ref.industry_map`, whose versions are immutable.
+
+### `classification_flip`
+
+A code that changes and changes back within four quarters (`record_key.valid_from`
+is the middle interval's start; `detail.around` the code either side,
+`detail.filing` the middle one's filing). Usually one header written with another
+company's code, or a reassignment the SEC undid. Read the middle filing's header
+and its neighbours on EDGAR. A header error is accepted with the accession numbers
+as evidence; the interval stays as the header said, which is the point-in-time
+record.
+
+### `classification_stale`
+
+A live security whose CIK's latest landed header was filed over six quarters ago
+(`record_key.cik`, `detail.last_filed`). Look the CIK up on EDGAR: a company that has
+stopped filing (a foreign private issuer files once a year, a shell may not file) is
+accepted; a company still filing is the nightly not reaching it, so read the
+`daily-index` runs (`ops.ingestion_run`, `source = 'edgar'`).
+
+### `attribute_snapshot_stale` (0054, ADR 0030)
+
+`warn`, no security: the nightly attribute snapshot has recorded rows before and has
+not succeeded for more than four days (`detail.last_success`, `first_snapshot`,
+`last_change`). Read its runs (`ops.ingestion_run`, `endpoint =
+'attribute-snapshot'`): a failed run carries its error; no run at all is the nightly
+not reaching the step. Repair is running it
+(`sudo -u fafnir /opt/fafnir/.venv/bin/fafnir ingest attribute-snapshot`), then
+**`dq recheck`**. What it cannot repair: a change made while the snapshot was stopped
+is dated the day it is finally recorded. Say so in the resolve note; there is no
+back-filling it.
+
+### `classification_disagrees`
+
+Today's filed code differs from the SIC code on the security's Sharadar row
+(`record_key.edgar`, `sharadar`). Sharadar's is the vendor's reading, possibly older
+or newer than the last header. One is information; a hundred on one night means one
+source changed: compare the night's `edgar` runs and the Sharadar master load.
+
+## The `factor_*` flags — the factor platform's outputs
+
+Flags on `fu`'s runs as loaded (ADR 0029 §5; milestone M6). The record key names
+the run (`run_id`, written when `fafnir factor load` loads a run with warnings) or,
+from the nightly `dq run`, the model and the span judged (`model`, `from`, `to`):
+the nightly judges a model's *stored* series over the dates of its recently loaded
+runs, whichever runs the rows now belong to. `security_id` is NULL and `table_name`
+is `factor.run` on every one.
+
+An **error** on staged data never becomes a flag: it refuses the load (exit 4) and
+is on that load's `ops.ingestion_run` row (`params.conditions`). So an error flag
+means stored data broke the property *after* a load that passed: a later run made
+the series inconsistent, or the store lost a file. Both are defects to explain, not
+conditions to accept.
+
+| Check | Severity | Closes by |
+|---|---|---|
+| `factor_coverage` | `error` (a session with no rows; counts not the manifest's), `warn` (a hole in one security's coverage) | a hole: `dq accept` with the reason (the security left the coverage universe and came back); an error: load a corrected run, then `dq resolve` |
+| `factor_estu_size` | `warn` | judgement: a real change of universe (a new floor, a listing wave) is `dq accept` with the evidence; a broken read of the universe is a run to recompute |
+| `factor_standardization` | `error` | never a resolve alone: the exposures are wrong; a corrected run, then `dq resolve` |
+| `factor_industry_constraint` | `error` | as above |
+| `factor_index_consistency` | `error` | as above; usually a recomputed range whose index levels did not continue from the stored ones |
+| `factor_return_outlier` | `warn` | judgement on the market: `dq accept` with what moved (a real factor crash) or recompute |
+| `factor_imputation_rate` | `warn` | expected early in a style's history (Growth before its statements reach three years): `dq accept` with the date range |
+| `factor_store_register` | `error` | `fafnir factor verify`, then the fix below; the flag closes by `dq resolve` once `verify` is clean |
+| `factor_run_gap` | `error` | load the missing range (`fu backfill`, then `fafnir factor load`), then `dq resolve` |
+
+Read a run with `fafnir factor runs --model <name>` and its record in
+`factor.run` (`manifest`, `inputs`, `row_counts`). Nothing here is repaired by
+editing a `factor` row: the values are `fu`'s, and a different value is a different
+run (ADR 0026 §4).
+
+### `factor_store_register` — the store and its register disagree
+
+`detail.problem` says which:
+
+- `unfinished_rename`: a load committed and was killed before it renamed its files
+  into place. `fafnir factor verify --repair` finishes it. Safe: the staged copy was
+  verified against the registered checksum before the commit.
+- `staging_leftover`: a load stopped before its commit. `--repair` removes it;
+  nothing in it was ever registered.
+- `missing`, `row_count`, `checksum`: a published file is gone or not the one
+  registered. **Not** `--repair`'s to fix, and not yours: report it. The operator
+  restores it from `<backup_dir>/factor-store/<path>` (compare the sha256 with
+  `factor.partition.sha256` first), or recomputes the run from its manifest.
+- `unregistered`: a file in the store no register row names. Nothing reads it.
+  Report it; it is evidence of a write outside the loader.
+
+### `factor_run_gap` — a production session with no current run
+
+A session between the production model's first and last current session that no
+run covers: a missed night (the nightly computes from the last promoted session, so
+the next night normally fills it) or a range a purge or a manual delete took. Check
+`fafnir factor runs` around the date before anything else.
+
 ## The `dorq_*` statements family — dorq's judgement of a statement
 
 dorq 0.13 judges the three statement tables too (DQ9xx, dorq's
@@ -1800,7 +2188,7 @@ and version (and the item, identity or tie when the condition is per item). Read
 | `dorq_bad_value`, `dorq_unit_error`, `dorq_sign_error` | DQ911–913 | | the filing's figure against the stored one | `dq recheck` once SF1 corrects it; **accept** a figure the filing states |
 | `dorq_copied_period`, `dorq_absent_as_zero`, `dorq_cumulative_quarters` | DQ914–916 | `fundamentals_suspicious_zero`, `fundamentals_ytd_suspect` | as DQ911 | as DQ911 |
 | `dorq_large_change` | DQ919 | | info: a change that is probably real (an acquisition, a write-down) | judgement |
-| `dorq_share_terms_step`, `dorq_share_count_mismatch` | DQ921–922 | | a split missing from `core.corporate_action` (`actions add --split`), or counts in the wrong terms | the repair, then `dq recheck` |
+| `dorq_share_terms_step`, `dorq_share_count_mismatch` | DQ921–922 | | a split missing from Sharadar's ACTIONS (the splits SF1's counts were stored by), or counts in the wrong terms | report it to Sharadar; `dq recheck` once SF1 restates; **accept** with the 8-K named |
 | `dorq_filing_date_implausible` | DQ931 | `fundamentals_implausible_filing_lag` | the filing's date on EDGAR | `dq recheck`, else **accept** |
 | `dorq_restatement_implausible` | DQ932 | judging `fundamentals_restatement` | which version is the error | `dq recheck` once SF1 corrects it |
 | `dorq_period_gap` | DQ941 | `fundamentals_gap`, `fundamentals_ttm_incomplete` | is the period on EDGAR? a change of fiscal year is info | `dq recheck` once the period loads; **accept** a period never filed |
@@ -1813,6 +2201,17 @@ and version (and the item, identity or tie when the condition is per item). Read
 statement flags, as of the market's latest session, and closes each one the run no
 longer emits. It skips `dorq_statement_key` and the cross-sectional
 `dorq_revision_cohort`.
+
+**dorq 0.18.0 reports one condition once.** A period's versions that carry one gap
+or value are one report on the first (`detail.version_nos`); the identities one
+wrong field breaks are one `dorq_identity_break` on the field (`item`, with
+`detail.identities` and the `should_be` that repairs them); a period's basic and
+diluted counts are one `dorq_share_count_mismatch`; and a series' restatements of
+one day are one `dorq_restatement_implausible` (`known_from`, `detail.restated`).
+Work the folded report as one condition: one filing, one verdict. A flag an
+earlier dorq wrote for it stays open while the queue has no flag under the new key,
+and `dq recheck` then closes it as `re-keyed by a dorq release`: that closure is no
+repair, so do not read it as one (doc/dorq.md, *One condition, one report*).
 
 **The warehouse never edits a statement value.** Every statement flag ends one of
 three ways, and each is a label `dq export-labels` writes for dorq (doc/dorq.md,
@@ -1907,10 +2306,17 @@ flagged it. Accept it when the filing explains the change.
 
 ### `dorq_share_terms_step` (DQ921) — share counts step by a split ratio
 
-`detail.item`, the step's `ratio` and the hypotheses. `missing_split` is a split
-missing from `core.corporate_action`: the repair is `actions add --split N:D` (§2d),
-then `dq recheck`. `wrong_terms` is counts recovered in the wrong share terms, which
-is the loader's or the vendor's. Check the split on the issuer's 8-K.
+`detail.item`, the step's `ratio` and the hypotheses. The statements run sends dorq
+the splits SF1's share counts were stored by, Sharadar's ACTIONS, not
+`core.corporate_action` (DE-15; doc/dorq.md, *What a run does*). So
+`missing_split` is a split missing from ACTIONS. Check it on the issuer's 8-K. If
+it is real, `actions add --split N:D` (§2d) puts the prices right but not the
+statements: SF1's counts are in the terms ACTIONS gave them, and only Sharadar's
+restatement changes them. Report it to Sharadar, and accept the flag naming the
+8-K (and the action added for the prices); `dq recheck` closes it once ACTIONS
+lists the split and SF1 restates. A spin-off stored as a split row is no longer
+read as a step in the counts. `wrong_terms` is counts recovered in the wrong share
+terms, which is the loader's or the vendor's.
 
 ### `dorq_share_count_mismatch` (DQ922) — weighted-average and outstanding shares disagree
 
@@ -2075,7 +2481,7 @@ fails with `FMP returned no bars`. What repairs a wrong bar depends on whose it 
   ```
 
   `<TICKER>` is the vendor's, from `core.vendor_security`. The same bar: the repair
-  is the entry's own (`prices delete`, `prices shift|rescale`) or its accept.
+  is the entry's own (`prices delete`, `prices shift|rescale|set`) or its accept.
   Another bar: report it and leave the flag open. Re-reading the date is the
   operator's call: `prices delete`, then `override revoke`, leaves it unheld, and
   `ingest sharadar-prices --backfill --symbols <SYM>` then reads it from the
@@ -2105,3 +2511,19 @@ securities Sharadar does not feed, which since the cutover is normally none.
 
 **An operator-minted security** (`minted_by = 'operator'`, from `security
 split-history`) has no feed, and nothing re-fetches it.
+
+**When no re-fetch fixes it: `prices set`, not `prices delete`.** A session that
+traded, with a stored bar whose values are wrong (a close carried flat, a volume of
+0 on a day of trades, a price the sources do not show), is replaced from an outside
+source. Deleting it leaves a gap on a session that traded, which `gap` then flags.
+Propose the operator's run with the source and the values read in the note, dry run
+first (operations.md, "One wrong bar on a real session"):
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir prices set --security-id <id> --date <d> \
+    --open <O> --high <H> --low <L> --close <C> --volume <V> \
+    -m "<source>: O .. H .. L .. C .. V .." --dry-run
+```
+
+Read two outside sources where you can, and put both in the note. A bar on a day
+that was not a session is still `prices delete`.

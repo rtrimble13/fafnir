@@ -2,10 +2,12 @@
 # install_timers.sh -- install the fafnir systemd timers described in
 # doc/install_hetzner.md §8-§9.
 #
-# Generates five service/timer pairs from the templates in etc/systemd/,
+# Generates seven service/timer pairs from the templates in etc/systemd/,
 # verifies them, and enables the timers:
 #
 #   fafnir-daily            Mon-Fri 22:30 ET  scripts/daily_update.sh
+#   fafnir-factors          Mon-Fri 22:50 ET  scripts/factor_update.sh (after daily)
+#   fafnir-regime           Mon-Fri 22:50 ET  scripts/regime_update.sh (after daily)
 #   fafnir-dq               Mon-Fri 23:00 ET  scripts/run_dq_checks.sh
 #   fafnir-reconcile        Sun     06:00 ET  scripts/reconcile.sh
 #   fafnir-dump             Mon-Sat 04:00 ET  scripts/backup_dump.sh
@@ -78,6 +80,8 @@ TEMPLATE_DIR="${REPO_ROOT}/etc/systemd"
 # unit name -> default OnCalendar / RandomizedDelaySec
 declare -A SCHEDULE=(
     [fafnir-daily]="Mon..Fri 22:30 America/New_York"
+    [fafnir-factors]="Mon..Fri 22:50 America/New_York"
+    [fafnir-regime]="Mon..Fri 22:50 America/New_York"
     [fafnir-dq]="Mon..Fri 23:00 America/New_York"
     [fafnir-reconcile]="Sun 06:00 America/New_York"
     [fafnir-dump]="Mon..Sat 04:00 America/New_York"
@@ -85,6 +89,11 @@ declare -A SCHEDULE=(
 )
 declare -A JITTER=(
     [fafnir-daily]=300
+    # None: 22:50 must fall after fafnir-daily's latest start (22:35) and before
+    # fafnir-dq's earliest (23:00), so the units' After=/Before= order the night.
+    [fafnir-factors]=0
+    # The same, for the regime step: after fafnir-daily, before fafnir-dq.
+    [fafnir-regime]=0
     [fafnir-dq]=300
     [fafnir-reconcile]=900
     [fafnir-dump]=300
@@ -93,12 +102,14 @@ declare -A JITTER=(
 # Short name (what you type) -> unit name.
 declare -A UNIT_OF=(
     [daily]=fafnir-daily
+    [factors]=fafnir-factors
+    [regime]=fafnir-regime
     [dq]=fafnir-dq
     [reconcile]=fafnir-reconcile
     [dump]=fafnir-dump
     [offsite]=fafnir-backup-offsite
 )
-ALL_SHORT=(daily dq reconcile dump offsite)
+ALL_SHORT=(daily factors regime dq reconcile dump offsite)
 
 DRY_RUN="no"
 DO_ENABLE="yes"
@@ -111,6 +122,8 @@ Usage: sudo scripts/install_timers.sh [JOB...] [options]
 
 Jobs (default: all):
   daily      fafnir-daily            Mon-Fri 22:30 ET  incremental update
+  factors    fafnir-factors          Mon-Fri 22:50 ET  nightly factor step (after daily)
+  regime     fafnir-regime           Mon-Fri 22:50 ET  nightly regime step (after daily)
   dq         fafnir-dq               Mon-Fri 23:00 ET  data-quality sweep
   reconcile  fafnir-reconcile        Sun     06:00 ET  weekly reconciliation
   dump       fafnir-dump             Mon-Sat 04:00 ET  nightly logical dump
@@ -242,6 +255,8 @@ check "${LOG_DIR} does not exist: sudo install -d -o ${FAFNIR_USER} -g adm -m 07
 for job in "${SELECTED[@]}"; do
     case "${job}" in
         daily)     script="daily_update.sh" ;;
+        factors)   script="factor_update.sh" ;;
+        regime)    script="regime_update.sh" ;;
         dq)        script="run_dq_checks.sh" ;;
         reconcile) script="reconcile.sh" ;;
         dump)      script="backup_dump.sh" ;;

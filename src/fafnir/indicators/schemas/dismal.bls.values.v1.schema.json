@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rtrimble13/dismal/blob/main/src/dismal/bls/schemas/values.v1.schema.json",
+  "title": "dismal.bls.values, contract version 1",
+  "description": "Current BLS values of one or more series, as BLS's text, with the request that produced them. Emitted by `dismal bls data SERIES_ID... --document --start P --end P`. BLS serves current values only: nothing here is a vintage. Within contract version 1 fields are only added, each optional; readers ignore fields they do not know.",
+  "type": "object",
+  "required": [
+    "contract",
+    "contract_version",
+    "dismal_version",
+    "request",
+    "filter",
+    "response",
+    "messages",
+    "series"
+  ],
+  "properties": {
+    "contract": {"const": "dismal.bls.values"},
+    "contract_version": {"const": 1},
+    "dismal_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "request": {
+      "description": "What dismal asked the API for: whole years (ADR 0011).",
+      "type": "object",
+      "required": ["endpoint", "series_ids", "start_year", "end_year", "annual_average"],
+      "properties": {
+        "endpoint": {"const": "timeseries/data"},
+        "series_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/series_id"}
+        },
+        "start_year": {"type": "integer", "minimum": 1000, "maximum": 9999},
+        "end_year": {"type": "integer", "minimum": 1000, "maximum": 9999},
+        "annual_average": {"type": "boolean"}
+      }
+    },
+    "filter": {
+      "description": "The periods dismal kept from the years the API returned.",
+      "type": "object",
+      "required": ["filtered_by", "start", "end", "frequencies"],
+      "properties": {
+        "filtered_by": {"const": "dismal"},
+        "start": {"$ref": "#/$defs/month"},
+        "end": {"$ref": "#/$defs/month"},
+        "frequencies": {
+          "description": "null keeps every frequency.",
+          "type": ["array", "null"],
+          "items": {"enum": ["monthly", "quarterly", "semiannual", "annual"]}
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": ["requests"],
+      "properties": {
+        "requests": {"description": "API requests the document took.", "type": "integer", "minimum": 1}
+      }
+    },
+    "messages": {
+      "description": "BLS's own messages, in the order it sent them.",
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "series": {
+      "description": "Every requested series in the order asked, an empty one included.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["series_id", "observations"],
+        "properties": {
+          "series_id": {"$ref": "#/$defs/series_id"},
+          "observations": {
+            "description": "Oldest first, as BLS sent them after dismal's filter.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["year", "period", "period_name", "value", "latest", "footnotes"],
+              "properties": {
+                "year": {"type": "string", "pattern": "^[0-9]{4}$"},
+                "period": {"type": "string", "pattern": "^(M(0[1-9]|1[0-3])|Q0[1-5]|S0[1-3]|A01)$"},
+                "period_name": {"type": "string"},
+                "value": {"description": "BLS's text, verbatim: a number such as 4.1, or a marker such as -.", "type": "string"},
+                "latest": {"type": "boolean"},
+                "footnotes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["code", "text"],
+                    "properties": {"code": {"type": "string"}, "text": {"type": "string"}}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "series_id": {"type": "string", "pattern": "^[A-Z0-9#_.-]+$"},
+    "month": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"}
+  }
+}

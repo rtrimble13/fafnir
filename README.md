@@ -45,6 +45,13 @@ Schemas: `landing` (raw immutable payloads, the Sharadar file ledger) → `core`
 runs, DQ flags, watermarks), and `meta` (migrations). See **[doc/architecture.md](doc/architecture.md)** and the
 **[data dictionary](doc/data_dictionary.md)**.
 
+## Only reading? Install duk alone
+
+On a Linux machine that reads the warehouse but does not host it,
+`python3 scripts/install_duk.py` (or `--ref vX.Y.Z` without a checkout) installs
+`duk` by itself: no PostgreSQL, no service user, no timers. See
+[doc/duk.md](doc/duk.md#installing-duk-alone).
+
 ## Quick start (bare-metal Postgres)
 
 > Installing on a fresh cloud server? **[doc/install_hetzner.md](doc/install_hetzner.md)**
@@ -103,8 +110,10 @@ duk ca AAPL --exact --json                # splits and dividends as stored
 duk tc NYSE -s 2024-12-20 -e 2024-12-31   # a venue's sessions
 duk fs AAPL --as-of 2015-06-30            # a statement as known on a date
 duk fa AAPL                               # the security's factor row
+duk sc --as-of 2015-06-30 --where "fcf_yield > 0.05" -n 25   # screen the universe, point in time
 duk mc AAPL TSM -s 2024-01-01             # daily market cap, and the shares behind it
 duk ph AAPL --adj --close --mcap -f month # an index's inputs: returns and weights
+duk macro obs PAYEMS --as-of 2024-03-15   # an indicator as known on a date (doc/indicators.md)
 duk -S fmp ph AAPL                        # the same series straight from a vendor
 duk -S sharadar ph AAPL
 duk ti sma -i prices.csv -c close -w 20   # pure compute, source-agnostic
@@ -134,7 +143,8 @@ from that window load the same night.
 `duk` keeps its full command surface (`ph`, `yc`, `ls`, `rc`, `ti`, `fs`, `fa`),
 reads the warehouse's ticker history, corporate actions and trading calendar
 (`th`, `ca`, `tc`) and daily market cap (`mc`, `ph --mcap`: derived on read, for
-custom index construction), and adds a global `--source/-S`:
+custom index construction), screens the whole universe on the factor panel at any
+date (`sc`), and adds a global `--source/-S`:
 
 - `-S db` (**the default**): reads the fafnir warehouse. Without a DSN configured,
   `duk` says so and names the vendor flags rather than silently reading a vendor.
@@ -149,7 +159,9 @@ CSV it always has, so scripts and agents are unaffected. `--table`, `--csv` and
 `--json` choose explicitly ([doc/duk.md › Console output](doc/duk.md#console-output)).
 
 Return and indicator commands (`rc`, `ti`) operate on input files and are
-source-agnostic. `yc` (yield curve) reads FMP's treasury rates in every mode.
+source-agnostic. `yc` (yield curve) reads the Treasury curve the warehouse stores
+from FRED; until the warehouse holds one it reads FMP's and says so on stderr.
+`-S fmp` reads FMP's.
 Reading the same symbol from two sources is how a series is checked:
 `diff <(duk ph AAPL --close --csv) <(duk -S sharadar ph AAPL --close --csv)`.
 
@@ -177,7 +189,7 @@ than guessing. See **[doc/duk.md](doc/duk.md)**.
 | [install_hetzner.md](doc/install_hetzner.md) | Fresh install on a Hetzner Cloud server: provision → Postgres → fafnir → cron |
 | [backfill.md](doc/backfill.md) | Initial setup & historical backfill: FMP first, then Sharadar's population, dead issuers and fundamentals |
 | [operations.md](doc/operations.md) | Daily upkeep runbook, cron, backfill, recovery |
-| [duk.md](doc/duk.md) | CLI usage: the warehouse (`db`) vs a vendor (`fmp`, `sharadar`) |
+| [duk.md](doc/duk.md) | CLI usage: the warehouse (`db`) vs a vendor (`fmp`, `sharadar`); reading it remotely through the SSH tunnel or the HTTP API with an API key |
 | [fundamentals.md](doc/fundamentals.md) | The statements and the factor panel: reading them point in time, without look-ahead |
 | [agent.md](doc/agent.md) | Run an operations agent on the host: DQ triage, automations, data questions |
 | [extending.md](doc/extending.md) | The roadmap; add a source, a table, or an MCP tool |
@@ -189,6 +201,7 @@ than guessing. See **[doc/duk.md](doc/duk.md)**.
 ```bash
 make test          # unit tests (no DB)
 make test-int      # integration tests (needs FAFNIR_TEST_DSN)
+make test-all      # both, across every core (needs FAFNIR_TEST_DSN; worker N gets <db>_gwN)
 make fmt           # black + isort + flake8
 ```
 

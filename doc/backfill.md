@@ -822,6 +822,52 @@ Measure both on the host and record them on #92.
   2026-11-01 (after 1.8M bars of new dead issuers), past the 15 minutes at which it moves to its
   own timer ([operations.md](operations.md#fundamentals-in-the-night)).
 
+## Economic indicators (EI-3, EI-8)
+
+The indicator vintages are loaded by `fafnir indicators backfill`, the same loader
+as `fafnir ingest indicators` ([ingestion.md](ingestion.md#economic-indicators-from-dismal))
+run from the start of each series' history: every ALFRED vintage of a FRED series,
+an agency series' values from 1913 (BLS) or 1929 (BEA). It is the operator's
+([ADR 0035](adr/0035-indicator-loading-dq-and-operations.md) §2), and it is run
+after the steps of [operations.md](operations.md#loading-the-indicators-in-order):
+dismal v0.2.1 installed, migration 0057, the lag rules, bounds, units and seasonal
+adjustment in the inventory and synced, and the release calendar loaded.
+
+```bash
+fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT --dry-run   # the pilot's five fetched
+fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT
+fafnir indicators replay --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT
+fafnir indicators pilot-review --format markdown    # the six, T10Y3M computed; read-only
+fafnir indicators backfill --tier core          # after the pilot review and a dump
+```
+
+- **The pilot comes first** (EI-8, [#343](https://github.com/rtrimble13/fafnir/issues/343)):
+  the six series above, then the review of what it measured against the
+  [sizing report](plans/indicators-sizing.md#what-the-pilot-measures), then the full
+  core tier after a logical dump and the owner's confirmation
+  ([#344](https://github.com/rtrimble13/fafnir/issues/344)).
+  `fafnir indicators pilot-review` gathers the review's evidence from the
+  warehouse: vintage counts against ALFRED's, the lag rules and bounds, rows and
+  bytes scaled to the core tier's 27 series, each series' backfill time, the DQ
+  flags with dorq's shadow, and three as-of reads per series to check by hand
+  ([operations.md](operations.md#fafnir-indicators-pilot-review)).
+- **Restartable by series.** Each series commits on its own. A backfill stopped
+  midway (killed, or a source unreachable) and run again continues each series from
+  its watermark: a series already loaded adds nothing, and the rest load as an
+  unbroken run would have loaded them. A BLS or BEA series' first load is dated
+  by the day it ran, so a restart on another day dates those values by that day.
+- **Throttled.** One second between dismal commands by default (`--pause`), under
+  FRED's documented 120 requests a minute; a FRED series is three commands
+  (description, vintages, release).
+- **`--dry-run`** reads and plans everything and writes nothing, not even a run row:
+  its table is the counts the real run would write, by `vintage_source`.
+- **Size** (the [sizing report](plans/indicators-sizing.md), an estimate until the
+  pilot measures it): about 0.3 million vintage rows and 0.06 GB for the core tier,
+  0.03 GB of landed JSON.
+- Its run is `('dismal', 'indicators-backfill')` in `ops.ingestion_run`. It exits 0
+  when every series loaded, 1 when one failed or was refused (the table says why),
+  75 when every failure was a source being unreachable: run it again later.
+
 ## Disk budget with Sharadar
 
 Plan v2 keeps Sharadar's files on disk, under `[sharadar] bulk_dir`, recorded in
@@ -856,8 +902,9 @@ price files came in as projected, and SF1 came in smaller (632 MB, at 3.2M rows 
   - **The night's files** are bounded by its prune
     ([ingestion.md](ingestion.md#sharadar-as-primary-prices-and-actions-98)).
     Each night downloads TICKERS and ACTIONS whole and two deltas. The prune keeps
-    a week of superseded files, the newest of each table, and 45 days of deltas,
-    so steady state is about 2.5 GB.
+    a week of superseded files, the newest of each table, and the universe step's
+    window of deltas (about 33 days, gzipped since 2026-12-03), so steady state is
+    about 2.5 GB.
 - **`core`.** At most ~30M bars of delisted issuers (stocks and funds) are new to
   the warehouse. At 151 bytes a bar that is **~4.6 GB**, an upper bound: some of
   those issuers FMP already holds.

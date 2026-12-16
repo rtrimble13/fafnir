@@ -1,0 +1,38 @@
+[Unit]
+Description=fafnir nightly factor step (fu compute, load, diagnose)
+Documentation=file://@FAFNIR_HOME@/doc/operations.md
+# After the night's load, before the DQ sweep (ADR 0029 §3): the sweep then sees the
+# factor data too. After=/Before= order the jobs; neither is Requires=, so a failed
+# load still lets this run (it then computes only sessions whose price load is
+# complete) and a failed factor step still lets the sweep run.
+After=postgresql.service fafnir-daily.service
+Before=fafnir-dq.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=@FAFNIR_USER@
+Group=@FAFNIR_GROUP@
+WorkingDirectory=@FAFNIR_HOME@
+EnvironmentFile=@ENV_FILE@
+# The CLI writes its own rotating fafnir.log via log_dir, whose default is
+# RELATIVE -- so with WorkingDirectory above it would land in
+# @FAFNIR_HOME@/var/fafnir/log, inside the deployed git checkout, where
+# logrotate and monitor.sh never look. Pin it to the unit's own log dir. The
+# night's summary (factor-nightly.json) is written beside it.
+Environment=FAFNIR_LOG_DIR=@LOG_DIR@
+ExecStart=@FAFNIR_HOME@/scripts/factor_update.sh
+StandardOutput=append:@LOG_DIR@/factors.log
+StandardError=append:@LOG_DIR@/factors.log
+# fu and the loader share this cap (ADR 0029 §2): fu processes history in chunks,
+# so its memory follows the chunk, not the history, and PostgreSQL keeps the rest
+# of the machine. Exceeding it is an OOM kill of the step, never of the database.
+MemoryMax=2G
+# The nightly computes at most [factor] nightly_max_sessions sessions (a budget of
+# about ten minutes, factor-platform-sizing.md); an hour is the guard against a
+# hung read, not a budget.
+TimeoutStartSec=1h
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only

@@ -29,6 +29,11 @@ dependencies = [
     "requests>=2.28.0",
     "scipy>=1.9.0",
     "psycopg[binary]>=3.1.0",
+    # The bulk panel reads (ADR 0025) return Arrow tables and write Parquet.
+    "pyarrow>=15.0",
+    # `fafnir factor load` validates a run's manifest against its JSON Schema
+    # (ADR 0026 §3; src/fafnir/factor/schemas, copies of doc/schemas).
+    "jsonschema>=4.18",
 ]
 
 [project.optional-dependencies]
@@ -37,6 +42,8 @@ dependencies = [
 # a style, and an open range means they eventually will not. Bump both together.
 dev = [
     "pytest>=7.0.0",
+    # Runs the suite across cores; CI uses it (`pytest -n auto --dist loadfile`).
+    "pytest-xdist>=3.5",
     "black==26.5.1",
     "isort==8.0.1",
     "flake8==7.3.0",
@@ -55,10 +62,20 @@ mcp = [
     "mcp>=2.1,<3",
 ]
 
+# The HTTP API's server (ADR 0021). Optional for the same reason mcp is: only a
+# host serving the API pays for it. The application itself (fafnir_api.app) is
+# standard-library WSGI and needs nothing here; waitress is what `fafnir-api`
+# serves it with. A client -- duk reading through the API -- needs no extra at
+# all: requests is already a core dependency.
+api = [
+    "waitress>=3.0",
+]
+
 [project.scripts]
 fafnir = "fafnir.cli:main"
 duk = "duk.cli:main"
 fafnir-mcp = "fafnir_mcp.cli:main"
+fafnir-api = "fafnir_api.cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
@@ -69,6 +86,19 @@ package-dir = { "" = "src" }
 # number lives in source rather than being derived from the git tag: this warehouse
 # is deployed by `git pull` into an editable install, and a version baked at install
 # time reports whenever pip last ran rather than the code that is running.
+# The factor manifest and registry schemas the loader validates against: copies of
+# doc/schemas, which stays their authoritative home (a test holds the two equal).
+[tool.setuptools.package-data]
+"fafnir.factor.schemas" = ["*.json"]
+# dismal's contract schemas (v0.2.1), which the indicator loader validates against.
+"fafnir.indicators.schemas" = ["*.json"]
+# The regime manifest schema the regime loader validates against: a copy of
+# doc/schemas, held equal by a test, as the factor schemas are.
+"fafnir.regime.schemas" = ["*.json"]
+# norn's run manifest, which the forecast loader validates against (a copy of
+# doc/schemas/forecast-manifest.schema.json; a test holds the two equal).
+"fafnir.forecast.schemas" = ["*.json"]
+
 [tool.setuptools.dynamic]
 version = { attr = "fafnir.__version__" }
 

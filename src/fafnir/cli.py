@@ -155,7 +155,9 @@ def config_get(ctx, key):
       fafnir config get fmp_secondary          # true | false
 
     KEY is one of primary_price_vendor, fmp_secondary, actions_mode, dq_engine,
-    log_dir, sharadar_bulk_dir. Booleans print as true or false. A value that does
+    log_dir, sharadar_bulk_dir, factor_store_dir, factor_artifact_dir,
+    forecast_store_dir, forecast_artifact_dir. Booleans
+    print as true or false. A value that does
     not validate exits non-zero, so a script stops rather than guessing. Keys and
     passwords are never printed.
     """
@@ -665,6 +667,14 @@ def ingest_delisted(ctx, full, allow_secondary):
     "Sharadar with the bars they hold.",
 )
 @click.option("--symbols", help="Comma-separated tickers: only these securities.")
+@click.option(
+    "--security-id",
+    "security_ids",
+    type=int,
+    multiple=True,
+    help="Only this security, by id. Repeatable; adds to --symbols. For a ticker "
+    "two securities share, which --symbols resolves to today's holder.",
+)
 @click.option("--dry-run", is_flag=True, help="Read and print counts; write nothing.")
 @click.option(
     "--no-adjust",
@@ -673,7 +683,15 @@ def ingest_delisted(ctx, full, allow_secondary):
 )
 @click.pass_context
 def ingest_sharadar_prices(
-    ctx, backfill, gap_fill, nightly, as_if_fed, symbols, dry_run, no_adjust
+    ctx,
+    backfill,
+    gap_fill,
+    nightly,
+    as_if_fed,
+    symbols,
+    security_ids,
+    dry_run,
+    no_adjust,
 ):
     """Load Sharadar's daily bars into core.daily_price, raw recovered (#75, #98).
 
@@ -681,6 +699,7 @@ def ingest_sharadar_prices(
       fafnir ingest sharadar-prices --backfill --dry-run
       fafnir ingest sharadar-prices --backfill --gap-fill
       fafnir ingest sharadar-prices --nightly --dry-run --as-if-fed
+      fafnir ingest sharadar-prices --backfill --security-id 951864 --dry-run
 
     Reads the ledger's current stocks and funds files under [sharadar] bulk_dir.
     --backfill loads the securities Sharadar feeds: the whole history of the dead
@@ -706,7 +725,6 @@ def ingest_sharadar_prices(
     dry run and reports, per trade date, the bars that agree or differ with FMP's,
     the ones FMP lacks (new) and the ones only FMP holds.
     """
-    from fafnir.db import repository as repo
     from fafnir.ingest import sharadar_prices as sp
 
     if nightly and (backfill or gap_fill):
@@ -719,14 +737,7 @@ def ingest_sharadar_prices(
         raise click.ClickException("--as-if-fed goes with --nightly --dry-run.")
     cfg = ctx.obj["config"]
     with Database(cfg.dsn) as database:
-        ids = None
-        if symbols:
-            ids, missing = [], []
-            for sym in _split_symbols(symbols):
-                sid = repo.resolve_security_id(database, sym)
-                (ids.append(sid) if sid is not None else missing.append(sym))
-            if missing:
-                raise click.ClickException(f"No security for: {', '.join(missing)}")
+        ids = _sharadar_targets(database, symbols, security_ids)
         try:
             if nightly:
                 result = sp.nightly(
@@ -750,6 +761,31 @@ def ingest_sharadar_prices(
         except (sp.PricesError, FileNotFoundError, ValueError) as exc:
             raise click.ClickException(str(exc)) from exc
     _echo_sharadar_prices(result)
+
+
+def _sharadar_targets(database, symbols, security_ids):
+    """The securities a Sharadar ingest is limited to, or None for all of them.
+
+    --symbols resolves each ticker to the security holding it today, so a ticker
+    two securities share (an old issuer split off a reused ticker) names only the
+    current one; --security-id names the other. Both together are one list. An id
+    that names no security is refused, like an unknown ticker."""
+    from fafnir.db import repository as repo
+
+    if not symbols and not security_ids:
+        return None
+    ids, missing = [], []
+    for sym in _split_symbols(symbols):
+        sid = repo.resolve_security_id(database, sym)
+        (ids.append(sid) if sid is not None else missing.append(sym))
+    for sid in security_ids:
+        found = database.fetchval(
+            "SELECT 1 FROM core.security WHERE security_id = %s", (sid,)
+        )
+        (ids.append(sid) if found is not None else missing.append(f"security_id {sid}"))
+    if missing:
+        raise click.ClickException(f"No security for: {', '.join(missing)}")
+    return list(dict.fromkeys(ids))
 
 
 def _echo_sharadar_prices(result) -> None:
@@ -803,9 +839,15 @@ def _echo_sharadar_prices(result) -> None:
     show_default=True,
 )
 @click.option("--limit", type=int, help="Only the first N vendor keys in scope.")
+@click.option(
+    "--redated",
+    is_flag=True,
+    help="Retire the periods SF1 re-dated that earlier loads kept twice; reads no "
+    "file.",
+)
 @click.option("--dry-run", is_flag=True, help="Read and print counts; write nothing.")
 @click.pass_context
-def ingest_fundamentals(ctx, backfill, symbols, period, limit, dry_run):
+def ingest_fundamentals(ctx, backfill, symbols, period, limit, redated, dry_run):
     """Load SF1's statements into the three statement tables (#90; ADR 0018).
 
     \b
@@ -827,6 +869,15 @@ def ingest_fundamentals(ctx, backfill, symbols, period, limit, dry_run):
     nothing either. Bad rows are quarantined (fundamentals_* flags) and the rest
     load. One ops.ingestion_run, committed per vendor key.
 
+    SF1 sometimes re-dates a period (a 52/53-week year end moved by days, the
+    filing unchanged): the loader moves the period's versions to the new date.
+    Loads before it kept both dates; --redated retires the older, from the
+    database alone (with --symbols, for those securities), and flags each as a
+    vendor correction.
+
+    \b
+      fafnir ingest fundamentals --redated --dry-run
+
     A run for some securities, periods or keys leaves the delta files pending for
     the rest. A security linked after the backfill gets its history from
     --backfill --symbols. Until a backfill has loaded the statements, the nightly
@@ -838,6 +889,10 @@ def ingest_fundamentals(ctx, backfill, symbols, period, limit, dry_run):
 
     if limit is not None and limit < 1:
         raise click.ClickException("--limit is a positive number of keys.")
+    if redated and (backfill or limit is not None or period != "both"):
+        raise click.ClickException(
+            "--redated reads no file: it takes --symbols and --dry-run only."
+        )
     cfg = ctx.obj["config"]
     with Database(cfg.dsn) as database:
         ids = None
@@ -848,6 +903,11 @@ def ingest_fundamentals(ctx, backfill, symbols, period, limit, dry_run):
                 (ids.append(sid) if sid is not None else missing.append(sym))
             if missing:
                 raise click.ClickException(f"No security for: {', '.join(missing)}")
+        if redated:
+            _echo_redated(
+                fu.retire_redated(database, security_ids=ids, dry_run=dry_run)
+            )
+            return
         try:
             result = fu.load(
                 database,
@@ -861,6 +921,24 @@ def ingest_fundamentals(ctx, backfill, symbols, period, limit, dry_run):
         except (fu.FundamentalsError, SharadarFileError, FileNotFoundError) as exc:
             raise click.ClickException(str(exc)) from exc
     _echo_fundamentals(result)
+
+
+def _echo_redated(result) -> None:
+    n = len(result.retired)
+    head = (
+        f"Dry run: {n} re-dated periods would be retired"
+        if result.dry_run
+        else (
+            f"Run {result.run_id}: {n} re-dated periods retired"
+            if result.run_id is not None
+            else "No re-dated periods to retire"
+        )
+    )
+    click.echo(f"{head}, on {result.securities} securities.")
+    for table, sid, period_type, old, new in result.retired:
+        click.echo(f"  {table:<26} {sid:>8} {period_type:<8} {old} -> {new}")
+    if result.ambiguous:
+        click.echo(f"  left alone, matched to more than one period: {result.ambiguous}")
 
 
 def _echo_fundamentals(result) -> None:
@@ -916,6 +994,14 @@ def _echo_fundamentals(result) -> None:
     "securities another vendor minted. Runs alone.",
 )
 @click.option("--symbols", help="Comma-separated tickers: only these securities.")
+@click.option(
+    "--security-id",
+    "security_ids",
+    type=int,
+    multiple=True,
+    help="Only this security, by id. Repeatable; adds to --symbols. For a ticker "
+    "two securities share, which --symbols resolves to today's holder.",
+)
 @click.option("--dry-run", is_flag=True, help="Plan and print counts; write nothing.")
 @click.option(
     "--no-adjust",
@@ -930,7 +1016,15 @@ def _echo_fundamentals(result) -> None:
 )
 @click.pass_context
 def ingest_sharadar_actions(
-    ctx, backfill, gap_fill, prune_outside_span, symbols, dry_run, no_adjust, created_by
+    ctx,
+    backfill,
+    gap_fill,
+    prune_outside_span,
+    symbols,
+    security_ids,
+    dry_run,
+    no_adjust,
+    created_by,
 ):
     """Load Sharadar's splits and dividends into core.corporate_action (#73).
 
@@ -938,6 +1032,7 @@ def ingest_sharadar_actions(
       fafnir ingest sharadar-actions --backfill --dry-run
       fafnir ingest sharadar-actions --backfill --gap-fill
       fafnir ingest sharadar-actions --prune-outside-span --dry-run
+      fafnir ingest sharadar-actions --backfill --security-id 951864 --dry-run
 
     Reads the ledger's current ACTIONS file under [sharadar] bulk_dir. --backfill
     loads every split and dividend of the securities Sharadar feeds (the minted
@@ -952,10 +1047,10 @@ def ingest_sharadar_actions(
     --prune-outside-span removes the Sharadar actions such a security holds on or
     before its link's start, written before that rule held. Each is deleted through
     the override path, reason cleanup (kept in ops.operator_override, no label);
-    the dividend_no_prior_close and dividend_exceeds_price flags of a removed
-    dividend are closed with it. One ops.ingestion_run (sharadar/actions:prune).
+    the dividend_no_prior_close, dividend_exceeds_price and
+    dividend_split_basis_suspect flags of a removed dividend are closed with it.
+    One ops.ingestion_run (sharadar/actions:prune).
     """
-    from fafnir.db import repository as repo
     from fafnir.ingest import sharadar_actions as sa
 
     if prune_outside_span and (backfill or gap_fill):
@@ -966,14 +1061,7 @@ def ingest_sharadar_actions(
         )
     cfg = ctx.obj["config"]
     with Database(cfg.dsn) as database:
-        ids = None
-        if symbols:
-            ids, missing = [], []
-            for sym in _split_symbols(symbols):
-                sid = repo.resolve_security_id(database, sym)
-                (ids.append(sid) if sid is not None else missing.append(sym))
-            if missing:
-                raise click.ClickException(f"No security for: {', '.join(missing)}")
+        ids = _sharadar_targets(database, symbols, security_ids)
         if prune_outside_span:
             pruned = sa.prune_outside_span(
                 database,
@@ -1039,6 +1127,463 @@ def _echo_sharadar_actions(result) -> None:
             f"  factors recomputed for {result.adjusted} securities; "
             f"{result.awaiting_prices} await their prices (#75)"
         )
+
+
+#: The --format option of the indicator commands.
+_INDICATOR_FORMAT = click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["table", "json"]),
+    default="table",
+    show_default=True,
+    help="json: one object on stdout.",
+)
+
+
+@ingest.command("indicators")
+@click.option(
+    "--series",
+    "series",
+    help="Only these registered series, comma-separated (default: every series "
+    "active today).",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Ask dismal, check and plan; write nothing at all, not even a run row.",
+)
+@click.option(
+    "--pause",
+    type=click.FloatRange(min=0),
+    help="Seconds between dismal commands (default 0.5).",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def ingest_indicators(ctx, series, dry_run, pause, fmt):
+    """Load economic indicators' new vintages through dismal (ADR 0035 §1).
+
+    \b
+      fafnir ingest indicators --dry-run
+      fafnir ingest indicators                   # nightly: what is new
+      fafnir ingest indicators --series PAYEMS --format json
+
+    Every series the registry holds active today, or those named. For each: the
+    source's units, frequency and seasonal adjustment are checked against the
+    registry (a difference refuses the series: indicator_metadata_drift); one
+    dismal document is fetched (every vintage on a first load, else those from
+    the series' watermark), landed, and parsed from landing; the vintages it adds
+    are written, change-only, each dated by ADR 0032 §2. A value changed under a
+    key already stored is quarantined (indicator_rejected), never written. One
+    transaction per series: one that fails leaves the others.
+
+    Needs the dismal command, v0.2.1 ([fred] dismal_path), and its keys in the
+    environment. Exits 1 if any series failed, 75 if every failure was the
+    source being unreachable.
+    """
+    _run_indicator_load(ctx, series=series, dry_run=dry_run, pause=pause, fmt=fmt)
+
+
+def _run_indicator_load(
+    ctx,
+    *,
+    series=None,
+    tier=None,
+    backfill=False,
+    dry_run=False,
+    pause=None,
+    fmt="table",
+):
+    import json as _json
+
+    from fafnir.ingest import indicators as loader
+    from fafnir.sources.base import SourceError, TransientSourceError
+
+    cfg = ctx.obj["config"]
+    sources = loader.Sources.from_path(cfg.dismal_path)
+    with Database(cfg.dsn) as database:
+        try:
+            result = loader.load_indicators(
+                database,
+                sources,
+                series_codes=_split_symbols(series),
+                tier=tier,
+                backfill=backfill,
+                dry_run=dry_run,
+                pause=pause,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except SourceError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if fmt == "json":
+        click.echo(_json.dumps(result.as_dict(), default=str, indent=2, sort_keys=True))
+    else:
+        head = "Dry run: nothing written." if dry_run else f"Run {result.run_id}."
+        # ``dismal --version`` prints "dismal 0.2.1"; say the name once
+        version = (result.dismal_version or "-").strip()
+        if version.lower().startswith("dismal "):
+            version = version[len("dismal ") :]
+        click.echo(f"{head} Load date {result.seen_on} (US Eastern); dismal {version}.")
+        if not result.series:
+            click.echo("No series to load: none is active in the registry.")
+        rows = []
+        for one in result.series:
+            c = one.counts
+            rows.append(
+                [
+                    one.code,
+                    one.source,
+                    one.mode or "-",
+                    str(one.new),
+                    " ".join(
+                        f"{k}={c[k]}"
+                        for k in (
+                            "alfred",
+                            "lag_rule",
+                            "observed",
+                            "calendar",
+                            "withdrawn",
+                        )
+                        if c.get(k)
+                    )
+                    or "-",
+                    str(one.unchanged),
+                    str(one.rejected),
+                    str(one.watermark_after or "-"),
+                    one.skipped or ("FAILED: " + one.error if one.error else ""),
+                ]
+            )
+        if rows:
+            _echo_table(
+                [
+                    "CODE",
+                    "SOURCE",
+                    "MODE",
+                    "NEW",
+                    "BY SOURCE",
+                    "UNCHANGED",
+                    "REJECTED",
+                    "WATERMARK",
+                    "NOTE",
+                ],
+                rows,
+                right=(3, 5, 6),
+            )
+    if result.failed:
+        if all(one.transient for one in result.failed):
+            raise VendorUnavailable(
+                f"a source could not be reached for {len(result.failed)} series"
+            )
+        ctx.exit(1)
+
+
+@ingest.command("rates")
+@click.option(
+    "--series",
+    "series",
+    help="Only these series, comma-separated (default: every FRED series in "
+    "core.economic_series).",
+)
+@click.option(
+    "--since",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Read observations dated on or after this (default: ten days behind the "
+    "last one stored).",
+)
+@click.option(
+    "--backfill",
+    is_flag=True,
+    help="Read each series from its first observation; every new value's vintage "
+    "is estimated.",
+)
+@click.option(
+    "--estimate-vintage",
+    is_flag=True,
+    help="Date every new value by the release rule (the next weekday), even a "
+    "recent one. For a catch-up run with --since.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Ask FRED, report, and write nothing at all."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_rates(ctx, series, since, backfill, estimate_vintage, dry_run, as_json):
+    """Load Treasury rates from FRED, through the dismal command (ADR 0027).
+
+    \b
+      fafnir ingest rates --backfill --dry-run   # the first load, rehearsed
+      fafnir ingest rates --backfill             # the first load
+      fafnir ingest rates                        # nightly: what is new
+      fafnir ingest rates --series DTB3 --since 2026-11-01 --estimate-vintage
+
+    Each value is stored with the day it became known (its vintage): the load's
+    date (US Eastern) for a value seen within a week of the day it describes,
+    the next weekday after that day for an older one. A changed value is a new
+    vintage; the earlier one stays. A series that holds nothing is loaded whole.
+
+    Needs the dismal command ([fred] dismal_path) and its FRED_API_KEY in the
+    environment. Exits 1 if any series failed, 75 if FRED could not be reached.
+    """
+    import json as _json
+
+    from fafnir.ingest import rates
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fred import FredClient
+
+    cfg = ctx.obj["config"]
+    if backfill and since:
+        raise click.UsageError("--backfill reads from the start; drop --since.")
+    client = FredClient(cfg.dismal_path)
+    with Database(cfg.dsn) as database:
+        try:
+            result = rates.load_rates(
+                database,
+                client,
+                series_codes=_split_symbols(series),
+                since=since.date() if since else None,
+                backfill=backfill,
+                estimate_vintage=estimate_vintage,
+                dry_run=dry_run,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except SourceError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+    else:
+        head = "Dry run: nothing written." if dry_run else "Loaded."
+        click.echo(f"{head} Vintage date {result.seen_on} (US Eastern).")
+        for one in result.series:
+            if one.error:
+                click.echo(f"  {one.series_code:<7} FAILED: {one.error}")
+                continue
+            span = (
+                f"{one.first_obs_date} .. {one.last_obs_date}"
+                if one.first_obs_date
+                else "no observations"
+            )
+            click.echo(
+                f"  {one.series_code:<7} {span}: {one.new} new "
+                f"({one.estimated} read with an estimated vintage), "
+                f"{one.revised} revised, {one.unchanged} unchanged, "
+                f"{one.rejected} rejected"
+            )
+    if result.failed:
+        # Every failure an outage: a later try may succeed, and the night says so.
+        if all(one.transient for one in result.failed):
+            raise VendorUnavailable(
+                f"FRED could not be reached for {len(result.failed)} series"
+            )
+        raise click.exceptions.Exit(1)
+
+
+@ingest.command("attribute-snapshot")
+@click.option(
+    "--date",
+    "day",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="The snapshot's date (default: today, US Eastern). Never behind a "
+    "snapshot already recorded.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Count what would be recorded; write nothing."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_attribute_snapshot(ctx, day, dry_run, as_json):
+    """Record the attributes fafnir holds only as of today, as they change (ADR 0030).
+
+    \b
+      fafnir ingest attribute-snapshot --dry-run
+      fafnir ingest attribute-snapshot            # nightly
+
+    Each security's exchange, vendor category, trading currency and fund and ETF
+    flags, exactly as fu's estimation universe reads them today, go into
+    core.security_attribute_snapshot: every security on the first snapshot, then a
+    row only where something changed. History starts with the first snapshot; none
+    is inferred before it.
+    """
+    import json as _json
+
+    from fafnir.ingest import attribute_snapshot
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        try:
+            result = attribute_snapshot.take_snapshot(
+                database, day=day.date() if day else None, dry_run=dry_run
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+        return
+    head = "Dry run: nothing written." if dry_run else "Recorded."
+    click.echo(
+        f"{head} Snapshot {result.snapshot_date} (US Eastern): "
+        f"{result.securities} securities, {result.first_rows} first rows, "
+        f"{result.changed} changed."
+    )
+
+
+@ingest.command("classification")
+@click.option(
+    "--backfill",
+    "mode",
+    flag_value="backfill",
+    help="Read quarterly indexes and their filings' headers (from the watermark).",
+)
+@click.option(
+    "--nightly",
+    "mode",
+    flag_value="nightly",
+    help="Read the daily indexes since the last one read.",
+)
+@click.option(
+    "--rebuild",
+    "mode",
+    flag_value="rebuild",
+    help="Rebuild the intervals from the landed headers; read nothing from EDGAR.",
+)
+@click.option("--from", "from_q", metavar="YYYYQn", help="Backfill from this quarter.")
+@click.option("--to", "to_q", metavar="YYYYQn", help="Backfill to this quarter.")
+@click.option(
+    "--date",
+    "on_dates",
+    multiple=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Nightly: read this day's index (repeatable) instead of catching up.",
+)
+@click.option(
+    "--cik",
+    "ciks",
+    help="Only these CIKs, comma-separated. The watermark does not move.",
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    help="Read at most this many headers, then build and stop. The watermark "
+    "does not move past a quarter left unfinished.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Read EDGAR, report, and write nothing at all."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_classification(
+    ctx, mode, from_q, to_q, on_dates, ciks, limit, dry_run, as_json
+):
+    """Point-in-time SIC history from SEC EDGAR filing headers (ADR 0028).
+
+    \b
+      fafnir ingest classification --backfill --limit 50 --dry-run   # rehearse
+      fafnir ingest classification --backfill --from 1993Q1 --to 1999Q4
+      fafnir ingest classification --nightly        # the nightly upkeep
+      fafnir ingest classification --rebuild        # from what is landed
+
+    Per CIK and quarter one header is read (the first 10-K or 10-Q, else the
+    first filing), its SIC code landed, and each security's intervals rebuilt:
+    a code takes effect on the filing date that first shows it. Before a
+    security's first matched filing the earliest code is carried back to its
+    first trade date, marked carried_back.
+
+    Needs [edgar] user_agent (a name and a contact address; the SEC requires
+    one) and outbound access to www.sec.gov. A backfill from 1993 is about a
+    million requests at 8 a second: run it over several nights; it resumes.
+    Exits 75 if EDGAR could not be reached.
+    """
+    import json as _json
+
+    from fafnir.ingest import classification as cls
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.edgar import EdgarClient
+
+    cfg = ctx.obj["config"]
+    if mode is None:
+        raise click.UsageError("say which: --backfill, --nightly or --rebuild")
+    if (from_q or to_q) and mode != "backfill":
+        raise click.UsageError("--from and --to are for --backfill")
+    if on_dates and mode != "nightly":
+        raise click.UsageError("--date is for --nightly")
+    try:
+        quarters = (
+            cls.parse_quarter(from_q) if from_q else None,
+            cls.parse_quarter(to_q) if to_q else None,
+        )
+        wanted = [c for c in _split_symbols(ciks)]
+        if any(not c.isdigit() or len(c) > 10 for c in wanted):
+            raise ValueError("a CIK is up to ten digits")
+        client = (
+            None
+            if mode == "rebuild"
+            else EdgarClient(cfg.edgar_user_agent, rate_per_sec=cfg.edgar_rate_per_sec)
+        )
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    with Database(cfg.dsn) as database:
+        try:
+            result = cls.load_classification(
+                database,
+                client,
+                mode=mode,
+                from_quarter=quarters[0],
+                to_quarter=quarters[1],
+                days=[d.date() for d in on_dates] or None,
+                ciks=wanted or None,
+                limit=limit,
+                dry_run=dry_run,
+            )
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except (SourceError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+        return
+    out = result.as_dict()
+    click.echo(("Dry run: nothing written. " if dry_run else "") + f"Mode {mode}.")
+    if out["quarters"]:
+        click.echo(f"  quarters      {out['quarters'][0]} .. {out['quarters'][-1]}")
+    if out["quarters_from_days"]:
+        click.echo(
+            f"  from days     {', '.join(out['quarters_from_days'])}: EDGAR's "
+            "quarterly index was empty; read from the daily indexes"
+        )
+    if out["days"]:
+        click.echo(f"  days          {', '.join(out['days'])}")
+    if mode != "rebuild":
+        click.echo(
+            f"  headers       {out['chosen']} chosen, {out['already_landed']} already "
+            f"landed, {out['fetched']} read, {out['landed']} landed, "
+            f"{out['headers_without_code']} without a code, "
+            f"{out['not_on_edgar']} not on EDGAR"
+            + (" (stopped at --limit)" if out["stopped_at_limit"] else "")
+        )
+        if out["unanswered"]:
+            shown = out["unanswered_filings"][:5]
+            more = out["unanswered"] - len(shown)
+            click.echo(
+                f"  unanswered    {out['unanswered']} EDGAR did not serve on two "
+                f"reads, passed over: {', '.join(shown)}"
+                + (f" and {more} more (--json)" if more else "")
+            )
+    click.echo(
+        f"  securities    {out['securities_changed']} changed, "
+        f"{out['securities_unchanged']} unchanged, "
+        f"{out['securities_without_headers']} with a CIK and no header, "
+        f"{out['securities_carried_back']} carried back; "
+        f"{out['securities_without_cik']} without a CIK"
+    )
+    if out["watermark"]:
+        click.echo(f"  watermark     {out['watermark']}")
 
 
 @ingest.command("sharadar-universe")
@@ -2231,9 +2776,9 @@ def security_dedupe(ctx, symbol, limit, note, resolved_by, dry_run, yes):
 @click.option(
     "--across-vendors",
     is_flag=True,
-    help="The survivor is the vendor-fed row and the victim FMP's re-mint of the "
-    "same company after a rename: identity from the vendor, the survivor's bars "
-    "kept, then relisted on the vendor's ticker (operations.md).",
+    help="The survivor is the vendor-fed row and the victim FMP's row of the same "
+    "company after a rename -- its re-mint on the new ticker, or its row left on "
+    "the old one: identity from the vendor, the survivor's bars kept (operations.md).",
 )
 @click.option(
     "--unjoined",
@@ -2244,10 +2789,18 @@ def security_dedupe(ctx, symbol, limit, note, resolved_by, dry_run, yes):
     "do not join the survivor's series (another scale).",
 )
 @click.option(
+    "--registrant-changed",
+    is_flag=True,
+    help="With --across-vendors, for a victim on a former ticker: the vendor carries "
+    "the victim's older registrant under the fed key (a SPAC before its merger), so "
+    "the victim's CIK may differ where the vendor gives the key the survivor's.",
+)
+@click.option(
     "--rename-date",
     metavar="YYYY-MM-DD",
-    help="With --across-vendors: date the relist's move to the vendor's ticker when "
-    "the vendor's events name none.",
+    help="With --across-vendors: date the rename the vendor's events do not -- the "
+    "relist's move to the vendor's ticker, or the rename away from a victim's "
+    "former ticker.",
 )
 @click.pass_context
 def security_merge(
@@ -2261,6 +2814,7 @@ def security_merge(
     force,
     across_vendors,
     unjoined,
+    registrant_changed,
     rename_date,
 ):
     """Fold one security row into another, by id, when both are one instrument.
@@ -2293,12 +2847,20 @@ def security_merge(
     Run --dry-run first: the preview is the same comparison the guard reads.
 
     --across-vendors is for one company held twice after a rename: SURVIVOR_ID the
-    row the vendor feeds (usually inactive, on the old ticker), VICTIM_ID FMP's
-    re-mint under the ticker the vendor lists it as. The guard reads the vendor's
-    identity, the CIK and today's prices instead of the whole overlap, the
-    survivor's bars win the overlap, and the survivor is relisted on the vendor's
-    ticker in the same transaction. See operations.md, "A fed security held
-    inactive".
+    row the vendor feeds, VICTIM_ID FMP's row of the same company. The guard reads
+    the vendor's identity, the CIK and today's prices instead of the whole overlap,
+    and the survivor's bars win the overlap. Two shapes:
+
+    \b
+    - the survivor inactive on the old ticker, the victim FMP's re-mint on the
+      ticker the vendor lists it as: the survivor takes the victim's identifiers
+      and is relisted on the vendor's ticker, in the same transaction
+      (operations.md, "A fed security held inactive");
+    - the survivor already on the vendor's ticker, the victim FMP's row left on a
+      ticker the vendor's events rename the key away from (`vendor link`'s
+      duplicate_of_linked): the survivor keeps its identifiers, and the victim's
+      ticker period is recorded in its history up to the rename (operations.md,
+      "An FMP row left on a former ticker").
     """
     from fafnir.db import repository as repo
     from fafnir.ingest import adjustments
@@ -2322,11 +2884,12 @@ def security_merge(
             yes=yes,
             unjoined=unjoined,
             rename_date=_parse_date(rename_date) if rename_date else None,
+            registrant_changed=registrant_changed,
         )
         return
-    if unjoined != "refuse" or rename_date:
+    if unjoined != "refuse" or rename_date or registrant_changed:
         raise click.ClickException(
-            "--unjoined and --rename-date need --across-vendors."
+            "--unjoined, --rename-date and --registrant-changed need --across-vendors."
         )
 
     with Database(ctx.obj["config"].dsn) as database:
@@ -2497,8 +3060,34 @@ def _echo_cross_vendor_plan(plan) -> None:
         f"Victim   {b.victim_id} ({b.victim_symbol}): {b.victim_bars} bars, "
         f"{b.victim_actions} actions, {b.victim_flags} flags"
     )
+    if plan.former is not None:
+        day, old, new = plan.former.rename
+        click.echo(
+            f"Ticker   : {b.victim_symbol} is a former ticker of {plan.vendor_key}: "
+            f"renamed {old} -> {new} on {day} ("
+            + (
+                f"{plan.vendor}'s events"
+                if plan.former.dated_by == "events"
+                else "--rename-date"
+            )
+            + "). The survivor keeps its own name and identifiers and is not relisted."
+        )
+        if plan.former.period is not None:
+            sym, start, end = plan.former.period
+            click.echo(f"           records {sym} {start}..{end} on the survivor")
+        else:
+            click.echo(
+                f"           the survivor holds a {b.victim_symbol} period already"
+            )
+        if plan.former.survivor_from is not None:
+            sym, was, now = plan.former.survivor_from
+            click.echo(
+                f"           the survivor's {sym} period starts {now} (was {was})"
+            )
     for line in plan.identifier_notes:
         click.echo(f"Identifier differs (reported, not a blocker): {line}")
+    for line in plan.remarks:
+        click.echo(f"Note     : {line}")
     if plan.recent_sessions:
         click.echo(
             f"Today    : {plan.recent_agree} of the last {plan.recent_sessions} shared "
@@ -2542,7 +3131,17 @@ def _echo_cross_vendor_plan(plan) -> None:
 
 
 def _security_merge_across_vendors(
-    ctx, *, victim_id, survivor_id, note, by, dry_run, yes, unjoined, rename_date
+    ctx,
+    *,
+    victim_id,
+    survivor_id,
+    note,
+    by,
+    dry_run,
+    yes,
+    unjoined,
+    rename_date,
+    registrant_changed=False,
 ):
     from fafnir.db import repository as repo
     from fafnir.ingest import cross_vendor_merge as cvm
@@ -2560,7 +3159,12 @@ def _security_merge_across_vendors(
             ):
                 raise click.ClickException(f"No such security: {sid}")
         plan = cvm.plan_cross_vendor_merge(
-            database, victim_id=victim_id, survivor_id=survivor_id, unjoined=unjoined
+            database,
+            victim_id=victim_id,
+            survivor_id=survivor_id,
+            unjoined=unjoined,
+            rename_date=rename_date,
+            registrant_changed=registrant_changed,
         )
         _echo_cross_vendor_plan(plan)
         if plan.blockers:
@@ -2582,9 +3186,15 @@ def _security_merge_across_vendors(
                 f"({r.actions_dropped} dropped), {r.flags_moved} flags; security "
                 f"{victim_id} deleted."
             )
-            if done.relisted.rename:
+            if done.relisted is not None and done.relisted.rename:
                 day, old, new = done.relisted.rename
                 click.echo(f"Relisted: {old} -> {new} on {day}")
+            for what, symbol, start, end in done.periods:
+                click.echo(
+                    f"Ticker period {what}: {symbol} {start}..{end}"
+                    if what == "recorded"
+                    else f"Ticker period {what}: {symbol} now from {end} (was {start})"
+                )
             click.echo(
                 f"After: {row['primary_symbol']}, "
                 f"{'trading' if row['is_actively_trading'] else 'inactive'}, "
@@ -2605,7 +3215,13 @@ def _security_merge_across_vendors(
         if not yes:
             click.confirm(
                 f"Merge {victim_id} into the {plan.vendor}-fed {survivor_id}, delete "
-                f"{victim_id} and relist {survivor_id} as {plan.vendor_ticker}?",
+                f"{victim_id} and "
+                + (
+                    f"record {plan.base.victim_symbol} in {survivor_id}'s ticker "
+                    "history?"
+                    if plan.mode == cvm.MODE_FORMER
+                    else f"relist {survivor_id} as {plan.vendor_ticker}?"
+                ),
                 abort=True,
             )
         with RunLog(
@@ -2621,7 +3237,10 @@ def _security_merge_across_vendors(
                 "vendor_key": plan.vendor_key,
                 "note": note,
                 "by": by,
+                "mode": plan.mode,
                 "unjoined": unjoined,
+                "registrant_changed": registrant_changed,
+                "remarks": plan.remarks,
                 "overlap": {
                     "shared": plan.base.shared_days,
                     "identical": plan.same,
@@ -2657,7 +3276,9 @@ def _security_merge_across_vendors(
                 actions_dropped=done.report.actions_dropped,
                 identity_flags_resolved=done.identity_flags,
                 identity_before=done.identity_before,
-                identity_after=plan.victim_identity,
+                identity_after=(
+                    None if plan.mode == cvm.MODE_FORMER else plan.victim_identity
+                ),
                 duplicate_flags_resolved=closed,
                 relisted=(
                     {
@@ -2665,7 +3286,23 @@ def _security_merge_across_vendors(
                         "old": done.relisted.rename[1],
                         "new": done.relisted.rename[2],
                     }
-                    if done.relisted.rename
+                    if done.relisted is not None and done.relisted.rename
+                    else None
+                ),
+                former_ticker=(
+                    {
+                        "rename": {
+                            "date": plan.former.rename[0],
+                            "old": plan.former.rename[1],
+                            "new": plan.former.rename[2],
+                        },
+                        "dated_by": plan.former.dated_by,
+                        "periods": [
+                            {"what": w, "symbol": sym, "from": a, "to": b}
+                            for w, sym, a, b in done.periods
+                        ],
+                    }
+                    if plan.former is not None
                     else None
                 ),
             )
@@ -2728,7 +3365,9 @@ def security_venue_transfer(
         'security-venue-transfer') holds the row before and after.
 
     Refuses a ticker another security now holds, and one the vendor has no bar for
-    after --date: the dry run shows those bars (1 request). Never for a move to OTC,
+    after --date: the dry run shows those bars. For a security another vendor
+    feeds (ADR 0015), they are that vendor's stored bars with volume; otherwise
+    FMP's price feed is asked (1 request). Never for a move to OTC,
     which is a delisting here: use `security delist`. The next nightly
     `ingest prices` resumes from the watermark, so the bars since load on their own.
     """
@@ -2755,9 +3394,13 @@ def security_venue_transfer(
             for refusal in plan.refusals:
                 _echo_wrapped(f"Refused: {refusal}")
             raise click.ClickException("Nothing was changed.")
-        evidence = vt.vendor_bars_after(
-            _fmp_client(cfg), plan.symbol, after=moved, today=dt.date.today()
-        )
+        # A fed security's own stored bars when a vendor feeds it (#390); FMP's
+        # price feed by ticker otherwise.
+        evidence = vt.fed_bars_after(database, security_id, after=moved)
+        if evidence is None:
+            evidence = vt.vendor_bars_after(
+                _fmp_client(cfg), plan.symbol, after=moved, today=dt.date.today()
+            )
 
         stamped = plan.delisted_date is not None
         click.echo(f"  {'':<10} {'before':<12} after")
@@ -2785,8 +3428,14 @@ def security_venue_transfer(
                     if isinstance(volume, (int, float))
                     else str(volume)
                 )
+                + (f" ({evidence.source})" if evidence.fed_by else "")
             )
-        if plan.watermark is not None:
+        if evidence.fed_by:
+            click.echo(
+                f"Prices: {evidence.fed_by} feeds it, and its nightly load goes on "
+                "as before."
+            )
+        elif plan.watermark is not None:
             resume = plan.watermark - dt.timedelta(days=cfg.overlap_days)
             click.echo(
                 f"Prices: watermark {plan.watermark}. The next nightly `ingest prices` "
@@ -2853,6 +3502,7 @@ def security_venue_transfer(
                     for p in plan.periods
                 ],
                 "vendor_bars_after": len(evidence.bars),
+                "vendor_bars_source": evidence.source,
                 "feed_records_settled": plan.arm_keys,
             },
         ) as run:
@@ -3037,6 +3687,183 @@ def security_delist(ctx, security_id, delisted_on, note, delisted_by, dry_run, y
     if resolved:
         click.echo(f"Resolved {_plural(len(resolved), 'DQ flag')}.")
     click.echo("Run `fafnir db refresh-marts` to pick this up in the marts.")
+
+
+@security.command("freeze")
+@click.option(
+    "--unfed",
+    is_flag=True,
+    help="Every security no vendor feeds: FMP's, once [general] fmp_secondary is false.",
+)
+@click.option(
+    "--note",
+    "-m",
+    help="Why the feed stopped  [default: the --unfed note]",
+)
+@click.option("--by", "frozen_by", help="Who  [default: the OS user]")
+@click.option("--dry-run", is_flag=True, help="Show what would change; change nothing.")
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def security_freeze(ctx, unfed, note, frozen_by, dry_run, yes):
+    """Mark the securities nothing feeds as frozen, not stale (ADR 0020).
+
+    \b
+      fafnir security freeze --unfed --dry-run
+      fafnir security freeze --unfed --yes      # the night, while fmp_secondary is false
+
+    Once [general] fmp_secondary is false the FMP loaders no longer run, and what
+    FMP alone fed -- the mutual funds, and the names with no Sharadar link -- takes
+    no new bar. Those securities still trade; the warehouse's copy of each stops at
+    its last bar. This stamps that date on core.security.feed_frozen_on with --note,
+    so the freshness check skips them instead of flagging each stale, `dq recheck
+    --check stale` closes any flag already written, and `dq compare` and dorq
+    judge them as not fed. Nothing else changes: is_actively_trading stays true,
+    no bar is touched, the ticker stays open.
+
+    Refuses --unfed while fmp_secondary is true: FMP still feeds them. Already
+    marked securities are left as they are, so the night may run it every time.
+    Undone by `security thaw`, and by a feeding link to another vendor.
+    """
+    from fafnir.db import repository as repo
+    from fafnir.ingest.runlog import RunLog
+
+    cfg = ctx.obj["config"]
+    if not unfed:
+        raise click.UsageError("Say which securities: --unfed.")
+    if cfg.primary_price_vendor == "sharadar" and cfg.fmp_secondary:
+        raise click.ClickException(
+            "[general] fmp_secondary is true: FMP still feeds these securities. "
+            "Nothing was changed."
+        )
+    if cfg.primary_price_vendor != "sharadar":
+        raise click.ClickException(
+            "FMP is the primary vendor: nothing is unfed. Nothing was changed."
+        )
+    if frozen_by is None:
+        frozen_by = _os_user()
+    note = (note or repo.UNFED_FREEZE_NOTE).strip()
+    if not note:
+        raise click.UsageError("--note must say why.")
+
+    with Database(cfg.dsn) as database:
+        rows = repo.unfed_securities(database)
+        funds = sum(1 for r in rows if r["is_fund"])
+        click.echo(
+            f"Unfed and not yet frozen: {_plural(len(rows), 'security', 'securities')} "
+            f"({funds} funds, {len(rows) - funds} others)."
+        )
+        for r in rows[:10]:
+            click.echo(
+                f"  {r['security_id']:>8}  {r['primary_symbol']:<10} last bar "
+                f"{r['last_bar'] or 'none'}  {r['company_name'] or ''}"
+            )
+        if len(rows) > 10:
+            click.echo(f"  ... and {len(rows) - 10} more")
+        if not rows:
+            click.echo("Nothing to freeze.")
+            return
+        if dry_run:
+            click.echo("Dry run: nothing changed.")
+            return
+        if not yes:
+            click.confirm(f"Freeze {len(rows)} securities?", abort=True)
+
+        ids = [int(r["security_id"]) for r in rows]
+        with RunLog(
+            database,
+            source="operator",
+            endpoint="security-freeze",
+            params={"unfed": True, "note": note, "by": frozen_by},
+        ) as run:
+            frozen = repo.freeze_feed(database, ids, note=note)
+            run.symbols_requested = len(ids)
+            run.params["frozen"] = len(frozen)
+            run.params["funds"] = funds
+            run_id = run.run_id
+
+    click.echo(
+        f"Froze {_plural(len(frozen), 'security', 'securities')} as {frozen_by} "
+        f"(ops.ingestion_run {run_id})."
+    )
+    click.echo("Open stale flags on them close with `fafnir dq recheck --check stale`.")
+
+
+@security.command("thaw")
+@click.argument("security_ids", type=int, nargs=-1)
+@click.option(
+    "--unfed",
+    is_flag=True,
+    help="Every security `freeze --unfed` marked (by its note).",
+)
+@click.option("--by", "thawed_by", help="Who  [default: the OS user]")
+@click.option("--dry-run", is_flag=True, help="Show what would change; change nothing.")
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def security_thaw(ctx, security_ids, unfed, thawed_by, dry_run, yes):
+    """Clear the frozen-feed marker (ADR 0020).
+
+    \b
+      fafnir security thaw --unfed --dry-run     # what `freeze --unfed` stamped
+      fafnir security thaw 12232 --yes           # one security
+
+    The marker comes off; the freshness check measures the security again from
+    the next `dq run`. `vendor feed` and a feeding link clear it on their own, so
+    this is for the other case: FMP feeding again ([general] fmp_secondary back
+    to true, or a rollback to FMP mode; both nights do it themselves), or a
+    marker stamped in error. With nothing to clear it says so and exits 0.
+    """
+    from fafnir.db import repository as repo
+    from fafnir.ingest.runlog import RunLog
+
+    cfg = ctx.obj["config"]
+    if unfed == bool(security_ids):
+        raise click.UsageError("Give security ids, or --unfed; not both, not neither.")
+    if thawed_by is None:
+        thawed_by = _os_user()
+
+    with Database(cfg.dsn) as database:
+        rows = repo.frozen_securities(
+            database,
+            note=repo.UNFED_FREEZE_NOTE if unfed else None,
+            security_ids=None if unfed else list(security_ids),
+        )
+        click.echo(f"Frozen: {_plural(len(rows), 'security', 'securities')}.")
+        for r in rows[:10]:
+            click.echo(
+                f"  {r['security_id']:>8}  {r['primary_symbol']:<10} frozen on "
+                f"{r['feed_frozen_on']}  {r['feed_frozen_note']}"
+            )
+        if len(rows) > 10:
+            click.echo(f"  ... and {len(rows) - 10} more")
+        if security_ids:
+            missing = sorted(set(security_ids) - {int(r["security_id"]) for r in rows})
+            for sid in missing:
+                click.echo(f"  {sid:>8}  not frozen")
+        if not rows:
+            click.echo("Nothing to thaw.")
+            return
+        if dry_run:
+            click.echo("Dry run: nothing changed.")
+            return
+        if not yes:
+            click.confirm(f"Thaw {len(rows)} securities?", abort=True)
+
+        ids = [int(r["security_id"]) for r in rows]
+        with RunLog(
+            database,
+            source="operator",
+            endpoint="security-thaw",
+            params={"unfed": unfed, "security_ids": ids, "by": thawed_by},
+        ) as run:
+            thawed = repo.thaw_feed(database, ids)
+            run.symbols_requested = len(ids)
+            run.params["thawed"] = len(thawed)
+            run_id = run.run_id
+
+    click.echo(
+        f"Thawed {_plural(len(thawed), 'security', 'securities')} as {thawed_by} "
+        f"(ops.ingestion_run {run_id})."
+    )
 
 
 @security.command("relist")
@@ -3886,8 +4713,12 @@ def _resolve_one_security(database, symbol, security_id) -> tuple[int, str]:
 
 def _fmt_action_value(row) -> str:
     if row["action_type"] == "split":
-        return (
+        ratio = (
             f"{_fmt_num(row['split_numerator'])}:{_fmt_num(row['split_denominator'])}"
+        )
+        # A spin-off stored as a split (#283): a price factor, not a share change.
+        return (
+            f"{ratio} spin factor" if row.get("split_kind") == "spin_factor" else ratio
         )
     return _fmt_num(row["dividend_amount"])
 
@@ -4066,6 +4897,12 @@ def actions_list(ctx, symbol, security_id, action_type, from_date, to_date):
 )
 @click.option("--dividend", metavar="AMOUNT", help="A cash dividend per share.")
 @click.option(
+    "--spin-factor",
+    is_flag=True,
+    help="The --split is a spin-off's total-return factor (spin-as-split), not a "
+    "share split: it adjusts prices, and no share count or volume.",
+)
+@click.option(
     "--note",
     "-m",
     required=True,
@@ -4085,6 +4922,7 @@ def actions_add(
     ex_date,
     split_ratio,
     dividend,
+    spin_factor,
     note,
     created_by,
     reason,
@@ -4102,8 +4940,27 @@ def actions_add(
     reconciliation does not report it as withdrawn, so it survives every nightly.
     Adjustment factors are recomputed in the same transaction.
 
-    A key that already holds a row is refused: delete that row first, so the record
-    says what was replaced. To move a misdated action use `fafnir actions redate`.
+    A key that already holds a row of the same kind is refused: delete that row
+    first, so the record says what was replaced. To move a misdated action use
+    `fafnir actions redate`.
+
+    A spin-off is a split row carrying its total-return factor (doc/operations.md,
+    "A spin-off is a split row"); --spin-factor marks it as one, so the market cap,
+    the factor panel and adjusted volume do not read it as a share change:
+
+    \b
+      fafnir actions add --security-id 14556 --ex-date 2007-03-27 --split 224278:100000 \\
+          --spin-factor -m "<filing, prices, formula>" --dry-run
+
+    A spin factor may share its ex-date with a share split (#392): a reverse split
+    and a spin-off on one day are the split row, kind shares, and this one beside
+    it. For ENOV's 1-for-3 and ESAB on 2022-04-05:
+
+    \b
+      fafnir actions kind 552001 --shares -m "Colfax 1-for-3 (8-K)"
+      fafnir actions add --security-id 13992 --ex-date 2022-04-05 \\
+          --split 163707:100000 --spin-factor \\
+          -m "ESAB, 1 per post-split share; 70.45 / (70.45 + 44.88)" --dry-run
     """
     from decimal import Decimal, InvalidOperation
 
@@ -4112,6 +4969,8 @@ def actions_add(
 
     if (split_ratio is None) == (dividend is None):
         raise click.ClickException("Give exactly one of --split or --dividend.")
+    if spin_factor and split_ratio is None:
+        raise click.ClickException("--spin-factor marks a --split.")
     split = _parse_split(split_ratio) if split_ratio else None
     amount = None
     if dividend is not None:
@@ -4128,6 +4987,8 @@ def actions_add(
         sid, sym = _resolve_one_security(database, symbol, security_id)
         kind = "split" if split else "dividend"
         value = f"{_fmt_num(split[0])}:{_fmt_num(split[1])}" if split else amount
+        if spin_factor:
+            value = f"{value} spin factor"
         click.echo(f"{sym} (security {sid}): add {kind} {value} on {ex}")
         _echo_price_context(database, sid, ex, split)
         before = _factor_summary(database, sid)
@@ -4145,6 +5006,9 @@ def actions_add(
                 note=note,
                 created_by=created_by,
                 reason=reason,
+                split_kind=(
+                    repo.SPLIT_KIND_SPIN if spin_factor else repo.SPLIT_KIND_SHARES
+                ),
             )
         except repo.OverrideRefused as exc:
             raise click.ClickException(str(exc)) from exc
@@ -4349,6 +5213,335 @@ def actions_redate(ctx, action_id, ex_date, note, created_by, reason, dry_run, y
     )
     click.echo(f"Factors: {before} -> {after}.")
     click.echo(_OVERRIDE_HINT)
+
+
+_KIND_HINT = (
+    "Run `fafnir db refresh-marts`: the market cap and the factor panel read the "
+    "kind on their next refresh."
+)
+
+
+def _apply_kinds(database, changes, *, created_by) -> list[tuple[dict, int]]:
+    """Set each ``(row, kind, basis, evidence, note)`` and recompute the factors of
+    the securities touched (adjusted volume reads the kind). Returns the rows
+    changed, with their change ids."""
+    from fafnir.db import repository as repo
+    from fafnir.ingest import adjustments
+
+    done = []
+    for row, kind, basis, evidence, note in changes:
+        change_id = repo.set_split_kind(
+            database,
+            corporate_action_id=int(row["corporate_action_id"]),
+            kind=kind,
+            basis=basis,
+            note=note,
+            created_by=created_by,
+            evidence=evidence,
+        )
+        if change_id is not None:
+            done.append((row, change_id))
+    for sid in dict.fromkeys(int(r["security_id"]) for r, _ in done):
+        adjustments.compute_for_security(database, sid)
+    return done
+
+
+@actions.command("kind")
+@click.argument("action_ids", nargs=-1, type=int, required=True, metavar="ID...")
+@click.option(
+    "--spin-factor",
+    "kind",
+    flag_value="spin_factor",
+    help="A spin-off's total-return factor stored as a split.",
+)
+@click.option(
+    "--shares", "kind", flag_value="shares", help="A share split (the default kind)."
+)
+@click.option(
+    "--note",
+    "-m",
+    required=True,
+    help="The evidence: the filing, the spun-off company, the prices. Required.",
+)
+@click.option("--by", "created_by", help="Who  [default: the OS user]")
+@click.option(
+    "--dry-run", is_flag=True, help="Make the change, show it, and roll it back."
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def actions_kind(ctx, action_ids, kind, note, created_by, dry_run, yes):
+    """Say whether split rows are share splits or spin factors (#283).
+
+    \b
+      fafnir actions list --symbol VHI --type split
+      fafnir actions kind 589630 --spin-factor \\
+          -m "TIMET distribution, Valhi 8-K 2007-03-27; ratio is 1/total-return factor" \\
+          --dry-run
+
+    A spin factor adjusts prices as a split does, and changes no share count: the
+    market cap, the factor panel and adjusted volume skip it. The ratio, source and
+    load lineage are left alone, so the loaders and the reconciliation see the row
+    they wrote. Each change is recorded in ops.split_kind_change; adjustment factors
+    are recomputed in the same transaction. `fafnir actions mark-spins` marks the
+    rows the warehouse's own evidence names.
+    """
+    from fafnir.db import repository as repo
+
+    if kind is None:
+        raise click.ClickException("Give one of --spin-factor or --shares.")
+    created_by = created_by or _os_user()
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = []
+        for aid in dict.fromkeys(action_ids):
+            row = repo.corporate_action_by_id(database, aid)
+            if row is None:
+                raise click.ClickException(f"No corporate action {aid}.")
+            if row["action_type"] != "split":
+                raise click.ClickException(
+                    f"Corporate action {aid} is a {row['action_type']}: only a split "
+                    "has a kind."
+                )
+            rows.append(row)
+        _echo_table(
+            ["ID", "SYMBOL", "SECURITY", "EX_DATE", "VALUE", "SOURCE"],
+            [
+                [
+                    str(r["corporate_action_id"]),
+                    r["primary_symbol"],
+                    str(r["security_id"]),
+                    str(r["ex_date"]),
+                    _fmt_action_value(r),
+                    r["source"],
+                ]
+                for r in rows
+            ],
+            right=(0, 2),
+        )
+        pending = [r for r in rows if r["split_kind"] != kind]
+        if not pending:
+            click.echo(f"Nothing to change: every row is already {kind}.")
+            return
+        if not dry_run and not yes:
+            click.confirm(f"Mark {_plural(len(pending), 'split')} {kind}?", abort=True)
+        try:
+            done = _apply_kinds(
+                database,
+                [(r, kind, "operator", {}, note) for r in pending],
+                created_by=created_by,
+            )
+        except repo.OverrideRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+        if dry_run:
+            database.rollback()
+            click.echo(
+                f"Dry run: {_plural(len(done), 'split')} would be marked {kind}. "
+                "Nothing changed."
+            )
+            return
+        database.commit()
+    click.echo(
+        f"Marked {_plural(len(done), 'split')} {kind} as {created_by} (changes "
+        f"{', '.join(str(c) for _, c in done)})."
+    )
+    click.echo(_KIND_HINT)
+
+
+def _spin_event_text(event) -> str:
+    if not event:
+        return ""
+    party = event.get("contra_ticker") or event.get("contra_name") or "?"
+    value = event.get("value")
+    return f"{event['action']} {party} {event['event_date']}" + (
+        f" ({_fmt_num(value)})" if value is not None else ""
+    )
+
+
+def _mark_note(candidate) -> str:
+    """The record of one rule's marking: what the evidence was."""
+    if candidate["basis"] == "operator_note":
+        return (
+            "actions mark-spins: operator's add (override "
+            f"{candidate['noted']['override_id']}) names a spin-off"
+        )
+    return (
+        "actions mark-spins: Sharadar ACTIONS "
+        f"{_spin_event_text(candidate['event'])} on the ex-date"
+    )
+
+
+#: What a candidate's ``reason`` (repository.spin_factor_candidates) says.
+_SPIN_REASON_TEXT = {
+    "reverse_split": "round reverse: a share split",
+    "combined": "spin folded in: split in two",
+}
+
+
+@actions.command("mark-spins")
+@click.option("--symbol", help="One security by ticker.")
+@click.option("--security-id", type=int, help="One security by id.")
+@click.option(
+    "--all",
+    "show_all",
+    is_flag=True,
+    help="Also list the candidates no rule marks (a ratio with a side of 1,000 or "
+    "more, a spin-off within 7 days, or a reverse ratio on a spin-off's date), for "
+    "classifying by hand.",
+)
+@click.option("--by", "created_by", help="Who  [default: the OS user]")
+@click.option(
+    "--dry-run", is_flag=True, help="List what would be marked; change nothing."
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def actions_mark_spins(ctx, symbol, security_id, show_all, created_by, dry_run, yes):
+    """Mark the split rows the warehouse's own evidence says are spin factors (#283).
+
+    \b
+      fafnir actions mark-spins --dry-run --all
+      fafnir actions mark-spins
+
+    Two rules, each recorded as its basis in ops.split_kind_change:
+
+    \b
+      operator_note     an operator's split whose add names a spin-off in its note
+                        (the spin-as-split repairs: HON, NVRI, CTVA, VHI);
+      sharadar_spinoff  an FMP split on the ex-date of a spin-off in Sharadar's
+                        ACTIONS (spinoff, spinoffdividend) of the security's key,
+                        whose ratio is above 1, as a spin factor's is.
+
+    A ratio below 1 on a spin-off's date is a share consolidation (#384): a round
+    one (1:2, 1:3) is the date's share split, and any other is a vendor's product
+    of the consolidation and the spin factor, which an operator splits into two
+    rows on the date (#392). Neither is marked. A row whose kind an operator set
+    with `fafnir actions kind` is never a candidate again.
+
+    Every other candidate stays a share split until an operator classifies it with
+    `fafnir actions kind`: the ratio's shape cannot tell a spin factor from an odd
+    split or a stock dividend (21:20 is a share change). --all lists them, with the
+    nearest spin-off event and why a spin-off date's row was not marked. Rows an
+    earlier run marked that the rule no longer would are listed for re-checking.
+    Re-running marks only what is new. Adjustment factors are recomputed in the
+    same transaction; then `fafnir db refresh-marts`.
+    """
+    from fafnir.db import repository as repo
+
+    created_by = created_by or _os_user()
+    with Database(ctx.obj["config"].dsn) as database:
+        sid = None
+        if symbol or security_id:
+            sid, _ = _resolve_one_security(database, symbol, security_id)
+        found = repo.spin_factor_candidates(database, security_id=sid)
+        marked = [c for c in found if c["basis"] is not None]
+        left = [c for c in found if c["basis"] is None]
+
+        def table(rows):
+            _echo_table(
+                [
+                    "ID",
+                    "SYMBOL",
+                    "SECURITY",
+                    "EX_DATE",
+                    "SPLIT",
+                    "SOURCE",
+                    "BASIS",
+                    "EVIDENCE",
+                ],
+                [
+                    [
+                        str(c["corporate_action_id"]),
+                        c["primary_symbol"],
+                        str(c["security_id"]),
+                        str(c["ex_date"]),
+                        f"{_fmt_num(c['split_numerator'])}:"
+                        f"{_fmt_num(c['split_denominator'])}",
+                        c["source"],
+                        c["basis"] or "-",
+                        (
+                            f"override {c['noted']['override_id']}"
+                            if c["basis"] == "operator_note"
+                            else _spin_event_text(c["event"])
+                            + (
+                                f"; {_SPIN_REASON_TEXT[c['reason']]}"
+                                if c.get("reason")
+                                else ""
+                            )
+                        ),
+                    ]
+                    for c in rows
+                ],
+                right=(0, 2),
+            )
+
+        click.echo(f"{_plural(len(marked), 'split')} a rule marks as a spin factor.")
+        if marked:
+            table(marked)
+        shared = [c for c in marked if c["dividend_same_day"]]
+        if shared:
+            click.echo(
+                f"{_plural(len(shared), 'of them shares', 'of them share')} an ex-date "
+                "with a cash dividend, whose adjusted prices before it move: the "
+                "dividend is valued against the raw prior close, not re-based by the "
+                'ratio (doc/operations.md, "Marking spin factors").'
+            )
+        click.echo(
+            f"{_plural(len(left), 'other candidate')} left as share splits"
+            + (":" if show_all and left else " (--all lists them).")
+        )
+        if show_all and left:
+            table(left)
+        recheck = repo.spin_factors_to_recheck(database, security_id=sid)
+        if recheck:
+            click.echo(
+                f"{_plural(len(recheck), 'split')} marked spin_factor by an earlier "
+                "run, on a spin-off's date, with a ratio below 1: a share "
+                "consolidation, which the rule no longer marks (#384). Re-check each "
+                "and set it with `fafnir actions kind --shares`; a spin-off whose "
+                "value the row does not carry is then added beside it with `actions "
+                "add --spin-factor` (#392):"
+            )
+            _echo_table(
+                ["ID", "SYMBOL", "SECURITY", "EX_DATE", "SPLIT", "MARKED BY", "WHY"],
+                [
+                    [
+                        str(r["corporate_action_id"]),
+                        r["primary_symbol"],
+                        str(r["security_id"]),
+                        str(r["ex_date"]),
+                        f"{_fmt_num(r['split_numerator'])}:"
+                        f"{_fmt_num(r['split_denominator'])}",
+                        f"change {r['change_id']}",
+                        _SPIN_REASON_TEXT[r["reason"]],
+                    ]
+                    for r in recheck
+                ],
+                right=(0, 2),
+            )
+        if not marked:
+            return
+        if dry_run:
+            click.echo("Dry run: nothing changed.")
+            return
+        if not yes:
+            click.confirm(
+                f"Mark {_plural(len(marked), 'split')} spin_factor?", abort=True
+            )
+        changes = [
+            (
+                c,
+                repo.SPLIT_KIND_SPIN,
+                c["basis"],
+                {"event": c["event"], "noted": c["noted"]},
+                _mark_note(c),
+            )
+            for c in marked
+        ]
+        done = _apply_kinds(database, changes, created_by=created_by)
+        database.commit()
+    click.echo(
+        f"Marked {_plural(len(done), 'split')} spin_factor as {created_by}, on "
+        f"{_plural(len({int(r['security_id']) for r, _ in done}), 'security', 'securities')}."
+    )
+    click.echo(_KIND_HINT)
 
 
 @main.group()
@@ -4704,6 +5897,351 @@ def prices_rescale(
         f"{_plural(len(override_ids), 'override')})."
     )
     if has_actions:
+        click.echo(f"Factors: {before} -> {after}.")
+    click.echo(f"Undo with `fafnir override revoke {edit_id}`. " + _BAR_EDIT_HINT)
+
+
+@prices.command("fund-seams")
+@click.option("--symbol", help="One security by ticker.")
+@click.option("--security-id", type=int, help="One security by id.")
+@click.option(
+    "--asset-type",
+    "asset_types",
+    multiple=True,
+    type=click.Choice(["fund", "etf", "equity", "other"]),
+    help="The securities to read (repeatable)  [default: fund]",
+)
+@click.option(
+    "--verdict",
+    "verdicts",
+    multiple=True,
+    type=click.Choice(["seam", "raw", "adjusted_throughout", "mixed", "unclear"]),
+    help="Show only these verdicts (repeatable).",
+)
+@click.option("--limit", type=int, default=0, help="Stop after N classified.")
+@click.option("--json", "as_json", is_flag=True, help="One JSON object per line.")
+@click.pass_context
+def prices_fund_seams(ctx, symbol, security_id, asset_types, verdicts, limit, as_json):
+    """Find funds whose FMP NAV is distribution-adjusted before a seam (#381).
+
+    \b
+      fafnir prices fund-seams --verdict seam
+      fafnir prices fund-seams --symbol CGOAX
+
+    Reads only. A fund's verdict is `seam` when its closes are off the cent (FMP's
+    six-decimal adjusted NAV) up to one date and whole cents after it, and its
+    large distributions' ex-date drops agree: adjusted-like before the seam,
+    raw-like after. `raw` has no close off the cent. `adjusted_throughout`,
+    `mixed` and `unclear` are left for an operator. A `seam` fund is repaired with
+    `fafnir prices unadjust-fund`. Every fund with an FMP close off the cent is
+    read, once: on the host, a few minutes.
+    """
+    import json
+
+    from fafnir.ingest import fund_nav
+
+    with Database(ctx.obj["config"].dsn) as database:
+        sid = None
+        if symbol or security_id:
+            sid, _ = _resolve_one_security(database, symbol, security_id)
+        found = fund_nav.find_seams(
+            database,
+            asset_types=asset_types or fund_nav.DEFAULT_ASSET_TYPES,
+            security_id=sid,
+            limit=limit,
+        )
+        if sid is not None and not found:
+            seam = fund_nav.classify_security(database, sid)
+            found = [seam] if seam is not None else []
+    shown = [f for f in found if not verdicts or f.verdict in verdicts]
+    if as_json:
+        for f in shown:
+            click.echo(json.dumps(f.as_dict()))
+        return
+    counts: dict = {}
+    for f in found:
+        counts[f.verdict] = counts.get(f.verdict, 0) + 1
+    click.echo(
+        f"{_plural(len(found), 'security', 'securities')} classified: "
+        + (", ".join(f"{n} {v}" for v, n in sorted(counts.items())) or "none")
+        + "."
+    )
+    if not shown:
+        return
+
+    def drops(d: dict) -> str:
+        return f"{d.get('adjusted', 0)}/{d.get('raw', 0)}" if d else "-"
+
+    _echo_table(
+        [
+            "SECURITY",
+            "SYMBOL",
+            "VERDICT",
+            "SEAM",
+            "BEFORE",
+            "OFF CENT",
+            "AFTER",
+            "ADJ/RAW BEFORE",
+            "ADJ/RAW AFTER",
+        ],
+        [
+            [
+                str(f.security_id),
+                f.symbol,
+                f.verdict,
+                str(f.seam or "-"),
+                str(f.adjusted_bars),
+                f"{float(f.off_cent_share):.1%}" if f.off_cent_share else "-",
+                str(f.raw_bars),
+                drops(f.drops_before),
+                drops(f.drops_after),
+            ]
+            for f in shown
+        ],
+        right=(0, 4, 5, 6),
+    )
+
+
+@prices.command("unadjust-fund")
+@click.option("--symbol", help="Security by ticker.")
+@click.option("--security-id", type=int, help="Security by id (unambiguous).")
+@click.option(
+    "--all-seams",
+    is_flag=True,
+    help="Every fund `prices fund-seams` gives verdict seam, one edit each.",
+)
+@click.option(
+    "--note",
+    "-m",
+    required=True,
+    help="The evidence: the seam, and the raw NAV checked against. Required.",
+)
+@click.option("--by", "created_by", help="Who  [default: the OS user]")
+@_reason_option
+@click.option(
+    "--dry-run", is_flag=True, help="Make the change, show it, and roll it back."
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def prices_unadjust_fund(
+    ctx, symbol, security_id, all_seams, note, created_by, reason, dry_run, yes
+):
+    """Rebuild a fund's raw NAV before the seam where FMP's adjusted NAV ends (#381).
+
+    \b
+      fafnir prices unadjust-fund --symbol CGOAX \\
+          -m "FMP adjusted NAV before 2021-12-07; checked against Yahoo's raw close" \\
+          --dry-run
+      fafnir prices unadjust-fund --all-seams -m "#381" --dry-run
+
+    Each bar before the seam is divided by FMP's distribution factors from its date
+    to the seam (close_ex / (close_ex + amount) per distribution) and rounded to the
+    cent; volume is unchanged. The dry run prints the multiplier on the first bar,
+    the join at the seam, and the ex-date drops once repaired, which should be
+    raw-like. Check a sample against an outside raw NAV before writing.
+
+    It is a bar edit, as `prices rescale` is: the vendor's bars are kept whole in
+    ops.operator_override, the price loader sets them aside, and `fafnir override
+    revoke <edit>` restores them. Adjustment factors are recomputed. With
+    --all-seams each fund is its own edit and is committed as it is written, so a
+    stopped run is resumed by running it again (a repaired fund is `raw`).
+    """
+    from fafnir.db import repository as repo
+    from fafnir.ingest import adjustments, fund_nav, price_edits
+
+    if all_seams == bool(symbol or security_id):
+        raise click.ClickException(
+            "Give one of --symbol, --security-id or --all-seams."
+        )
+    created_by = created_by or _os_user()
+    with Database(ctx.obj["config"].dsn) as database:
+        if all_seams:
+            seams = [f for f in fund_nav.find_seams(database) if f.verdict == "seam"]
+        else:
+            sid, _ = _resolve_one_security(database, symbol, security_id)
+            one = fund_nav.classify_security(database, sid)
+            if one is None:
+                raise click.ClickException(f"Security {sid} has no stored bars.")
+            seams = [one]
+        if not seams:
+            click.echo("No fund has verdict seam: nothing to unadjust.")
+            return
+        if all_seams and not dry_run and not yes:
+            click.confirm(
+                f"Unadjust {_plural(len(seams), 'fund')}, one edit each?", abort=True
+            )
+        written = bars = refused = 0
+        for seam in seams:
+            plan = fund_nav.plan_unadjust(database, seam.security_id, seam)
+            n = len(plan.changes)
+            click.echo(
+                f"{seam.symbol} (security {seam.security_id}): unadjust "
+                f"{_plural(n, 'bar')} before {seam.seam or '-'} "
+                f"({plan.params.get('distributions', 0)} distributions)"
+            )
+            if all_seams and not plan.ok:
+                # One fund refused is that fund's, not the run's: say why, go on.
+                for note_line in plan.notes:
+                    _echo_wrapped(f"Note: {note_line}")
+                for refusal in plan.refusals or ["No bars to change."]:
+                    _echo_wrapped(f"Refused: {refusal}")
+                refused += 1
+                continue
+            _echo_plan_refusals(plan)
+            if not all_seams and not dry_run and not yes:
+                click.confirm(f"Unadjust {_plural(n, 'bar')}?", abort=True)
+            try:
+                edit_id, override_ids, _ = price_edits.apply_plan(
+                    database, plan, note=note, created_by=created_by, reason=reason
+                )
+            except repo.OverrideRefused as exc:
+                raise click.ClickException(str(exc)) from exc
+            adjustments.compute_for_security(database, seam.security_id)
+            if dry_run:
+                database.rollback()
+            else:
+                database.commit()
+                click.echo(
+                    f"  edit {edit_id} ({_plural(len(override_ids), 'override')}); "
+                    f"undo with `fafnir override revoke {edit_id}`."
+                )
+            written += 1
+            bars += n
+    verb = "would be" if dry_run else "were"
+    click.echo(
+        f"{_plural(written, 'fund')} {verb} unadjusted ({_plural(bars, 'bar')})"
+        + (f", {refused} refused" if refused else "")
+        + (". Dry run: nothing changed." if dry_run else ".")
+    )
+    if not dry_run and written:
+        click.echo(
+            "Adjustment factors recomputed. Resolve the dividend_exceeds_price flags "
+            "this settles with `fafnir dq resolve`, then `fafnir db refresh-marts`."
+        )
+
+
+@prices.command("set")
+@click.option("--symbol", help="Security by ticker.")
+@click.option("--security-id", type=int, help="Security by id (unambiguous).")
+@click.option("--date", "trade_date", required=True, metavar="YYYY-MM-DD")
+@click.option("--open", "open_", required=True, metavar="O")
+@click.option("--high", required=True, metavar="H")
+@click.option("--low", required=True, metavar="L")
+@click.option("--close", required=True, metavar="C")
+@click.option("--volume", required=True, metavar="V", help="Shares traded.")
+@click.option("--vwap", metavar="W", help="The source's vwap, if it gives one.")
+@click.option(
+    "--note",
+    "-m",
+    required=True,
+    help="The outside source and the values read there. Required -- it is the "
+    "whole record.",
+)
+@click.option("--by", "created_by", help="Who  [default: the OS user]")
+@_reason_option
+@click.option(
+    "--dry-run", is_flag=True, help="Make the change, show it, and roll it back."
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def prices_set(
+    ctx,
+    symbol,
+    security_id,
+    trade_date,
+    open_,
+    high,
+    low,
+    close,
+    volume,
+    vwap,
+    note,
+    created_by,
+    reason,
+    dry_run,
+    yes,
+):
+    """Replace one wrong bar of a real session with values from a cited source.
+
+    \b
+      fafnir prices set --security-id 12325 --date 2012-08-01 --open 53.11 \\
+          --high 53.32 --low 52.71 --close 53.10 --volume 4012300 \\
+          -m "Yahoo chart v8 2012-08-01: O 53.11 H 53.32 L 52.71 C 53.10; the \\
+          stored bar is the prior close carried flat" --dry-run
+
+    For a session that traded and whose stored bar is wrong: a close carried flat, a
+    volume of 0 on a day of trades, a print the source does not show. Deleting it
+    would leave a gap on a session that traded, and a re-fetch returns the same bar.
+    The vendor's bar is kept whole in a delete override and the operator's is written
+    in its place, so `fafnir override revoke` restores the vendor's exactly; the
+    price loader sets the vendor's copy of the date aside from then on.
+
+    Refused: a date with no stored bar, a day that is not a session, a bar an
+    operator already wrote (revoke it first), and a bar the loader would quarantine.
+    The dry run prints the stored and the new bar, and the closes either side.
+    Adjustment factors are recomputed when the close changes.
+    """
+    from decimal import Decimal, InvalidOperation
+
+    from fafnir.db import repository as repo
+    from fafnir.ingest import adjustments, price_edits
+
+    day = _parse_date(trade_date)
+    values = {}
+    for name, raw in (
+        ("open", open_),
+        ("high", high),
+        ("low", low),
+        ("close", close),
+        ("volume", volume),
+        ("vwap", vwap),
+    ):
+        if raw is None:
+            continue
+        try:
+            values[name] = Decimal(str(raw).replace(",", ""))
+        except InvalidOperation:
+            raise click.BadParameter(
+                f"{raw!r} is not a number.", param_hint=f"--{name}"
+            )
+    created_by = created_by or _os_user()
+
+    with Database(ctx.obj["config"].dsn) as database:
+        sid, sym = _resolve_one_security(database, symbol, security_id)
+        plan = price_edits.plan_set(database, sid, day, values)
+        click.echo(f"{sym} (security {sid}): set the bar of {day}")
+        for line in price_edits.set_lines(database, plan):
+            click.echo(line)
+        _echo_plan_refusals(plan)
+        old, new = plan.changes[0]
+        refactor = Decimal(str(old["close"])) != new["close"] and _has_actions(
+            database, sid
+        )
+        before = _factor_summary(database, sid) if refactor else None
+        if not dry_run and not yes:
+            click.confirm("Replace the bar?", abort=True)
+        try:
+            edit_id, override_ids, _ = price_edits.apply_plan(
+                database, plan, note=note, created_by=created_by, reason=reason
+            )
+        except repo.OverrideRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+        if refactor:
+            adjustments.compute_for_security(database, sid)
+            after = _factor_summary(database, sid)
+        if dry_run:
+            database.rollback()
+            if refactor:
+                click.echo(f"Factors: {before} -> {after}.")
+            click.echo("Dry run: the bar would be replaced. Nothing changed.")
+            return
+        database.commit()
+
+    click.echo(
+        f"Replaced the bar of {day} as {created_by} (edit {edit_id}, "
+        f"{_plural(len(override_ids), 'override')})."
+    )
+    if refactor:
         click.echo(f"Factors: {before} -> {after}.")
     click.echo(f"Undo with `fafnir override revoke {edit_id}`. " + _BAR_EDIT_HINT)
 
@@ -6358,7 +7896,8 @@ def source_sharadar_prune(ctx, keep_days, dry_run):
 
     Decided from the file ledger (landing.sharadar_file). Kept: each table's
     current full file; the deltas the nightly has not applied, and those within
-    the universe step's window (45 days), which a new listing reads; superseded
+    the universe step's window (30 days before its last run, and 3 more), which a
+    new listing reads; superseded
     files for --keep-days, and the newest superseded file of each table whatever
     its age. A deleted file's ledger row stays, marked deleted. Also removed: a
     download (.*.part) or sort scratch (.sharadar-sort-*) a killed run left, after
@@ -6848,6 +8387,26 @@ def _dq_engine(cfg, engine: Optional[str]) -> str:
     is_flag=True,
     help="dorq on the statements alone: no SQL checks, no bars.",
 )
+@click.option(
+    "--statements-info/--no-statements-info",
+    default=None,
+    help="The statements run reports info too (dorq's --show-info): on demand, as "
+    "the nightly runs at warn and above  [default: [dq] dorq_statements_info, "
+    "else no]",
+)
+@click.option(
+    "--indicators/--no-indicators",
+    default=None,
+    help="dorq also judges the economic indicators' latest vintages, always in "
+    "shadow, when the engine includes dorq  [default: [dq] dorq_indicators, "
+    "else no]",
+)
+@click.option(
+    "--indicators-only",
+    is_flag=True,
+    help="dorq on the economic indicators alone, in shadow: no SQL checks, no "
+    "bars, no statements.",
+)
 @click.pass_context
 def dq_run(
     ctx,
@@ -6859,6 +8418,9 @@ def dq_run(
     rerun,
     statements,
     statements_only,
+    statements_info,
+    indicators,
+    indicators_only,
 ):
     """Run the data-quality checks; write flags to ops.data_quality_flag.
 
@@ -6868,6 +8430,7 @@ def dq_run(
       fafnir dq run --engine dorq --full     # dorq over the whole history
       fafnir dq run --engine dorq --rerun    # dorq on a night it already judged
       fafnir dq run --statements-only        # dorq on the statements alone
+      fafnir dq run --statements-only --rerun --statements-info  # with info
 
     The SQL engine is the gap / outlier / freshness / identity / classification
     checks. dorq (doc/dorq.md) judges every bar of the lookback for a data error
@@ -6884,7 +8447,20 @@ def dq_run(
     failed load, a holiday, a second run by hand) it says which run judged the
     night and does nothing; the SQL checks run regardless. --rerun overrides that,
     for the bars and the statements alike.
+
+    With [dq] dorq_indicators (or --indicators), dorq also judges the latest
+    vintage of each active economic indicator series, after the rest, into
+    <dorq_shadow_dir>/indicators/ (ADR 0035 §4). That run is always in shadow,
+    --no-shadow included: its findings gate nothing and never reach the queue.
+    The SQL engine's indicator checks (indicator_*) run with the other SQL checks.
     """
+    if indicators_only and (
+        statements_only or full or rerun or statements or indicators is False
+    ):
+        raise click.UsageError(
+            "--indicators-only runs dorq on the indicators alone; it takes no "
+            "--statements-only, --statements, --full, --rerun or --no-indicators."
+        )
     if rerun and full:
         raise click.UsageError("--rerun is for the nightly window; --full always runs.")
     if statements_only and (full or statements is False):
@@ -6895,22 +8471,33 @@ def dq_run(
     cfg = ctx.obj["config"]
     if statements_only:
         engine, statements = "dorq", True
+    if indicators_only:
+        engine, statements, indicators = "dorq", False, True
     engine = _dq_engine(cfg, engine)
     if shadow is None:
         shadow = cfg.dorq_shadow
     if statements is None:
         statements = cfg.dorq_statements
+    if indicators is None:
+        indicators = cfg.dorq_indicators
     with Database(cfg.dsn) as database:
-        if not statements_only:
+        if not (statements_only or indicators_only):
             _dq_run_bars(
                 database, cfg, exchange, outlier_threshold, engine, shadow, full, rerun
             )
         if statements and engine in ("dorq", "both"):
-            _dq_run_statements(database, cfg, exchange, rerun)
+            _dq_run_statements(database, cfg, exchange, rerun, statements_info)
         elif statements:
             click.echo(
                 "dorq statements: not run, the engine is sql (--engine both, or"
                 " --statements-only)"
+            )
+        if indicators and engine in ("dorq", "both"):
+            _dq_run_indicators(database, cfg, shadow)
+        elif indicators:
+            click.echo(
+                "dorq indicators: not run, the engine is sql (--engine both, or"
+                " --indicators-only)"
             )
     if not (
         statements and engine in ("dorq", "both") and not cfg.dorq_statements_shadow
@@ -6939,7 +8526,10 @@ def _dq_run_bars(
 
     if engine in ("sql", "both"):
         result = checks.run_all(
-            database, exchange_code=exchange, outlier_threshold=outlier_threshold
+            database,
+            exchange_code=exchange,
+            outlier_threshold=outlier_threshold,
+            factor_store_dir=cfg.factor_store_dir,
         )
         # Durable before dorq runs: a dorq failure must not cost the SQL flags.
         database.commit()
@@ -6984,19 +8574,58 @@ def _dq_run_bars(
         if b and b["securities"]:
             n = b["securities"]
             whose = f"{n} {'security' if n == 1 else 'securities'}"
+            why = ", ".join(f"{k} {v}" for k, v in (b.get("reasons") or {}).items())
+            left = len(b.get("left_out") or ())
             click.echo(
                 f"  backfill: {whose} with history before {b['before']} new or"
-                " rewritten -- "
+                " rewritten"
+                + (f" ({why})" if why else "")
+                + " -- "
                 + (
-                    f"not judged, {b['skipped']}; use --full"
-                    if b.get("skipped")
-                    else f"{_plural(b['reports'], 'violation')}, included above"
+                    f"{len(b['security_ids'])} judged, {left} left out over "
+                    "dorq_backfill_max; use --full for the rest -- "
+                    if left
+                    else ""
                 )
+                + f"{_plural(b['reports'], 'violation')}, included above"
             )
 
 
-def _dq_run_statements(database, cfg, exchange, rerun):
-    """dorq's statements run (:mod:`fafnir.dq.dorq_statements`), and its line."""
+def _dq_run_indicators(database, cfg, shadow):
+    """dorq's indicator run (:mod:`fafnir.dq.dorq_indicators`), always in shadow,
+    and its line. It writes nothing to the warehouse."""
+    from fafnir.dq import checks
+    from fafnir.dq import dorq as dorq_engine
+    from fafnir.dq import dorq_indicators
+
+    if not checks.indicator_tables_exist(database):
+        click.echo("dorq indicators: not run, no indicator tables (migration 0057)")
+        return
+    settings = dorq_engine.settings_from(cfg)
+    try:
+        out = dorq_indicators.run(
+            database,
+            settings,
+            checks.indicator_today(),
+            base_config=cfg.dorq_indicators_config or None,
+        )
+    except dorq_engine.DorqError as exc:
+        raise click.ClickException(f"dorq indicators: {exc}") from exc
+    finally:
+        database.rollback()  # it only read; end the transaction it opened
+    detected = sum(out.detected.values())
+    note = "" if shadow else " (always in shadow: --no-shadow is for the bars)"
+    click.echo(
+        f"dorq indicators {out.version} (as of {out.as_of},"
+        f" {_plural(len(out.series), 'series', 'series')}):"
+        f" {_plural(detected, 'violation')} written to the shadow file"
+        f" {out.shadow_file}{note}"
+    )
+
+
+def _dq_run_statements(database, cfg, exchange, rerun, show_info=None):
+    """dorq's statements run (:mod:`fafnir.dq.dorq_statements`), and its line.
+    ``show_info`` None takes ``[dq] dorq_statements_info``."""
     from fafnir.dq import dorq as dorq_engine
     from fafnir.dq import dorq_statements
 
@@ -7005,7 +8634,12 @@ def _dq_run_statements(database, cfg, exchange, rerun):
     started = time.monotonic()
     try:
         out = dorq_statements.run(
-            database, settings, exchange, shadow=shadow, rerun=rerun
+            database,
+            settings,
+            exchange,
+            shadow=shadow,
+            rerun=rerun,
+            show_info=show_info,
         )
     except dorq_engine.DorqError as exc:
         raise click.ClickException(f"dorq statements: {exc}") from exc
@@ -7083,6 +8717,22 @@ def _dq_run_statements(database, cfg, exchange, rerun):
     help="Statements nights (<dorq_shadow_dir>/statements/) against the SQL "
     "fundamentals checks dorq succeeds, not bars.",
 )
+@click.option(
+    "--audit",
+    "audit_cycles",
+    multiple=True,
+    metavar="CYCLE",
+    help="The cutover gate on an audit cycle (DE-04): weighted precision and "
+    "recall with intervals, the paired test, calibration and volume, and the "
+    "verdict. Give it more than once for consecutive cycles.",
+)
+@click.option(
+    "--pool",
+    is_flag=True,
+    help="With --audit: the recall line on the named cycles' confirmed errors "
+    "together (DE-06): one domain, one dorq, consecutive cycles by night. "
+    "Everything else stays per cycle.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
 @click.pass_context
 def dq_compare(
@@ -7095,6 +8745,8 @@ def dq_compare(
     slack,
     dorq_eval,
     statements,
+    audit_cycles,
+    pool,
     as_json,
 ):
     """Compare shadow nights of dorq with the SQL checks and the labels.
@@ -7134,6 +8786,15 @@ def dq_compare(
     from fafnir.dq import dorq as dorq_engine
 
     cfg = ctx.obj["config"]
+    if pool and not audit_cycles:
+        raise click.ClickException("--pool pools audit cycles: name them with --audit.")
+    if audit_cycles:
+        if shadow_files or labels or labels_from_db or statements or dorq_eval:
+            raise click.ClickException(
+                "--audit reads its cycles' own nights and labels: give it alone."
+            )
+        _dq_compare_audit(cfg, audit_cycles, as_json, pooled=pool)
+        return
     if labels and labels_from_db:
         raise click.ClickException("--labels or --labels-from-db, not both.")
     if (labels_ignore_time or verified_only) and not (labels or labels_from_db):
@@ -7247,6 +8908,18 @@ def dq_compare(
 @dq.command("sample")
 @click.argument("shadow_file", required=False, type=click.Path(dir_okay=False))
 @click.option(
+    "--domain",
+    type=click.Choice(["bars", "statements"]),
+    help="Draw an audit cycle of this domain (DE-03) instead of the DR-0914 "
+    "statements sample.",
+)
+@click.option("--cycle", "cycle_id", help="With --domain: the new cycle's id.")
+@click.option(
+    "--night",
+    metavar="YYYY-MM-DD",
+    help="With --domain: the shadow night to sample  [default: the newest]",
+)
+@click.option(
     "--size",
     default=200,
     show_default=True,
@@ -7255,11 +8928,39 @@ def dq_compare(
 )
 @click.option(
     "--per-code",
-    default=10,
-    show_default=True,
     type=click.IntRange(min=0),
-    help="At least this many of every code, or all a code has.",
+    help="At least this many of every code, or all a code has  [default: 10; "
+    "with --domain, the units each dorq code should give: 8 bars, 6 statements]",
 )
+@click.option(
+    "--per-check",
+    type=click.IntRange(min=0),
+    help="With --domain: units from each SQL check's new flags, and as many from "
+    "its standing ones  [default: 10 bars, 6 statements]",
+)
+@click.option(
+    "--errors",
+    type=click.IntRange(min=0),
+    help="With --domain: units from dorq's reports at error  [default: 25, 20]",
+)
+@click.option(
+    "--withheld",
+    type=click.IntRange(min=0),
+    help="With --domain statements: units from the reports the ingest withholds "
+    "[default: 10]",
+)
+@click.option(
+    "--random",
+    "random_n",
+    type=click.IntRange(min=0),
+    help="With --domain: units neither engine keyed  [default: 40, 30]",
+)
+@click.option(
+    "--near",
+    type=click.IntRange(min=0),
+    help="With --domain bars: of those, units near the thresholds  [default: 25]",
+)
+@click.option("--exchange", default="NASDAQ", show_default=True)
 @click.option(
     "--seed",
     default=1,
@@ -7273,15 +8974,52 @@ def dq_compare(
     default="-",
     show_default=True,
     type=click.Path(dir_okay=False, allow_dash=True),
-    help="The CSV; `-` is stdout.",
+    help="The CSV; `-` is stdout. Not with --domain.",
+)
+@click.option("--by", "by", help="With --domain: who drew it  [default: the OS user]")
+@click.option("--note", help="With --domain: a note on the cycle.")
+@click.option(
+    "--dry-run", is_flag=True, help="With --domain: show the design; write nothing."
 )
 @click.pass_context
-def dq_sample(ctx, shadow_file, size, per_code, seed, out_path):
-    """A stratified sample of a statements night, to verify on EDGAR (DR-0914).
+def dq_sample(
+    ctx,
+    shadow_file,
+    domain,
+    cycle_id,
+    night,
+    size,
+    per_code,
+    per_check,
+    errors,
+    withheld,
+    random_n,
+    near,
+    exchange,
+    seed,
+    out_path,
+    by,
+    note,
+    dry_run,
+):
+    """A sample of a night to verify: an audit cycle (DE-03), or the DR-0914
+    statements sample.
 
     \b
-      fafnir dq sample --out sample.csv          # the newest statements night
+      fafnir dq sample --domain bars --cycle 2026-11-24-bars --seed 1124
+      fafnir dq sample --domain statements --cycle 2026-11-24-st --seed 1124 --dry-run
+      fafnir dq sample --out sample.csv          # DR-0914: the newest statements night
       fafnir dq sample <dorq_shadow_dir>/statements/2026-11-20.jsonl --seed 7
+
+    With --domain, an audit cycle for the cutover gate (doc/dorq.md, "The audit"):
+    the night's frame is every unit either engine keyed (dorq's conditions at warn
+    and above, by code; the SQL checks' flags open when dorq ran, new and
+    standing, by check) and the units neither keyed (random bars and missing
+    sessions, with those near the thresholds, or statement periods). Each unit is
+    drawn with a known probability by a hash of the seed, so the same night and
+    seed give the same cycle on any host. The cycle and its units, with the data
+    as it stood, go to ops.dq_audit_cycle and ops.dq_audit_item; `dq audit
+    worksheet` gives the verifier the blind worksheet.
 
     The night's distinct conditions at warn and above, about one security each:
     --per-code of every code (or all it has), then the rest of --size in an order
@@ -7299,6 +9037,44 @@ def dq_sample(ctx, shadow_file, size, per_code, seed, out_path):
     from fafnir.dq import sample as smp
 
     cfg = ctx.obj["config"]
+    audit_only = {
+        "--cycle": cycle_id,
+        "--night": night,
+        "--per-check": per_check,
+        "--errors": errors,
+        "--withheld": withheld,
+        "--random": random_n,
+        "--near": near,
+        "--by": by,
+        "--note": note,
+        "--dry-run": dry_run or None,
+    }
+    if domain:
+        _dq_audit_sample(
+            cfg,
+            domain,
+            shadow_file,
+            cycle_id=cycle_id,
+            night=night,
+            counts={
+                "per_code": per_code,
+                "per_check": per_check,
+                "errors": errors,
+                "withheld": withheld,
+                "random": random_n,
+                "near": near,
+            },
+            exchange=exchange,
+            seed=seed,
+            by=by or _os_user(),
+            note=note,
+            dry_run=dry_run,
+        )
+        return
+    given = [name for name, value in audit_only.items() if value is not None]
+    if given:
+        raise click.ClickException(f"{', '.join(given)}: only with --domain.")
+    per_code = 10 if per_code is None else per_code
     if shadow_file:
         path: Optional[Path] = Path(shadow_file)
     else:
@@ -7312,7 +9088,7 @@ def dq_sample(ctx, shadow_file, size, per_code, seed, out_path):
             "first."
         )
     drawn = smp.draw(
-        dorq_engine.read_shadow(path), size=size, per_code=per_code, seed=seed
+        dorq_engine.read_records(path), size=size, per_code=per_code, seed=seed
     )
     with Database(cfg.dsn) as database:
         sample_rows = smp.rows(database, drawn)
@@ -7322,6 +9098,398 @@ def dq_sample(ctx, shadow_file, size, per_code, seed, out_path):
         with open(out_path, "w", encoding="utf-8", newline="") as fh:
             smp.write_csv(fh, sample_rows)
     click.echo(smp.summary(drawn, str(path)), err=True)
+
+
+def _dq_audit_sample(
+    cfg,
+    domain,
+    shadow_file,
+    *,
+    cycle_id,
+    night,
+    counts,
+    exchange,
+    seed,
+    by,
+    note,
+    dry_run,
+):
+    """`dq sample --domain`: draw an audit cycle and store it."""
+    from dataclasses import replace
+    from pathlib import Path
+
+    from fafnir.dq import audit
+    from fafnir.dq import compare as cmp
+    from fafnir.dq import compare_statements as cst
+    from fafnir.dq import dorq as dorq_engine
+
+    if not cycle_id:
+        raise click.ClickException("--domain needs --cycle (the new cycle's id).")
+    if shadow_file and night:
+        raise click.ClickException("A shadow file or --night, not both.")
+    settings = dorq_engine.settings_from(cfg)
+    if domain == "bars":
+        where = Path(cfg.dorq_shadow_dir)
+        newest = cmp.latest_shadow_file(cfg.dorq_shadow_dir)
+    else:
+        where = Path(cfg.dorq_shadow_dir) / "statements"
+        newest = cst.latest_shadow_file(settings)
+    if shadow_file:
+        path = Path(shadow_file)
+    elif night:
+        path = where / f"{_parse_date(night).isoformat()}.jsonl"
+    else:
+        path = newest
+    if path is None or not path.is_file():
+        raise click.ClickException(f"No {domain} shadow file: {path or where}.")
+    if counts.get("withheld") and domain == "bars":
+        raise click.ClickException("--withheld is for statements.")
+    if counts.get("near") and domain == "statements":
+        raise click.ClickException("--near is for bars.")
+    targets = audit.DEFAULT_TARGETS[domain]
+    targets = replace(targets, **{k: v for k, v in counts.items() if v is not None})
+    with Database(cfg.dsn) as database:
+        if audit.load_cycle(database, cycle_id) is not None:
+            raise click.ClickException(f"Cycle {cycle_id} exists.")
+        cycle = audit.draw_cycle(
+            database,
+            domain,
+            path,
+            cycle_id=cycle_id,
+            seed=seed,
+            targets=targets,
+            exchange_code=exchange,
+        )
+        click.echo(audit.format_design(cycle))
+        if dry_run:
+            click.echo("\nDry run: nothing written.")
+            return
+        audit.write_cycle(database, cycle, by=by, note=note)
+        written = database.fetchval(
+            "SELECT count(*) FROM ops.dq_audit_item WHERE cycle_id = %s", (cycle_id,)
+        )
+    click.echo(f"\nWrote cycle {cycle_id}: {written} units.")
+
+
+@dq.group("audit")
+def dq_audit():
+    """The audit cycles that decide the dorq cutover (DE-03, #268).
+
+    \b
+      fafnir dq sample --domain bars --cycle C --seed N   # draw a cycle
+      fafnir dq audit worksheet C --out ws.jsonl         # the blind worksheet
+      fafnir dq audit verdicts C verdicts.jsonl --by claude
+      fafnir dq audit worksheet C --second --out ws2.jsonl
+      fafnir dq audit verdicts C second.jsonl --second --by claude-second
+      fafnir dq compare --audit C                        # the gate
+    """
+
+
+@dq_audit.command("list")
+@click.pass_context
+def dq_audit_list(ctx):
+    """The cycles, with how far their verification has got. Reads only."""
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        rows = database.fetchall("""
+            SELECT c.cycle_id, c.domain, c.night, c.seed, c.dorq_version,
+                   c.withdrawn_at,
+                   count(i.*) AS units,
+                   count(*) FILTER (WHERE i.status = 'judged') AS judged,
+                   count(*) FILTER (WHERE i.status = 'unverifiable') AS unverifiable,
+                   count(*) FILTER (WHERE i.second_check) AS second,
+                   count(*) FILTER (WHERE i.second IS NOT NULL) AS second_done
+              FROM ops.dq_audit_cycle c
+              LEFT JOIN ops.dq_audit_item i ON i.cycle_id = c.cycle_id
+             GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY c.night, c.cycle_id
+            """)
+    _echo_table(
+        [
+            "CYCLE",
+            "DOMAIN",
+            "NIGHT",
+            "SEED",
+            "DORQ",
+            "UNITS",
+            "JUDGED",
+            "UNVER",
+            "2ND",
+            "GATE",
+        ],
+        [
+            [
+                r["cycle_id"],
+                r["domain"],
+                str(r["night"]),
+                str(r["seed"]),
+                r["dorq_version"] or "",
+                str(r["units"]),
+                str(r["judged"]),
+                str(r["unverifiable"]),
+                f"{r['second_done']}/{r['second']}",
+                (
+                    f"withdrawn {r['withdrawn_at']:%Y-%m-%d}"
+                    if r["withdrawn_at"]
+                    else ""
+                ),
+            ]
+            for r in rows
+        ],
+        right=(3, 5, 6, 7),
+    )
+
+
+@dq_audit.command("withdraw")
+@click.argument("cycle_id")
+@click.option(
+    "-m",
+    "--reason",
+    help="Why the gate should not read this cycle (required unless --undo).",
+)
+@click.option("--undo", is_flag=True, help="Take a withdrawal back: the cycle counts.")
+@click.option("--by", "by", help="Who decided  [default: the OS user]")
+@click.option("--dry-run", is_flag=True, help="Say what would change; write nothing.")
+@click.pass_context
+def dq_audit_withdraw(ctx, cycle_id, reason, undo, by, dry_run):
+    """Withdraw a cycle from the cutover gate, keeping its labels.
+
+    For a cycle that should not have been drawn: its night turned out not to be
+    ordinary (doc/audit/coordinator.md), say a load that failed after the shadow had
+    run on it. The units and their verified labels stay, for calibration and
+    `dq export-labels`. `dq compare --audit` still shows its gate, for
+    information, with the verdict "withdrawn"; `--pool` refuses it by name and
+    steps over it in a window, naming it and the reason; no streak counts it.
+
+      fafnir dq audit withdraw 2026-12-02-bars -m "fafnir-daily OOM-killed mid-load"
+      fafnir dq audit withdraw 2026-12-02-bars --undo
+    """
+    from fafnir.dq import audit
+
+    if undo == bool(reason):
+        raise click.UsageError("Give a reason (-m), or --undo, not both.")
+    cfg = ctx.obj["config"]
+    who = by or _os_user()
+    with Database(cfg.dsn) as database:
+        cycle = audit.load_cycle(database, cycle_id)
+        if cycle is None:
+            raise click.ClickException(f"No cycle {cycle_id}.")
+        if undo and not cycle.get("withdrawn_at"):
+            raise click.ClickException(f"{cycle_id} is not withdrawn.")
+        if not undo and cycle.get("withdrawn_at"):
+            raise click.ClickException(
+                f"{cycle_id} was withdrawn on {cycle['withdrawn_at']:%Y-%m-%d} by "
+                f"{cycle['withdrawn_by']}: {cycle['withdrawn_reason']}"
+            )
+        what = (
+            f"{cycle_id} would count in the gate again"
+            if undo
+            else f"{cycle_id} would be withdrawn from the gate: {reason.strip()}"
+        )
+        if dry_run:
+            click.echo(f"Dry run: {what}. Nothing changed.")
+            return
+        audit.withdraw_cycle(
+            database, cycle_id, reason=None if undo else reason, by=who
+        )
+    click.echo(
+        f"{cycle_id} counts in the gate again."
+        if undo
+        else f"Withdrew {cycle_id} from the gate; its labels stay."
+    )
+
+
+@dq_audit.command("worksheet")
+@click.argument("cycle_id")
+@click.option(
+    "--second", is_flag=True, help="Only the units drawn for the second verification."
+)
+@click.option(
+    "--out",
+    "out_path",
+    default="-",
+    show_default=True,
+    type=click.Path(dir_okay=False, allow_dash=True),
+    help="The JSONL; `-` is stdout.",
+)
+@click.pass_context
+def dq_audit_worksheet(ctx, cycle_id, second, out_path):
+    """The blind worksheet of a cycle: per unit, its number and the data as it
+    stood when drawn. Never the strata, the probability, what either engine said,
+    or a verdict: the verifier judges each unit on an outside source alone.
+    Reads only.
+
+    Each line is one unit. A verdict file answers it line for line (doc/dorq.md,
+    "The audit"): {"item", "verdict": error|correct|unverifiable, "kind",
+    "source", "value", "note", "first", "last", "line_items"}.
+    """
+    import sys
+
+    from fafnir.dq import audit
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        cycle = audit.load_cycle(database, cycle_id)
+        if cycle is None:
+            raise click.ClickException(f"No cycle {cycle_id}.")
+        rows = audit.worksheet(
+            cycle, audit.load_items(database, cycle_id), second=second
+        )
+    if out_path == "-":
+        n = audit.write_jsonl(rows, sys.stdout)
+    else:
+        with open(out_path, "w", encoding="utf-8") as fh:
+            n = audit.write_jsonl(rows, fh)
+    click.echo(f"{n} units.", err=True)
+
+
+@dq_audit.command("verdicts")
+@click.argument("cycle_id")
+@click.argument(
+    "verdict_file", type=click.Path(exists=True, dir_okay=False, allow_dash=True)
+)
+@click.option(
+    "--second",
+    is_flag=True,
+    help="The blind second verification: kept on the units, never as labels.",
+)
+@click.option(
+    "--replace",
+    is_flag=True,
+    help="Re-verify units already judged: their labels are revoked and replaced.",
+)
+@click.option("--by", "by", help="Who verified  [default: the OS user]")
+@click.option(
+    "--dry-run", is_flag=True, help="Check the file and count; write nothing."
+)
+@click.pass_context
+def dq_audit_verdicts(ctx, cycle_id, verdict_file, second, replace, by, dry_run):
+    """Store a cycle's verdicts. A first verdict becomes labels (verified, with the
+    cycle, the unit and the weight); `dq export-labels` writes them with dorq's
+    `sample` and `weight`. Every verdict cites its outside source and the value
+    read there. VERDICT_FILE `-` is stdin: on the host the fafnir user reads none
+    of the agent's files.
+
+    \b
+      fafnir dq audit verdicts C - --by claude --dry-run < verdicts.jsonl
+    """
+    import sys
+
+    from fafnir.dq import audit
+
+    cfg = ctx.obj["config"]
+    if second and replace:
+        raise click.ClickException("--replace is for first verdicts.")
+    with Database(cfg.dsn) as database:
+        cycle = audit.load_cycle(database, cycle_id)
+        if cycle is None:
+            raise click.ClickException(f"No cycle {cycle_id}.")
+        items = audit.load_items(database, cycle_id)
+        by_no = {int(i["item_no"]): i for i in items}
+        try:
+            if verdict_file == "-":
+                verdicts = audit.parse_verdicts(sys.stdin, cycle["domain"], by_no)
+            else:
+                with open(verdict_file, encoding="utf-8") as fh:
+                    verdicts = audit.parse_verdicts(fh, cycle["domain"], by_no)
+        except audit.VerdictError as exc:
+            raise click.ClickException(f"{verdict_file}: {exc}") from exc
+        result = audit.import_verdicts(
+            database,
+            cycle,
+            items,
+            verdicts,
+            by=by or _os_user(),
+            second=second,
+            replace=replace,
+            dry_run=dry_run,
+        )
+    if result.refused:
+        raise click.ClickException(
+            "Refused, nothing written:\n  " + "\n  ".join(result.refused)
+        )
+    what = "second verdicts" if second else "verdicts"
+    click.echo(
+        f"{'Dry run: would store' if dry_run else 'Stored'} {result.items} {what}"
+        + (
+            ""
+            if second
+            else f": {result.labels} labels, {result.unverifiable} unverifiable"
+            + (f", {result.replaced} re-verified" if result.replaced else "")
+        )
+        + "."
+    )
+
+
+def _dq_compare_audit(cfg, cycle_ids, as_json, *, pooled: bool = False) -> None:
+    """`dq compare --audit`: the gate on each cycle, then, per domain, how many
+    consecutive cycles (by night) met it. With ``pooled`` (DE-06), the recall line
+    over the cycles' confirmed errors together, and each cycle's verdict with the
+    recall line of the pool of it and the cycles before it."""
+    from fafnir.dq import audit
+
+    gates = []
+    with Database(cfg.dsn) as database:
+        for cycle_id in dict.fromkeys(cycle_ids):
+            cycle = audit.load_cycle(database, cycle_id)
+            if cycle is None:
+                raise click.ClickException(f"No cycle {cycle_id}.")
+            gates.append(
+                audit.gate(
+                    cycle,
+                    audit.load_items(database, cycle_id),
+                    audit.cycle_labels(database, cycle_id),
+                    scope=audit.night_scope(database, cycle),
+                )
+            )
+        stored = (
+            database.fetchall(
+                "SELECT cycle_id, night, CASE WHEN withdrawn_at IS NOT NULL "
+                "THEN withdrawn_reason END AS withdrawn "
+                "FROM ops.dq_audit_cycle WHERE domain = %s",
+                (gates[0].domain,),
+            )
+            if pooled
+            else []
+        )
+    whole = None
+    if pooled:
+        try:
+            whole = audit.pool_window(gates, stored)
+        except audit.PoolRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+    streak: dict[str, int] = {}
+    for g in sorted(gates, key=lambda g: (g.domain, g.night)):
+        if g.withdrawn:  # neither counts nor breaks a streak
+            streak.setdefault(g.domain, 0)
+            continue
+        verdict = g.pooled_verdict if pooled else g.verdict
+        streak[g.domain] = streak.get(g.domain, 0) + 1 if verdict == "met" else 0
+    if as_json:
+        _dq_json(
+            {
+                "cycles": [g.as_dict() for g in gates],
+                "consecutive_met": streak,
+                **({"pooled": whole.as_dict()} if whole is not None else {}),
+            }
+        )
+        return
+    for i, g in enumerate(gates):
+        if i:
+            click.echo("\n" + "=" * 78 + "\n")
+        click.echo(audit.format_gate(g))
+        if pooled:
+            click.echo(f"  verdict with the pooled recall line: {g.pooled_verdict}")
+    if whole is not None:
+        click.echo("\n" + "=" * 78 + "\n")
+        click.echo(audit.format_pool(whole))
+    if len(gates) > 1:
+        click.echo("")
+        for domain, n in sorted(streak.items()):
+            click.echo(
+                f"{domain}: met on the last {n} consecutive cycle(s)"
+                + (" with the pooled recall line" if pooled else "")
+                + "; the cutover needs 2."
+            )
 
 
 @dq.command("export-labels")
@@ -7358,9 +9526,22 @@ def dq_sample(ctx, shadow_file, size, per_code, seed, out_path):
     help="Only labels marked verified: flags closed --per-flag, and stated labels "
     "added --verified.",
 )
+@click.option(
+    "--drop-unverified",
+    is_flag=True,
+    help="Leave out the labels marked unverified (flags closed --by-rule), and keep "
+    "those that say neither: for `dorq calibrate` before 0.16.0, which does not "
+    "read `verified`.",
+)
 @click.pass_context
 def dq_export_labels(
-    ctx, out_path, restore_path, actions_path, statements_path, verified_only
+    ctx,
+    out_path,
+    restore_path,
+    actions_path,
+    statements_path,
+    verified_only,
+    drop_unverified,
 ):
     """Write the warehouse's repairs, judged flags and stated labels for dorq.
 
@@ -7382,6 +9563,12 @@ def dq_export_labels(
     the values as they stood, which --restore-statements writes) and from closed
     statement flags: accepted is a filing fact, resolved after SF1 corrected the
     period a data error.
+
+    A label is marked `verified: false` where a flag was closed --by-rule, as the
+    bulk acceptances were. dorq 0.16.0 and later leave those out of a calibration
+    ([calibration] unverified, "exclude" by default); with an older dorq, pass
+    --drop-unverified, so a by-rule decision does not teach the fit as much as one
+    checked on EDGAR (DE-15).
     """
     from pathlib import Path
 
@@ -7389,7 +9576,9 @@ def dq_export_labels(
     from fafnir.dq import labels as lb
 
     with Database(ctx.obj["config"].dsn) as database:
-        export = lb.build(database, verified_only=verified_only)
+        export = lb.build(
+            database, verified_only=verified_only, drop_unverified=drop_unverified
+        )
         items = None
         if statements_path and checks.statements_exist(database):
             from fafnir.dq.dorq_statements import line_items
@@ -7921,14 +10110,20 @@ def _echo_table(headers, rows, right=()):
 
 
 def _echo_wrapped(text: str) -> None:
-    """A prose line (a caveat, a hint) folded to the terminal, not run off it."""
+    """A prose line (a caveat, a hint) folded to the terminal, not run off it.
+
+    Never at a hyphen: the lines name flags (``--registrant-changed``) and dates,
+    and a flag split across two lines cannot be copied."""
     import textwrap
 
-    click.echo(textwrap.fill(text, width=min(_terminal_width(), 88)))
+    click.echo(
+        textwrap.fill(text, width=min(_terminal_width(), 88), break_on_hyphens=False)
+    )
 
 
-def _plural(count: int, noun: str) -> str:
-    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+def _plural(count: int, noun: str, plural: Optional[str] = None) -> str:
+    """``count`` and ``noun``, made plural by ``s`` unless ``plural`` says how."""
+    return f"{count} {noun}" if count == 1 else f"{count} {plural or noun + 's'}"
 
 
 def _dq_json(payload) -> None:
@@ -8053,6 +10248,128 @@ def _dq_filter_options(func):
     ):
         func = option(func)
     return func
+
+
+@dq.command("shadow-prune")
+@click.option(
+    "--domain",
+    type=click.Choice(["bars", "statements", "all"]),
+    default="all",
+    show_default=True,
+    help="Which shadow directory: bars (dorq_shadow_dir) or statements "
+    "(<dorq_shadow_dir>/statements).",
+)
+@click.option(
+    "--keep-recent",
+    type=click.IntRange(min=0),
+    default=14,
+    show_default=True,
+    help="Keep the newest N nights of each domain whatever else holds.",
+)
+@click.option(
+    "--keep",
+    "keep_days",
+    multiple=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Also keep this night (one compared by hand, say). Repeatable.",
+)
+@click.option(
+    "--before",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Only delete nights dated before this one.",
+)
+@click.option(
+    "--delete",
+    "do_delete",
+    is_flag=True,
+    help="Delete the files the plan marks. Without it, nothing is removed.",
+)
+@click.option("--yes", is_flag=True, help="With --delete: do not ask first.")
+@click.option("--json", "as_json", is_flag=True, help="The plan as JSON.")
+@click.pass_context
+def dq_shadow_prune(
+    ctx, domain, keep_recent, keep_days, before, do_delete, yes, as_json
+):
+    """Delete the dorq shadow nights the audit does not need (#331).
+
+    \b
+      fafnir dq shadow-prune                            # the plan; deletes nothing
+      fafnir dq shadow-prune --domain statements --before 2026-11-27
+      fafnir dq shadow-prune --domain statements --before 2026-11-27 --delete
+
+    Keeps, per domain: the night of every audit cycle (ops.dq_audit_cycle,
+    withdrawn ones too) and the night before it, which `dq compare` counts new
+    flags against; the newest --keep-recent nights; every --keep night; and, with
+    --before, every night on or after it. Only <YYYY-MM-DD>.jsonl files are nights:
+    labels, .tmp and .gz files are listed and left alone. A deleted night cannot
+    be compared or sampled again, so read the plan before --delete. See
+    doc/dorq.md, "Pruning the shadow directory".
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.dq import shadow_files as sf
+
+    cfg = ctx.obj["config"]
+    domains = sf.DOMAINS if domain == "all" else (domain,)
+    keep = [d.date() for d in keep_days]
+    with Database(cfg.dsn) as database:
+        plans = [
+            sf.plan(
+                database,
+                cfg.dorq_shadow_dir,
+                name,
+                keep_recent=keep_recent,
+                keep=keep,
+                before=before.date() if before else None,
+            )
+            for name in domains
+        ]
+    if as_json:
+        click.echo(json.dumps([p.as_dict() for p in plans], indent=2))
+    else:
+        for p in plans:
+            click.echo(
+                f"{p.domain}: {p.directory}: {len(p.nights)} file(s), "
+                f"{sf.human_bytes(p.total_bytes)}; delete {len(p.to_delete)}, "
+                f"freeing {sf.human_bytes(p.freed_bytes)}"
+            )
+            for n in p.kept:
+                name = n.night.isoformat() if n.night else Path(n.path).name
+                click.echo(
+                    f"  keep    {name:<12} {sf.human_bytes(n.bytes):>9}  "
+                    f"{'; '.join(n.keep)}"
+                )
+            for n in p.to_delete:
+                click.echo(
+                    f"  delete  {n.night.isoformat():<12} "
+                    f"{sf.human_bytes(n.bytes):>9}"
+                )
+            for m in p.missing:
+                click.echo(
+                    f"  note: cycle {m['cycle_id']}'s night {m['night']} is not on "
+                    f"disk ({m['shadow_file']})."
+                )
+    count = sum(len(p.to_delete) for p in plans)
+    if not do_delete:
+        if not as_json:
+            click.echo("Plan only: nothing deleted. Re-run with --delete to remove.")
+        return
+    if count == 0:
+        click.echo("Nothing to delete.", err=as_json)
+        return
+    if not yes:
+        click.confirm(
+            f"Delete {count} shadow night(s), "
+            f"{sf.human_bytes(sum(p.freed_bytes for p in plans))}? This cannot be "
+            "undone.",
+            abort=True,
+            err=as_json,
+        )
+    freed = sf.delete(plans)
+    click.echo(f"Deleted {count} night(s), freed {sf.human_bytes(freed)}.", err=as_json)
 
 
 @dq.command("list")
@@ -8850,9 +11167,15 @@ def dq_recheck(ctx, checks, note, resolved_by, dry_run, yes):
             total = sum(r.stale for r in results)
             width = max(len(r.check_name) for r in results)
             for i, r in enumerate(results):
+                if i in carried:
+                    held = "carried by dorq"
+                elif r.kind == "rekeyed":
+                    held = "re-keyed by a dorq release"
+                else:
+                    held = "no longer hold"
                 click.echo(
                     f"  {r.check_name:<{width}}  {r.stale:>7} of {r.open_flags:>7} "
-                    + ("carried by dorq" if i in carried else "no longer hold")
+                    f"{held}"
                 )
             if not total:
                 click.echo("Nothing to close: every open flag's condition still holds.")
@@ -8956,6 +11279,14 @@ def _dorq_status(cfg) -> Optional[str]:
         version = dorq_engine.dorq_version(settings)
     except dorq_engine.DorqError:
         return f"dorq       : NOT FOUND at {settings.path} ({mode})"
+    ok, message = dorq_engine.supported(version)
+    if not ok:
+        return (
+            f"dorq       : {version} ({mode}) -- TOO OLD: fafnir needs "
+            f"{dorq_engine.DORQ_MIN_VERSION} or later"
+        )
+    if message:
+        return f"dorq       : {version} ({mode}) -- a development build, not a release"
     return f"dorq       : {version} ({mode})"
 
 
@@ -9124,6 +11455,3189 @@ def _vendor_status_lines(label: str, st: dict) -> list[str]:
     lines.append(tail)
     head = f"{label:<11}: "
     return [(head if i == 0 else " " * len(head)) + x for i, x in enumerate(lines)]
+
+
+# ---------------------------------------------------------------------------
+# API keys (ADR 0021)
+# ---------------------------------------------------------------------------
+
+
+@main.group()
+def api():
+    """The warehouse's HTTP API: its keys. The service itself is `fafnir-api`."""
+
+
+@api.group("key")
+def api_key():
+    """Issue, list and revoke API keys (ops.api_key, migration 0046)."""
+
+
+@api_key.command("create")
+@click.argument("name")
+@click.option(
+    "--expires-days",
+    type=click.IntRange(min=1),
+    help="Stop working this many days from now [default: never]",
+)
+@click.option("--note", help="Who or what holds the key, and why")
+@click.option("--by", help="Who is issuing it [default: the OS user]")
+@click.option(
+    "--third-party",
+    "third_party",
+    is_flag=True,
+    help="The key is the owner's own: serve it third_party indicator series "
+    "(ADR 0034 §4). Without it they are withheld from the key's reads, and "
+    "reported as withheld",
+)
+@click.pass_context
+def api_key_create(ctx, name, expires_days, note, by, third_party):
+    """Issue a key called NAME and print it, once.
+
+    NAME says who or what holds the key (`rob-laptop`, `portable-ci`): it is what
+    `revoke` takes, and what the access log and pg_stat_activity attribute a query
+    to. Lowercase letters, digits, '.', '_' and '-', up to 40 characters.
+
+    The key is printed alone on standard output, so it can be piped to a secrets
+    manager, and is not stored: only its SHA-256 is. A lost key is replaced, not
+    recovered.
+
+    --third-party marks the key as the owner's own, which is served the
+    third_party indicator series (UMCSENT, the Reserve Banks' series and any
+    series derived from one; ADR 0034 §4). It is set here and never changed: a key that should
+    change is revoked and another issued.
+    """
+    from fafnir_api import keys
+
+    if not keys.valid_name(name):
+        raise click.ClickException(
+            f"'{name}' is not a key name: lowercase letters, digits, '.', '_' and "
+            "'-', starting with a letter or digit, at most 40 characters"
+        )
+    key_id, token = keys.generate()
+    with Database(ctx.obj["config"].dsn) as database:
+        if database.fetchone(
+            "SELECT 1 AS x FROM ops.api_key WHERE name = %s AND revoked_at IS NULL",
+            (name,),
+        ):
+            raise click.ClickException(
+                f"a live key named '{name}' exists. Revoke it first "
+                f"(`fafnir api key revoke {name}`), or choose another name"
+            )
+        row = database.fetchone(
+            "INSERT INTO ops.api_key (key_id, name, key_sha256, created_by, "
+            "expires_at, note, serves_third_party) VALUES (%s, %s, %s, %s, "
+            "now() + make_interval(days => %s), %s, %s) RETURNING expires_at",
+            (
+                key_id,
+                name,
+                keys.digest(token),
+                by or _os_user(),
+                expires_days,
+                note,
+                third_party,
+            ),
+        )
+    expiry = (
+        f"expires {row['expires_at']:%Y-%m-%d}" if row["expires_at"] else "no expiry"
+    )
+    licence = (
+        "served third_party indicator series"
+        if third_party
+        else "third_party indicator series withheld"
+    )
+    click.echo(
+        f"Key '{name}' ({key_id}) issued, {expiry}, {licence}. It is shown once "
+        "and not stored: put it where duk reads it (FAFNIR_API_KEY, or [api].fafnir_key "
+        "in ~/.dukrc).",
+        err=True,
+    )
+    click.echo(token)
+
+
+@api_key.command("list")
+@click.option("--all", "show_all", is_flag=True, help="Include revoked keys")
+@click.pass_context
+def api_key_list(ctx, show_all):
+    """List the keys: name, id, state, and when each was issued."""
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = database.fetchall(
+            "SELECT key_id, name, created_at, created_by, expires_at, revoked_at, "
+            "note, serves_third_party, "
+            "(expires_at IS NOT NULL AND expires_at <= now()) AS expired "
+            "FROM ops.api_key WHERE %s OR revoked_at IS NULL "
+            "ORDER BY created_at, key_id",
+            (show_all,),
+        )
+    if not rows:
+        click.echo("No keys." if show_all else "No live keys.")
+        return
+    click.echo(
+        f"{'NAME':<24} {'KEY ID':<12} {'STATE':<18} {'ISSUED':<10} "
+        f"{'3RD PARTY':<9} BY / NOTE"
+    )
+    for r in rows:
+        if r["revoked_at"]:
+            state = f"revoked {r['revoked_at']:%Y-%m-%d}"
+        elif r["expired"]:
+            state = f"expired {r['expires_at']:%Y-%m-%d}"
+        elif r["expires_at"]:
+            state = f"until {r['expires_at']:%Y-%m-%d}"
+        else:
+            state = "live"
+        tail = r["created_by"] + (f": {r['note']}" if r["note"] else "")
+        third = "served" if r["serves_third_party"] else "withheld"
+        click.echo(
+            f"{r['name']:<24} {r['key_id']:<12} {state:<18} "
+            f"{r['created_at']:%Y-%m-%d} {third:<9} {tail}"
+        )
+
+
+@api_key.command("revoke")
+@click.argument("name")
+@click.option("--by", help="Who is revoking it [default: the OS user]")
+@click.pass_context
+def api_key_revoke(ctx, name, by):
+    """Revoke the live key called NAME (or with that key id).
+
+    A running fafnir-api stops honouring it within its key cache's lifetime, 30
+    seconds. The row is kept, so the access log stays traceable.
+    """
+    with Database(ctx.obj["config"].dsn) as database:
+        row = database.fetchone(
+            "UPDATE ops.api_key SET revoked_at = now(), revoked_by = %s "
+            "WHERE revoked_at IS NULL AND (name = %s OR key_id = %s) "
+            "RETURNING key_id, name",
+            (by or _os_user(), name, name),
+        )
+    if row is None:
+        raise click.ClickException(f"no live key named '{name}'")
+    click.echo(f"Revoked '{row['name']}' ({row['key_id']}).")
+
+
+# ---------------------------------------------------------------------------
+# factor group (ADR 0023, ADR 0024, ADR 0026)
+# ---------------------------------------------------------------------------
+@main.group()
+def factor():
+    """The factor platform: the registry, run loading and the store."""
+
+
+@factor.group("registry")
+def factor_registry():
+    """The factor and model definitions fu exports."""
+
+
+@factor_registry.command("sync")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False, allow_dash=True))
+@click.option("--dry-run", is_flag=True, help="Say what would change; write nothing.")
+@click.option("--json", "as_json", is_flag=True, help="The plan as one JSON object.")
+@click.pass_context
+def factor_registry_sync(ctx, path, dry_run, as_json):
+    """Load factor and model definitions from a registry file fu exported.
+
+    \b
+      fafnir factor registry sync registry.json --dry-run
+      fafnir factor registry sync registry.json
+
+    Adds new factors and model versions and updates what may still change: any
+    factor's description and status, and a model version still in draft. A
+    model version that has left draft is frozen: a file that changes its
+    configuration or factors is refused, and nothing in it is written (a change
+    that alters outputs is a new model version, ADR 0026). Nothing is ever
+    deleted. Running it twice changes nothing the second time. The file's shape
+    is doc/schemas/factor-registry.schema.json.
+
+    Exits 0 when the file was applied or changed nothing, 1 when it was refused.
+    """
+    import json
+    import sys
+    from pathlib import Path
+
+    from fafnir.db import repository as repo
+    from fafnir.factor import registry as fr
+
+    name = "stdin" if path == "-" else Path(path).name
+    try:
+        text = sys.stdin.read() if path == "-" else Path(path).read_text("utf-8")
+        parsed = fr.load_registry(text)
+    except fr.RegistryRefused as exc:
+        raise click.ClickException(f"{name}: {exc}") from exc
+
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_factor_registry(database)
+        plan = fr.plan_sync(parsed, repo.factor_registry_state(database))
+        applied = not (dry_run or plan.refusals or not plan.changes)
+        if applied:
+            repo.apply_factor_registry_sync(database, plan)
+            # Commit before saying so: a line printed ahead of the commit is a
+            # claim, not a fact (see test_cli_commit_before_output).
+            database.commit()
+        else:
+            database.rollback()
+
+    summary = plan.summary()
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "file": name,
+                    "dry_run": dry_run,
+                    "applied": applied,
+                    "refused": bool(plan.refusals),
+                    **summary,
+                },
+                indent=2,
+            )
+        )
+    else:
+        f, m, x = summary["factors"], summary["models"], summary["indices"]
+        _echo_table(
+            ["", "ADDED", "UPDATED", "PUBLISHED", "UNCHANGED"],
+            [
+                [
+                    "factors",
+                    str(len(f["added"])),
+                    str(len(f["updated"])),
+                    "-",
+                    str(f["unchanged"]),
+                ],
+                [
+                    "model versions",
+                    str(len(m["added"])),
+                    str(len(m["updated"])),
+                    str(len(m["published"])),
+                    str(m["unchanged"]),
+                ],
+                ["indices", str(x["added"]), str(x["updated"]), "-", "-"],
+            ],
+            right=(1, 2, 3, 4),
+        )
+        for label, names in (
+            ("Factors added", f["added"]),
+            ("Factors updated", f["updated"]),
+            ("Model versions added", m["added"]),
+            ("Draft model versions updated", m["updated"]),
+            ("Model versions published", m["published"]),
+        ):
+            if names:
+                click.echo(f"{label}: {', '.join(names)}")
+        if f["not_in_file"]:
+            click.echo(
+                f"Stored and not in the file (left as they are): "
+                f"{', '.join(f['not_in_file'])}"
+            )
+    if plan.refusals:
+        for reason in plan.refusals:
+            click.echo(f"Refused: {reason}", err=True)
+        raise click.ClickException(
+            f"{name} was refused; nothing was written "
+            f"({_plural(len(plan.refusals), 'reason')} above)."
+        )
+    if as_json:
+        return
+    if dry_run:
+        click.echo("Dry run: nothing written.")
+    elif not plan.changes:
+        click.echo("Nothing to change: the registry already matches the file.")
+    else:
+        click.echo(f"Synced the factor registry from {name}.")
+
+
+def _factor_store(cfg):
+    from fafnir.factor.store import Store
+
+    return Store(cfg.factor_store_dir)
+
+
+@factor.command("load")
+@click.argument(
+    "artifact", type=click.Path(exists=True, file_okay=False, path_type=str)
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Validate and check; stage, promote and publish nothing.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The result as one JSON object.")
+@click.pass_context
+def factor_load(ctx, artifact, dry_run, as_json):
+    """Load one fu run artifact into the factor tables and the store.
+
+    \b
+      fafnir factor load /var/fafnir/factor-artifacts/<run_id> --dry-run
+      fafnir factor load /var/fafnir/factor-artifacts/<run_id>
+
+    Validate (the manifest, every file's checksum, rows, columns and dates, the
+    model's registered hash, factors and indices, the transformed-columns rule,
+    sessions), stage the security-level files in the store, run the factor DQ
+    checks on the staged data, then promote in one transaction and rename the
+    files into place (ADR 0026 §3). A run already loaded is not loaded again; the
+    same run_id from a different manifest is refused.
+
+    \b
+    Exit status (fu's table, ADR 0029 §3):
+      0  loaded, or already loaded
+      1  unexpected error, the store or the filesystem included
+      2  usage error
+      3  the artifact failed validation; nothing was staged
+      4  a factor DQ check failed on the staged data; nothing was promoted
+    """
+    import json
+
+    from fafnir.ingest import factors as loader
+
+    cfg = ctx.obj["config"]
+    result = loader.load_artifact(
+        cfg.dsn, _factor_store(cfg), artifact, dry_run=dry_run
+    )
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), indent=2, default=str))
+    else:
+        click.echo(result.message, err=result.exit_code != 0)
+        for c in result.conditions[:20]:
+            click.echo(
+                f"  {c['severity']:5}  {c['check']}  {json.dumps(c['key'])}",
+                err=result.exit_code != 0,
+            )
+        if len(result.conditions) > 20:
+            click.echo(f"  ... {len(result.conditions) - 20} more (--json)")
+        if result.counts:
+            click.echo(
+                "  rows: "
+                + ", ".join(f"{k} {v}" for k, v in sorted(result.counts.items()))
+            )
+    ctx.exit(result.exit_code)
+
+
+@factor.command("runs")
+@click.option("--model", help="A model name, or name.version.")
+@click.option(
+    "--since",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="Runs whose dates reach this date or later.",
+)
+@click.option("-n", "--limit", type=int, default=50, show_default=True)
+@click.option("--json", "as_json", is_flag=True, help="The runs as JSON.")
+@click.pass_context
+def factor_runs(ctx, model, since, limit, as_json):
+    """The loaded runs, newest first: model, dates, status, current sessions."""
+    import json
+
+    from fafnir.db import repository as repo
+
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = repo.factor_runs(
+            database, model=model, since=since.date() if since else None, limit=limit
+        )
+    if as_json:
+        click.echo(json.dumps(rows, indent=2, default=str))
+        return
+    if not rows:
+        click.echo("No runs loaded.")
+        return
+    _echo_table(
+        ["RUN", "MODEL", "TYPE", "FROM", "TO", "STATUS", "CURRENT", "LOADED"],
+        [
+            [
+                r["run_id"],
+                f"{r['model']}.{r['version']}" if r["model"] else "(descriptors)",
+                r["run_type"],
+                str(r["date_from"]),
+                str(r["date_to"]),
+                r["status"],
+                str(r["current_sessions"]),
+                f"{r['loaded_at']:%Y-%m-%d %H:%M}",
+            ]
+            for r in rows
+        ],
+        right=(6,),
+    )
+
+
+@factor.command("verify")
+@click.option(
+    "--repair",
+    is_flag=True,
+    help="Finish unfinished renames; remove staging of unrecorded runs.",
+)
+@click.option(
+    "--prune-superseded",
+    is_flag=True,
+    help="Remove the files of runs superseded, and the loaded artifacts, "
+    "more than [factor] artifact_retention_days (30) days ago.",
+)
+@click.option(
+    "--quick",
+    is_flag=True,
+    help="Row counts from the footers only; skip the checksums.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The report as JSON.")
+@click.pass_context
+def factor_verify(ctx, repair, prune_superseded, quick, as_json):
+    """The store against factor.partition (ADR 0024 §3).
+
+    Every registered file is published with its rows and checksum; nothing
+    outside staging is unregistered; no staging is left over. --repair never
+    deletes a published file. Exits 0 when the store matches (after any repair),
+    4 when a problem remains.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.ingest import factors as loader
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        report = loader.verify_store(
+            database,
+            _factor_store(cfg),
+            repair=repair,
+            deep=not quick,
+            prune_superseded=prune_superseded,
+            retention_days=cfg.factor_artifact_retention_days,
+            artifact_dir=Path(cfg.factor_artifact_dir),
+            artifact_retention_days=cfg.factor_artifact_retention_days,
+        )
+        database.commit()
+    if as_json:
+        click.echo(json.dumps(report.as_dict(), indent=2, default=str))
+    else:
+        click.echo(f"{_plural(report.checked, 'registered file')} checked.")
+        for label, items in (
+            ("Repaired", report.repaired),
+            ("Pruned", report.pruned),
+            ("Problem", report.problems),
+        ):
+            for item in items:
+                click.echo(f"  {label}: {json.dumps(item, default=str)}")
+        if not report.problems:
+            click.echo("The store matches its register.")
+    ctx.exit(report.exit_code)
+
+
+def _version_command(ctx, action, name, version, dry_run, yes, as_json):
+    import json
+
+    from fafnir.ingest import factors as loader
+
+    if not (dry_run or yes):
+        raise click.UsageError(f"{action} needs --dry-run first, then --yes.")
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        try:
+            if action == "purge":
+                out = loader.purge_model_version(
+                    database, _factor_store(cfg), name, version, dry_run=dry_run
+                )
+            else:
+                out = loader.promote_model_version(
+                    database, name, version, dry_run=dry_run
+                )
+        except loader.VersionRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+        if dry_run:
+            database.rollback()
+        else:
+            database.commit()
+    if as_json:
+        click.echo(json.dumps(out, indent=2, default=str))
+    elif action == "purge":
+        verb = "Would remove" if dry_run else "Removed"
+        click.echo(
+            f"{verb} {_plural(len(out['files']), 'exposure file')} of "
+            f"{out['model']} ({out['rows']} rows)."
+        )
+    elif not out["changed"]:
+        click.echo(f"{out['model']} is already production.")
+    else:
+        verb = "Would make" if dry_run else "Made"
+        demoted = ", ".join(out["demoted"]) or "none"
+        click.echo(f"{verb} {out['model']} production (superseded: {demoted}).")
+
+
+@factor.command("purge")
+@click.option("--model", "name", required=True, help="The model name.")
+@click.option("--version", required=True, help="The model version.")
+@click.option("--dry-run", is_flag=True, help="Say what would be removed.")
+@click.option("--yes", is_flag=True, help="Remove it.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def factor_purge(ctx, name, version, dry_run, yes, as_json):
+    """Remove a model version's security-level files (an operator command).
+
+    Refused for the production version and the one before it, which the retention
+    rule keeps (ADR 0026 §7). Run records, manifests and small tables stay; a
+    purged version is recomputed from its manifests if it is ever needed.
+    """
+    _version_command(ctx, "purge", name, version, dry_run, yes, as_json)
+
+
+@factor.command("promote")
+@click.option("--model", "name", required=True, help="The model name.")
+@click.option("--version", required=True, help="The model version.")
+@click.option("--dry-run", is_flag=True, help="Say what would change.")
+@click.option("--yes", is_flag=True, help="Make it production.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def factor_promote(ctx, name, version, dry_run, yes, as_json):
+    """Make a published model version production (an operator command).
+
+    The version must have left draft and have a loaded run; the name's previous
+    production version becomes superseded (ADR 0026 §5).
+    """
+    _version_command(ctx, "promote", name, version, dry_run, yes, as_json)
+
+
+@factor.command("nightly")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Print the plan; run nothing and write no summary.",
+)
+@click.option(
+    "--today",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="Plan as of this date (default: today, US Eastern).",
+)
+@click.option("--json", "as_json", is_flag=True, help="The summary as one JSON object.")
+@click.pass_context
+def factor_nightly(ctx, dry_run, today, as_json):
+    """The nightly factor step: plan, fu compute, load, fu diagnose (ADR 0029 §3).
+
+    \b
+      fafnir factor nightly --dry-run      # what tonight would compute
+      fafnir factor nightly                # scripts/factor_update.sh runs this
+
+    Computes the production version of [factor] nightly_model for the sessions
+    after its last promoted one, up to the latest session whose price load is
+    complete (at least [factor] nightly_min_bar_share of the median bar count of
+    the five sessions before it). A re-run of a loaded night does nothing.
+    Writes <log_dir>/factor-nightly.json (the latest) and a line of
+    factor-nightly.jsonl.
+
+    \b
+    Exit status (fu's table, ADR 0029 §3):
+      0  loaded; loaded with a diagnostic threshold breached (reported, the load
+         kept); nothing to do; no production model yet
+      1  unexpected error; a gap longer than nightly_max_sessions, or a production
+         model with no history (a backfill, by its runbook); no session with a
+         complete price load; fu diagnose failed (the load is kept)
+      2  the step is not configured ([factor] fu_dsn, fu_sic_map, ...)
+      3  the deployed fu computes another model than the production version, or
+         fu or the loader refused the input
+      4  an output invariant or a factor DQ check failed; nothing was promoted
+    """
+    import json
+
+    from fafnir.factor import nightly
+    from fafnir.ingest.rates import eastern_today
+
+    cfg = ctx.obj["config"]
+    day = today.date() if today else eastern_today()
+    summary = nightly.run(cfg, day, dry_run=dry_run)
+    if not dry_run:
+        summary["summary_path"] = str(nightly.write_summary(summary, cfg.log_dir))
+    if as_json:
+        click.echo(json.dumps(summary, indent=2, default=nightly._default))
+    else:
+        plan = summary["plan"]
+        click.echo(f"Status   : {summary['status']} (exit {summary['exit_code']})")
+        if summary.get("model"):
+            m = summary["model"]
+            click.echo(f"Model    : {m['name']}.{m['version']}")
+        click.echo(
+            f"Sessions : {plan['date_from'] or '-'} .. {plan['date_to'] or '-'} "
+            f"({len(plan['sessions'])}); last promoted {plan['last_promoted'] or '-'}; "
+            f"price load complete through {plan['price_session'] or '-'}"
+        )
+        for note in plan["notes"]:
+            click.echo(f"  note: {note}")
+        if summary.get("run_id"):
+            click.echo(f"Run      : {summary['run_id']}")
+        if summary.get("diagnose"):
+            click.echo(f"Breaches : {summary['diagnose']['breach_count']}")
+        for alert in summary["alerts"]:
+            click.echo(f"!! {alert}", err=True)
+    ctx.exit(summary["exit_code"])
+
+
+@factor.command("status")
+@click.option(
+    "--disk-warn-pct",
+    type=float,
+    default=85.0,
+    show_default=True,
+    help="Report the store's filesystem at or above this percentage used.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The status as one JSON object.")
+@click.pass_context
+def factor_status(ctx, disk_warn_pct, as_json):
+    """The factor platform's health, for scripts/monitor.sh and the morning report.
+
+    Each production model's latest promoted session against the last session whose
+    price load is complete, the breached diagnostics of its latest run, the open
+    factor flags, the last nightly step's outcome, and the store's disk. Lines
+    starting "!!" are problems (ADR 0029 §4). Read-only; exits 0 whatever it finds.
+    """
+    import json
+
+    from fafnir.factor import nightly
+    from fafnir.ingest.rates import eastern_today
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        report = nightly.status(
+            database, cfg, eastern_today(), disk_warn_pct=disk_warn_pct
+        )
+    if as_json:
+        click.echo(json.dumps(report, indent=2, default=nightly._default))
+        return
+    click.echo(f"Price load complete through : {report['price_session'] or '-'}")
+    if not report["models"]:
+        click.echo("Production models           : none")
+    for m in report["models"]:
+        click.echo(
+            f"Model {m['name']}.{m['version']:<12} : latest session "
+            f"{m['last_session'] or '-'}; {len(m['breaches'])} breach(es) in its "
+            "latest run"
+        )
+    flags = ", ".join(
+        f"{f['check_name']} {f['severity']} {f['flags']}"
+        for f in report["open_factor_flags"]
+    )
+    click.echo(f"Open factor flags           : {flags or 'none'}")
+    last = report["last_nightly"]
+    click.echo(
+        "Last nightly step           : "
+        + (
+            f"{last.get('status')} (exit {last.get('exit_code')}) at "
+            f"{last.get('finished_at')}"
+            if last
+            else "none on record"
+        )
+    )
+    store = report["store"]
+    if store.get("exists"):
+        click.echo(
+            f"Store                       : {store['files']} files, "
+            f"{store['bytes'] / 1e9:.2f} GB; filesystem "
+            f"{store['filesystem_used_pct']}% used"
+        )
+    else:
+        click.echo(f"Store                       : {store['store_dir']} (absent)")
+    for p in report["problems"]:
+        click.echo(f"!! {p}")
+
+
+# ---------------------------------------------------------------------------
+# forecast group (ADR 0037, ADR 0038, ADR 0039)
+# ---------------------------------------------------------------------------
+@main.group()
+def forecast():
+    """The forecast platform: norn's registry, its runs and the forecast store."""
+
+
+@forecast.group("registry")
+def forecast_registry():
+    """The series, aggregates, asset classes and model versions norn exports."""
+
+
+@forecast_registry.command("sync")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False, allow_dash=True))
+@click.option("--dry-run", is_flag=True, help="Say what would change; write nothing.")
+@click.option("--json", "as_json", is_flag=True, help="The plan as one JSON object.")
+@click.pass_context
+def forecast_registry_sync(ctx, path, dry_run, as_json):
+    """Load forecast definitions from a registry file norn exported.
+
+    \b
+      fafnir forecast registry sync registry.json --dry-run
+      fafnir forecast registry sync registry.json
+
+    Adds new series, aggregates, asset classes and model versions, and updates
+    what may still change: a model version still in draft, and the other rows'
+    descriptions and statuses. Refused, with nothing written: a change to a
+    model version that has left draft (a change that alters outputs is a new
+    version, ADR 0039 §7); a status that moves backward; a fu_model_ref that
+    mart.v_factor_model does not hold; retiring a series the production version
+    of a model names. Production is set by fafnir forecast promote, never here.
+    Nothing is ever deleted. Running it twice changes nothing the second time.
+    The file's shape is doc/schemas/forecast-registry.schema.json.
+
+    Exits 0 when the file was applied or changed nothing, 1 when it was refused.
+    """
+    import json
+    import sys
+    from pathlib import Path
+
+    from fafnir.db import repository as repo
+    from fafnir.forecast import registry as fr
+
+    name = "stdin" if path == "-" else Path(path).name
+    try:
+        text = sys.stdin.read() if path == "-" else Path(path).read_text("utf-8")
+        parsed = fr.load_registry(text)
+    except fr.RegistryRefused as exc:
+        raise click.ClickException(f"{name}: {exc}") from exc
+
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_forecast_registry(database)
+        state = repo.forecast_registry_state(database)
+        wanted = fr.references(parsed)
+        state["fu_model_refs"] = repo.factor_model_refs(
+            database, wanted["fu_model_refs"]
+        )
+        state["security_ids"] = repo.existing_security_ids(
+            database, wanted["security_ids"]
+        )
+        plan = fr.plan_sync(parsed, state)
+        applied = not (dry_run or plan.refusals or not plan.changes)
+        if applied:
+            repo.apply_forecast_registry_sync(database, plan)
+            # Commit before saying so: a line printed ahead of the commit is a
+            # claim, not a fact (see test_cli_commit_before_output).
+            database.commit()
+        else:
+            database.rollback()
+
+    summary = plan.summary()
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "file": name,
+                    "dry_run": dry_run,
+                    "applied": applied,
+                    "refused": bool(plan.refusals),
+                    **summary,
+                },
+                indent=2,
+            )
+        )
+    else:
+        rows = []
+        for key, label in (
+            ("series", "series"),
+            ("aggregates", "aggregates"),
+            ("asset_classes", "asset classes"),
+            ("models", "model versions"),
+        ):
+            part = summary[key]
+            rows.append(
+                [
+                    label,
+                    str(len(part["added"])),
+                    str(len(part["updated"])),
+                    str(len(part["published"])) if key == "models" else "-",
+                    str(part["unchanged"]),
+                ]
+            )
+        _echo_table(
+            ["", "ADDED", "UPDATED", "PUBLISHED", "UNCHANGED"],
+            rows,
+            right=(1, 2, 3, 4),
+        )
+        s, m = summary["series"], summary["models"]
+        for label, names in (
+            ("Series added", s["added"]),
+            ("Series updated", s["updated"]),
+            ("Aggregates added", summary["aggregates"]["added"]),
+            ("Aggregates updated", summary["aggregates"]["updated"]),
+            ("Asset classes added", summary["asset_classes"]["added"]),
+            ("Asset classes updated", summary["asset_classes"]["updated"]),
+            ("Model versions added", m["added"]),
+            ("Draft model versions updated", m["updated"]),
+            ("Model versions published", m["published"]),
+        ):
+            if names:
+                click.echo(f"{label}: {', '.join(names)}")
+        if s["not_in_file"]:
+            click.echo(
+                f"Stored and not in the file (left as they are): "
+                f"{', '.join(s['not_in_file'])}"
+            )
+    if plan.refusals:
+        for reason in plan.refusals:
+            click.echo(f"Refused: {reason}", err=True)
+        raise click.ClickException(
+            f"{name} was refused; nothing was written "
+            f"({_plural(len(plan.refusals), 'reason')} above)."
+        )
+    if as_json:
+        return
+    if dry_run:
+        click.echo("Dry run: nothing written.")
+    elif not plan.changes:
+        click.echo("Nothing to change: the registry already matches the file.")
+    else:
+        click.echo(f"Synced the forecast registry from {name}.")
+
+
+def _forecast_store(cfg):
+    from fafnir.forecast.store import Store
+
+    return Store(cfg.forecast_store_dir)
+
+
+@forecast.command("load")
+@click.argument(
+    "artifact", type=click.Path(exists=True, file_okay=False, path_type=str)
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Validate and check; stage, promote and publish nothing.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The result as one JSON object.")
+@click.pass_context
+def forecast_load(ctx, artifact, dry_run, as_json):
+    """Load one norn run artifact into the forecast store and tables.
+
+    \b
+      fafnir forecast load /var/fafnir/forecast-artifacts/<run_id> --dry-run
+      fafnir forecast load /var/fafnir/forecast-artifacts/<run_id>
+
+    Validate (the manifest, every file's checksum, rows, columns, encodings,
+    origins and run id, no unlisted file; the model version's registered hash,
+    family and status, its series, the securities, the sessions), stage the
+    files in the store, run the structural checks on the staged data, then
+    promote under a lock in one transaction and rename the files into place (ADR
+    0039 §3). The loader decides each origin's provenance from its own promotion
+    time: a live claim promoted after the next open is stored backfilled, and
+    the load says so (ADR 0040 §3). It designates the run origin by origin (ADR
+    0040 §4) and supersedes the runs it fully displaces. A run already loaded is
+    not loaded again (any rename a crash left is finished); the same run_id from
+    a different manifest is refused.
+
+    \b
+    Exit status (the factor loader's and norn's table):
+      0  loaded, or already loaded
+      1  unexpected error, the store or the filesystem included
+      2  usage error
+      3  the artifact failed validation; nothing was staged
+      4  a structural check failed on the staged data; nothing was promoted
+    """
+    import json
+
+    from fafnir.ingest import forecasts as loader
+
+    cfg = ctx.obj["config"]
+    result = loader.load_artifact(
+        cfg.dsn, _forecast_store(cfg), artifact, dry_run=dry_run
+    )
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), indent=2, default=str))
+    else:
+        err = result.exit_code != 0
+        click.echo(result.message, err=err)
+        for c in result.conditions[:20]:
+            click.echo(
+                f"  {c['severity']:5}  {c['check']}  {json.dumps(c['key'])}  "
+                f"{json.dumps(c['detail'], default=str)[:200]}",
+                err=err,
+            )
+        if len(result.conditions) > 20:
+            click.echo(f"  ... {len(result.conditions) - 20} more (--json)", err=err)
+        if result.origins:
+            click.echo(
+                f"  origins: {result.origins['live']} live, "
+                f"{result.origins['backfilled']} backfilled"
+            )
+        if result.designation.get("reasons"):
+            click.echo(
+                "  designated: "
+                + ", ".join(
+                    f"{k} {v}" for k, v in result.designation["reasons"].items()
+                )
+            )
+    ctx.exit(result.exit_code)
+
+
+@forecast.command("runs")
+@click.option(
+    "--model",
+    help="A model name, NAME@VERSION, or 'realized' for the realized set.",
+)
+@click.option(
+    "--since",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="Runs whose origins reach this date or later.",
+)
+@click.option(
+    "--provenance",
+    type=click.Choice(["live", "backfilled", "mixed"]),
+    help="Only runs the loader stored with this provenance.",
+)
+@click.option("-n", "--limit", type=int, default=50, show_default=True)
+@click.option("--json", "as_json", is_flag=True, help="The runs as JSON.")
+@click.pass_context
+def forecast_runs(ctx, model, since, provenance, limit, as_json):
+    """The loaded runs, newest first: model, type, origins, provenance, status,
+    and how many origins each is designated for."""
+    import json
+
+    from fafnir.db import repository as repo
+
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = repo.forecast_runs(
+            database,
+            model=model,
+            since=since.date() if since else None,
+            provenance=provenance,
+            limit=limit,
+        )
+    if as_json:
+        click.echo(json.dumps(rows, indent=2, default=str))
+        return
+    if not rows:
+        click.echo("No runs loaded.")
+        return
+    _echo_table(
+        [
+            "RUN",
+            "MODEL",
+            "TYPE",
+            "FROM",
+            "TO",
+            "PROVENANCE",
+            "STATUS",
+            "DESIGNATED",
+            "LOADED",
+        ],
+        [
+            [
+                r["run_id"],
+                f"{r['model']}@{r['version']}" if r["model"] else "(realized)",
+                r["run_type"],
+                str(r["date_from"]),
+                str(r["date_to"]),
+                r["provenance"]
+                + ("" if r["provenance"] == r["claimed_provenance"] else "*"),
+                r["status"],
+                str(r["designated_origins"]),
+                f"{r['loaded_at']:%Y-%m-%d %H:%M}",
+            ]
+            for r in rows
+        ],
+        right=(7,),
+    )
+    if any(r["provenance"] != r["claimed_provenance"] for r in rows):
+        click.echo(
+            "* norn claimed live; the loader stored the origins it promoted after "
+            "their next open as backfilled (ADR 0040 §3)."
+        )
+
+
+@forecast.command("verify")
+@click.option(
+    "--repair",
+    is_flag=True,
+    help="Finish unfinished renames and removals; remove staging of unrecorded runs.",
+)
+@click.option(
+    "--quick",
+    is_flag=True,
+    help="Row counts from the footers only; skip the checksums (the backup's too).",
+)
+@click.option(
+    "--prune-superseded",
+    is_flag=True,
+    help="Remove files of runs superseded more than [forecast] "
+    "artifact_retention_days ago, and run artifacts loaded that long ago.",
+)
+@click.option(
+    "--store-dir",
+    type=click.Path(file_okay=False, path_type=str),
+    help="The store to check (default: [forecast] store_dir).",
+)
+@click.option(
+    "--backup-dir",
+    type=click.Path(file_okay=False, path_type=str),
+    help="Also mirror the store into this backup copy by the register.",
+)
+@click.option(
+    "--prune-backup",
+    is_flag=True,
+    help="With --backup-dir: delete copies the store removed more than "
+    "--backup-retain-days ago, logging each in removed/YYYY-MM-DD.json.",
+)
+@click.option(
+    "--backup-retain-days",
+    type=click.IntRange(min=0),
+    envvar="FAFNIR_BACKUP_RETAIN_DAYS",
+    default=14,
+    show_default=True,
+    help="Days a removed file stays in the backup copy (the dumps' retention).",
+)
+@click.option("--json", "as_json", is_flag=True, help="The report as JSON.")
+@click.pass_context
+def forecast_verify(
+    ctx,
+    repair,
+    quick,
+    prune_superseded,
+    store_dir,
+    backup_dir,
+    prune_backup,
+    backup_retain_days,
+    as_json,
+):
+    """The forecast store against forecast.partition (ADR 0038 §2, §5, §6).
+
+    Every registered file is published with its rows and checksum; a file the
+    register says was removed is gone; nothing under the datasets is
+    unregistered; no staging is left over. --repair never deletes a file the
+    register names. --prune-superseded applies retention: files of superseded
+    runs and old run artifacts go, their rows stay with removed_at. --backup-dir
+    mirrors the store by the register (what scripts/backup_dump.sh runs). Exits 0
+    when the store (and the copy) match, 4 when a problem remains.
+
+    \b
+      fafnir forecast verify --quick
+      fafnir forecast verify --prune-superseded
+      fafnir forecast verify --backup-dir /var/backups/fafnir/forecast-store --prune-backup
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.forecast.store import Store
+    from fafnir.ingest import forecasts as loader
+
+    if prune_backup and not backup_dir:
+        raise click.UsageError("--prune-backup needs --backup-dir.")
+    cfg = ctx.obj["config"]
+    store = Store(store_dir) if store_dir else _forecast_store(cfg)
+    days = cfg.forecast_artifact_retention_days
+    with Database(cfg.dsn) as database:
+        report = loader.verify_store(
+            database,
+            store,
+            repair=repair,
+            deep=not quick,
+            prune_superseded=prune_superseded,
+            retention_days=days,
+            artifact_dir=Path(cfg.forecast_artifact_dir),
+            artifact_retention_days=days,
+        )
+        database.commit()
+        if backup_dir:
+            report.backup = loader.mirror_backup(
+                database,
+                store,
+                Path(backup_dir),
+                prune=prune_backup,
+                retain_days=backup_retain_days,
+                retention_days=days,
+                deep=not quick,
+            )
+        database.rollback()
+    if as_json:
+        click.echo(json.dumps(report.as_dict(), indent=2, default=str))
+        ctx.exit(report.exit_code)
+    click.echo(f"{_plural(report.checked, 'registered file')} checked.")
+    for label, items in (
+        ("Pruned", report.pruned),
+        ("Repaired", report.repaired),
+        ("Problem", report.problems),
+    ):
+        for item in items:
+            click.echo(f"  {label}: {json.dumps(item, default=str)}")
+    if not report.problems:
+        click.echo("The store matches its register.")
+    b = report.backup
+    if b is not None:
+        click.echo(
+            f"Backup {b.root}: {_plural(len(b.copied), 'file')} copied, "
+            f"{b.checked - len(b.copied)} checked, {len(b.deleted)} deleted, "
+            f"{b.kept_removed} removed from the store but kept."
+        )
+        for label, items in (
+            ("Deleted", b.deleted),
+            ("Repaired", b.repaired),
+            ("Problem", b.problems),
+        ):
+            for item in items:
+                click.echo(f"  {label}: {json.dumps(item, default=str)}")
+        if b.manifest:
+            click.echo(f"  Deletions logged in {b.manifest}")
+    ctx.exit(report.exit_code)
+
+
+def _parse_evaluations(values) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for v in values:
+        code, sep, run_id = v.partition("=")
+        if not sep or not code or not run_id:
+            raise click.UsageError(f"--evaluation takes SERIES=RUN_ID, not {v!r}.")
+        if code in out:
+            raise click.UsageError(f"--evaluation names {code} twice.")
+        out[code] = run_id.strip().lower()
+    return out
+
+
+def _forecast_version_command(ctx, action, name, version, dry_run, yes, as_json, **kw):
+    import json
+
+    from fafnir.ingest import forecasts as loader
+
+    if not (dry_run or yes):
+        raise click.UsageError(f"{action} needs --dry-run first, then --yes.")
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        try:
+            if action == "purge":
+                out = loader.purge_model_version(
+                    database, _forecast_store(cfg), name, version, dry_run=dry_run
+                )
+            else:
+                out = loader.promote_model_version(
+                    database, name, version, dry_run=dry_run, **kw
+                )
+        except loader.VersionRefused as exc:
+            database.rollback()
+            raise click.ClickException(str(exc)) from exc
+        if dry_run:
+            database.rollback()
+        else:
+            database.commit()
+    if as_json:
+        click.echo(json.dumps(out, indent=2, default=str))
+    elif action == "purge":
+        verb = "Would remove" if dry_run else "Removed"
+        click.echo(
+            f"{verb} {_plural(len(out['files']), 'security-level file')} of "
+            f"{out['model']} ({out['rows']} rows); run records and every table "
+            "row stay."
+        )
+        if out["live_origins"]:
+            click.echo(
+                f"  {_plural(out['live_origins'], 'live origin')} "
+                f"({out['live_from']} to {out['live_to']}) go with them: a backfill "
+                "cannot recreate a live row (ADR 0040 §3)."
+            )
+    elif not out["changed"]:
+        click.echo(f"{out['model']} is already production.")
+    else:
+        verb = "Would make" if dry_run else "Made"
+        demoted = ", ".join(out["demoted"]) or "none"
+        click.echo(f"{verb} {out['model']} production (superseded: {demoted}).")
+        for code, run_id in out["evidence"].get("evaluations", {}).items():
+            click.echo(f"  {code}: evaluation report {run_id}")
+        if "owner_review" in out["evidence"]:
+            click.echo(f"  owner's review: {out['evidence']['owner_review']}")
+        if not dry_run:
+            click.echo(f"  Recorded as ingestion run {out['ingestion_run_id']}.")
+
+
+@forecast.command("promote")
+@click.option("--model", "name", required=True, help="The model name.")
+@click.option("--version", required=True, help="The model version.")
+@click.option(
+    "--evaluation",
+    "evaluations",
+    multiple=True,
+    metavar="SERIES=RUN_ID",
+    help="A challenger series' evaluation report run (one per challenger).",
+)
+@click.option(
+    "--owner-review",
+    help="For a CMA model: the owner's recorded review (who, when, where).",
+)
+@click.option("--dry-run", is_flag=True, help="Say what would change.")
+@click.option("--yes", is_flag=True, help="Make it production.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def forecast_promote(
+    ctx, name, version, evaluations, owner_review, dry_run, yes, as_json
+):
+    """Make a published forecast model version production (an operator command).
+
+    The version must have left draft and have a loaded daily or backfill run.
+    Every challenger series needs its evaluation report's run id (norn ADR 0003
+    §6); a CMA model needs the owner's recorded review instead. The name's
+    previous production version becomes superseded, and the evidence is recorded
+    in ops.ingestion_run.
+
+    \b
+      fafnir forecast promote --model us_vol_v1 --version 2 \\
+          --evaluation sec_vol_garch_t=<run-id> --evaluation sec_vol_gjr_skewt=<run-id> \\
+          --evaluation sec_vol_har_rv=<run-id> --dry-run
+      fafnir forecast promote --model us_cma_v1 --version 1 \\
+          --owner-review "reviewed by R.T. 2027-01-04, memo 12" --yes
+    """
+    _forecast_version_command(
+        ctx,
+        "promote",
+        name,
+        version,
+        dry_run,
+        yes,
+        as_json,
+        evaluations=_parse_evaluations(evaluations),
+        owner_review=owner_review,
+    )
+
+
+@forecast.command("purge")
+@click.option("--model", "name", required=True, help="The model name.")
+@click.option("--version", required=True, help="The model version.")
+@click.option("--dry-run", is_flag=True, help="Say what would be removed.")
+@click.option("--yes", is_flag=True, help="Remove it.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def forecast_purge(ctx, name, version, dry_run, yes, as_json):
+    """Remove a forecast model version's security-level files (an operator command).
+
+    Refused for the production version and the one before it, which the retention
+    rule keeps (ADR 0038 §5). The files' rows stay with removed_at; run records,
+    designations and every Postgres result stay. The dry run counts the live
+    origins the files hold: a backfill cannot recreate a live row.
+    """
+    _forecast_version_command(ctx, "purge", name, version, dry_run, yes, as_json)
+
+
+@main.group()
+def classification():
+    """Point-in-time industry classification (ADR 0028)."""
+
+
+@classification.command("show")
+@click.argument("symbol")
+@click.option("--json", "as_json", is_flag=True, help="The intervals as JSON.")
+@click.pass_context
+def classification_show(ctx, symbol, as_json):
+    """Print one security's SIC intervals, and how each is known.
+
+    \b
+      fafnir classification show AAPL
+      fafnir classification show sid:913054
+    """
+    import json
+
+    from fafnir.db import repository as repo
+
+    with Database(ctx.obj["config"].dsn) as database:
+        if symbol.lower().startswith("sid:"):
+            try:
+                sid = int(symbol[4:])
+            except ValueError:
+                raise click.UsageError(f"not a security id: {symbol}") from None
+        else:
+            sid = repo.resolve_security_id(database, symbol.upper())
+        if sid is None:
+            raise click.ClickException(f"no security trades or traded as {symbol}")
+        rows = repo.classification_intervals_for(database, sid)
+    if as_json:
+        click.echo(json.dumps({"security_id": sid, "intervals": rows}, default=str))
+        return
+    if not rows:
+        click.echo(
+            f"security {sid}: no classification history (no CIK, or no header "
+            "landed for it: `fafnir ingest classification`)"
+        )
+        return
+    _echo_table(
+        ["SIC", "FROM", "TO", "KNOWN", "FILING", "RUN"],
+        [
+            [
+                r["code"],
+                str(r["valid_from"]),
+                str(r["valid_to"] or "open"),
+                r["knowledge_source"],
+                r["source_ref"] or "-",
+                str(r["ingestion_run_id"] or "-"),
+            ]
+            for r in rows
+        ],
+    )
+
+
+@classification.group("map")
+def classification_map():
+    """The versioned map from SIC codes to industries."""
+
+
+@classification_map.command("load")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--version", "map_version", required=True, help="e.g. ff49-v1.")
+@click.option(
+    "--format",
+    "file_format",
+    type=click.Choice(["french", "csv"]),
+    default="french",
+    show_default=True,
+    help="french: Kenneth French's Siccodes49.txt. csv: code,ff49_code,ff49_name,"
+    "model_industry (a grouped version from fu).",
+)
+@click.option(
+    "--provenance",
+    type=click.Choice(["published", "grouped", "draft"]),
+    help="Default: published for --format french, grouped for csv.",
+)
+@click.option("--description", default="", help="A line saying what this version is.")
+@click.option("--dry-run", is_flag=True, help="Parse and check; write nothing.")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def classification_map_load(
+    ctx, path, map_version, file_format, provenance, description, dry_run, as_json
+):
+    """Load a version of the SIC-to-industry map from a file.
+
+    \b
+      fafnir classification map load Siccodes49.txt --version ff49-v1 --dry-run
+      fafnir classification map load Siccodes49.txt --version ff49-v1
+
+    The published Fama-French 49 definitions come from Kenneth French's data
+    library (the "Detail for 49 Industry Portfolios" page, Siccodes49.zip). Each
+    SIC range is expanded to its codes; model_industry is the FF49 short name
+    until fu supplies a grouped version. A version never changes: the same file
+    again does nothing, another file under the same version is refused.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.ingest import classification as cls
+
+    content = Path(path).read_bytes()
+    provenance = provenance or ("published" if file_format == "french" else "grouped")
+    with Database(ctx.obj["config"].dsn) as database:
+        try:
+            result = cls.load_map(
+                database,
+                content=content,
+                source_file=Path(path).name,
+                map_version=map_version,
+                file_format=file_format,
+                provenance=provenance,
+                description=description,
+                dry_run=dry_run,
+            )
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise click.ClickException(f"{Path(path).name}: {exc}") from exc
+        database.commit()
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), sort_keys=True))
+        return
+    if result.already_loaded:
+        click.echo(f"{map_version} is already loaded from this file; nothing to do.")
+        return
+    click.echo(
+        ("Dry run: nothing written. " if dry_run else "Loaded. ")
+        + f"{map_version} ({result.provenance}): {result.codes} SIC codes in "
+        f"{result.industries} industries; sha256 {result.source_sha256[:12]}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# indicators group (ADR 0031, migration 0057)
+# ---------------------------------------------------------------------------
+# _INDICATOR_FORMAT is defined above, before `ingest indicators`.
+
+
+def _indicator_writer_options(func):
+    """The options every writing ``indicators`` command shares."""
+    for option in reversed(
+        [
+            click.option(
+                "--dry-run", is_flag=True, help="Say what would change; write nothing."
+            ),
+            click.option(
+                "--yes",
+                is_flag=True,
+                help="Apply without asking (required off a terminal).",
+            ),
+            click.option(
+                "--reason", help="Why: recorded on every event. Required to write."
+            ),
+            click.option(
+                "--by", "actor", help="Who is making the change (default: your login)."
+            ),
+            click.option(
+                "--authorised-by",
+                "authorisation",
+                help="For an agent's change: the owner's authorisation, as stated.",
+            ),
+            _INDICATOR_FORMAT,
+        ]
+    ):
+        func = option(func)
+    return func
+
+
+def _indicator_gate(dry_run: bool, yes: bool, reason: Optional[str]) -> None:
+    """Off a terminal, a writing command needs --yes or --dry-run (ADR 0031 §2):
+    nothing may stop on a prompt nobody can answer. A write needs a reason."""
+    import sys
+
+    if not dry_run and not yes and not sys.stdin.isatty():
+        raise click.UsageError(
+            "Not on a terminal: give --dry-run to see the plan, or --yes to apply it."
+        )
+    if not dry_run and not (reason and reason.strip()):
+        raise click.UsageError("--reason is required to write: it is on every event.")
+
+
+def _indicator_inventory(path: Optional[str]):
+    from pathlib import Path
+
+    from fafnir.indicators import inventory as inv
+
+    try:
+        target = Path(path) if path else inv.find_inventory()
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from exc
+    try:
+        return target, inv.load(target)
+    except FileNotFoundError as exc:
+        raise click.ClickException(f"{target}: not found") from exc
+    except inv.InventoryRefused as exc:
+        raise click.ClickException(
+            f"{target.name} is refused:\n" + "\n".join(f"  {p}" for p in exc.problems)
+        ) from exc
+
+
+def _indicator_report(
+    fmt: str, payload: dict, plan, edit: Optional[str] = None
+) -> None:
+    """Print a plan (and the inventory edit a single change needs)."""
+    import json
+
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {**payload, **plan.summary(), "inventory_edit": edit},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    head = payload.get("headline")
+    if head:
+        click.echo(head)
+    if plan.changes:
+        _echo_table(
+            ["CODE", "ACTION", "WHAT"],
+            [[c.code, c.action, _indicator_what(c)] for c in plan.changes],
+        )
+    for refusal in plan.refusals:
+        click.echo(f"REFUSED {refusal.code}: " + "; ".join(refusal.reasons))
+    if plan.not_in_file:
+        click.echo(
+            "Registered but not in the inventory (a series leaves only by purge; "
+            "retire it with retired_from instead): " + ", ".join(plan.not_in_file)
+        )
+    for note in plan.notes:
+        click.echo(f"Note: {note}")
+    counts = plan.summary()["counts"]
+    click.echo(
+        f"{counts['changes']} change(s), {counts['refused']} refused, "
+        f"{counts['unchanged']} unchanged, {counts['not_in_file']} not in the file."
+    )
+    if edit:
+        click.echo("")
+        click.echo(edit)
+
+
+def _indicator_what(change) -> str:
+    if change.action == "update":
+        return ", ".join(sorted(change.fields))
+    if change.action in ("retire", "reactivate"):
+        return "from " + change.lifecycle[0]["effective_from"]
+    if change.action == "reclassify":
+        return "; ".join(
+            f"{r['basis']} {r['panel'] or r['method']} from {r['effective_from']}"
+            for r in change.classifications
+        )
+    return f"{change.fields.get('tier')} {change.fields.get('source')}"
+
+
+def _indicator_apply(ctx, *, dry_run, yes, fmt, payload, edit=None, **event):
+    """Lock, plan, confirm, write, commit, and only then print (the commit comes
+    before the first line of output: test_cli_commit_before_output)."""
+    from fafnir.db import repository as repo
+
+    plan_of = payload.pop("_plan")
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_indicator_registry(database)
+        plan = plan_of(repo.indicator_registry_state(database))
+        events: list = []
+        apply = not dry_run and bool(plan.changes)
+        if apply and not yes:
+            _indicator_report("table", {"headline": "The plan:"}, plan)
+            click.confirm("Apply these changes?", abort=True, err=True)
+        if apply:
+            events = repo.apply_indicator_changes(database, plan.changes, **event)
+            database.commit()
+        else:
+            database.rollback()
+    payload.update(dry_run=dry_run, applied=apply, event_ids=events)
+    payload["headline"] = (
+        "Dry run: nothing written."
+        if dry_run
+        else (f"Applied {len(events)} change(s)." if apply else "Nothing to apply.")
+    )
+    if callable(edit):
+        edit = edit(plan)
+    _indicator_report(fmt, payload, plan, edit)
+    if plan.drift:
+        ctx.exit(1)
+
+
+@main.group()
+def indicators():
+    """The economic indicator registry (ADR 0031): sync it from the inventory.
+
+    \b
+    doc/indicators/inventory.toml is the desired state; `sync` applies it. The
+    single changes (add, retire, reclassify) are for an operator in a hurry and
+    print the inventory edit that must follow. `purge` is the operator's alone.
+    """
+
+
+@indicators.command("sync")
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request that reviewed the file. Required to write.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_sync(
+    ctx, path, pull_request, dry_run, yes, reason, actor, authorisation, fmt
+):
+    """Make the registry match the inventory, one event per change.
+
+    \b
+      fafnir indicators sync --dry-run
+      fafnir indicators sync --yes --pr 412 --reason "add the extended tier"
+
+    Adds new series, updates fields, retires, reactivates and reclassifies as the
+    file says, and records the file's git commit on every event. A series that
+    would be active without a lag rule and bounds, that changes an identity field,
+    or whose dated change is not after the record it follows, is refused whole;
+    the rest is applied. Nothing is deleted: a registered series missing from the
+    file is reported. Running it twice changes nothing the second time.
+
+    Exits 0 when the registry matches the file afterwards, 1 when anything was
+    refused or is registered but missing from the file.
+    """
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    if not dry_run and pull_request is None:
+        raise click.UsageError(
+            "--pr is required to write: the file is applied from a reviewed pull request."
+        )
+    target, inventory = _indicator_inventory(path)
+    commit = reg.inventory_commit(target)
+    if not dry_run and (commit.commit is None or commit.dirty):
+        raise click.ClickException(
+            f"{target} has uncommitted changes or is not committed "
+            f"({commit.problem or 'git status shows it modified'}): a sync records the "
+            "file's commit on every event, so it applies only a committed file."
+        )
+    _indicator_apply(
+        ctx,
+        dry_run=dry_run,
+        yes=yes,
+        fmt=fmt,
+        payload={
+            "command": "sync",
+            "inventory": str(target),
+            "inventory_commit": commit.commit,
+            "inventory_dirty": commit.dirty,
+            "_plan": lambda state: reg.plan_sync(inventory, state),
+        },
+        actor=actor or _os_user(),
+        command="sync",
+        reason=reason,
+        authorisation=authorisation,
+        pull_request=pull_request,
+        inventory_commit=commit.commit,
+    )
+
+
+@indicators.command("add")
+@click.argument("code")
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="The file holding the new entry. Default: the repository's.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request, if one is open.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_add(
+    ctx, code, path, pull_request, dry_run, yes, reason, actor, authorisation, fmt
+):
+    """Register one series ahead of its pull request.
+
+    \b
+      fafnir indicators add T10Y2Y --inventory ~/inventory.toml --dry-run
+
+    Reads CODE's entry from the inventory given (a working copy holding the new
+    entry), applies the same rules as sync to it alone, and prints the entry the
+    repository's inventory must then hold. The event records no commit.
+    """
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    target, inventory = _indicator_inventory(path)
+    if code not in inventory.series:
+        raise click.ClickException(f"{code} is not in {target}")
+
+    def plan_of(state):
+        if code in state.series:
+            plan = reg.Plan()
+            plan.refusals.append(
+                reg.Refusal(code, ("already registered: change it with sync",))
+            )
+            return plan
+        return reg.plan_sync(inventory, state, only=[code])
+
+    _indicator_apply(
+        ctx,
+        dry_run=dry_run,
+        yes=yes,
+        fmt=fmt,
+        payload={"command": "add", "inventory": str(target), "_plan": plan_of},
+        edit=reg.add_edit(target, code),
+        actor=actor or _os_user(),
+        command="add",
+        reason=reason,
+        authorisation=authorisation,
+        pull_request=pull_request,
+    )
+
+
+@indicators.command("retire")
+@click.argument("code")
+@click.option(
+    "--from",
+    "effective_from",
+    required=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The first date the series is retired.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request, if one is open.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_retire(
+    ctx,
+    code,
+    effective_from,
+    pull_request,
+    dry_run,
+    yes,
+    reason,
+    actor,
+    authorisation,
+    fmt,
+):
+    """Retire one series from a date: loading stops, history stays.
+
+    \b
+      fafnir indicators retire HOUST --from 2027-01-01 --reason "..." --yes
+
+    Prints the inventory edit (retired_from) the file then needs.
+    """
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    when = effective_from.date().isoformat()
+    holder: dict = {}
+
+    def plan_of(state):
+        plan, holder["edit"] = reg.plan_retire(state, code, when)
+        return plan
+
+    _indicator_apply(
+        ctx,
+        dry_run=dry_run,
+        yes=yes,
+        fmt=fmt,
+        payload={"command": "retire", "_plan": plan_of},
+        edit=lambda plan: holder.get("edit") if plan.changes else None,
+        actor=actor or _os_user(),
+        command="retire",
+        reason=reason,
+        authorisation=authorisation,
+        pull_request=pull_request,
+    )
+
+
+@indicators.command("reclassify")
+@click.argument("code")
+@click.option(
+    "--panel",
+    required=True,
+    type=click.Choice(["leading", "coincident", "lagging", "none", "label"]),
+)
+@click.option(
+    "--from",
+    "effective_from",
+    required=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The first date the new classification holds.",
+)
+@click.option(
+    "--canonical",
+    help="The record's source (CB LEI, a paper). Default: the current record's.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request, if one is open.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_reclassify(
+    ctx,
+    code,
+    panel,
+    effective_from,
+    canonical,
+    pull_request,
+    dry_run,
+    yes,
+    reason,
+    actor,
+    authorisation,
+    fmt,
+):
+    """Move one series to a panel from a date: a new canonical record.
+
+    \b
+      fafnir indicators reclassify PERMIT --panel coincident --from 2027-01-01 \\
+          --reason "..." --yes
+
+    The record before the date is kept, so a panel as of an earlier date is
+    unchanged. Prints the inventory edit the file then needs.
+    """
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    when = effective_from.date().isoformat()
+    holder: dict = {}
+
+    def plan_of(state):
+        plan, holder["edit"] = reg.plan_reclassify(state, code, panel, when, canonical)
+        return plan
+
+    _indicator_apply(
+        ctx,
+        dry_run=dry_run,
+        yes=yes,
+        fmt=fmt,
+        payload={"command": "reclassify", "_plan": plan_of},
+        edit=lambda plan: holder.get("edit") if plan.changes else None,
+        actor=actor or _os_user(),
+        command="reclassify",
+        reason=reason,
+        authorisation=authorisation,
+        pull_request=pull_request,
+    )
+
+
+@indicators.command("status")
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_status(ctx, path, fmt):
+    """The registry, and how far it is from the inventory. Writes nothing.
+
+    \b
+      fafnir indicators status
+      fafnir indicators status --format json
+
+    Lists every registered series with its state, panel of use and vintages, and
+    what `sync` would do. Exits 0 whether or not the two differ; `in_sync` (json)
+    and the last line (table) say which.
+    """
+    import json
+
+    from fafnir.db import repository as repo
+    from fafnir.indicators import registry as reg
+
+    target, inventory = _indicator_inventory(path)
+    commit = reg.inventory_commit(target)
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = repo.indicator_registry_rows(database)
+        plan = reg.plan_sync(inventory, repo.indicator_registry_state(database))
+        database.rollback()
+    in_sync = not (plan.changes or plan.drift)
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "command": "status",
+                    "inventory": str(target),
+                    "inventory_commit": commit.commit,
+                    "inventory_dirty": commit.dirty,
+                    "in_sync": in_sync,
+                    "registry": [reg.jsonable(dict(r)) for r in rows],
+                    **plan.summary(),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    if rows:
+        _echo_table(
+            [
+                "CODE",
+                "TIER",
+                "SOURCE",
+                "FREQ",
+                "STATE",
+                "FROM",
+                "PANEL",
+                "VINTAGES",
+                "LAST LOAD",
+            ],
+            [
+                [
+                    r["code"],
+                    r["tier"],
+                    r["source"],
+                    r["frequency"],
+                    r["state"],
+                    r["state_from"],
+                    r["panel"] or "-",
+                    str(r["vintages"]),
+                    (
+                        r["last_loaded_at"].isoformat(timespec="seconds")
+                        if r["last_loaded_at"]
+                        else "-"
+                    ),
+                ]
+                for r in rows
+            ],
+            right=(7,),
+        )
+    else:
+        click.echo("The registry is empty.")
+    click.echo("")
+    _indicator_report(
+        "table", {"headline": "What `fafnir indicators sync` would do:"}, plan
+    )
+    click.echo(
+        "In sync with the inventory."
+        if in_sync
+        else f"Not in sync with {target.name} ({commit.commit or 'uncommitted'})."
+    )
+
+
+@indicators.command("report")
+@click.option(
+    "--night",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The load date (US Eastern) to report on. Default: the latest nightly "
+    "indicator load.",
+)
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_report(ctx, night, path, fmt):
+    """The nightly report's indicators section. Read-only; writes nothing.
+
+    \b
+      fafnir indicators report
+      fafnir indicators report --night 2026-12-08 --format json
+
+    The night's load (the series loaded, failed or skipped, and their new
+    vintages), the releases the calendar expected that night and whether each
+    brought one, quarantined values, registry drift, the open indicator_* flags,
+    and dorq's shadow run beside the SQL checks (ADR 0035 §3-§4). Lines starting
+    "!!" are problems. Exits 0 whatever it finds; scripts/collect_facts.sh puts it
+    in the morning email (doc/nightly_report.md).
+    """
+    import json
+
+    from fafnir.db import repository as repo
+    from fafnir.dq import checks
+    from fafnir.dq import dorq as dorq_engine
+    from fafnir.dq import dorq_indicators
+    from fafnir.indicators import registry as reg
+    from fafnir.indicators import report
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        if not checks.indicator_tables_exist(database):
+            raise click.ClickException(
+                "no indicator tables: migration 0057 is not applied"
+            )
+        registry = None
+        try:
+            _, inventory = _indicator_inventory(path)
+        except click.ClickException as exc:
+            # The report still runs; it says the comparison was not made.
+            click.echo(f"!! the inventory was not read: {exc.message}", err=True)
+        else:
+            plan = reg.plan_sync(inventory, repo.indicator_registry_state(database))
+            registry = {
+                "in_sync": not (plan.changes or plan.drift),
+                "changes": len(plan.changes),
+            }
+        shadow = dorq_indicators.newest_shadow(dorq_engine.settings_from(cfg))
+        section = report.build(
+            database,
+            shadow_file=shadow,
+            night=night.date() if night else None,
+            registry=registry,
+        )
+        database.rollback()
+    if fmt == "json":
+        click.echo(json.dumps(report.jsonable(section), indent=2, sort_keys=True))
+        return
+    for line in report.render(section):
+        click.echo(line)
+
+
+@indicators.command("pilot-review")
+@click.option(
+    "--series",
+    "series",
+    help="These series, comma-separated (default: the pilot six, "
+    "PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT,T10Y3M).",
+)
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="For vintages_measured. Default: the repository's "
+    "doc/indicators/inventory.toml.",
+)
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["table", "json", "markdown"]),
+    default="table",
+    show_default=True,
+    help="json: one object on stdout; markdown: the gate's evidence, to paste "
+    "into the issue.",
+)
+@click.pass_context
+def indicators_pilot_review(ctx, series, path, fmt):
+    """The pilot review's evidence (EI-8, #343). Read-only; writes nothing.
+
+    \b
+      fafnir indicators pilot-review
+      fafnir indicators pilot-review --series PAYEMS,GDPC1 --format json
+      fafnir indicators pilot-review --format markdown > pilot-review.md
+
+    Per series and in total: the registry (lifecycle, lag rule, bounds); the
+    realtime periods stored against ALFRED's vintage dates in the latest landed
+    full-vintage document; rows and bytes in the vintage and landing tables, and
+    their linear scale-up to the core tier's 27 series (an estimate); each
+    backfill run's wall time; the open indicator_* flags and dorq's shadow
+    beside them; and three as-of reads per series, chosen by a fixed rule, with
+    the ALFRED page to check each by hand. It fetches nothing. One read-only
+    transaction, rolled back. Lines starting "!!" are problems; it exits 0
+    whatever it finds.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.dq import dorq as dorq_engine
+    from fafnir.dq import dorq_indicators
+    from fafnir.indicators import inventory as inv
+    from fafnir.indicators import pilot
+
+    cfg = ctx.obj["config"]
+    codes = _split_symbols(series) or list(pilot.PILOT_SERIES)
+    measured = None
+    try:
+        target = Path(path) if path else inv.find_inventory()
+        measured = {
+            str(e.get("code")): e.get("vintages_measured")
+            for e in inv.read_toml(target).get("series") or []
+            if isinstance(e, dict)
+        }
+    except (OSError, inv.InventoryRefused) as exc:
+        # The review still runs; it says what it could not set beside ALFRED's.
+        click.echo(f"!! the inventory was not read: {exc}", err=True)
+    with Database(cfg.dsn) as database:
+        database.execute("SET TRANSACTION READ ONLY")
+        missing = pilot.tables_ready(database)
+        if missing:
+            database.rollback()
+            raise click.ClickException(missing)
+        shadow = dorq_indicators.newest_shadow(dorq_engine.settings_from(cfg))
+        section = pilot.build(database, codes, measured=measured, shadow_file=shadow)
+        database.rollback()
+    if fmt == "json":
+        click.echo(json.dumps(pilot.jsonable(section), indent=2, sort_keys=True))
+        return
+    lines = (
+        pilot.render_markdown(section) if fmt == "markdown" else pilot.render(section)
+    )
+    for line in lines:
+        click.echo(line)
+
+
+@indicators.command("purge")
+@click.argument("code")
+@click.option(
+    "--confirm",
+    "confirm_code",
+    required=True,
+    help="CODE again: a purge cannot be undone.",
+)
+@click.option("--reason", help="Why: recorded on the purge event. Required to write.")
+@click.option(
+    "--backup-dir",
+    type=click.Path(file_okay=False),
+    help="Where the logical dumps are (default: $FAFNIR_BACKUP_DIR or /var/backups/fafnir).",
+)
+@click.option("--by", "actor", help="Who is purging (default: your login).")
+@click.option(
+    "--dry-run", is_flag=True, help="Say what would be deleted; delete nothing."
+)
+@click.option(
+    "--yes", is_flag=True, help="Purge without asking (required off a terminal)."
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_purge(
+    ctx, code, confirm_code, reason, backup_dir, actor, dry_run, yes, fmt
+):
+    """Delete a retired series and everything stored for it. The operator's alone.
+
+    \b
+      fafnir indicators purge HOUST --confirm HOUST --dry-run
+      fafnir indicators purge HOUST --confirm HOUST --reason "..." --yes
+
+    Refuses unless the series is retired, no other series takes it as an input,
+    and a logical dump of this database taken after the series' last write is in
+    the backup directory (a fafnir_*.dump file that pg_restore -l reads, naming
+    this database, created after the last write and holding the indicator
+    tables' data: scripts/backup_dump.sh writes one). Deletes its vintages, landed
+    documents, lifecycle and classification records and registry row; the events
+    stay, with a purge event. Never offered to an agent: no MCP tool reaches it,
+    and only fafnir_ingest may call core.fn_indicator_purge.
+    """
+    import json
+    import os
+    from pathlib import Path
+
+    import psycopg
+
+    from fafnir.db import repository as repo
+    from fafnir.indicators import registry as reg
+
+    if confirm_code != code:
+        raise click.UsageError(f"--confirm must repeat the code: {code}")
+    _indicator_gate(dry_run, yes, reason)
+    directory = Path(
+        backup_dir or os.environ.get("FAFNIR_BACKUP_DIR") or "/var/backups/fafnir"
+    )
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_indicator_registry(database)
+        stored = repo.indicator_registry_state(database).series.get(code)
+        if stored is None:
+            raise click.ClickException(f"{code} is not registered")
+        refusals = []
+        if stored.state != "retired":
+            refusals.append(f"{code} is {stored.state}, not retired: retire it first")
+        last = repo.indicator_last_write(database, code)
+        if last is None:
+            raise click.ClickException(
+                f"{code} has no recorded write to date a dump against"
+            )
+        dbname = database.fetchval("SELECT current_database()")
+        dump, passed = reg.find_dump(directory, dbname, last)
+        if dump is None:
+            refusals.append(
+                f"no logical dump of {dbname} taken after the last write "
+                f"({last.isoformat()}) is in {directory}; take one "
+                "(scripts/backup_dump.sh) and run this again"
+            )
+        counts = repo.indicator_purge_counts(database, code)
+        deleted = None
+        if not refusals and not dry_run:
+            if not yes:
+                click.confirm(
+                    f"Purge {code} and delete {counts}?", abort=True, err=True
+                )
+            try:
+                deleted = repo.purge_indicator(
+                    database, code, actor=actor or _os_user(), reason=reason
+                )
+            except psycopg.errors.RestrictViolation as exc:
+                raise click.ClickException(str(exc).splitlines()[0]) from exc
+            database.commit()
+        else:
+            database.rollback()
+    result = {
+        "command": "purge",
+        "code": code,
+        "dry_run": dry_run,
+        "purged": deleted is not None,
+        "would_delete": counts,
+        "deleted": deleted,
+        "dump": (
+            None
+            if dump is None
+            else {"path": dump.path, "created_at": dump.created_at.isoformat()}
+        ),
+        "dumps_passed_over": [{"file": f, "reason": r} for f, r in passed],
+        "refusals": refusals,
+    }
+    if fmt == "json":
+        click.echo(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        if dump is not None:
+            click.echo(f"Dump: {dump.path} (created {dump.created_at.isoformat()})")
+        for name, why in passed:
+            click.echo(f"Passed over {name}: {why}")
+        for refusal in refusals:
+            click.echo(f"REFUSED: {refusal}")
+        click.echo(
+            (
+                "Purged"
+                if deleted
+                else "Would delete" if not refusals else "Nothing deleted. It holds"
+            )
+            + ": "
+            + ", ".join(f"{t} {n}" for t, n in (deleted or counts).items())
+        )
+    if refusals:
+        ctx.exit(1)
+
+
+@indicators.command("nber-sync")
+@click.option(
+    "--file",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/nber_turns.toml.",
+)
+@click.option(
+    "--pr",
+    "pull_request",
+    type=click.IntRange(min=1),
+    help="The pull request that reviewed the file. Required to write.",
+)
+@_indicator_writer_options
+@click.pass_context
+def indicators_nber_sync(
+    ctx, path, pull_request, dry_run, yes, reason, actor, authorisation, fmt
+):
+    """Load NBER's turn announcement dates from the reviewed file (#383).
+
+    \b
+      fafnir indicators nber-sync --dry-run
+      fafnir indicators nber-sync --yes --pr 412 --reason "NBER's dates, read"
+
+    Adds each turn in doc/indicators/nber_turns.toml that core.nber_turn_announcement
+    lacks, with one core.nber_turn_event per turn and the file's git commit. A
+    loaded turn is never edited: a file that changes one is refused for that turn.
+    A loaded turn missing from the file is reported. Running it twice adds nothing
+    the second time. Each turn's basis is announced (a dated committee
+    announcement) or stated (a turn before 1980, known from 1980-06-03; migration
+    0060). The recession labels read as of a date use these turns (migration 0058).
+
+    Exits 0 when the table matches the file afterwards, 1 when anything was refused
+    or is loaded but missing from the file.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.db import repository as repo
+    from fafnir.indicators import nber
+    from fafnir.indicators import registry as reg
+
+    _indicator_gate(dry_run, yes, reason)
+    if not dry_run and pull_request is None:
+        raise click.UsageError(
+            "--pr is required to write: the file is loaded from a reviewed pull request."
+        )
+    try:
+        target = Path(path) if path else nber.find_turns_file()
+        turns = nber.load(target)
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except nber.TurnsRefused as exc:
+        raise click.ClickException(
+            f"{target.name} is refused:\n" + "\n".join(f"  {p}" for p in exc.problems)
+        ) from exc
+    commit = reg.inventory_commit(target)
+    if not dry_run and (commit.commit is None or commit.dirty):
+        raise click.ClickException(
+            f"{target} has uncommitted changes or is not committed "
+            f"({commit.problem or 'git status shows it modified'}): every row records "
+            "the file's commit, so only a committed file is loaded."
+        )
+    with Database(ctx.obj["config"].dsn) as database:
+        repo.lock_nber_turns(database)
+        plan = nber.plan(turns, repo.nber_turn_state(database))
+        events: list = []
+        apply = not dry_run and bool(plan.add)
+        if apply and not yes:
+            for turn in plan.add:
+                click.echo(
+                    f"add {turn.label()} known from {turn.announced_on} "
+                    f"({turn.basis})",
+                    err=True,
+                )
+            click.confirm("Load these turns?", abort=True, err=True)
+        if apply:
+            events = repo.apply_nber_turns(
+                database,
+                plan.add,
+                actor=actor or _os_user(),
+                reason=reason,
+                source_commit=commit.commit,
+                pull_request=pull_request,
+                authorisation=authorisation,
+            )
+            database.commit()
+        else:
+            database.rollback()
+    headline = (
+        "Dry run: nothing written."
+        if dry_run
+        else (f"Loaded {len(events)} turn(s)." if apply else "Nothing to load.")
+    )
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "command": "nber-sync",
+                    "file": str(target),
+                    "source_commit": commit.commit,
+                    "file_dirty": commit.dirty,
+                    "dry_run": dry_run,
+                    "applied": apply,
+                    "event_ids": events,
+                    "headline": headline,
+                    **plan.summary(),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        click.echo(headline)
+        if plan.add:
+            _echo_table(
+                ["TURN", "MONTH", "KNOWN FROM", "BASIS", "SOURCE"],
+                [
+                    [
+                        t.turn_type,
+                        f"{t.turn_month:%Y-%m}",
+                        str(t.announced_on),
+                        t.basis,
+                        t.source_ref,
+                    ]
+                    for t in plan.add
+                ],
+            )
+        for turn, why in plan.refused:
+            click.echo(f"REFUSED {turn.label()}: {why}")
+        if plan.not_in_file:
+            click.echo(
+                "Loaded but not in the file (a loaded turn is never removed): "
+                + ", ".join(t.label() for t in plan.not_in_file)
+            )
+        summary = plan.summary()
+        counts, by_basis = summary["counts"], summary["add_by_basis"]
+        click.echo(
+            f"{counts['add']} to add ({by_basis['announced']} announced, "
+            f"{by_basis['stated']} stated), {counts['refused']} refused, "
+            f"{counts['unchanged']} unchanged, {counts['not_in_file']} not in the file."
+        )
+    if plan.drift:
+        ctx.exit(1)
+
+
+@indicators.command("backfill")
+@click.option("--series", "series", help="These registered series, comma-separated.")
+@click.option(
+    "--tier",
+    type=click.Choice(["core", "extended"]),
+    help="Every active series of this tier.",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Ask dismal, check and plan; write nothing at all, not even a run row.",
+)
+@click.option(
+    "--pause",
+    type=click.FloatRange(min=0),
+    help="Seconds between dismal commands (default 1.0; FRED allows 120 requests "
+    "a minute).",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_backfill(ctx, series, tier, dry_run, pause, fmt):
+    """Load series from the start of their history. The operator's (ADR 0035 §2).
+
+    \b
+      fafnir indicators backfill --series PAYEMS,GDPC1 --dry-run
+      fafnir indicators backfill --series PAYEMS,GDPC1,ICSA,INDPRO,UMCSENT
+      fafnir indicators backfill --tier core
+
+    The same loader as `fafnir ingest indicators`, one series at a time, paced,
+    and reading each FRED series' release as well. Restartable by series: a
+    series already loaded continues from its watermark, so a backfill stopped
+    midway and run again ends with the rows an uninterrupted one writes. The
+    operator runs every production backfill; the pilot comes first (EI-8).
+    """
+    if bool(series) == bool(tier):
+        raise click.UsageError("Give --series or --tier (one of them).")
+    _run_indicator_load(
+        ctx,
+        series=series,
+        tier=tier,
+        backfill=True,
+        dry_run=dry_run,
+        pause=pause,
+        fmt=fmt,
+    )
+
+
+@indicators.command("measure-lags")
+@click.option("--series", "series", help="Inventory series, comma-separated.")
+@click.option(
+    "--tier",
+    type=click.Choice(["core", "extended"]),
+    help="Every FRED series of this tier in the inventory.",
+)
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@click.option(
+    "--document",
+    "documents",
+    multiple=True,
+    metavar="CODE=PATH",
+    help="Measure CODE from a saved `dismal fred data ID --vintages all --format "
+    "json` document instead of running dismal for it. Repeatable.",
+)
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="Run dismal for nothing: only --document files are measured, without "
+    "FRED's units, seasonal adjustment or release.",
+)
+@click.option(
+    "--pause",
+    type=click.FloatRange(min=0),
+    default=1.0,
+    show_default=True,
+    help="Seconds between dismal commands.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_measure_lags(ctx, series, tier, path, documents, offline, pause, fmt):
+    """Propose lag rules and bounds from ALFRED's vintages. Writes nothing.
+
+    \b
+      fafnir indicators measure-lags --series PAYEMS,GDPC1
+      fafnir indicators measure-lags --tier core --format json > proposals.json
+      fafnir indicators measure-lags --series PAYEMS --document PAYEMS=payems.json --offline
+
+    For each FRED series of the inventory named: every vintage (dismal fred
+    data ID --vintages all), FRED's description and its release. Prints the
+    inventory lines to add, each with its evidence: lag_rule_days (the longest
+    first-release lag since ALFRED's first vintage, plus 7 days, rounded up to a
+    week: ADR 0032 §2), bounds (every value ever published, widened by half its
+    range), release_id, units and seasonal_adjustment as FRED states them. It
+    never writes the inventory or the database, and proposes nothing it could
+    not measure. The owner reviews the edit in a pull request; then `sync`.
+
+    Exits 0 when every series got a lag rule and bounds, 1 otherwise.
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.indicators import contracts, lags
+    from fafnir.ingest.indicators import Pacer
+    from fafnir.sources import dismal
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fred import FredClient, parse_series_release, parse_vintages
+
+    if bool(series) == bool(tier):
+        raise click.UsageError("Give --series or --tier (one of them).")
+    target, inventory = _indicator_inventory(path)
+    files = {}
+    for item in documents:
+        code, sep, where = item.partition("=")
+        if not sep or not code.strip() or not where.strip():
+            raise click.UsageError(f"--document {item!r} is not CODE=PATH")
+        files[code.strip().upper()] = Path(where.strip())
+    if series:
+        codes = _split_symbols(series)
+        unknown = [c for c in codes if c not in inventory.series]
+        if unknown:
+            raise click.ClickException(f"not in {target.name}: {', '.join(unknown)}")
+    else:
+        codes = [c for c, e in inventory.series.items() if e.tier == tier]
+    stray = sorted(set(files) - set(codes))
+    if stray:
+        raise click.UsageError(
+            f"--document for a series not measured: {', '.join(stray)}"
+        )
+    client = FredClient(ctx.obj["config"].dismal_path)
+    pacer = Pacer(pause)
+    results, failed = [], False
+    for code in codes:
+        entry = inventory.series[code]
+        if entry.source != "fred":
+            results.append(
+                {
+                    "code": code,
+                    "source": entry.source,
+                    "refusals": [
+                        (
+                            "measure-lags reads ALFRED's vintages: a "
+                            f"{entry.source} series has none to measure. Set its lag rule "
+                            "and bounds by hand"
+                            if entry.source != "derived"
+                            else "derived: its availability is its inputs', so it needs no "
+                            "lag rule; its bounds are set by hand"
+                        )
+                    ],
+                    "edit": None,
+                }
+            )
+            failed = failed or entry.source != "derived"
+            continue
+        try:
+            if code in files:
+                document = dismal.read_document(
+                    files[code].read_text(encoding="utf-8"), dismal.FRED_VINTAGES
+                )
+            elif offline:
+                raise SourceError("--offline, and no --document for it")
+            else:
+                pacer()
+                document = client.vintages(entry.source_code)
+            contracts.validate_document(document)
+            info = releases = None
+            if not offline:
+                pacer()
+                info = client.series_info(entry.source_code)
+                pacer()
+                release_doc = client.series_release(entry.source_code)
+                contracts.validate_document(release_doc)
+                releases = parse_series_release(release_doc.payload, entry.source_code)
+            m = lags.measure(
+                code,
+                entry.frequency,
+                parse_vintages(document.payload, entry.source_code),
+                info=info,
+                releases=releases,
+            )
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except (SourceError, OSError, ValueError) as exc:
+            results.append(
+                {"code": code, "source": "fred", "refusals": [str(exc)], "edit": None}
+            )
+            failed = True
+            continue
+        failed = failed or m.lag_rule_days is None or m.bounds is None
+        results.append(
+            {**m.as_dict(), "source": "fred", "edit": lags.inventory_edit(m)}
+        )
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "command": "measure-lags",
+                    "inventory": str(target),
+                    "writes": "nothing",
+                    "series": results,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        click.echo(
+            f"Proposals for {target.name} (nothing written; review, edit the file, "
+            "then sync):"
+        )
+        for one in results:
+            click.echo("")
+            if one["edit"]:
+                click.echo(one["edit"])
+            else:
+                click.echo(
+                    f"# {one['code']}: NOT PROPOSED: " + "; ".join(one["refusals"])
+                )
+    if failed:
+        ctx.exit(1)
+
+
+@indicators.command("calendar")
+@click.option(
+    "--start",
+    required=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The first date, inclusive.",
+)
+@click.option(
+    "--end",
+    required=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The last date, inclusive.",
+)
+@click.option(
+    "--release",
+    "releases",
+    help="Only these FRED release ids, comma-separated (default: every release "
+    "the registry knows).",
+)
+@click.option("--dry-run", is_flag=True, help="Ask dismal and report; write nothing.")
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_calendar(ctx, start, end, releases, dry_run, fmt):
+    """Load the release calendar for an explicit range (dismal's release dates).
+
+    \b
+      fafnir indicators calendar --start 1990-01-01 --end 2026-12-31 --dry-run
+      fafnir indicators calendar --start 2026-01-01 --end 2026-12-31 --release 50
+
+    Every FRED release a registered series names, or those given: each release's
+    dates in the range, landed and parsed from landing into
+    core.indicator_release_date. A date already held stays as it is (its kind
+    included); nothing is deleted. Both dates are required: nothing is counted
+    from today. Exits 1 if any release failed.
+    """
+    import json
+
+    from fafnir.ingest import indicators as loader
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fred import FredClient
+
+    cfg = ctx.obj["config"]
+    wanted = [r.strip() for r in (releases or "").split(",") if r.strip()]
+    with Database(cfg.dsn) as database:
+        try:
+            result = loader.load_release_calendar(
+                database,
+                FredClient(cfg.dismal_path),
+                start=start.date(),
+                end=end.date(),
+                releases=wanted,
+                dry_run=dry_run,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except SourceError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if fmt == "json":
+        click.echo(json.dumps(result.as_dict(), default=str, indent=2, sort_keys=True))
+    else:
+        head = "Dry run: nothing written." if dry_run else f"Run {result.run_id}."
+        click.echo(f"{head} Release dates {result.start} .. {result.end}.")
+        if not result.releases:
+            click.echo("No release to read: no registered series names one.")
+        else:
+            _echo_table(
+                ["RELEASE", "NAME", "DATES", "NEW", "FIRST", "LAST", "NOTE"],
+                [
+                    [
+                        r.release,
+                        r.name or "-",
+                        str(r.dates),
+                        str(r.new),
+                        str(r.first or "-"),
+                        str(r.last or "-"),
+                        "FAILED: " + r.error if r.error else "",
+                    ]
+                    for r in result.releases
+                ],
+                right=(2, 3),
+            )
+    if result.failed:
+        if all(r.transient for r in result.failed):
+            raise VendorUnavailable(
+                f"FRED could not be reached for {len(result.failed)} releases"
+            )
+        ctx.exit(1)
+
+
+@indicators.command("replay")
+@click.option(
+    "--series",
+    "series",
+    help="These series, comma-separated (default: every fetched series registered).",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_replay(ctx, series, fmt):
+    """Rebuild vintages from landed documents alone and compare. Writes nothing.
+
+    \b
+      fafnir indicators replay --series PAYEMS
+      fafnir indicators replay --format json
+
+    Re-parses each series' landed dismal documents, in landing order, with the
+    loader's own rules and each load's date, and compares the rows with
+    core.indicator_vintage: the evidence that the warehouse can be rebuilt from
+    landing without a vendor call (EI-R4). Exits 0 when every series matches.
+    """
+    import json
+
+    from fafnir.db import repository as repo
+    from fafnir.ingest import indicators as loader
+
+    with Database(ctx.obj["config"].dsn) as database:
+        codes = _split_symbols(series) or [
+            r["code"]
+            for r in repo.indicator_load_targets(database, dt.date.max)
+            if r["source"] in loader.FETCHED_SOURCES
+        ]
+        results = [loader.replay_series(database, code) for code in codes]
+        database.rollback()
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {"command": "replay", "series": [r.as_dict() for r in results]},
+                default=str,
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        for r in results:
+            state = "matches" if r.matches else (r.error or "DIFFERS")
+            click.echo(
+                f"{r.code:<10} {r.documents} documents, {r.rebuilt} rows rebuilt, "
+                f"{r.stored} stored: {state}"
+            )
+            for kind in ("missing", "extra", "different"):
+                for item in getattr(r, kind):
+                    click.echo(f"  {kind}: {item}")
+    if not all(r.matches for r in results):
+        ctx.exit(1)
+
+
+@indicators.command("catalogue")
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@click.option(
+    "--check",
+    is_flag=True,
+    help="Fail when the catalogue is not what the inventory renders to.",
+)
+@click.pass_context
+def indicators_catalogue(ctx, path, check):
+    """Render doc/indicators/catalogue.md from the inventory (the docs gate runs
+    `--check`). Touches no database."""
+    from fafnir.indicators import catalogue
+
+    argv = (["--inventory", path] if path else []) + (["--check"] if check else [])
+    ctx.exit(catalogue.main(argv))
+
+
+@indicators.group("composite")
+def indicators_composite():
+    """The composites cb_style_v1 (ADR 0033 §5): compute, measure, verify.
+
+    \b
+    EI_LEADING, EI_COINCIDENT and EI_LAGGING are computed as of every date on
+    which a member gained a vintage, from what was known before it, and stored as
+    change-only derived vintages with what each computation read (migration 0062).
+    """
+
+
+_COMPOSITE_CODES = click.option(
+    "--composite",
+    "codes",
+    help="These composites, comma-separated (default: every one).",
+)
+
+
+def _composite_targets(database, codes, inventory=None):
+    from fafnir.indicators import composite as cm
+    from fafnir.indicators import composite_run as cr
+
+    try:
+        return cr.targets(database, _split_symbols(codes) or None, inventory)
+    except cm.CompositeRefused as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _composite_echo(fmt: str, command: str, results: list, headline: str) -> None:
+    import json
+
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {"command": command, "composites": [r.as_dict() for r in results]},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    click.echo(headline)
+    rows = []
+    for r in results:
+        d = r.as_dict()
+        rows.append(
+            [
+                d["code"],
+                d["computations"],
+                d["rows"],
+                d["first_as_of"] or "-",
+                d["last_as_of"] or "-",
+                f"{d['value_low'] or '-'} .. {d['value_high'] or '-'}",
+                (" .. ".join(d["proposed_bounds"]) if d["proposed_bounds"] else "-"),
+                d["base"] or "-",
+            ]
+        )
+    _echo_table(
+        ["CODE", "AS-OF DATES", "ROWS", "FROM", "THROUGH", "VALUES", "BOUNDS", "BASE"],
+        rows,
+        right=(1, 2),
+    )
+
+
+@indicators_composite.command("update")
+@_COMPOSITE_CODES
+@click.option(
+    "--as-of",
+    "as_of",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="Compute as of dates up to this one (default: every date an input gained "
+    "a vintage).",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Compute and report; write nothing at all, not even a run row.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_composite_update(ctx, codes, as_of, dry_run, fmt):
+    """Compute the composites as of every new date, and store what changed.
+
+    \b
+      fafnir indicators composite update --dry-run
+      fafnir indicators composite update
+      fafnir indicators composite update --composite EI_LEADING --as-of 2026-12-11
+
+    For each registered composite, every date after its last computation on which
+    a member gained a vintage is a computation: the composite as known that day,
+    from the vintages available before it, stored as the months whose value or
+    members present changed. The first run computes the whole history. A
+    composite the inventory lists and the registry does not is refused: measure
+    it, set its bounds and sync it first. Exits 0.
+    """
+    from fafnir.indicators import composite as cm
+    from fafnir.indicators import composite_run as cr
+    from fafnir.ingest.runlog import RunLog
+
+    day = as_of.date() if as_of else None
+    dsn = ctx.obj["config"].dsn
+    results = []
+    with Database(dsn) as database, Database(dsn) as reader:
+        targets = _composite_targets(database, codes)
+        if not targets:
+            raise click.ClickException("No composite is registered.")
+        try:
+            if dry_run:
+                for t in targets:
+                    results.append(cr.run(database, reader, t, as_of=day, dry_run=True))
+            else:
+                params = {"composites": [t.spec.code for t in targets], "as_of": day}
+                with RunLog(
+                    database,
+                    cr.RUN_SOURCE,
+                    cr.RUN_ENDPOINT,
+                    params=params,
+                    window_to=day,
+                ) as log:
+                    for t in targets:
+                        r = cr.run(database, reader, t, as_of=day, run_log=log)
+                        results.append(r)
+                        log.symbols_requested += 1
+                        params[t.spec.code] = r.as_dict()
+        except cm.CompositeRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+    _composite_echo(
+        fmt,
+        "composite update",
+        results,
+        "Dry run: nothing written." if dry_run else "Stored:",
+    )
+
+
+@indicators_composite.command("measure")
+@_COMPOSITE_CODES
+@click.option(
+    "--inventory",
+    "path",
+    type=click.Path(dir_okay=False),
+    help="Default: the repository's doc/indicators/inventory.toml.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_composite_measure(ctx, codes, path, fmt):
+    """Compute each composite's whole history, write nothing, and propose bounds.
+
+    \b
+      fafnir indicators composite measure
+      fafnir indicators composite measure --composite EI_LAGGING --format json
+
+    For a composite the inventory lists, registered or not: the same computation
+    `update` makes, from every vintage loaded, with the range of the values it
+    would store and the bounds measure-lags' rule gives for them (the range
+    widened by half of it each way, to a round step). The bounds go into the
+    inventory by a reviewed pull request; `sync` then registers the composite.
+    """
+    from fafnir.indicators import composite as cm
+    from fafnir.indicators import composite_run as cr
+
+    _, inventory = _indicator_inventory(path)
+    dsn = ctx.obj["config"].dsn
+    results = []
+    with Database(dsn) as database, Database(dsn) as reader:
+        targets = _composite_targets(database, codes, inventory)
+        try:
+            for t in targets:
+                results.append(cr.run(database, reader, t, measure=True))
+        except cm.CompositeRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+    _composite_echo(fmt, "composite measure", results, "Measured (nothing written):")
+
+
+@indicators_composite.command("rebuild")
+@_COMPOSITE_CODES
+@click.option(
+    "--verify",
+    is_flag=True,
+    help="Recompute every stored computation and compare (required).",
+)
+@click.option(
+    "--no-flag",
+    is_flag=True,
+    help="Report a mismatch without writing the DQ flag.",
+)
+@_INDICATOR_FORMAT
+@click.pass_context
+def indicators_composite_rebuild(ctx, codes, verify, no_flag, fmt):
+    """Recompute the stored composites from the vintage table and compare.
+
+    \b
+      fafnir indicators composite rebuild --verify
+      fafnir indicators composite rebuild --verify --composite EI_LEADING
+
+    Each stored computation is rebuilt from the set its rule names (its inputs'
+    vintages available before its date, up to its high-water marks) and compared
+    with what is stored: the rows, members present, base and the counts of what
+    was read, and that no date an input gained a vintage lacks a computation. A
+    difference is an indicator_composite_mismatch flag (error), once per
+    composite and first date. Nothing is rewritten: the vintages are append-only,
+    and a change of method is a new derivation version. Exits 0 when every
+    composite matches, 1 otherwise.
+    """
+    import json
+
+    from fafnir.indicators import composite as cm
+    from fafnir.indicators import composite_run as cr
+
+    if not verify:
+        raise click.UsageError(
+            "Give --verify: the stored vintages are append-only, so a rebuild only "
+            "compares; a change of method is a new derivation version."
+        )
+    dsn = ctx.obj["config"].dsn
+    results = []
+    flagged = []
+    with (
+        Database(dsn) as database,
+        Database(dsn) as r1,
+        Database(dsn) as r2,
+        Database(dsn) as r3,
+    ):
+        targets = _composite_targets(database, codes)
+        try:
+            for t in targets:
+                result = cr.verify(database, (r1, r2, r3), t)
+                results.append(result)
+                if not no_flag and cr.flag(database, result):
+                    flagged.append(result.code)
+        except cm.CompositeRefused as exc:
+            raise click.ClickException(str(exc)) from exc
+        database.commit()
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "command": "composite rebuild --verify",
+                    "composites": [r.as_dict() for r in results],
+                    "flagged": flagged,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        for r in results:
+            state = (
+                "matches"
+                if r.matches
+                else (
+                    f"{r.mismatches} difference(s) on {r.mismatching_dates} date(s), "
+                    f"first {r.first_mismatch}"
+                )
+            )
+            click.echo(
+                f"{r.code:<14} v{r.version} {r.computations} computations, "
+                f"{r.rows} rows: {state}"
+            )
+            for m in r.detail:
+                click.echo(f"  {json.dumps(m.as_dict(), sort_keys=True)}")
+        if flagged:
+            click.echo(f"Flagged ({cr.CHECK}): {', '.join(flagged)}")
+    if not all(r.matches for r in results):
+        ctx.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# fafnir regime (ADR 0036; EI-14)
+# ---------------------------------------------------------------------------
+@main.group()
+def regime():
+    """The business-cycle regime model's runs, loaded from fu (ADR 0036).
+
+    fu estimates the model and writes a run artifact; fafnir loads it. What is
+    stored is the filtered probability of the run's reference month as known at its
+    as-of date: a filtered probability, not a forecast (EI-R15).
+    """
+
+
+@regime.command("load")
+@click.argument(
+    "artifact", type=click.Path(exists=True, file_okay=False, path_type=str)
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Validate, repeat the input read and check; write nothing.",
+)
+@click.option("--json", "as_json", is_flag=True, help="The result as one JSON object.")
+@click.pass_context
+def regime_load(ctx, artifact, dry_run, as_json):
+    """Load one fu regime run artifact into core.regime_*.
+
+    \b
+      fafnir regime load /var/fafnir/regime-artifacts/<run_id> --dry-run
+      fafnir regime load /var/fafnir/regime-artifacts/<run_id>
+
+    Validate the manifest against the regime contract (a converged run, the model
+    document's hash, exactly probability.parquet and parameter.parquet, the
+    reference month's probabilities alone), check the model against the registry,
+    repeat the composite read as of the run's date and require the same rows
+    (regime_input_mismatch), check the probabilities (regime_probability_invalid),
+    then register a new model version and record the run in one transaction (ADR
+    0036 §3). A run already loaded is not loaded again; the same run_id from a
+    different manifest is refused.
+
+    \b
+    Exit status (fu's table, as `fafnir factor load`):
+      0  loaded, or already loaded
+      1  unexpected error
+      2  usage error
+      3  the artifact failed validation, or conflicts with the registry
+      4  a regime DQ check refused it; its flag is written
+    """
+    import json
+
+    from fafnir.regime import load as loader
+
+    cfg = ctx.obj["config"]
+    result = loader.load_regime_artifact(cfg.dsn, artifact, dry_run=dry_run)
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), indent=2, default=str))
+    else:
+        click.echo(result.message, err=result.exit_code != 0)
+        for c in result.conditions:
+            click.echo(
+                f"  error  {c['check']}  {json.dumps(c['detail'], default=str)}",
+                err=result.exit_code != 0,
+            )
+    ctx.exit(result.exit_code)
+
+
+@regime.command("nightly")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Print the plan; run nothing and write no summary.",
+)
+@click.option(
+    "--today",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="Plan as of this date (default: today, US Eastern).",
+)
+@click.option("--json", "as_json", is_flag=True, help="The summary as one JSON object.")
+@click.pass_context
+def regime_nightly(ctx, dry_run, today, as_json):
+    """The nightly regime step: plan, fu regime compute, load (ADR 0036 §4).
+
+    \b
+      fafnir regime nightly --dry-run      # what tonight would compute
+      fafnir regime nightly                # scripts/regime_update.sh runs this
+
+    Computes the published regime model in [regime] model_file as of each date its
+    input composite's usable vintage changed after its last daily or backfill run,
+    up to today (the day after each vintage's available_on), and loads each run.
+    Most nights a composite gains no vintage and nothing is computed. Writes
+    <log_dir>/regime-nightly.json (the latest) and a line of regime-nightly.jsonl.
+    Every probability is a filtered probability; not a forecast.
+
+    \b
+    Exit status (fu's table, as `fafnir factor nightly`):
+      0  loaded; nothing to do; [regime] model_file not set
+      1  unexpected error; the model has no loaded history, or a gap longer than
+         [regime] nightly_max_runs (a backfill, by its runbook)
+      2  the step is not configured ([factor] fu_dsn, fu_bin; a model file that
+         cannot be read)
+      3  the model file is a draft, was edited, or is not the version fafnir
+         registered; or fu or the loader refused the input
+      4  a refused estimate, an output invariant, or a regime DQ check failed;
+         nothing more was loaded
+    """
+    import json
+
+    from fafnir.ingest.rates import eastern_today
+    from fafnir.regime import nightly
+
+    cfg = ctx.obj["config"]
+    day = today.date() if today else eastern_today()
+    summary = nightly.run(cfg, day, dry_run=dry_run)
+    if not dry_run:
+        summary["summary_path"] = str(nightly.write_summary(summary, cfg.log_dir))
+    if as_json:
+        click.echo(json.dumps(summary, indent=2, default=nightly._default))
+    else:
+        click.echo(f"Status   : {summary['status']} (exit {summary['exit_code']})")
+        if summary.get("model"):
+            m = summary["model"]
+            click.echo(f"Model    : {m['name']}@{m['version']}")
+        plan = summary.get("plan") or {}
+        dates = plan.get("as_of_dates") or []
+        click.echo(
+            f"As of    : {', '.join(str(d) for d in dates) or '-'}; last run as of "
+            f"{plan.get('last_as_of') or '-'}; latest vintage known "
+            f"{plan.get('latest_available_on') or '-'}"
+        )
+        for note in plan.get("notes") or []:
+            click.echo(f"  note: {note}")
+        for r in summary["runs"]:
+            load = r.get("load") or {}
+            click.echo(
+                f"Run      : as of {r['as_of']}: {r.get('run_id') or '-'} "
+                f"{load.get('status') or 'not loaded'}"
+            )
+        for alert in summary["alerts"]:
+            click.echo(f"!! {alert}", err=True)
+    ctx.exit(summary["exit_code"])
+
+
+@regime.command("status")
+@click.option("--json", "as_json", is_flag=True, help="The status as one JSON object.")
+@click.pass_context
+def regime_status(ctx, as_json):
+    """The regime runs' health, for the morning report.
+
+    Each registered regime model's latest real-time row (the reference month's
+    filtered probability; not a forecast), the open regime flags, and the last
+    nightly step's outcome. Lines starting "!!" are problems. Read-only; exits 0
+    whatever it finds.
+    """
+    import json
+
+    from fafnir.ingest.rates import eastern_today
+    from fafnir.regime import nightly
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        report = nightly.status(database, cfg, eastern_today())
+    if as_json:
+        click.echo(json.dumps(report, indent=2, default=nightly._default))
+        return
+    click.echo(f"Model file        : {report['model_file'] or 'not set'}")
+    if not report["models"]:
+        click.echo("Regime models     : none loaded")
+    for m in report["models"]:
+        latest = m.get("latest")
+        if latest:
+            probs = ", ".join(
+                f"{k} {v:.3f}" for k, v in latest["filtered_probability"].items()
+            )
+            row = (
+                f"as of {latest['as_of']}, {latest['reference_month']}: {probs} "
+                "(filtered probability; not a forecast)"
+            )
+        else:
+            row = "no real-time row"
+        click.echo(f"Model {m['name']}@{m['version']} : {m['runs']} run(s); {row}")
+    flags = ", ".join(
+        f"{f['check_name']} {f['severity']} {f['flags']}"
+        for f in report["open_regime_flags"]
+    )
+    click.echo(f"Open regime flags : {flags or 'none'}")
+    last = report["last_nightly"]
+    click.echo(
+        "Last nightly step : "
+        + (
+            f"{last.get('status')} (exit {last.get('exit_code')}) at "
+            f"{last.get('finished_at')}"
+            if last
+            else "none on record"
+        )
+    )
+    for problem in report["problems"]:
+        click.echo(f"!! {problem}")
 
 
 if __name__ == "__main__":

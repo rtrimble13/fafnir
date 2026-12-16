@@ -168,6 +168,7 @@ peer authentication apply.
 | `~claude/.claude/settings.json` | [`etc/agent/claude-settings.json.example`](../etc/agent/claude-settings.json.example) | the permission boundary |
 | `~claude/.dukrc` | [`etc/agent/dukrc.example`](../etc/agent/dukrc.example) | `duk -S db` spot checks as `claude_app` |
 | the `fafnir-dba` skill | `.claude/skills/fafnir-dba/` in the checkout | the triage playbooks and standing rules |
+| the `fafnir-factors` skill | `.claude/skills/fafnir-factors/` in the checkout | the nightly factor step: the daily check, triage, and which commands are the operator's |
 
 **Do not give the `claude` user a `~/.fafnirrc`.** The deployment's names
 `fafnir_ingest`, the write role; a copy would hand the agent the write identity
@@ -193,17 +194,51 @@ ADR 0008) only the first group. A tool the profile lacks does not exist on it
 | `resolve_symbol` | read | a ticker, identifier, `TICKER@date` or name to one security |
 | `price_history` | read | daily OHLCV, raw or adjusted (say which) |
 | `market_cap_history` | read | daily market cap of up to 1,000 securities, with the count, share factor and filing behind each (`duk mc --exact`; never adjusted) |
-| `screen_securities`, `list_sectors`, `list_industries` | read | `mart.security_latest`, `ref.*`; the lists carry `security_count` (actively trading) and, for an industry, the `sector_name` its securities are classified in |
+| `screen_securities`, `list_sectors`, `list_industries` | read | `mart.security_latest`, `ref.*`; the lists carry `security_count` (actively trading) and, for an industry, the `sector_name` its securities are classified in. A screened row carries `feedFrozenOn` when no vendor feeds the security (ADR 0020): it trades, but its bars stop there |
 | `security_profile` | read | everything held on one security |
 | `dq_summary` | read | the open DQ flags of one security, without detail |
 | `statements_as_of` | read | one statement of one security, every period as known on `as_of` (#107) |
 | `factor_row` | read | one security's factor-panel row, latest or at a month-end (#107) |
+| `factor_screen` | read | the whole universe on the factor panel, as known on a date, with structured filters, ranks within a group, a sort and a funnel (`duk sc`; [below](#screening-the-universe)) |
 | `ticker_history` | read | which security a ticker named and when, or every ticker a security held (`duk th`) |
 | `corporate_actions` | read | one security's splits and cash dividends by ex-date, exact decimals (`duk ca`) |
 | `trading_calendar` | read | which venues have a calendar, or one venue's sessions over a range (`duk tc`) |
+| `treasury_rates` | read | the stored Treasury curve by date and tenor, as of a date if asked (`duk yc -S db`); with `risk_free`, the 3-month bill rate published before each session and the session's risk-free return, with a lineage block (ADR 0027) |
+| `factor_models` | read | the factor registry: each model version's factors in position order, with status, configuration hash and first fully observed dates (`duk factor models`) |
+| `factor_exposures` | read | factor exposures per security and session, or a date's cross-section: each style's final and transformed exposure and whether it was imputed; `raw` for the descriptors; with a provenance block naming the model version, runs and notes (`duk factor exposures`) |
+| `factor_returns` | read | factor returns per session with standard errors and t-statistics, optionally compounded (`duk factor returns`) |
+| `factor_covariance` | read | the factor covariance or correlation matrix in force on a date, labelled (`duk factor covariance`) |
+| `macro_catalogue` | read | the indicator registry: each series' title, units, frequency, panel and state now, coverage and licence; `details` adds the classification records with their evidence and the lifecycle records (`duk macro series`) |
+| `macro_panel` | read | a panel's indicators as of a date or latest (one is required), on a grid, transformed; decimal text, with a lineage block (`duk macro panel`; [below](#economic-indicators)) |
+| `macro_series` | read | one indicator the same way (`duk macro obs`), or with `vintages` its revision history (`duk macro vintages`) |
+| `macro_calendar` | read | release dates in an explicit range, with each release's series (`duk macro calendar`) |
+| `macro_regime` | read | the business-cycle regime model: a filtered probability, not a forecast, of contraction and expansion for the latest observed month as known on each date; the real-time path or the last run (`duk macro regime`). Never project it forward |
 | `dq_queue`, `dq_triage`, `dq_totals` | ops | the DQ queue with detail and history |
+| `macro_registry_status`, `macro_ingestion_runs`, `macro_dq` | ops | the indicators' record: each series' state, last availability and age, and licence as served; the indicator loads; the `indicator_*` flags |
 | `ingestion_runs`, `watermarks`, `landing_payload`, `sharadar_files` | ops | the operational record |
 | `schema_state`, `sql_read` | ops | migrations; free-form read-only SQL |
+
+### Economic indicators
+
+The `macro_*` tools are `duk macro`'s reads ([indicators.md](indicators.md)). Two
+things differ from the command line, both on purpose:
+
+- **No default time.** `macro_panel` and `macro_series` take `as_of` (what was
+  known before that session: a backtest's answer) or `latest=true` (the revised
+  history), and refuse neither and both. The CLI's latest-by-default is for a
+  person at a terminal; an agent states what it means. Read `lineage.as_of` back.
+- **Third-party series are withheld** unless the server was started with
+  `--third-party` (ADR 0034 §4: the owner's own use only). A withheld series is
+  named in `lineage.withheld`; say so in an answer rather than treating it as
+  missing data. No tool takes an argument for it: the server's command line
+  decides. Add `--third-party` to the `args` of `.mcp.json` only for the owner's
+  own agent.
+
+Values are decimal text exactly as stored. A row's `strict_gap` is a gap (nothing
+was known then), never a zero; `dated_by_rule` marks back history dated by the
+series' lag rule; `hindsight` marks a recession label no announced turn decided.
+None of the tools changes the registry: that is `fafnir indicators`, reviewed
+(`test/fafnir_mcp/test_profiles.py` holds the tools to it).
 
 ### Fundamentals
 
@@ -217,6 +252,28 @@ same reads ([duk.md](duk.md#fs-and-fa--statements-and-factors-point-in-time)).
   primary class, named in `statements_of`.
 - **Empty answers.** `factors: null` comes with a note saying why: the security did
   not trade in the week to that date, or the date is before 1998.
+
+### Screening the universe
+
+`factor_screen` is `duk sc`'s read, `cross_section`
+([duk.md](duk.md#sc--screen-the-universe-point-in-time)), so an agent and a person
+screening alike get the same rows.
+- **Point in time.** With `as_of`, the panel's month-end on or before it, every input as
+  known then; without it, the latest snapshot. There is no exact-date or lagged screen
+  here: both compute the whole cross-section on read, seconds a call, so they are
+  `duk sc --exact-date` / `--lag` over a direct database connection only.
+- **Structured, never SQL.** `where` is a list of `{column, op, value}` (`>`, `>=`, `<`,
+  `<=`), ANDed; `sort` is a list of `{column, descending}`. Every column is checked
+  against an allowlist before a connection opens, with the nearest names on a miss.
+- **A shortlist and a funnel.** The limit is 50 unless asked, up to 5,000. `matched` is
+  the count before the limit, and `funnel` says how many securities each step removed,
+  and how many of those for holding NULL.
+- **Today's state is refused historically.** Classification, `dq_open_flags`,
+  `feed_frozen_on` and `delisted_date` are today's. The last three are refused as a
+  filter or sort with `as_of`, since that would select on the future; classification
+  cannot be, and the `note` says so.
+- **No scores.** `pct` adds a percentile within the sector, the industry or the
+  universe; composites, z-scores and winsorizing are the caller's.
 
 ### Screens and dead issuers
 

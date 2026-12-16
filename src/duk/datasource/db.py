@@ -16,17 +16,85 @@ migration 0020. Add a ``mart`` view instead.
 
 from __future__ import annotations
 
+import difflib
+import functools
 from datetime import date, datetime, timedelta
-from typing import Any, Optional
+from decimal import Decimal, InvalidOperation
+from typing import Any, Callable, Optional
 
 from duk import identifiers
 from duk._deferred import pandas as pd
 from duk.datasource.base import (
     RESAMPLE_RULES,
+    ApiAddress,
     DataSourceError,
     shape_price_dataframe,
 )
 from duk.date_utils import get_api_date_range
+
+#: Every read of this module by name, as written below (no dispatch): what the
+#: fafnir HTTP API serves, and all it serves (ADR 0021). Filled by :func:`_served`.
+SERVED_READS: dict[str, Callable] = {}
+
+
+def _served(
+    fn: Optional[Callable] = None,
+    *,
+    guard: Optional[Callable[[dict], None]] = None,
+    check: Optional[Callable[[Any], None]] = None,
+) -> Callable:
+    """Mark a read as one the warehouse answers over either transport.
+
+    Called with a libpq DSN, the read runs here, against PostgreSQL. Called with
+    an :class:`ApiAddress`, the same call is made of the host's HTTP API, which
+    runs this same function there and returns what it returned
+    (``duk.datasource.remote``). So a command reads identically over both, and a
+    read added to this module is served by decorating it: the server's surface is
+    this registry, and cannot differ from what the client asks for.
+
+    ``guard``, given the call's arguments, raises DataSourceError for a call the
+    warehouse answers only over a direct connection. The registry holds the read
+    behind it, so the API refuses such a call whoever sends it; the client runs it
+    too, before anything crosses the network. A DSN call never meets it.
+
+    ``check``, given what the read returned, raises DataSourceError for an answer
+    the API will not send (one too large to build as a JSON body, when its size
+    cannot be told from the arguments). The registry holds it, so it runs on the
+    server only, after the read and before anything is encoded; neither a DSN
+    call nor the client meets it.
+
+    Only whole reads are marked. The helpers that take a cursor stay local to
+    whichever side is holding the connection.
+    """
+    if fn is None:
+        return lambda f: _served(f, guard=guard, check=check)
+
+    if guard is None and check is None:
+        SERVED_READS[fn.__name__] = fn
+    else:
+
+        @functools.wraps(fn)
+        def guarded(**kwargs):
+            if guard is not None:
+                guard(kwargs)
+            result = fn(**kwargs)
+            if check is not None:
+                check(result)
+            return result
+
+        SERVED_READS[fn.__name__] = guarded
+
+    @functools.wraps(fn)
+    def read(*, dsn: str, **kwargs):
+        if isinstance(dsn, ApiAddress):
+            from duk.datasource import remote
+
+            if guard is not None:
+                guard(kwargs)
+            return remote.call(dsn, fn.__name__, kwargs)
+        return fn(dsn=dsn, **kwargs)
+
+    return read
 
 
 def _parse_date(value: Optional[str | date], label: str) -> Optional[date]:
@@ -49,8 +117,9 @@ def _parse_date(value: Optional[str | date], label: str) -> Optional[date]:
 def _connect(dsn: str):
     if not dsn:
         raise DataSourceError(
-            "db source selected but no DSN configured. Set FAFNIR_DSN or "
-            "[database].dsn in ~/.dukrc, or use --source live."
+            "db source selected but no warehouse configured. Set FAFNIR_DSN or "
+            "[database].dsn in ~/.dukrc (or FAFNIR_API_URL / [api].fafnir_url for "
+            "the HTTP API), or use --source fmp."
         )
     try:
         import psycopg
@@ -242,12 +311,14 @@ _TICKER_PERIODS_SQL = """
 """
 
 
+@_served
 def ticker_periods(*, dsn: str, symbol: str) -> list[dict]:
     """The securities that have traded under ``symbol``, newest first."""
     with _connect(dsn) as conn, conn.cursor() as cur:
         return _rows(cur, _TICKER_PERIODS_SQL, (symbol.upper(),))
 
 
+@_served
 def resolve_identifier(*, dsn: str, identifier: identifiers.Identifier) -> list[dict]:
     """`_resolve_by_identifier` with its own connection, for callers outside a cursor."""
     with _connect(dsn) as conn, conn.cursor() as cur:
@@ -295,6 +366,7 @@ def _daily_bars(
     return rows
 
 
+@_served
 def exact_bars(
     *,
     dsn: str,
@@ -339,6 +411,7 @@ def exact_bars(
     return rows
 
 
+@_served
 def price_history(
     *,
     dsn: str,
@@ -478,6 +551,7 @@ def _market_caps(cur, security_ids, start, end) -> list[dict]:
     return [dict(r) for r in cur.fetchall()]
 
 
+@_served
 def resolve_symbols(*, dsn: str, symbols: list[str]) -> dict[str, Optional[int]]:
     """Each ticker's ``security_id`` by the resolution ladder (None: not found), on
     one connection: a constituent list is hundreds of tickers."""
@@ -498,6 +572,7 @@ def _limited(rows: list, limit: Optional[int], start_date, end_date) -> list:
     )
 
 
+@_served
 def market_cap_rows(
     *,
     dsn: str,
@@ -536,6 +611,7 @@ def market_cap_rows(
     return out
 
 
+@_served
 def market_cap_history(
     *,
     dsn: str,
@@ -583,6 +659,7 @@ def market_cap_history(
     return pd.concat(pieces, ignore_index=True)[columns]
 
 
+@_served
 def issuer_class(*, dsn: str, security_id: int) -> Optional[dict]:
     """The issuer's share class that holds the statements, when ``security_id``
     holds none of its own (a secondary class: GOOG answered by GOOGL), else None.
@@ -636,7 +713,8 @@ def _screen_clauses(
         if ignored.get(key) is not None:
             raise DataSourceError(
                 f"{flag} cannot be screened in the warehouse: mart.security_latest "
-                "carries no dividend. Use -S fmp, or screen without it."
+                "carries no dividend. Screen the factor panel's trailing yield "
+                'instead: duk sc --where "dividend_yield_ttm > 0.03".'
             )
     clauses: list[str] = ["1=1"]
     params: list[Any] = []
@@ -687,6 +765,7 @@ def _screen_clauses(
     return clauses, params
 
 
+@_served
 def screen(*, dsn: str, limit: Optional[int] = None, **filters) -> pd.DataFrame:
     """Screen securities from mart.security_latest. Mirrors the live screener columns.
 
@@ -699,11 +778,17 @@ def screen(*, dsn: str, limit: Optional[int] = None, **filters) -> pd.DataFrame:
     filter is refused (:data:`UNSUPPORTED_SCREEN_FILTERS`), not ignored.
     """
     clauses, params = _screen_clauses(**filters)
+    # feedFrozenOn is fafnir's own column (ADR 0020): the last session the
+    # warehouse holds for a security no vendor feeds. Read through the profile
+    # view, which the screener's role can see; the snapshot has no such column.
     sql = (
         'SELECT symbol, company_name AS "companyName", market_cap_usd AS "marketCap", '
         "sector_name AS sector, industry_name AS industry, beta, last_close AS price, "
-        "last_volume AS volume, exchange_code AS exchange, country "
-        f"FROM mart.security_latest WHERE {' AND '.join(clauses)} ORDER BY symbol"
+        "last_volume AS volume, exchange_code AS exchange, country, "
+        'fz.feed_frozen_on AS "feedFrozenOn" '
+        "FROM mart.security_latest "
+        "LEFT JOIN (SELECT security_id, feed_frozen_on FROM mart.v_security_profile) fz "
+        f"USING (security_id) WHERE {' AND '.join(clauses)} ORDER BY symbol"
     )
     if limit:
         sql += f" LIMIT {int(limit)}"
@@ -714,6 +799,7 @@ def screen(*, dsn: str, limit: Optional[int] = None, **filters) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+@_served
 def sector_names(*, dsn: str) -> list[str]:
     """Every sector name the warehouse knows (``ref.sector``), alphabetically."""
     with _connect(dsn) as conn, conn.cursor() as cur:
@@ -721,6 +807,7 @@ def sector_names(*, dsn: str) -> list[str]:
         return [r["sector_name"] for r in cur.fetchall()]
 
 
+@_served
 def industry_names(*, dsn: str) -> list[str]:
     """Every industry name the warehouse knows (``ref.industry``), alphabetically."""
     with _connect(dsn) as conn, conn.cursor() as cur:
@@ -784,6 +871,7 @@ def _counted(
     return frame
 
 
+@_served
 def list_sectors(*, dsn: str, **filters) -> pd.DataFrame:
     """Sectors with ``security_count``: how many securities a screen with
     ``filters`` returns in each (actively trading by default, as :func:`screen`).
@@ -795,6 +883,7 @@ def list_sectors(*, dsn: str, **filters) -> pd.DataFrame:
     return _counted(dsn, _SECTOR_COUNT_SQL, "sector_name", scoped, filters)
 
 
+@_served
 def list_industries(*, dsn: str, **filters) -> pd.DataFrame:
     """Industries with the ``sector_name`` their securities are classified in and
     ``security_count``, scoped by ``filters`` as :func:`list_sectors` is. With a
@@ -803,6 +892,7 @@ def list_industries(*, dsn: str, **filters) -> pd.DataFrame:
     return _counted(dsn, _INDUSTRY_COUNT_SQL, "industry_name", scoped, filters)
 
 
+@_served
 def list_actively_trading(*, dsn: str, limit: Optional[int] = None) -> pd.DataFrame:
     sql = (
         "SELECT symbol, company_name AS name FROM mart.security_latest "
@@ -866,6 +956,7 @@ NAME_CANDIDATE_LIMIT = 20
 _STATS_LOOKBACK_DAYS = 5 * 366
 
 
+@_served
 def resolve_company(*, dsn: str, query: str) -> list[dict]:
     """Resolve a ticker, an identifier or a company name to candidate securities.
 
@@ -941,6 +1032,7 @@ def _fundamentals(cur, security_id: int) -> Optional[dict]:
     return dict(found) if found else None
 
 
+@_served
 def company_summary(*, dsn: str, security_id: int) -> dict:
     """Assemble the raw facts behind `duk ls <company>`.
 
@@ -1095,6 +1187,7 @@ def _statements_of(cur, security_id: int) -> Optional[dict]:
     return found[0] if len(found) == 1 else None
 
 
+@_served
 def statements(
     *,
     dsn: str,
@@ -1155,6 +1248,7 @@ def statements(
     return out
 
 
+@_served
 def factor_row(
     *,
     dsn: str,
@@ -1218,6 +1312,841 @@ def factor_row(
 
 
 # ---------------------------------------------------------------------------
+# The cross-sectional screen (`duk sc`, MCP `factor_screen`; doc/plans/duk-screen.md)
+# ---------------------------------------------------------------------------
+
+#: How a screen may use a column. Every column it can return is exactly one of:
+#: returned, sorted and selected but never compared (``identity``); a number to
+#: filter, rank and sort on (``filterable``); or today's state, shown always but
+#: filtered or sorted on only in the latest snapshot (``context``), because a
+#: historical screen that selected on it would select on the future.
+IDENTITY = "identity"
+FILTERABLE = "filterable"
+CONTEXT = "context"
+
+#: Every column of ``mart.fn_fundamental_snapshot``, in the function's order. A test
+#: reads the function's columns from the catalog and fails while one is not here,
+#: and while one here is not there: a new panel column cannot reach a screen, or be
+#: missing from one, unnoticed.
+PANEL_COLUMNS: dict[str, str] = {
+    "security_id": IDENTITY,
+    "as_of_date": IDENTITY,
+    "exchange_code": IDENTITY,
+    "sector_name": IDENTITY,
+    "industry_name": IDENTITY,
+    "trading_currency": IDENTITY,
+    "reported_currency": IDENTITY,
+    "currency_mismatch": IDENTITY,
+    "basis": IDENTITY,
+    "fiscal_date": IDENTITY,
+    "fiscal_year": IDENTITY,
+    "fiscal_period": IDENTITY,
+    "known_from": IDENTITY,
+    "knowledge_source": IDENTITY,
+    "days_since_filing": FILTERABLE,
+    "ttm_quarters_used": IDENTITY,
+    "price_date": IDENTITY,
+    "close_raw": FILTERABLE,
+    # A back-adjusted close moves with every later split and dividend: as a level
+    # it means nothing across securities, so it is shown, never compared.
+    "close_adjusted": IDENTITY,
+    "shares_outstanding_as_of": IDENTITY,
+    "market_cap": FILTERABLE,
+    "enterprise_value": FILTERABLE,
+    "earnings_yield": FILTERABLE,
+    "book_to_price": FILTERABLE,
+    "sales_to_price": FILTERABLE,
+    "cash_flow_to_price": FILTERABLE,
+    "fcf_yield": FILTERABLE,
+    "ev_to_ebitda": FILTERABLE,
+    "ev_to_sales": FILTERABLE,
+    "ev_to_ebit": FILTERABLE,
+    "ev_to_fcf": FILTERABLE,
+    "roe": FILTERABLE,
+    "roa": FILTERABLE,
+    "roic": FILTERABLE,
+    "gross_profitability": FILTERABLE,
+    "gross_margin": FILTERABLE,
+    "operating_margin": FILTERABLE,
+    "net_margin": FILTERABLE,
+    "asset_turnover": FILTERABLE,
+    "accruals": FILTERABLE,
+    "net_operating_assets": FILTERABLE,
+    "debt_to_equity": FILTERABLE,
+    "net_debt_to_ebitda": FILTERABLE,
+    "interest_coverage": FILTERABLE,
+    "current_ratio": FILTERABLE,
+    "quick_ratio": FILTERABLE,
+    "altman_z": FILTERABLE,
+    "piotroski_f": FILTERABLE,
+    "revenue_growth_yoy": FILTERABLE,
+    "eps_growth_yoy": FILTERABLE,
+    "revenue_cagr_3y": FILTERABLE,
+    "net_income_growth_yoy": FILTERABLE,
+    "asset_growth_1y": FILTERABLE,
+    "capex_to_sales": FILTERABLE,
+    "net_share_issuance_1y": FILTERABLE,
+    "dividend_yield_ttm": FILTERABLE,
+    "buyback_yield_ttm": FILTERABLE,
+    "shareholder_yield": FILTERABLE,
+    "share_factor": IDENTITY,
+}
+
+#: Joined to the panel's rows from the security master and the DQ queue.
+JOINED_COLUMNS: dict[str, str] = {
+    "symbol": IDENTITY,  # the ticker the security traded under on as_of_date
+    "primary_symbol": IDENTITY,  # today's ticker, for recognition
+    "company_name": IDENTITY,  # today's name
+    "is_actively_trading": CONTEXT,
+    "delisted_date": CONTEXT,
+    "feed_frozen_on": CONTEXT,  # ADR 0020
+    "dq_open_flags": CONTEXT,  # open flags in today's queue
+}
+
+#: Everything a screen can return, by name.
+SCREEN_COLUMNS: dict[str, str] = {**PANEL_COLUMNS, **JOINED_COLUMNS}
+
+#: Returned by every screen, in this order: which security, at which price and
+#: date, from which statements known when, and what is known about it today.
+SCREEN_ALWAYS = (
+    "security_id",
+    "symbol",
+    "primary_symbol",
+    "company_name",
+    "as_of_date",
+    "price_date",
+    "close_raw",
+    "market_cap",
+    "trading_currency",
+    "sector_name",
+    "industry_name",
+    "exchange_code",
+    "basis",
+    "fiscal_date",
+    "known_from",
+    "knowledge_source",
+    "days_since_filing",
+    "currency_mismatch",
+    "dq_open_flags",
+    "feed_frozen_on",
+)
+
+#: Context columns compared as dates; the rest of the comparable ones are numbers.
+_SCREEN_DATE_COLUMNS = frozenset({"delisted_date", "feed_frozen_on"})
+#: A flag has no order: it is shown, never compared.
+_SCREEN_UNCOMPARABLE = frozenset({"is_actively_trading"})
+#: Computed per returned row, after the limit, so nothing can sort on it.
+_SCREEN_UNSORTABLE = frozenset({"symbol"})
+
+SCREEN_OPERATORS = (">", ">=", "<", "<=")
+SCREEN_WITHIN = ("sector", "industry", "universe")
+#: The universe filters, in the order they apply and the funnel lists them.
+SCREEN_UNIVERSE_KEYS = (
+    "sector",
+    "industry",
+    "exchange",
+    "currency",
+    "min_mcap",
+    "max_mcap",
+    "exclude_currency_mismatch",
+    "exclude_estimated",
+    "exclude_dq",
+)
+#: The universe filters that read today's state.
+_SCREEN_CONTEXT_UNIVERSE = frozenset({"exclude_dq"})
+#: The panel starts at January 1998's month-end (SF1's first year).
+PANEL_FIRST_DAY = date(1998, 1, 1)
+#: The suffix of a percentile column: ``roic`` ranked is ``roic_pct``.
+PCT_SUFFIX = "_pct"
+#: A group with fewer non-NULL values than this has no ranks, as
+#: mart.v_industry_fundamentals has no quartiles: two companies are not a norm.
+PCT_MIN_GROUP = 3
+
+_SCREEN_SOURCES = {
+    "latest": "mart.security_fundamentals_latest",
+    "panel": "mart.fundamental_panel",
+    "lagged": "mart.fn_fundamental_panel",
+    "exact": "mart.fn_fundamental_snapshot",
+}
+
+
+def _did_you_mean(name: str, candidates) -> str:
+    close = difflib.get_close_matches(name, sorted(candidates), n=3, cutoff=0.6)
+    return f" Did you mean: {', '.join(close)}?" if close else ""
+
+
+def _screen_value(column: str, value: Any, *, label: str) -> Any:
+    """A filter's value as the column compares it: a Decimal, or a date."""
+    if column in _SCREEN_DATE_COLUMNS:
+        try:
+            return _parse_date(
+                value if isinstance(value, date) else str(value).strip(), label
+            )
+        except DataSourceError:
+            raise DataSourceError(
+                f"{label}: {column} is a date; expected YYYY-MM-DD, got {value!r}"
+            ) from None
+    if isinstance(value, bool):
+        raise DataSourceError(f"{label}: expected a number, got {value!r}")
+    try:
+        number = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        raise DataSourceError(f"{label}: expected a number, got {value!r}") from None
+    if not number.is_finite():
+        raise DataSourceError(f"{label}: expected a finite number, got {value!r}")
+    return number
+
+
+def _screen_column(name: Any, *, allowed, label: str) -> str:
+    column = str(name or "").strip().lower()
+    if column not in allowed:
+        raise DataSourceError(
+            f"{label}: '{name}' is not a column a screen can use."
+            + _did_you_mean(column, allowed)
+        )
+    return column
+
+
+def _lookahead(column: str, as_of: date, verb: str) -> DataSourceError:
+    return DataSourceError(
+        f"`{column}` is today's state; {verb} a screen as of {as_of.isoformat()} on "
+        "it is look-ahead"
+    )
+
+
+def _screen_request(
+    *,
+    as_of,
+    exact_date,
+    lag_days,
+    universe,
+    where,
+    pct,
+    within,
+    columns,
+    sort,
+    limit,
+) -> dict:
+    """The request checked and normalized, before any connection: every column
+    against the allowlist, every value parsed, and nothing that would read the
+    future. Raises DataSourceError naming the first problem."""
+    day = _parse_date(as_of, "as-of date")
+    if day is not None and day < PANEL_FIRST_DAY:
+        raise DataSourceError(
+            f"--as-of {day.isoformat()} is before the factor panel, which starts at "
+            f"January {PANEL_FIRST_DAY.year}'s month-end"
+        )
+    if exact_date and day is None:
+        raise DataSourceError(
+            "--exact-date needs --as-of: the latest snapshot is already today's"
+        )
+    if isinstance(lag_days, bool) or not isinstance(lag_days, int):
+        raise DataSourceError(f"lag days must be a whole number, got {lag_days!r}")
+    if lag_days < 0:
+        raise DataSourceError("lag days must be 0 or more: a negative lag reads ahead")
+    if lag_days and day is None:
+        raise DataSourceError(
+            "--lag needs --as-of: the latest snapshot is lag 0 by construction"
+        )
+    if within not in SCREEN_WITHIN:
+        raise DataSourceError(
+            f"within must be one of {', '.join(SCREEN_WITHIN)}, got {within!r}"
+        )
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+    ):
+        raise DataSourceError(f"limit must be a whole number of 1 or more: {limit!r}")
+
+    # Universe filters.
+    universe = dict(universe or {})
+    unknown = [k for k in universe if k not in SCREEN_UNIVERSE_KEYS]
+    if unknown:
+        raise DataSourceError(
+            f"unknown universe filter '{unknown[0]}': expected one of "
+            + ", ".join(SCREEN_UNIVERSE_KEYS)
+        )
+    uni: dict[str, Any] = {}
+    for key in ("sector", "industry"):
+        names = universe.get(key)
+        if isinstance(names, str):
+            names = [names]
+        names = [str(n) for n in (names or []) if str(n).strip()]
+        if names:
+            uni[key] = names
+    for key in ("exchange", "currency"):
+        text = universe.get(key)
+        if text is not None and str(text).strip():
+            uni[key] = str(text).strip().upper()
+    for key in ("min_mcap", "max_mcap"):
+        if universe.get(key) is not None:
+            uni[key] = _screen_value("market_cap", universe[key], label=key)
+    for key in ("exclude_currency_mismatch", "exclude_estimated", "exclude_dq"):
+        if universe.get(key):
+            uni[key] = True
+    if day is not None:
+        for key in _SCREEN_CONTEXT_UNIVERSE:
+            if uni.get(key):
+                raise DataSourceError(
+                    f"--{key.replace('_', '-')} reads today's DQ queue; filtering a "
+                    f"screen as of {day.isoformat()} on it is look-ahead"
+                )
+
+    # Ranks: numbers only, each named once.
+    rankable = {c for c, k in PANEL_COLUMNS.items() if k == FILTERABLE}
+    ranked = list(
+        dict.fromkeys(
+            _screen_column(c, allowed=rankable, label="--pct") for c in (pct or [])
+        )
+    )
+    pct_columns = {f"{c}{PCT_SUFFIX}": c for c in ranked}
+
+    comparable = {
+        c
+        for c, k in SCREEN_COLUMNS.items()
+        if k in (FILTERABLE, CONTEXT) and c not in _SCREEN_UNCOMPARABLE
+    } | set(pct_columns)
+    filters = []
+    for i, f in enumerate(where or [], start=1):
+        if not isinstance(f, dict):
+            raise DataSourceError(
+                f"filter {i}: expected {{column, op, value}}, got {f!r}"
+            )
+        name = str(f.get("column") or "").strip().lower()
+        if name in SCREEN_COLUMNS and name not in comparable:
+            why = (
+                "a flag, with no order"
+                if name in _SCREEN_UNCOMPARABLE
+                else "identity, not a factor"
+            )
+            raise DataSourceError(
+                f"filter {i}: '{name}' is {why}; it cannot be compared"
+            )
+        if name.endswith(PCT_SUFFIX) and name not in pct_columns:
+            base = name[: -len(PCT_SUFFIX)]
+            if base in rankable:
+                raise DataSourceError(
+                    f"filter {i}: '{name}' is a rank; add --pct {base} to compute it"
+                )
+        column = _screen_column(name, allowed=comparable, label=f"filter {i}")
+        op = str(f.get("op") or "").strip()
+        if op not in SCREEN_OPERATORS:
+            raise DataSourceError(
+                f"filter {i}: operator {op!r} is not one of "
+                f"{', '.join(SCREEN_OPERATORS)} (a range is two filters on one "
+                "column; there is no OR: run two screens)"
+            )
+        if day is not None and SCREEN_COLUMNS.get(column) == CONTEXT:
+            raise _lookahead(column, day, "filtering")
+        value = _screen_value(
+            pct_columns.get(column, column), f.get("value"), label=f"filter {i}"
+        )
+        filters.append({"column": column, "op": op, "value": value})
+
+    sortable = (set(SCREEN_COLUMNS) - _SCREEN_UNSORTABLE) | set(pct_columns)
+    order = []
+    for s in sort or [{"column": "market_cap", "descending": True}]:
+        if not isinstance(s, dict):
+            raise DataSourceError(f"sort: expected {{column, descending}}, got {s!r}")
+        column = _screen_column(s.get("column"), allowed=sortable, label="--sort")
+        if day is not None and SCREEN_COLUMNS.get(column) == CONTEXT:
+            # A sort with a limit is a selection.
+            raise _lookahead(column, day, "sorting")
+        order.append((column, bool(s.get("descending"))))
+
+    extra: list[str] = []
+    for name in columns or []:
+        if str(name).strip().lower() == "all":
+            extra += [c for c, k in PANEL_COLUMNS.items() if k == FILTERABLE]
+        else:
+            extra.append(
+                _screen_column(name, allowed=SCREEN_COLUMNS, label="--columns")
+            )
+    out = list(
+        dict.fromkeys(
+            [
+                *SCREEN_ALWAYS,
+                *extra,
+                *(f["column"] for f in filters if f["column"] not in pct_columns),
+                *(c for c, _ in order if c not in pct_columns),
+                *pct_columns,
+            ]
+        )
+    )
+    return {
+        "as_of": day,
+        "exact_date": bool(exact_date),
+        "lag_days": lag_days,
+        "universe": uni,
+        "where": filters,
+        "pct": ranked,
+        "within": within,
+        "order": order,
+        "limit": limit,
+        "columns": out,
+    }
+
+
+_NORM_SQL = "lower(regexp_replace(btrim({col}), '\\s+', ' ', 'g'))"
+_RANK_GROUPS = {
+    "sector": ("f.sector_name",),
+    "industry": ("f.sector_name", "f.industry_name"),
+    "universe": (),
+}
+
+
+def _universe_steps(uni: dict) -> list[dict]:
+    """Each universe filter as ``{label, sql, null, params}`` over ``b``, in order.
+    ``null`` is the expression whose NULL removes a row on that step: the funnel
+    counts those apart, so "n.m." is not "fell to the filter"."""
+    steps = []
+    for key in SCREEN_UNIVERSE_KEYS:
+        if key not in uni:
+            continue
+        value = uni[key]
+        p = f"u_{key}"
+        if key in ("sector", "industry"):
+            col = f"b.{key}_name"
+            steps.append(
+                {
+                    "label": f"{key} in ({', '.join(value)})",
+                    "sql": f"{_NORM_SQL.format(col=col)} = ANY(%({p})s)",
+                    "null": col,
+                    "params": {p: [_norm_name(v) for v in value]},
+                }
+            )
+        elif key == "exchange":
+            steps.append(
+                {
+                    "label": f"exchange_code = {value}",
+                    "sql": f"upper(btrim(b.exchange_code)) = %({p})s",
+                    "null": "b.exchange_code",
+                    "params": {p: value},
+                }
+            )
+        elif key == "currency":
+            steps.append(
+                {
+                    "label": f"trading_currency = {value}",
+                    "sql": f"upper(btrim(b.trading_currency)) = %({p})s",
+                    "null": "b.trading_currency",
+                    "params": {p: value},
+                }
+            )
+        elif key in ("min_mcap", "max_mcap"):
+            op = ">=" if key == "min_mcap" else "<="
+            steps.append(
+                {
+                    "label": f"market_cap {op} {_value_text(value)}",
+                    "sql": f"b.market_cap {op} %({p})s",
+                    "null": "b.market_cap",
+                    "params": {p: value},
+                }
+            )
+        elif key == "exclude_currency_mismatch":
+            steps.append(
+                {
+                    "label": "currency mismatch excluded",
+                    "sql": "NOT b.currency_mismatch",
+                    "null": "b.currency_mismatch",
+                    "params": {},
+                }
+            )
+        elif key == "exclude_estimated":
+            steps.append(
+                {
+                    "label": "estimated knowledge dates excluded",
+                    "sql": "b.knowledge_source IS DISTINCT FROM 'estimated'",
+                    "null": None,
+                    "params": {},
+                }
+            )
+        elif key == "exclude_dq":
+            steps.append(
+                {
+                    "label": "open DQ flags excluded (today's queue)",
+                    "sql": "b.dq_open_flags = 0",
+                    "null": None,
+                    "params": {},
+                }
+            )
+    return steps
+
+
+def _value_text(value: Any) -> str:
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    return str(value)
+
+
+def _screen_sql(spec: dict, source_sql: str) -> tuple[str, dict, list[dict]]:
+    """The screen as one statement, its parameters, and its funnel's steps.
+
+    One scan of the source: the universe filters become flags on every row, the
+    ranks are window functions over the rows that pass them all, and the funnel
+    is one aggregate of ``count(*) FILTER`` per cumulative step. The rows ride on
+    the funnel's one row through a LEFT JOIN, so an empty screen still answers
+    with its funnel, and the source -- the expensive part on the function paths
+    -- is computed once. Column names are only ever interpolated from the
+    allowlist; every value is a bound parameter.
+    """
+    params: dict[str, Any] = {"limit": spec["limit"]}
+    steps: list[dict] = []
+
+    universe = _universe_steps(spec["universe"])
+    flags = []
+    for i, step in enumerate(universe, start=1):
+        params.update(step["params"])
+        flags.append(f"coalesce({step['sql']}, false) AS _u{i}")
+        steps.append({"kind": "universe", "label": step["label"], "null": step["null"]})
+    inside = " AND ".join(f"_u{i}" for i in range(1, len(universe) + 1)) or "true"
+
+    group = _RANK_GROUPS[spec["within"]]
+    ranks = []
+    for col in spec["pct"]:
+        by = ", ".join(("f._in", *group))
+        known = " AND ".join(
+            ["f._in", f"f.{col} IS NOT NULL", *(f"{g} IS NOT NULL" for g in group)]
+        )
+        ranks.append(
+            f"CASE WHEN {known} AND count(f.{col}) OVER (PARTITION BY {by}) "
+            f">= {PCT_MIN_GROUP} THEN percent_rank() OVER (PARTITION BY {by}, "
+            f"(f.{col} IS NULL) ORDER BY f.{col}) END AS {col}{PCT_SUFFIX}"
+        )
+
+    conds = []
+    for i, f in enumerate(spec["where"], start=1):
+        params[f"w{i}"] = f["value"]
+        conds.append(f"coalesce(r.{f['column']} {f['op']} %(w{i})s, false)")
+        steps.append(
+            {
+                "kind": "filter",
+                "label": f"{f['column']} {f['op']} {_value_text(f['value'])}",
+                "null": f"r.{f['column']}",
+            }
+        )
+
+    # The funnel: cumulative counts, and on each step how many it removed for
+    # holding NULL. Universe steps read b's columns through r, which carries them.
+    counts = ["count(*) AS _n0"]
+    before = ["true"]
+    for i, step in enumerate(steps, start=1):
+        if step["kind"] == "universe":
+            this = f"r._u{i}"
+        else:
+            this = conds[i - len(universe) - 1]
+            if i == len(universe) + 1:
+                before = ["r._in"]
+        upto = " AND ".join([*before, this])
+        counts.append(f"count(*) FILTER (WHERE {upto}) AS _n{i}")
+        if step["null"]:
+            null = step["null"].replace("b.", "r.", 1)
+            counts.append(
+                f"count(*) FILTER (WHERE {' AND '.join(before)} AND {null} IS NULL) "
+                f"AS _z{i}"
+            )
+        before.append(this)
+    matched = " AND ".join(["r._in", *conds])
+
+    order = ", ".join(
+        f"r.{c} {'DESC' if desc else 'ASC'} NULLS LAST" for c, desc in spec["order"]
+    )
+    order = f"{order}, r.security_id ASC" if order else "r.security_id ASC"
+    picked = [c for c in spec["columns"] if c != "symbol"]
+
+    sql = f"""
+WITH src AS MATERIALIZED (
+    {source_sql}
+),
+base AS MATERIALIZED (
+    SELECT s.*, p.symbol AS primary_symbol, p.company_name, p.is_actively_trading,
+           p.delisted_date, p.feed_frozen_on,
+           coalesce(dq.n, 0)::integer AS dq_open_flags
+      FROM src s
+      LEFT JOIN mart.v_security_profile p ON p.security_id = s.security_id
+      LEFT JOIN (SELECT security_id, count(*) AS n FROM mart.v_security_dq_open
+                  GROUP BY security_id) dq ON dq.security_id = s.security_id
+),
+flagged AS (
+    SELECT b.*{''.join(', ' + f for f in flags)}
+      FROM base b
+),
+scoped AS (
+    SELECT g.*, ({inside}) AS _in FROM flagged g
+),
+ranked AS MATERIALIZED (
+    SELECT f.*{''.join(', ' + r for r in ranks)}
+      FROM scoped f
+),
+funnel AS (
+    SELECT {', '.join(counts)}, count(*) FILTER (WHERE {matched}) AS _matched
+      FROM ranked r
+),
+picked AS (
+    SELECT {', '.join('r.' + c for c in picked)},
+           row_number() OVER (ORDER BY {order}) AS _ord
+      FROM ranked r
+     WHERE {matched}
+     ORDER BY {order}
+     LIMIT %(limit)s
+)
+SELECT fu.*, x.*
+  FROM funnel fu
+  LEFT JOIN LATERAL (
+        SELECT k.*,
+               (SELECT l.symbol FROM mart.v_symbol_lookup l
+                 WHERE l.security_id = k.security_id AND l.valid_from <= k.as_of_date
+                   AND (l.valid_to IS NULL OR l.valid_to >= k.as_of_date)
+                 ORDER BY l.is_primary DESC, l.valid_from DESC LIMIT 1) AS symbol
+          FROM picked k) x ON true
+ ORDER BY x._ord
+"""
+    return sql, params, steps
+
+
+def _screen_names(cur, key: str, typed: list[str]) -> list[str]:
+    """Sector or industry names as the warehouse spells them; one it does not know
+    is refused with the nearest, since screening on it answers "nothing"."""
+    table, column = (
+        ("ref.sector", "sector_name")
+        if key == "sector"
+        else (
+            "ref.industry",
+            "industry_name",
+        )
+    )
+    cur.execute(f"SELECT {column} AS name FROM {table}")
+    known = {_norm_name(r["name"]): r["name"] for r in cur.fetchall()}
+    out = []
+    for name in typed:
+        hit = known.get(_norm_name(name))
+        if hit is None:
+            close = difflib.get_close_matches(
+                _norm_name(name), list(known), n=3, cutoff=0.6
+            )
+            hint = (
+                " Did you mean: " + ", ".join(known[c] for c in close) + "?"
+                if close
+                else ""
+            )
+            raise DataSourceError(f"Unknown {key} '{name}'.{hint}")
+        out.append(hit)
+    return list(dict.fromkeys(out))
+
+
+def _screen_source(cur, spec: dict) -> tuple[str, str, Any, Any, dict]:
+    """``(source name, source SQL, as_of_date, refreshed_as_of, params)``: which
+    rows the screen reads, resolved against the warehouse."""
+    cols = ", ".join(PANEL_COLUMNS)
+    day = spec["as_of"]
+    if day is None:
+        cur.execute(_LATEST_AS_OF_SQL)
+        when = cur.fetchone()["d"]
+        return (
+            _SCREEN_SOURCES["latest"],
+            f"SELECT {cols} FROM mart.security_fundamentals_latest",
+            when,
+            when,
+            {},
+        )
+    if spec["exact_date"]:
+        return (
+            _SCREEN_SOURCES["exact"],
+            f"SELECT {cols} FROM mart.fn_fundamental_snapshot(%(src_day)s::date, "
+            "%(src_lag)s::integer)",
+            day,
+            None,
+            {"src_day": day, "src_lag": spec["lag_days"]},
+        )
+    cur.execute(_PANEL_MONTH_END_SQL, (day,))
+    when = cur.fetchone()["d"]
+    if when is None:
+        cur.execute("SELECT min(as_of_date) AS d FROM mart.fundamental_panel")
+        first = cur.fetchone()["d"]
+        if first is None:
+            raise DataSourceError(
+                "mart.fundamental_panel is empty: run `fafnir db refresh-marts`"
+            )
+        raise DataSourceError(
+            f"--as-of {day.isoformat()} is before the panel's first month-end, "
+            f"{first.isoformat()}"
+        )
+    cur.execute("SELECT max(as_of_date) AS d FROM mart.fundamental_panel")
+    newest = cur.fetchone()["d"]
+    if spec["lag_days"]:
+        return (
+            _SCREEN_SOURCES["lagged"],
+            f"SELECT {cols} FROM mart.fn_fundamental_panel(ARRAY[%(src_day)s::date], "
+            "%(src_lag)s::integer)",
+            when,
+            newest,
+            {"src_day": when, "src_lag": spec["lag_days"]},
+        )
+    return (
+        _SCREEN_SOURCES["panel"],
+        f"SELECT {cols} FROM mart.fundamental_panel WHERE as_of_date = %(src_day)s",
+        when,
+        newest,
+        {"src_day": when},
+    )
+
+
+def _funnel(row: dict, steps: list[dict], source: str, when, limit, returned) -> list:
+    """The funnel's rows from the statement's counts."""
+    universe = int(row["_n0"])
+    out = [
+        {
+            "step": f"universe ({source} {_value_text(when) if when else '-'})",
+            "kind": "universe",
+            "remaining": universe,
+            "removed": None,
+            "removed_null": None,
+        }
+    ]
+    remaining = universe
+    for i, step in enumerate(steps, start=1):
+        now = int(row[f"_n{i}"])
+        out.append(
+            {
+                "step": step["label"],
+                "kind": step["kind"],
+                "remaining": now,
+                "removed": remaining - now,
+                "removed_null": int(row[f"_z{i}"]) if step["null"] else None,
+            }
+        )
+        remaining = now
+    matched = int(row["_matched"])
+    out.append(
+        {
+            "step": "matched",
+            "kind": "matched",
+            "remaining": matched,
+            "removed": None,
+            "removed_null": None,
+        }
+    )
+    out.append(
+        {
+            "step": f"returned (limit {limit:,})" if limit else "returned",
+            "kind": "returned",
+            "remaining": returned,
+            "removed": None,
+            "removed_null": None,
+        }
+    )
+    return out
+
+
+#: Why a served screen cannot be exact-date or lagged. Both run the panel's
+#: function over the whole universe on read: 2.0-2.6 s on a synthetic thousand
+#: securities, an estimated 15-20 s on production's, against a 30 s
+#: statement_timeout (doc/plans/duk-screen.md, open question 1). A month-end and
+#: the latest snapshot read materialized views in milliseconds.
+_ON_DEMAND_REFUSAL = (
+    "{what} computes the whole cross-section on read, so the warehouse answers it "
+    "over a direct database connection (a DSN) only, not over its HTTP API or MCP. "
+    "Screen a month-end (as-of without it), or connect with a DSN."
+)
+
+
+def _refuse_on_demand(kwargs: dict) -> None:
+    """The served screen's guard: no exact-date and no lagged screens."""
+    if kwargs.get("exact_date"):
+        raise DataSourceError(_ON_DEMAND_REFUSAL.format(what="An exact-date screen"))
+    if kwargs.get("lag_days"):
+        raise DataSourceError(_ON_DEMAND_REFUSAL.format(what="A lagged screen"))
+
+
+@_served(guard=_refuse_on_demand)
+def cross_section(
+    *,
+    dsn: str,
+    as_of: Optional[str | date] = None,
+    exact_date: bool = False,
+    lag_days: int = 0,
+    universe: Optional[dict] = None,
+    where: Optional[list[dict]] = None,
+    pct: Optional[list[str]] = None,
+    within: str = "sector",
+    columns: Optional[list[str]] = None,
+    sort: Optional[list[dict]] = None,
+    limit: Optional[int] = None,
+) -> dict:
+    """Screen the whole universe on the factor panel, as known on a date.
+
+    The rows are the source's: every security with statements that traded in the
+    week to the date, the dead included (survivorship-free). Without ``as_of``,
+    ``mart.security_fundamentals_latest``; with it, the panel's month-end on or
+    before it (``mart.fundamental_panel``), or with ``lag_days`` that month-end
+    from ``mart.fn_fundamental_panel``, or with ``exact_date`` the date itself
+    from ``mart.fn_fundamental_snapshot``.
+
+    In order: ``universe`` filters (sector, industry, exchange, currency, market
+    cap, exclusions), then ``pct`` ranks within ``within`` over that universe,
+    then ``where`` filters (``[{"column", "op", "value"}]``, ANDed, a NULL never
+    passing), then ``sort`` (``[{"column", "descending"}]``, NULLs last,
+    ``security_id`` breaking ties; default market cap, largest first) and
+    ``limit``. Columns come only from the allowlist (:data:`SCREEN_COLUMNS`);
+    today's state (:data:`CONTEXT`) is refused as a filter or sort with ``as_of``.
+    Selection only: no scores. ``exact_date`` and ``lag_days`` compute on read and
+    are answered over a DSN only: the HTTP API refuses them.
+
+    Returns ``as_of_date``, ``source``, ``lag_days``, ``exact_date``,
+    ``refreshed_as_of`` (the materialized source's newest date, None for a
+    function read on demand), ``funnel`` (a row per step: ``step``, ``kind``,
+    ``remaining``, ``removed``, ``removed_null``), ``matched`` (before the limit),
+    ``columns`` and ``frame``: money as ``Decimal``, ratios as floats.
+    """
+    spec = _screen_request(
+        as_of=as_of,
+        exact_date=exact_date,
+        lag_days=lag_days,
+        universe=universe,
+        where=where,
+        pct=pct,
+        within=within,
+        columns=columns,
+        sort=sort,
+        limit=limit,
+    )
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        for key in ("sector", "industry"):
+            if key in spec["universe"]:
+                spec["universe"][key] = _screen_names(cur, key, spec["universe"][key])
+        source = _SCREEN_SOURCES["latest" if spec["as_of"] is None else "panel"]
+        try:
+            source, source_sql, when, refreshed, src_params = _screen_source(cur, spec)
+            sql, params, steps = _screen_sql(spec, source_sql)
+            cur.execute(sql, {**params, **src_params})
+            rows = [dict(r) for r in cur.fetchall()]
+        except Exception as exc:  # noqa: BLE001 -- one case is translated
+            if getattr(exc, "sqlstate", None) == _NOT_POPULATED:
+                raise DataSourceError(
+                    f"{source} has not been refreshed yet: run "
+                    "`fafnir db refresh-marts`"
+                ) from exc
+            raise
+    found = [r for r in rows if r.get("_ord") is not None]
+    frame = pd.DataFrame(
+        [{c: r[c] for c in spec["columns"]} for r in found], columns=spec["columns"]
+    )
+    funnel = _funnel(rows[0], steps, source, when, spec["limit"], len(found))
+    return {
+        "as_of_date": when,
+        "source": source,
+        "lag_days": spec["lag_days"],
+        "exact_date": spec["exact_date"],
+        "refreshed_as_of": refreshed,
+        "funnel": funnel,
+        "matched": int(rows[0]["_matched"]),
+        "columns": spec["columns"],
+        "frame": frame,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Ticker history, corporate actions, trading calendar (`duk th` / `ca` / `tc`)
 #
 # The reads a client keeping its own books needs besides prices: which security
@@ -1246,6 +2175,7 @@ _TICKER_HISTORY_SQL = """
 """
 
 
+@_served
 def ticker_history(
     *,
     dsn: str,
@@ -1292,7 +2222,7 @@ def ticker_history(
 _CORPORATE_ACTIONS_SQL = """
     SELECT ex_date, action_type, split_numerator, split_denominator,
            dividend_amount, currency, record_date, payment_date, declaration_date,
-           corporate_action_id, security_id, source
+           corporate_action_id, security_id, source, split_kind
       FROM mart.v_corporate_action
      WHERE security_id = %(sid)s
        AND (%(start)s::date IS NULL OR ex_date >= %(start)s::date)
@@ -1303,6 +2233,7 @@ _CORPORATE_ACTIONS_SQL = """
 ACTION_TYPES = ("split", "dividend")
 
 
+@_served
 def corporate_actions(
     *,
     dsn: str,
@@ -1369,7 +2300,25 @@ _CALENDAR_DAYS_SQL = """
      ORDER BY trade_date
 """
 
+#: What identifies the state of one venue's calendar. ``ref.trading_calendar`` is
+#: seeded and corrected by migrations, not loaded by an ingestion run, so it has no
+#: run or load time: its state is its content, stated as counts, a span and a
+#: SHA-256 over every row (``panel_calendar``'s lineage block, fafnir#396).
+_CALENDAR_STATE_SQL = """
+    SELECT count(*) AS rows,
+           count(*) FILTER (WHERE is_open) AS open_days,
+           count(*) FILTER (WHERE NOT is_open) AS closed_days,
+           min(trade_date) AS first_date, max(trade_date) AS last_date,
+           encode(sha256(convert_to(coalesce(string_agg(
+               trade_date::text || '|' || is_open::text || '|'
+                   || coalesce(session_note, ''),
+               E'\\n' ORDER BY trade_date), ''), 'UTF8')), 'hex') AS content_sha256
+      FROM ref.trading_calendar
+     WHERE upper(exchange_code) = %(exchange)s
+"""
 
+
+@_served
 def calendars(*, dsn: str) -> list[dict]:
     """Each venue's calendar: its span, and how many open and closed days it marks."""
     with _connect(dsn) as conn, conn.cursor() as cur:
@@ -1377,6 +2326,7 @@ def calendars(*, dsn: str) -> list[dict]:
         return [dict(r) for r in cur.fetchall()]
 
 
+@_served
 def calendar_days(
     *,
     dsn: str,
@@ -1394,3 +2344,460 @@ def calendar_days(
             {"exchange": exchange.strip().upper(), "start": start, "end": end},
         )
         return [dict(r) for r in cur.fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Treasury rates (fafnir migration 0050, ADR 0027)
+# ---------------------------------------------------------------------------
+_TREASURY_RATES_SQL = """
+    WITH rates AS (
+        SELECT series_code, yc_tenor, tenor_months, obs_date, value,
+               vintage_date, vintage_source
+          FROM {relation}
+         WHERE yc_tenor IS NOT NULL
+           AND (%(start)s::date IS NULL OR obs_date >= %(start)s::date)
+           AND (%(end)s::date IS NULL OR obs_date <= %(end)s::date)
+    ),
+    days AS (
+        SELECT obs_date,
+               row_number() OVER (ORDER BY obs_date) AS from_first,
+               row_number() OVER (ORDER BY obs_date DESC) AS from_last
+          FROM (SELECT DISTINCT obs_date FROM rates) d
+    )
+    SELECT r.obs_date AS date, r.yc_tenor AS tenor, r.tenor_months,
+           r.series_code, r.value, r.vintage_date, r.vintage_source
+      FROM rates r
+      JOIN days d USING (obs_date)
+     WHERE %(limit)s::int IS NULL
+        OR (%(first)s AND d.from_first <= %(limit)s::int)
+        OR (NOT %(first)s AND d.from_last <= %(limit)s::int)
+     ORDER BY r.obs_date, r.tenor_months
+"""
+_TREASURY_TENORS_SQL = """
+    SELECT yc_tenor AS tenor, series_code, observations, first_obs_date,
+           last_obs_date
+      FROM mart.v_treasury_rate_state
+     WHERE yc_tenor IS NOT NULL
+     ORDER BY tenor_months
+"""
+_RISK_FREE_SQL = """
+    SELECT trade_date AS date, series_code, rate_pct, rate_obs_date, vintage_date,
+           vintage_source, rate_carried, days, rf_return
+      FROM mart.fn_risk_free(%(start)s::date, %(end)s::date)
+     ORDER BY trade_date
+"""
+_TREASURY_STATE_SQL = """
+    SELECT relation,
+           max(max_ingestion_run_id) AS max_ingestion_run_id,
+           max(latest_loaded_at) AS latest_loaded_at,
+           coalesce(sum(observations), 0) AS observations
+      FROM mart.v_treasury_rate_state
+     GROUP BY relation
+     ORDER BY relation
+"""
+
+
+# ---------------------------------------------------------------------------
+# The lineage block of a bulk read (ADR 0025 §3)
+#
+# Every bulk read builds its block here, from a declared list of relations and
+# the state of the fact tables behind them, so the block has one shape: the one
+# doc/schemas/factor-manifest.schema.json's lineage_block validates, and the one
+# fu copies into a run manifest.
+# ---------------------------------------------------------------------------
+_INPUT_STATE_SQL = """
+    SELECT relation, max_ingestion_run_id, latest_loaded_at, row_count
+      FROM mart.v_panel_input_state
+     WHERE relation = ANY(%(relations)s)
+     ORDER BY relation
+"""
+
+
+def _lineage_source(
+    relation: str, max_ingestion_run_id, latest_loaded_at, **counts
+) -> dict:
+    """One fact table's state: its highest ingestion run and latest load (either
+    may be None: a table that records no run, or holds nothing), and any counts."""
+    return {
+        "relation": relation,
+        "max_ingestion_run_id": (
+            None if max_ingestion_run_id is None else int(max_ingestion_run_id)
+        ),
+        "latest_loaded_at": (
+            None if latest_loaded_at is None else latest_loaded_at.isoformat()
+        ),
+        **{k: (None if v is None else int(v)) for k, v in counts.items()},
+    }
+
+
+def _input_state(cur, relations: list[str]) -> list[dict]:
+    """The state of fact tables a read depends on as a whole, from
+    ``mart.v_panel_input_state`` (migration 0053), as lineage sources."""
+    cur.execute(_INPUT_STATE_SQL, {"relations": list(relations)})
+    return [
+        _lineage_source(
+            r["relation"],
+            r["max_ingestion_run_id"],
+            r["latest_loaded_at"],
+            rows=r["row_count"],
+        )
+        for r in cur.fetchall()
+    ]
+
+
+def _lineage(
+    read: str, relations: list[str], sources: list[dict], args: dict, **extra
+) -> dict:
+    """A bulk read's lineage block: the relations it read, the state of each fact
+    table behind them, when it ran, the fafnir that served it and its arguments.
+    ``extra`` adds read-specific keys (the classification read's map version)."""
+    from datetime import timezone
+
+    from fafnir import __version__ as fafnir_version
+
+    return {
+        "read": read,
+        "relations": list(relations),
+        "sources": list(sources),
+        **extra,
+        "read_at": datetime.now(timezone.utc).isoformat(),
+        "fafnir_version": fafnir_version,
+        "args": args,
+    }
+
+
+def _no_treasury_rates(exc: Exception) -> Optional[DataSourceError]:
+    """A warehouse older than migration 0050 has none of these relations."""
+    if getattr(exc, "sqlstate", None) in ("42P01", "42883"):
+        return DataSourceError(
+            "this warehouse holds no treasury rates: they arrive with fafnir "
+            "migration 0050 (`fafnir db migrate`, then `fafnir ingest rates "
+            "--backfill`, on the host). `duk -S fmp yc` reads FMP's curve"
+        )
+    return None
+
+
+@_served
+def treasury_rates(
+    *,
+    dsn: str,
+    start_date: Optional[str | date] = None,
+    end_date: Optional[str | date] = None,
+    limit: Optional[int] = None,
+    as_of: Optional[str | date] = None,
+) -> dict:
+    """The stored Treasury curve: constant-maturity yields, percent per annum.
+
+    ``rows`` is one row per observation date and tenor that holds a value:
+    ``date``, ``tenor`` (the name ``duk yc`` prints), ``tenor_months``,
+    ``series_code``, ``value`` (the decimal as published), ``vintage_date`` and
+    ``vintage_source``. ``tenors`` says what the warehouse holds for each tenor,
+    so a caller can tell a tenor that is absent from one with no value that day.
+
+    ``limit`` keeps that many observation dates: the first with a start date and
+    no end date, else the last (as ``yc`` does on FMP). ``as_of`` reads the curve
+    as it was known on that date: each value at its latest vintage published on
+    or before it, and no observation first published after it. Without it, the
+    latest vintage of everything.
+    """
+    start = _parse_date(start_date, "start date")
+    end = _parse_date(end_date, "end date")
+    known = _parse_date(as_of, "as-of date")
+    if limit is not None and limit <= 0:
+        raise DataSourceError("limit must be a positive number of dates")
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        source, rows, tenors, _ = _read_treasury_curve(
+            cur, start=start, end=end, limit=limit, as_of=known
+        )
+    return {
+        "source": source,
+        "as_of": known,
+        "rows": rows,
+        "tenors": tenors,
+    }
+
+
+def _read_treasury_curve(
+    cur,
+    *,
+    start: Optional[date],
+    end: Optional[date],
+    limit: Optional[int] = None,
+    as_of: Optional[date] = None,
+    state: bool = False,
+) -> tuple[str, list[dict], list[dict], list[dict]]:
+    """The curve's rows and what each tenor holds, in one transaction: the relation
+    read (``mart.v_treasury_rate``, or ``mart.fn_treasury_rate_as_of`` with
+    ``as_of``), the rows, the tenors and, with ``state``, the stored observations'
+    state as lineage sources (``panel_treasury_rates``' block). The reads behind
+    :func:`treasury_rates` and ``duk.datasource.panels.panel_treasury_rates``."""
+    relation = (
+        "mart.fn_treasury_rate_as_of(%(as_of)s::date)"
+        if as_of is not None
+        else "mart.v_treasury_rate"
+    )
+    params = {
+        "start": start,
+        "end": end,
+        "limit": limit,
+        "first": start is not None and end is None,
+        "as_of": as_of,
+    }
+    try:
+        cur.execute(_TREASURY_RATES_SQL.format(relation=relation), params)
+        rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(_TREASURY_TENORS_SQL)
+        tenors = [dict(r) for r in cur.fetchall()]
+        sources = []
+        if state:
+            cur.execute(_TREASURY_STATE_SQL)
+            sources = [
+                _lineage_source(
+                    s["relation"],
+                    s["max_ingestion_run_id"],
+                    s["latest_loaded_at"],
+                    observations=s["observations"],
+                )
+                for s in cur.fetchall()
+            ]
+    except Exception as exc:  # noqa: BLE001 -- one case is translated
+        refusal = _no_treasury_rates(exc)
+        if refusal is not None:
+            raise refusal from exc
+        raise
+    return relation.split("(")[0], rows, tenors, sources
+
+
+@_served
+def rates(
+    *,
+    dsn: str,
+    start_date: str | date,
+    end_date: str | date,
+) -> dict:
+    """The daily risk-free rate and return per NYSE session, with a lineage block.
+
+    The bulk read ``fu`` takes its risk-free series from (fafnir ADR 0025).
+    ``rows``: ``date``, ``series_code``, ``rate_pct`` (the bill's discount rate,
+    percent), ``rate_obs_date`` and ``vintage_date`` (the observation used and
+    when it was published: always before ``date``), ``vintage_source``,
+    ``rate_carried`` (the observation is more than two sessions old), ``days``
+    (calendar days from the previous session) and ``rf_return`` (the session's
+    simple return, a decimal fraction). A session with no rate published before
+    it has NULL rate and return, never zero.
+
+    ``lineage`` names the relations read and what identifies the state of the
+    stored observations (their highest ingestion run and latest load), the time of
+    the read, the fafnir that served it and the arguments.
+    """
+    start = _parse_date(start_date, "start date")
+    end = _parse_date(end_date, "end date")
+    if start is None or end is None:
+        raise DataSourceError("rates needs a start date and an end date")
+    if end < start:
+        raise DataSourceError(f"end date {end} precedes start date {start}")
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        try:
+            cur.execute(_RISK_FREE_SQL, {"start": start, "end": end})
+            rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(_TREASURY_STATE_SQL)
+            state = [dict(r) for r in cur.fetchall()]
+        except Exception as exc:  # noqa: BLE001 -- one case is translated
+            refusal = _no_treasury_rates(exc)
+            if refusal is not None:
+                raise refusal from exc
+            raise
+    return {
+        "rows": rows,
+        "lineage": _lineage(
+            "rates",
+            [
+                "mart.fn_risk_free",
+                "mart.v_treasury_rate_vintage",
+                "mart.v_treasury_rate_state",
+                "ref.trading_calendar",
+            ],
+            # The fact tables behind the read, as the warehouse names them: this
+            # module connects as a mart-only role and reads their state from mart.
+            [
+                _lineage_source(
+                    s["relation"],
+                    s["max_ingestion_run_id"],
+                    s["latest_loaded_at"],
+                    observations=s["observations"],
+                )
+                for s in state
+            ],
+            {"start_date": start.isoformat(), "end_date": end.isoformat()},
+        ),
+    }
+
+
+_CLASSIFICATION_AS_OF_SQL = """
+    SELECT c.security_id, 'sic'::text AS scheme, c.sic_code AS code, c.valid_from,
+           c.knowledge_source, c.source_ref, c.ff49_code, c.ff49_name,
+           c.model_industry
+      FROM mart.fn_classification_as_of(%(as_of)s, %(map_version)s) c
+     WHERE %(ids)s::bigint[] IS NULL OR c.security_id = ANY(%(ids)s::bigint[])
+     ORDER BY c.security_id
+"""
+
+_CLASSIFICATION_INTERVALS_SQL = """
+    SELECT h.security_id, h.scheme, h.code, h.valid_from, h.valid_to,
+           h.knowledge_source, h.source_ref, m.ff49_code, m.ff49_name,
+           m.model_industry
+      FROM mart.v_classification_history h
+      LEFT JOIN ref.industry_map m
+        ON m.map_version = %(map_version)s AND m.scheme = h.scheme
+       AND m.code = h.code
+     WHERE %(ids)s::bigint[] IS NULL OR h.security_id = ANY(%(ids)s::bigint[])
+     ORDER BY h.security_id, h.scheme, h.valid_from
+"""
+
+_CLASSIFICATION_STATE_SQL = """
+    SELECT relation, intervals, securities, max_ingestion_run_id, latest_loaded_at
+      FROM mart.v_classification_state
+"""
+
+_INDUSTRY_MAP_VERSION_SQL = """
+    SELECT map_version, provenance, source_sha256, codes, loaded_at
+      FROM mart.v_industry_map_version
+     WHERE map_version = %(map_version)s
+"""
+
+
+def _no_classification(exc: Exception) -> Optional[DataSourceError]:
+    """A warehouse older than migration 0052 has none of these relations."""
+    if getattr(exc, "sqlstate", None) in ("42P01", "42883"):
+        return DataSourceError(
+            "this warehouse holds no classification history: it arrives with "
+            "fafnir migration 0052 (`fafnir db migrate`, then `fafnir ingest "
+            "classification --backfill`, on the host)"
+        )
+    return None
+
+
+@_served
+def classification(
+    *,
+    dsn: str,
+    as_of: Optional[str | date] = None,
+    security_ids: Optional[list[int]] = None,
+    map_version: Optional[str] = None,
+) -> dict:
+    """Industry classification intervals from SEC EDGAR, with a lineage block.
+
+    The read ``fu`` takes its industries from (fafnir ADR 0025, 0028). ``rows``:
+    ``security_id``, ``scheme`` (``sic``), ``code``, ``valid_from`` and
+    ``valid_to`` (inclusive; None while open; whole history only),
+    ``knowledge_source``
+    (``filed``; ``carried_back`` for the stretch before a security's first
+    matched filing, known only from a later one), ``source_ref`` (the filing's
+    accession number) and, with ``map_version``, ``ff49_code``, ``ff49_name`` and
+    ``model_industry`` (None where the version does not map the code).
+
+    Without ``as_of``, every interval: the whole history, for a caller that joins
+    as of each date itself. With it, the one interval in force on that date per
+    security, without ``valid_to``: when it ends is known only after the date, and
+    an as-of answer must not carry it. A security with none is absent.
+    ``security_ids`` narrows either.
+
+    ``lineage`` names the relations read, what identifies the state of the
+    history (its size, highest ingestion run and latest load), the map version's
+    provenance and file hash when one is named, the time of the read, the fafnir
+    that served it and the arguments. A map version that is not loaded is refused,
+    never read as all-unmapped.
+    """
+    known = _parse_date(as_of, "as-of date")
+    ids = None
+    if security_ids is not None:
+        try:
+            ids = sorted({int(i) for i in security_ids})
+        except (TypeError, ValueError):
+            raise DataSourceError("security_ids must be whole numbers") from None
+    params = {"as_of": known, "map_version": map_version, "ids": ids}
+    sql = _CLASSIFICATION_AS_OF_SQL if known else _CLASSIFICATION_INTERVALS_SQL
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        try:
+            mapping = None
+            if map_version is not None:
+                cur.execute(_INDUSTRY_MAP_VERSION_SQL, params)
+                mapping = cur.fetchone()
+                if mapping is None:
+                    raise DataSourceError(
+                        f"no industry map version {map_version!r} is loaded "
+                        "(`fafnir classification map load`)"
+                    )
+            cur.execute(sql, params)
+            rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(_CLASSIFICATION_STATE_SQL)
+            state = [dict(r) for r in cur.fetchall()]
+        except DataSourceError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- one case is translated
+            refusal = _no_classification(exc)
+            if refusal is not None:
+                raise refusal from exc
+            raise
+    relations = (
+        ["mart.fn_classification_as_of", "mart.v_classification_history"]
+        if known
+        else ["mart.v_classification_history"]
+    )
+    relations += ["mart.v_classification_state"]
+    if map_version is not None:
+        relations += ["ref.industry_map", "mart.v_industry_map_version"]
+    return {
+        "rows": rows,
+        "lineage": _lineage(
+            "classification",
+            relations,
+            [
+                _lineage_source(
+                    s["relation"],
+                    s["max_ingestion_run_id"],
+                    s["latest_loaded_at"],
+                    intervals=s["intervals"],
+                    securities=s["securities"],
+                )
+                for s in state
+            ],
+            {
+                "as_of": None if known is None else known.isoformat(),
+                "security_ids": ids,
+                "map_version": map_version,
+            },
+            map=(
+                None
+                if mapping is None
+                else {
+                    "map_version": mapping["map_version"],
+                    "provenance": mapping["provenance"],
+                    "source_sha256": mapping["source_sha256"],
+                    "codes": int(mapping["codes"]),
+                }
+            ),
+        ),
+    }
+
+
+# The duk factor API (roadmap M7) likewise, and the indicator reads (EI-6): their
+# reads register themselves here.
+# The bulk panel reads (ADR 0025) live in their own module and register themselves
+# in SERVED_READS when it loads. Loaded here, last, so that every importer of this
+# module, the HTTP API's server among them, serves them.
+from duk.datasource import factors as _factors  # noqa: E402
+from duk.datasource import macro as _macro  # noqa: E402
+from duk.datasource import panels as _panels  # noqa: E402
+
+
+def __getattr__(name: str):
+    """``db.panel_prices``, ``db.factor_exposures`` and the other reads that live
+    in their own modules, as every served read is reached here (``getattr(db,
+    name)`` for a name in :data:`SERVED_READS`). Looked up on use: those modules
+    may still be loading when this one finishes."""
+    if name in SERVED_READS:
+        for module in (_panels, _factors, _macro):
+            if hasattr(module, name):
+                return getattr(module, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -56,7 +56,7 @@ Write a plain-text email body, at most 40 lines. Structure:
 1. Line 1 must be exactly one word and nothing else: HEALTHY, DEGRADED or
    FAILED. Do not write a "Subject:" line -- the mailer builds its own from
    that first word. Then a blank line, then one sentence justifying it.
-2. "What ran" -- each nightly unit (daily update, DQ sweep, dump, offsite
+2. "What ran" -- each nightly unit (daily update, factor step, regime step, DQ sweep, dump, offsite
    backup), whether it succeeded, and how long it took. Note anything that
    did not run at all, and say when that is expected (reconcile is weekly).
    VENDOR MODE says which night the daily update ran: FMP's, or Sharadar's
@@ -72,7 +72,27 @@ Write a plain-text email body, at most 40 lines. Structure:
 4. "Vendor gaps" -- the securities in the VENDOR GAPS section, one line
    each (symbol, last bar, sessions behind), or "none". Say which are new
    since the previous run. These are for an FMP ticket, not a DQ resolve.
-5. "Needs a human" -- a short bulleted list, or "nothing" if clean.
+5. "Factors" -- from the FACTORS section and fafnir-factors' UNIT RESULT:
+   whether the nightly factor step loaded, did nothing (say why), or stopped
+   (name its status and exit code); each production model's latest session
+   against the last loaded price session; breached diagnostics and open
+   factor flags; every "!!" line there. Before a model is production, one
+   line saying so.
+6. "Indicators" -- from the INDICATORS section: whether the night's
+   indicator load ran and how many series loaded (name any that failed), the
+   new vintages, each expected release that brought no new vintage, values
+   quarantined, registry drift, and the open indicator_* flags (error first,
+   new ones named). dorq's line is a shadow comparison that gates nothing:
+   report its findings and where it and the SQL checks disagree, never as a
+   failure. Every "!!" line there. Before any indicator load is on record, one
+   line saying so.
+   Then the regime step, from the REGIME section and fafnir-regime's UNIT
+   RESULT: whether it loaded runs (as of which dates), did nothing (most
+   nights: no composite gained a vintage), or stopped (its status and exit
+   code); each model's latest filtered probability, always called "filtered
+   probability; not a forecast", never a prediction; every "!!" line there.
+   Before a model file is set, one line saying so.
+7. "Needs a human" -- a short bulleted list, or "nothing" if clean.
 
 Report on tonight; use the previous block only to say what changed. No
 preamble, no markdown headers or bold, no invented numbers. Where evidence is

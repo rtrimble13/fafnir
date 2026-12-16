@@ -1,0 +1,38 @@
+Description:           Master Index of EDGAR Dissemination Feed by Form Type
+Last Data Received:    March 31, 1994
+Comments:              webmaster@sec.gov
+Anonymous FTP:         ftp://ftp.sec.gov/edgar/
+
+
+
+
+Form Type   Company Name                                                  CIK         Date Filed  File Name
+---------------------------------------------------------------------------------------------------------------------------------------------
+10-12B           MICRO SECURITY SYSTEMS INC                                    736469      1994-02-11  edgar/data/736469/0000736469-94-000001.txt          
+10-K             ABBOTT LABORATORIES                                           1800        1994-03-03  edgar/data/1800/0000912057-94-000771.txt            
+10-K             CORNING INC /NY                                               24741       1994-03-18  edgar/data/24741/0000024741-94-000033.txt           
+10-K             GENERAL ELECTRIC CO                                           40545       1994-03-11  edgar/data/40545/0000040545-94-000003.txt           
+10-K             INTERNATIONAL BUSINESS MACHINES CORP                          51143       1994-03-28  edgar/data/51143/0000950112-94-000794.txt           
+10-Q             APPLE COMPUTER INC                                            320193      1994-01-26  edgar/data/320193/0000320193-94-000002.txt          
+424B1            CORNING INC /NY                                               24741       1994-01-27  edgar/data/24741/0000950146-94-000010.txt           
+424B5            APPLE COMPUTER INC                                            320193      1994-01-26  edgar/data/320193/0000891618-94-000021.txt          
+8-K              CORNING INC /NY                                               24741       1994-01-24  edgar/data/24741/0000024741-94-000001.txt           
+DEF 14A          ABBOTT LABORATORIES                                           1800        1994-03-04  edgar/data/1800/0000912057-94-000795.txt            
+DEF 14A          CORNING INC /NY                                               24741       1994-03-16  edgar/data/24741/0000950146-94-000058.txt           
+DEF 14A          GENERAL ELECTRIC CO                                           40545       1994-03-08  edgar/data/40545/0000040545-94-000002.txt           
+DEF 14A          INTERNATIONAL BUSINESS MACHINES CORP                          51143       1994-03-10  edgar/data/51143/0000950112-94-000653.txt           
+PRE 14A          ABBOTT LABORATORIES                                           1800        1994-02-15  edgar/data/1800/0000912057-94-000520.txt            
+PRE 14A          GENERAL ELECTRIC CO                                           40545       1994-01-28  edgar/data/40545/0000040545-94-000001.txt           
+S-3/A            CORNING INC /NY                                               24741       1994-01-18  edgar/data/24741/0000950146-94-000007.txt           
+S-3/A            CORNING INC /NY                                               24741       1994-01-24  edgar/data/24741/0000950146-94-000009.txt           
+S-8              INTERNATIONAL BUSINESS MACHINES CORP                          51143       1994-03-31  edgar/data/51143/0000950157-94-000022.txt           
+SC 13G           APPLE COMPUTER INC                                            320193      1994-02-18  edgar/data/320193/0000918983-94-000005.txt          
+SC 13G           CORNING INC /NY                                               24741       1994-02-14  edgar/data/24741/0000024741-94-000026.txt           
+SC 13G           CORNING INC /NY                                               24741       1994-02-14  edgar/data/24741/0000024741-94-000028.txt           
+SC 13G/A         ABBOTT LABORATORIES                                           1800        1994-02-14  edgar/data/1800/0000912057-94-000389.txt            
+SC 13G/A         APPLE COMPUTER INC                                            320193      1994-02-10  edgar/data/320193/0000950150-94-000252.txt          
+SC 13G/A         APPLE COMPUTER INC                                            320193      1994-02-17  edgar/data/320193/0000918983-94-000004.txt          
+SC 13G/A         APPLE COMPUTER INC                                            320193      1994-03-08  edgar/data/320193/0000950150-94-000392.txt          
+SC 13D           AIR PRODUCTS & CHEMICALS INC /DE/                             2969        1994-01-07  edgar/data/2969/0000950123-94-000098.txt            
+SC 13D           ALBERTO CULVER CO                                             3327        1994-01-20  edgar/data/3327/0000003327-94-000007.txt            
+SC 13D           ALBERTO CULVER CO                                             3327        1994-01-20  edgar/data/3327/0000003327-94-000008.txt            

@@ -9,8 +9,11 @@ name: docs-gate
 #      it carries the `no-docs-needed` label. The label types below re-run the
 #      check when the label is added or removed, so no empty push is needed.
 #   2. Every relative link and #anchor in the docs resolves.
+#   3. doc/indicators/catalogue.md is what doc/indicators/inventory.toml renders
+#      to, and the inventory is well formed (ADR 0031 §2, EI-R8). The generator
+#      is stdlib-only too, so it runs from the checkout without installing fafnir.
 #
-# Both scripts are stdlib-only and read the event themselves, so nothing from the
+# All three are stdlib-only and read the event themselves, so nothing from the
 # PR (title, labels, branch name) is interpolated into a shell command here.
 on:
   pull_request:
@@ -37,3 +40,8 @@ jobs:
         # fixing in the same push.
         if: success() || failure()
         run: python3 scripts/check_doc_links.py
+      - name: The indicator catalogue matches the inventory
+        # Fix with `fafnir indicators catalogue` (or the module below without
+        # --check) and commit the result.
+        if: success() || failure()
+        run: PYTHONPATH=src python3 -m fafnir.indicators.catalogue --check

@@ -1,0 +1,389 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rtrimble13/fafnir/blob/main/doc/schemas/regime-manifest.schema.json",
+  "title": "fu regime run artifact manifest, contract version 1",
+  "description": "manifest.json of a regime run artifact that fu writes (fu ADR 0012, decision 19) and `fafnir regime load` reads (fafnir ADR 0036, decision 1). This file in rtrimble13/fafnir is the authoritative copy; fu vendors it byte for byte, and each repository tests a fixture manifest against it. A change to it is a new contract_version, made in both repositories together. A run classifies the present: it carries the filtered state probabilities of one month, the reference month, as known at the as-of date with parameters estimated on the expanding window ending there. It carries no smoothed probability, no in-sample path and no forward-projected probability (EI-R15).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version", "kind", "run_id", "run_type", "as_of", "reference_month",
+    "reference_age_months", "model", "input", "window", "convergence", "code",
+    "started_at", "finished_at", "host", "inputs", "outputs"
+  ],
+  "properties": {
+    "contract_version": {
+      "const": 1,
+      "description": "The version of this contract: the file layout and this schema."
+    },
+    "kind": {
+      "const": "regime",
+      "description": "The artifact kind. A factor run's manifest has no kind; the loaders tell the two apart by it and by their schemas."
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Derived by fu from everything that determines the output (fu ADR 0006, amendment, item 2), so the same inputs give the same run id. Loading is idempotent on it, and the artifact directory is named by it."
+    },
+    "run_type": {
+      "enum": ["daily", "backfill", "research"],
+      "description": "daily: the nightly run after a composite gained a vintage. backfill: one historical as-of date of the operator's backfill. research: a draft model's run, or a run whose input includes values dated by a lag rule; never loaded into a production model version."
+    },
+    "as_of": {
+      "$ref": "#/$defs/date",
+      "description": "T: every value the run read was usable before this date, and the window ends at the last month the input has as known at T."
+    },
+    "reference_month": {
+      "$ref": "#/$defs/month",
+      "description": "The month the probabilities describe: the last month the input has as known at T (window.last_month). The first day of the month."
+    },
+    "reference_age_months": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Months from the reference month to the month of T: 2 when T is in December and the reference month is October. Indicators are published with a lag, so 'the present' is the latest month the data describes."
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "config_hash", "document"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+        "version": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$" },
+        "config_hash": {
+          "$ref": "#/$defs/sha256",
+          "description": "sha256 of the canonical JSON of document (doc/schemas/README.md, 'The regime model hash'). The loader recomputes it and refuses a manifest whose hash is not its document's, and a model version registered with another hash."
+        },
+        "document": { "$ref": "#/$defs/model_document" }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code", "derivation_version", "transform", "grid", "real_time",
+        "first_month", "last_month", "months", "last_realtime_start",
+        "dated_by_rule", "values_sha256"
+      ],
+      "description": "The one series the model read, as known at T: what the read was and what it returned. The loader repeats the read with these arguments as of T and refuses the run (regime_input_mismatch) unless the months, the last realtime_start and the values' digest agree.",
+      "properties": {
+        "code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "The composite's indicator code (EI_COINCIDENT); the model document's input.code." },
+        "derivation_version": { "type": "integer", "minimum": 1, "description": "The composite method's version (cb_style_v1 is 1); the model document's input.derivation_version." },
+        "transform": { "enum": ["level", "diff", "pct", "log_diff", "yoy"], "description": "fafnir's transform, computed within the vintage (mart.fn_indicator_transform)." },
+        "grid": { "const": "native" },
+        "real_time": {
+          "enum": ["strict", "dated"],
+          "description": "strict (the default): a lag_rule value is not served before its realtime_start. dated: it is, flagged dated_by_rule (fafnir ADR 0032 section 4); only a research run may read so (fu ADR 0012, decision 16)."
+        },
+        "first_month": { "$ref": "#/$defs/month" },
+        "last_month": { "$ref": "#/$defs/month" },
+        "months": { "type": "integer", "minimum": 1, "description": "Rows the read returned between first_month and last_month: the months estimated on." },
+        "last_realtime_start": {
+          "$ref": "#/$defs/date",
+          "description": "The latest realtime_start among the rows read: for a composite, the as-of date of the computation that last changed a month read."
+        },
+        "dated_by_rule": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows read with dated_by_rule true. 0 under a strict read."
+        },
+        "values_sha256": {
+          "$ref": "#/$defs/sha256",
+          "description": "sha256 of the canonical JSON of the rows read, in obs_date order, each [obs_date, value_exact] (value_exact as fafnir's decimal text, or null): doc/schemas/README.md, 'The input digest'."
+        }
+      }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "first_month", "last_month", "months"],
+      "description": "The estimation window: expanding, from the model's start month (or the input's first month after it) to the reference month.",
+      "properties": {
+        "rule": { "const": "expanding" },
+        "first_month": { "$ref": "#/$defs/month" },
+        "last_month": { "$ref": "#/$defs/month" },
+        "months": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "convergence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reason", "detail", "best_start", "agreeing_starts", "loglik", "grad_norm", "starts"],
+      "description": "The optimizer's record (fu ADR 0012, decision 10). A run whose status is refused is never loaded (fafnir ADR 0036, decision 1); fu writes no artifact for one, and the loader refuses one if it arrives.",
+      "properties": {
+        "status": { "enum": ["converged", "refused"] },
+        "reason": {
+          "oneOf": [
+            { "type": "null" },
+            { "enum": ["optimizer_failed", "gradient_above_tolerance", "sigma_at_floor", "too_few_agreeing_starts"] }
+          ],
+          "description": "null when converged; otherwise the refusal rule that failed."
+        },
+        "detail": { "type": ["string", "null"] },
+        "best_start": { "type": ["integer", "null"], "minimum": 0, "description": "The chosen start's index in starts; null when refused." },
+        "agreeing_starts": { "type": "integer", "minimum": 0, "description": "Converged starts within the model's loglik_tolerance of the best log-likelihood." },
+        "loglik": { "type": ["number", "null"], "description": "The log-likelihood at the estimate; null when refused." },
+        "grad_norm": { "type": ["number", "null"], "minimum": 0, "description": "The largest absolute element of the gradient at the estimate, in the optimizer's parameters; null when refused." },
+        "starts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["index", "origin", "success", "message", "iterations", "loglik", "grad_norm"],
+            "properties": {
+              "index": { "type": "integer", "minimum": 0 },
+              "origin": { "type": "string", "pattern": "^(quantile [0-9.]+|random [0-9]+)$" },
+              "success": { "type": "boolean" },
+              "message": { "type": "string" },
+              "iterations": { "type": "integer", "minimum": 0 },
+              "loglik": { "type": ["number", "null"], "description": "null when the start ended at a non-finite likelihood." },
+              "grad_norm": { "type": ["number", "null"], "minimum": 0 }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "converged" } } },
+          "then": {
+            "properties": {
+              "reason": { "type": "null" },
+              "best_start": { "type": "integer" },
+              "loglik": { "type": "number" },
+              "grad_norm": { "type": "number" }
+            }
+          },
+          "else": {
+            "properties": {
+              "reason": { "type": "string" },
+              "detail": { "type": "string" },
+              "best_start": { "type": "null" }
+            }
+          }
+        }
+      ]
+    },
+    "code": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fu_version", "fu_git_sha"],
+      "properties": {
+        "fu_version": { "type": "string", "minLength": 1 },
+        "fu_git_sha": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" }
+      }
+    },
+    "started_at": { "type": "string", "format": "date-time" },
+    "finished_at": { "type": "string", "format": "date-time" },
+    "host": { "type": "string", "description": "The machine fu ran on." },
+    "inputs": {
+      "type": "array",
+      "minItems": 1,
+      "description": "The lineage block of every read the run made, as duk returned it (fafnir ADR 0025 section 3): the input's panel_indicators read first. NBER dates are never read by a run (fu ADR 0012, decision 14).",
+      "items": { "$ref": "#/$defs/lineage_block" }
+    },
+    "outputs": {
+      "type": "array",
+      "description": "Every file of the artifact but the manifest: probability.parquet and parameter.parquet for a converged run, none for a refused one. Nothing else: a smoothed probability, an in-sample path or a projected probability has no dataset here.",
+      "items": { "$ref": "#/$defs/output" }
+    }
+  },
+  "allOf": [
+    {
+      "$comment": "A converged run has exactly its two files; a refused run has none.",
+      "if": { "properties": { "convergence": { "properties": { "status": { "const": "converged" } } } } },
+      "then": {
+        "properties": {
+          "outputs": {
+            "minItems": 2,
+            "maxItems": 2,
+            "allOf": [
+              { "contains": { "properties": { "dataset": { "const": "probability" } } } },
+              { "contains": { "properties": { "dataset": { "const": "parameter" } } } }
+            ]
+          }
+        }
+      },
+      "else": { "properties": { "outputs": { "maxItems": 0 } } }
+    },
+    {
+      "$comment": "Only a research run may read values dated by a lag rule (fu ADR 0012, decision 16).",
+      "if": { "properties": { "run_type": { "enum": ["daily", "backfill"] } } },
+      "then": {
+        "properties": {
+          "input": { "properties": { "real_time": { "const": "strict" }, "dated_by_rule": { "const": 0 } } }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "date": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "month": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-01$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "positive": { "type": "number", "exclusiveMinimum": 0 },
+    "model_document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name", "input", "specification", "window", "estimation", "starts", "refusal"],
+      "description": "The regime model document: every choice that changes a number (fu ADR 0012, decision 17). Its canonical JSON is hashed for config_hash. The version label is not in it: a version that changes nothing is the same model, and is refused as a duplicate.",
+      "properties": {
+        "kind": { "const": "regime" },
+        "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$", "description": "The model's name, as model.name. In the document because a regime model's name says what it classifies." },
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "derivation_version", "transform"],
+          "properties": {
+            "code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "The series: the coincident composite alone in the first version (Gate B, 2026-12-06)." },
+            "derivation_version": { "type": "integer", "minimum": 1 },
+            "transform": { "enum": ["level", "diff", "pct", "log_diff", "yoy"] }
+          }
+        },
+        "specification": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["family", "states", "switching", "ar_order", "initial", "identification"],
+          "properties": {
+            "family": { "const": "markov_switching" },
+            "states": { "const": ["contraction", "expansion"], "description": "The states, in the order every file uses." },
+            "switching": { "const": ["mean", "variance"] },
+            "ar_order": { "const": 0, "description": "No autoregressive term in contract version 1." },
+            "initial": { "const": "ergodic" },
+            "identification": { "const": "contraction_lower_mean" }
+          }
+        },
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rule", "start_month", "min_months"],
+          "properties": {
+            "rule": { "const": "expanding" },
+            "start_month": { "$ref": "#/$defs/month" },
+            "min_months": { "type": "integer", "minimum": 3, "description": "A window with fewer months is refused as input." }
+          }
+        },
+        "estimation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["method", "optimizer", "max_iter", "gtol", "sigma_floor", "floor_margin"],
+          "properties": {
+            "method": { "const": "maximum_likelihood_hamilton_filter" },
+            "optimizer": { "const": "scipy_bfgs" },
+            "max_iter": { "type": "integer", "minimum": 1 },
+            "gtol": { "$ref": "#/$defs/positive" },
+            "sigma_floor": { "$ref": "#/$defs/positive", "description": "The floor under both standard deviations, in the input's units." },
+            "floor_margin": { "$ref": "#/$defs/positive" }
+          }
+        },
+        "starts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["split_quantiles", "n_random", "seed"],
+          "properties": {
+            "split_quantiles": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 }
+            },
+            "n_random": { "type": "integer", "minimum": 0 },
+            "seed": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "refusal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["grad_tolerance", "loglik_tolerance", "min_agreeing_starts"],
+          "properties": {
+            "grad_tolerance": { "$ref": "#/$defs/positive" },
+            "loglik_tolerance": { "type": "number", "minimum": 0 },
+            "min_agreeing_starts": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
+    "lineage_block": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["read", "relations", "sources", "read_at", "fafnir_version", "args"],
+      "properties": {
+        "read": { "type": "string", "description": "The read: panel_indicators for the input." },
+        "relations": { "type": "array", "items": { "type": "string" } },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["relation", "max_ingestion_run_id", "latest_loaded_at"],
+            "properties": {
+              "relation": { "type": "string" },
+              "max_ingestion_run_id": { "type": ["integer", "null"] },
+              "latest_loaded_at": { "type": ["string", "null"], "format": "date-time" }
+            }
+          }
+        },
+        "read_at": { "type": "string", "format": "date-time" },
+        "fafnir_version": { "type": "string" },
+        "args": { "type": "object" }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "dataset", "sha256", "row_count", "columns"],
+      "properties": {
+        "path": { "enum": ["probability.parquet", "parameter.parquet"] },
+        "dataset": { "enum": ["probability", "parameter"] },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "row_count": { "type": "integer", "minimum": 1 },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type"],
+            "properties": {
+              "name": { "type": "string" },
+              "type": { "type": "string", "description": "The Arrow type as its name." }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "dataset": { "const": "probability" } } },
+          "then": {
+            "description": "One row per state, in the model's state order: the filtered probability of the reference month as known at T. The probabilities sum to 1.",
+            "properties": {
+              "path": { "const": "probability.parquet" },
+              "row_count": { "const": 2 },
+              "columns": {
+                "const": [
+                  { "name": "as_of", "type": "date32[day]" },
+                  { "name": "reference_month", "type": "date32[day]" },
+                  { "name": "state", "type": "string" },
+                  { "name": "probability", "type": "double" }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "dataset": { "const": "parameter" } } },
+          "then": {
+            "description": "One row per estimated parameter, in this order: mu_contraction, mu_expansion, sigma_contraction, sigma_expansion, p_contraction_stay, p_expansion_stay. standard_error is null where the observed information is not positive definite. The transition probabilities are fitted parameters; no read projects them forward.",
+            "properties": {
+              "path": { "const": "parameter.parquet" },
+              "row_count": { "const": 6 },
+              "columns": {
+                "const": [
+                  { "name": "parameter", "type": "string" },
+                  { "name": "estimate", "type": "double" },
+                  { "name": "standard_error", "type": "double" }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

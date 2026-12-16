@@ -126,16 +126,151 @@ def discover_migrations(sql_dir: Optional[Path] = None) -> list[Migration]:
     sql_dir = sql_dir or find_sql_dir()
     mig_dir = sql_dir / "migrations"
     migrations: list[Migration] = []
+    seen: dict[str, str] = {}
     for path in sorted(mig_dir.glob("*.up.sql")):
         m = _VERSION_RE.match(path.name)
         if not m:
             continue
         version, name = m.group(1), m.group(2)
+        if version in seen:
+            # Two files of one number: the runner would apply both and record one,
+            # and the other would read as drift ever after. Claim the number at
+            # merge (doc/releasing.md); a merged duplicate is renumbered (RENUMBERED).
+            raise RuntimeError(
+                f"Two migrations are numbered {version}: {seen[version]} and "
+                f"{path.name}. Renumber the one no release carries."
+            )
+        seen[version] = path.name
         down = mig_dir / f"{version}_{name}.down.sql"
         migrations.append(
             Migration(version, name, path, down if down.exists() else None)
         )
     return migrations
+
+
+@dataclass(frozen=True)
+class Renumbering:
+    """A migration that was recorded under one number and now lives under another.
+
+    ``old_checksums`` are the revisions of the file as it was recorded under
+    ``old_version``; only a row with one of those checksums is moved, so a database
+    that recorded the *other* migration of that number is never touched.
+    ``displaced`` names the migration that keeps ``old_version``, and
+    ``displaced_probe`` is a query answering whether its objects already exist: the
+    runner applied both files of a duplicated number in one run, recording only the
+    first, so the one that keeps the number may be present but unrecorded.
+    """
+
+    old_version: str
+    old_checksums: frozenset[str]
+    new_version: str
+    name: str
+    displaced: str
+    displaced_probe: str
+
+
+# Migrations renumbered after they merged. The only entry: 0056_indicators (EI-2,
+# #379) merged as a second 0056 beside 0056_panel_bars (#382), which fafnir 3.23.0
+# had already released. It became 0057 in 3.24.0, before any release carried it. A
+# database migrated from main between the two recorded indicators as 0056 (and,
+# in the same run, applied panel_bars without recording it); one migrated from the
+# 3.23.0 release recorded panel_bars as 0056 and needs nothing.
+RENUMBERED: tuple[Renumbering, ...] = (
+    Renumbering(
+        old_version="0056",
+        old_checksums=frozenset(
+            {"8c7562f78f8e5e684542624abbfb5c56b9e1486d2a72b454e17468b2ebec9b85"}
+        ),
+        new_version="0057",
+        name="indicators",
+        displaced="panel_bars",
+        displaced_probe=(
+            "SELECT to_regprocedure('mart.fn_bars_panel(date, date, bigint[])')"
+            " IS NOT NULL AS present"
+        ),
+    ),
+)
+
+
+def _reconcile_renumbered(
+    db: Database, migrations: list[Migration], applied: dict[str, dict], write: bool
+) -> dict[str, dict]:
+    """Return ``applied`` as it reads once every renumbered row is moved.
+
+    With ``write`` the bookkeeping rows are moved too (``migrate``); without it the
+    answer is only computed (``status``, which changes nothing). No schema changes
+    either way: the objects were created when the file was applied.
+    """
+    by_version_name = {(m.version, m.name): m for m in migrations}
+    out = dict(applied)
+    for r in RENUMBERED:
+        row = out.get(r.old_version)
+        if row is None or row["checksum"] not in r.old_checksums:
+            continue
+        new_mig = by_version_name.get((r.new_version, r.name))
+        if new_mig is None:
+            raise RuntimeError(
+                f"Migration {r.old_version} was recorded as {row['name']}, which is "
+                f"now {r.new_version}_{r.name}, but that file is missing."
+            )
+        if r.new_version in out:
+            raise RuntimeError(
+                f"Migration {r.old_version} is recorded as {row['name']} and "
+                f"{r.new_version} is recorded too: the bookkeeping cannot be moved. "
+                f"Compare meta.schema_migration with sql/migrations by hand."
+            )
+        displaced = by_version_name.get((r.old_version, r.displaced))
+        present = bool(db.fetchone(r.displaced_probe)["present"])
+        logger.info(
+            "Migration %s_%s was recorded as %s; it is now %s_%s.%s",
+            r.old_version,
+            row["name"],
+            r.old_version,
+            r.new_version,
+            r.name,
+            (
+                f" {r.old_version}_{r.displaced} is already in place; recording it."
+                if present
+                else ""
+            ),
+        )
+        del out[r.old_version]
+        out[r.new_version] = {
+            "version": r.new_version,
+            "name": r.name,
+            "checksum": new_mig.checksum,
+        }
+        if present and displaced is not None:
+            out[r.old_version] = {
+                "version": r.old_version,
+                "name": r.displaced,
+                "checksum": displaced.checksum,
+            }
+        if write and present and displaced is not None:
+            # One statement, so a stop between the move and the insert cannot leave
+            # the displaced migration unrecorded and re-applied over its own objects.
+            db.execute(
+                "WITH moved AS (UPDATE meta.schema_migration SET version = %s, "
+                "name = %s, checksum = %s WHERE version = %s RETURNING 1) "
+                "INSERT INTO meta.schema_migration (version, name, checksum) "
+                "SELECT %s, %s, %s FROM moved",
+                (
+                    r.new_version,
+                    r.name,
+                    new_mig.checksum,
+                    r.old_version,
+                    r.old_version,
+                    r.displaced,
+                    displaced.checksum,
+                ),
+            )
+        elif write:
+            db.execute(
+                "UPDATE meta.schema_migration SET version = %s, name = %s, "
+                "checksum = %s WHERE version = %s",
+                (r.new_version, r.name, new_mig.checksum, r.old_version),
+            )
+    return out
 
 
 def _ensure_bookkeeping(db: Database) -> None:
@@ -161,7 +296,9 @@ def status(dsn: str, sql_dir: Optional[Path] = None) -> list[tuple[str, str, str
     out: list[tuple[str, str, str]] = []
     with Database(dsn, autocommit=True) as db:
         _ensure_bookkeeping(db)
-        applied = applied_versions(db)
+        applied = _reconcile_renumbered(
+            db, migrations, applied_versions(db), write=False
+        )
         for mig in migrations:
             if mig.version in applied:
                 cs = checksum_state(
@@ -185,7 +322,9 @@ def migrate(
     applied_now: list[str] = []
     with Database(dsn, autocommit=True) as db:
         _ensure_bookkeeping(db)
-        applied = applied_versions(db)
+        applied = _reconcile_renumbered(
+            db, migrations, applied_versions(db), write=True
+        )
         for mig in migrations:
             if mig.version in applied:
                 cs = checksum_state(

@@ -32,8 +32,10 @@ and a key an operator deleted is set aside. The conversions are #56's:
 :func:`sharadar_map.as_declared_dividend` (ACTIONS' split-adjusted value times the
 split product after the ex-date). Two dividends on one ex-date (a regular and a
 special) are summed; identical rows count once. **A future ex-date is never stored**
-(ADR 0007, :func:`corporate_actions._within_horizon`). Spin-offs are not adjusted,
-as before: they stay events.
+(ADR 0007, :func:`corporate_actions._within_horizon`). ACTIONS' spin-offs stay
+events: nothing here converts them. A spin-off is adjusted by one split row carrying
+its total-return factor (spin-as-split), which an operator adds with ``fafnir actions
+add`` (doc/operations.md, "A spin-off is a split row").
 
 One ``ops.ingestion_run`` (``sharadar`` / ``actions``), a commit per 1,000
 securities, and a re-run writes nothing new. The factors of the securities it
@@ -282,7 +284,11 @@ def load(
 PRUNE_ENDPOINT = "actions:prune"
 #: The flags `adjust` keys on a dividend's ex-date. A removed dividend's are closed
 #: with it: nothing will write them again.
-DIVIDEND_FLAGS = ("dividend_no_prior_close", "dividend_exceeds_price")
+DIVIDEND_FLAGS = (
+    "dividend_no_prior_close",
+    "dividend_exceeds_price",
+    adjustments.SPLIT_BASIS_CHECK,
+)
 
 
 @dataclass
@@ -315,9 +321,10 @@ def prune_outside_span(
     row as it stood is kept in ``ops.operator_override`` and its key is set aside if
     the vendor files it again. No label is written: nothing says the vendor's
     action was wrong, only that no price of theirs stands behind it. The
-    ``dividend_no_prior_close`` and ``dividend_exceeds_price`` flags of a removed
-    dividend are closed with it, and the factors of the securities that hold bars
-    are recomputed. One ``ops.ingestion_run`` (``sharadar`` / ``actions:prune``).
+    ``dividend_no_prior_close``, ``dividend_exceeds_price`` and
+    ``dividend_split_basis_suspect`` flags of a removed dividend are closed with
+    it, and the factors of the securities that hold bars are recomputed. One
+    ``ops.ingestion_run`` (``sharadar`` / ``actions:prune``).
     """
     result = PruneResult(dry_run=dry_run)
     result.rows = repo.vendor_actions_outside_span(db, VENDOR, security_ids)

@@ -12,9 +12,10 @@ upsert the FMP loader calls (the integration test needs FAFNIR_TEST_DSN).
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -23,6 +24,10 @@ from click.testing import CliRunner
 
 from fafnir import cli
 from fafnir.db import repository as repo
+
+#: A date in a recorded call: the calendar's window moves with the night.
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+CALENDAR = "indicators calendar --start DATE --end DATE"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "daily_update.sh"
@@ -49,6 +54,8 @@ exit 0
 FMP_NIGHT = [
     "config get primary_price_vendor",
     "db ensure-horizon",
+    # FMP feeds what it minted: no marker `freeze --unfed` stamped stands (ADR 0020).
+    "security thaw --unfed --yes",
     "ingest symbol-changes",
     "ingest securities",
     "ingest tracked",
@@ -57,6 +64,17 @@ FMP_NIGHT = [
     "vendor link --vendor sharadar --new",
     "ingest actions",
     "adjust --changed",
+    # Treasury rates are neither vendor's: every night loads them (ADR 0027).
+    "ingest rates",
+    # Economic indicators, the calendar first (ADR 0035 §3).
+    CALENDAR,
+    "ingest indicators",
+    # Nor is the SEC's classification (ADR 0028).
+    "ingest classification --nightly",
+    # The attributes held only as of today, recorded as they change (ADR 0030).
+    "ingest attribute-snapshot",
+    # The factor store's retention (ADR 0026 §7).
+    "factor verify --prune-superseded --quick",
     "db refresh-marts",
     "status",
 ]
@@ -66,10 +84,22 @@ SHARADAR_NIGHT = [
     "ingest sharadar",
     "ingest fundamentals",
     "config get fmp_secondary",
+    "security thaw --unfed --yes",
     "ingest tracked --allow-secondary",
     "ingest prices --allow-secondary",
     "ingest actions --allow-secondary",
     "adjust --changed",
+    # Treasury rates are neither vendor's: every night loads them (ADR 0027).
+    "ingest rates",
+    # Economic indicators, the calendar first (ADR 0035 §3).
+    CALENDAR,
+    "ingest indicators",
+    # Nor is the SEC's classification (ADR 0028).
+    "ingest classification --nightly",
+    # The attributes held only as of today, recorded as they change (ADR 0030).
+    "ingest attribute-snapshot",
+    # The factor store's retention (ADR 0026 §7).
+    "factor verify --prune-superseded --quick",
     "db refresh-marts",
     "status",
 ]
@@ -114,7 +144,7 @@ def _night(
     done = subprocess.run(
         ["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60
     )
-    return done, log.read_text().splitlines()
+    return done, [_DATE.sub("DATE", c) for c in log.read_text().splitlines()]
 
 
 def test_fmp_mode_is_the_night_it_always_was(tmp_path):
@@ -143,10 +173,41 @@ def test_sharadar_mode_without_fmp(tmp_path):
         "ingest sharadar",
         "ingest fundamentals",
         "config get fmp_secondary",
+        # What FMP alone fed is frozen, not stale (ADR 0020); FMP's loaders do not run.
+        "security freeze --unfed --yes",
+        "ingest rates",
+        # Economic indicators, the calendar first (ADR 0035 §3).
+        CALENDAR,
+        "ingest indicators",
+        "ingest classification --nightly",
+        "ingest attribute-snapshot",
+        "factor verify --prune-superseded --quick",
         "db refresh-marts",
         "status",
     ]
     assert "fmp_secondary = false" in done.stdout
+    assert not [c for c in calls if "--allow-secondary" in c]
+
+
+def test_the_freeze_and_the_thaw_are_upkeep(tmp_path):
+    """A marker that cannot be stamped tonight must not cost the marts the night's
+    bars; the next night stamps it (ADR 0020)."""
+    done, calls = _night(
+        tmp_path, "sharadar", secondary="false", fail="security freeze --unfed --yes"
+    )
+    assert done.returncode == 0, done.stderr
+    assert calls[-2:] == ["db refresh-marts", "status"]
+    assert "'fafnir security freeze --unfed --yes' failed" in done.stdout
+
+    done, calls = _night(tmp_path, "sharadar", fail="security thaw --unfed --yes")
+    assert done.returncode == 0, done.stderr
+    assert calls == SHARADAR_NIGHT
+    assert "'fafnir security thaw --unfed --yes' failed" in done.stdout
+
+    done, calls = _night(tmp_path, "fmp", fail="security thaw --unfed --yes")
+    assert done.returncode == 0, done.stderr
+    assert calls == FMP_NIGHT
+    assert "'fafnir security thaw --unfed --yes' failed" in done.stdout
 
 
 def test_rollback_is_the_setting_flipped_back(tmp_path):
@@ -260,6 +321,13 @@ def test_the_defaults_wait_out_an_outage_within_the_units_timeout():
     unit = (REPO_ROOT / "etc" / "systemd" / "fafnir-daily.service.in").read_text()
     assert "TimeoutStartSec=6h" in unit
     assert 14400 < 6 * 3600
+
+
+def test_the_unit_prunes_the_sharadar_files_after_every_run():
+    """Step 7 runs only after a good night; the unit runs the prune after any run,
+    a failed or killed one too, and a failed prune never fails the night ('-')."""
+    unit = (REPO_ROOT / "etc" / "systemd" / "fafnir-daily.service.in").read_text()
+    assert "ExecStopPost=-@FAFNIR_HOME@/.venv/bin/fafnir source sharadar-prune" in unit
 
 
 def test_fmps_night_is_not_retried(tmp_path):
@@ -396,3 +464,122 @@ def test_after_a_rollback_fmp_fills_only_what_sharadar_did_not(db):
         date(2026, 12, 1): (Decimal(10), "sharadar"),
         date(2026, 12, 2): (Decimal(11), "fmp"),
     }
+
+
+def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
+    """FRED down, no key, no dismal: the rates are a day older and the marts are
+    still refreshed over the night's bars (ADR 0027 §5)."""
+    for code in (1, 75):
+        done, calls = _night(tmp_path, "sharadar", fail="ingest rates", fail_code=code)
+        assert done.returncode == 0, done.stderr
+        assert calls[-8:] == [
+            "ingest rates",
+            # Economic indicators, the calendar first (ADR 0035 §3).
+            CALENDAR,
+            "ingest indicators",
+            "ingest classification --nightly",
+            "ingest attribute-snapshot",
+            "factor verify --prune-superseded --quick",
+            "db refresh-marts",
+            "status",
+        ]
+        assert "'fafnir ingest rates' failed" in done.stdout
+
+
+@pytest.mark.parametrize("step", [CALENDAR, "ingest indicators"])
+def test_a_failed_indicator_step_does_not_cost_the_night_its_marts(tmp_path, step):
+    """FRED down or no key: the indicators are a night older and the marts are still
+    refreshed over the night's bars (ADR 0035 §3); a failed calendar read does not
+    stop the vintages' load, and the next night resumes from the watermarks."""
+    for code in (1, 75):
+        fail = step
+        if step == CALENDAR:
+            # the stub matches the call as made, dates included
+            fail = _calendar_call()
+        done, calls = _night(tmp_path, "sharadar", fail=fail, fail_code=code)
+        assert done.returncode == 0, done.stderr
+        assert calls[-8:] == [
+            "ingest rates",
+            CALENDAR,
+            "ingest indicators",
+            "ingest classification --nightly",
+            "ingest attribute-snapshot",
+            "factor verify --prune-superseded --quick",
+            "db refresh-marts",
+            "status",
+        ]
+        assert f"'fafnir {fail}' failed" in done.stdout
+
+
+def _calendar_call() -> str:
+    """The calendar call as the script makes it tonight (UTC): five weeks back to
+    400 days ahead."""
+    today = datetime.now(timezone.utc).date()
+    return (
+        f"indicators calendar --start {today - timedelta(days=35)} "
+        f"--end {today + timedelta(days=400)}"
+    )
+
+
+def test_the_calendar_window_moves_with_the_night(tmp_path):
+    """FRED lists a release's dates only to the end of the current year: the
+    nightly re-read keeps the expected releases ahead of the nights."""
+    done, _ = _night(tmp_path, "sharadar")
+    assert done.returncode == 0, done.stderr
+    raw = (tmp_path / "calls.log").read_text().splitlines()
+    assert _calendar_call() in raw
+
+
+def test_a_failed_classification_load_does_not_cost_the_night_its_marts(tmp_path):
+    """EDGAR down, or no [edgar] user_agent: the classification is a day older and
+    the marts are still refreshed over the night's bars (ADR 0028)."""
+    for code in (1, 75):
+        done, calls = _night(
+            tmp_path,
+            "sharadar",
+            fail="ingest classification --nightly",
+            fail_code=code,
+        )
+        assert done.returncode == 0, done.stderr
+        assert calls[-5:] == [
+            "ingest classification --nightly",
+            "ingest attribute-snapshot",
+            "factor verify --prune-superseded --quick",
+            "db refresh-marts",
+            "status",
+        ]
+        assert "'fafnir ingest classification --nightly' failed" in done.stdout
+
+
+def test_a_failed_attribute_snapshot_does_not_cost_the_night_its_marts(tmp_path):
+    """The snapshot fails: the night's history has a gap the stale check reports,
+    and the marts are still refreshed over the night's bars (ADR 0030)."""
+    done, calls = _night(
+        tmp_path, "sharadar", fail="ingest attribute-snapshot", fail_code=1
+    )
+    assert done.returncode == 0, done.stderr
+    assert calls[-4:] == [
+        "ingest attribute-snapshot",
+        "factor verify --prune-superseded --quick",
+        "db refresh-marts",
+        "status",
+    ]
+    assert "'fafnir ingest attribute-snapshot' failed" in done.stdout
+
+
+def test_a_factor_store_problem_does_not_cost_the_night_its_marts(tmp_path):
+    """A store whose register disagrees with its files: verify exits 4, and the
+    marts are still refreshed; the dq run's factor_store_register flags it."""
+    done, calls = _night(
+        tmp_path,
+        "sharadar",
+        fail="factor verify --prune-superseded --quick",
+        fail_code=4,
+    )
+    assert done.returncode == 0, done.stderr
+    assert calls[-3:] == [
+        "factor verify --prune-superseded --quick",
+        "db refresh-marts",
+        "status",
+    ]
+    assert "'fafnir factor verify --prune-superseded --quick' failed" in done.stdout

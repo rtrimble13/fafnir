@@ -35,7 +35,9 @@ import csv
 import datetime as dt
 import itertools
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -48,6 +50,7 @@ from typing import Iterable, Iterator, Optional, Sequence
 
 from psycopg import sql
 
+from fafnir.db import repository as repo
 from fafnir.db.connection import Database
 from fafnir.dq.checks import NAV_LAGGING_ASSET_TYPES, NAV_PRICED_PREDICATE
 from fafnir.logging_config import get_logger
@@ -81,6 +84,24 @@ REVISION_COHORT_CHECK = "dorq_revision_cohort"
 #: only securities still actively trading; :func:`drop_not_trading` holds dorq's
 #: reports to that same rule.
 STALE_FEED_CHECK = "dorq_stale_feed"
+
+#: dorq's cohort-gap check (DQ303): a session that many near-daily series miss at
+#: once, read as a failed load. dorq counts a series that stops before the as-of
+#: date as missing on the session after its last bar, and its ``--meta`` has no
+#: field that says a series ends. :func:`adjust_ended_cohorts` takes out the
+#: series fafnir knows have ended.
+COHORT_GAP_CHECK = "dorq_cohort_gap"
+
+#: DQ303's thresholds as dorq's defaults set them (``[coverage]``), used when the
+#: run's own config cannot be read (:func:`cohort_thresholds`).
+COHORT_MIN_SERIES = 3
+COHORT_MAX_TAIL = 1e-6
+
+#: A security counts as one of DQ303's expected series on a session when it had a
+#: bar on at least this many of the :data:`ENDED_DENSITY_SESSIONS` open sessions
+#: ending with its last bar: dorq's ``confident_density`` (0.95), read on the bars.
+ENDED_DENSITY_SESSIONS = 20
+ENDED_DENSITY_MIN_BARS = 19
 
 #: The reports a backfill pass (:func:`backfill`) leaves out. A cohort of a few new
 #: names means nothing, and the nightly window has already judged staleness.
@@ -117,6 +138,12 @@ class DorqSettings:
     #: Where a run keeps its working files (``[dq] dorq_work_dir``); empty is
     #: ``dorq-work`` beside ``shadow_dir``. See :func:`work_root`.
     work_dir: str = ""
+    #: Whether the statements nightly reports info too (``[dq]
+    #: dorq_statements_info``; DE-15). See :mod:`fafnir.dq.dorq_statements`.
+    statements_info: bool = False
+    #: Where Sharadar's bulk files are (``[sharadar] bulk_dir``): the statements
+    #: run reads the ACTIONS file SF1's share counts were stored by (DE-15).
+    sharadar_bulk_dir: str = ""
 
     def base_args(self, config: Optional[str] = None) -> list[str]:
         """``dorq check`` with ``config`` (the bars run's by default)."""
@@ -139,7 +166,93 @@ def settings_from(cfg) -> DorqSettings:
         backfill_max=cfg.dorq_backfill_max,
         statements_config=cfg.dorq_statements_config,
         work_dir=cfg.dorq_work_dir,
+        statements_info=cfg.dorq_statements_info,
+        sharadar_bulk_dir=cfg.sharadar_bulk_dir,
     )
+
+
+#: The oldest dorq this code runs: 0.13.0, the first release with every check fafnir
+#: reads (the statements' DQ901 to DQ951; doc/dorq.md, "Install"). It moves in the
+#: pull request that first reads a newer release's output, in lockstep with that
+#: release (dorq's CONTRIBUTING.md, "Callers move in lockstep"), and with the
+#: version doc/dorq.md's install steps name: test_dorq_version.py holds the three
+#: together. :func:`require_supported` refuses an older binary.
+DORQ_MIN_VERSION = "0.13.0"
+
+_DORQ_VERSION = re.compile(
+    r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
+)
+
+
+@dataclass(frozen=True)
+class DorqVersion:
+    """A dorq version: ``0.14.0``, or a build that is not a release, ``0.15.0-dev``
+    (dorq reports ``-dev`` from any build but its tagged release commit)."""
+
+    release: tuple[int, int, int]
+    prerelease: str = ""
+
+    @classmethod
+    def parse(cls, text: str) -> Optional["DorqVersion"]:
+        m = _DORQ_VERSION.match(text.strip())
+        if not m:
+            return None
+        return cls((int(m[1]), int(m[2]), int(m[3])), m[4] or "")
+
+    @property
+    def is_release(self) -> bool:
+        return not self.prerelease
+
+    def __str__(self) -> str:
+        text = ".".join(str(n) for n in self.release)
+        return f"{text}-{self.prerelease}" if self.prerelease else text
+
+
+def supported(version: str) -> tuple[bool, str]:
+    """Whether fafnir runs this dorq, and what to say about it: ``(True, "")`` for a
+    release at or above :data:`DORQ_MIN_VERSION`; ``(True, warning)`` for a build
+    that is not a release, whose own version meets it (``0.15.0-dev`` is main on its
+    way to 0.15.0, and fafnir's lockstep change reads what main has); ``(False,
+    reason)`` below it, or for a version that does not read as one."""
+    parsed = DorqVersion.parse(version)
+    minimum = DorqVersion.parse(DORQ_MIN_VERSION)
+    assert minimum is not None
+    if parsed is None:
+        return (
+            False,
+            f"dorq reports its version as {version!r}, which fafnir cannot read",
+        )
+    if parsed.release < minimum.release:
+        return False, (
+            f"dorq {version} is older than the {DORQ_MIN_VERSION} fafnir needs "
+            "(doc/dorq.md, Install)"
+        )
+    if not parsed.is_release:
+        return True, (
+            f"dorq {version} is a development build, not a release: its flags name a "
+            "version no archive has (doc/dorq.md, Install)"
+        )
+    return True, ""
+
+
+def require_supported(version: str) -> None:
+    """Raise :class:`DorqError` for a dorq fafnir does not run (:func:`supported`);
+    log a warning for a development build."""
+    ok, message = supported(version)
+    if not ok:
+        raise DorqError(
+            f"{message}. Install {DORQ_MIN_VERSION} or later, or set [dq] dorq_path."
+        )
+    if message:
+        logger.warning("%s", message)
+
+
+def fafnir_version() -> str:
+    """The running fafnir's version, recorded on each shadow night's run: the audit
+    pools only nights whose SQL checks it can say were the same (DE-06)."""
+    from fafnir import __version__
+
+    return __version__
 
 
 def dorq_version(settings: DorqSettings) -> str:
@@ -582,8 +695,9 @@ def run_dorq(
     security_ids: Optional[Sequence[int]] = None,
 ) -> RunResult:
     """Export, run dorq, and parse its output, less the stale-feed reports on
-    securities not actively trading (:func:`drop_not_trading`). Writes nothing to
-    the warehouse.
+    securities not actively trading (:func:`drop_not_trading`), and with the
+    universe's cohort gaps judged without the series that end
+    (:func:`adjust_ended_cohorts`). Writes nothing to the warehouse.
 
     The bars go from ``COPY`` straight into dorq's stdin, so the 150M-row history
     never lands on disk. dorq's stdout goes to a file in the run's working
@@ -595,6 +709,7 @@ def run_dorq(
     ``--full`` and ``dq recheck`` all see the same reports.
     """
     version = dorq_version(settings)
+    require_supported(version)
     with work_dir(settings) as workdir:
         paths = export_context(db, workdir, exchange_code, security_ids)
         args = settings.base_args() + [
@@ -628,6 +743,12 @@ def run_dorq(
     # Read before the filter: the hash is dorq's, whatever fafnir then leaves out.
     config_hash = config_hash_of(records)
     records, dropped = drop_not_trading(db, records)
+    if security_ids is None:
+        # A subset's cohort is not judged (CROSS_SECTIONAL_CHECKS); the universe's is.
+        records, cohorts_left_out = adjust_ended_cohorts(
+            db, settings, exchange_code, records
+        )
+        dropped = {**dropped, **cohorts_left_out}
     return RunResult(
         version=version,
         window=window,
@@ -650,6 +771,9 @@ class Invocation:
     bytes_sent: int
     bytes_out: int
     max_rss_kb: Optional[int] = None
+    #: What the run was sent beside its rows, for its ``params``: the statements
+    #: run's ``split_basis`` (:func:`fafnir.dq.dorq_statements.share_basis`).
+    sent: dict = field(default_factory=dict)
 
     def usage(self) -> dict:
         """The figures a run records in its ``ops.ingestion_run.params``: the bytes
@@ -797,8 +921,9 @@ def drop_not_trading(
     """Leave out the :data:`STALE_FEED_CHECK` reports on securities not actively
     trading; return the rows kept and the count left out per check.
 
-    The rule is the SQL ``stale`` check's own (``WHERE s.is_actively_trading``),
-    read when the run is made. Nothing else is touched: a delisted security's bars
+    The rule is the SQL ``stale`` check's own (``WHERE s.is_actively_trading AND
+    s.feed_frozen_on IS NULL``: trading, and fed by someone -- ADR 0020), read when
+    the run is made. Nothing else is touched: a delisted security's bars
     still go to dorq, and its history is judged for bad prints, splits and the
     rest as before, so the judgement carries no survivorship bias. A row with no
     security (a cross-sectional report) is kept.
@@ -815,7 +940,8 @@ def drop_not_trading(
         for r in db.fetchall(
             """
             SELECT security_id FROM core.security
-             WHERE security_id = ANY(%s) AND NOT is_actively_trading
+             WHERE security_id = ANY(%s)
+               AND (NOT is_actively_trading OR feed_frozen_on IS NOT NULL)
             """,
             (ids,),
         )
@@ -827,10 +953,281 @@ def drop_not_trading(
     if not left_out:
         return kept, {}
     logger.info(
-        "dorq: left out %d stale-feed reports on securities not actively trading",
+        "dorq: left out %d stale-feed reports on securities not actively trading "
+        "or not fed",
         left_out,
     )
     return kept, {STALE_FEED_CHECK: left_out}
+
+
+def cohort_thresholds(settings: DorqSettings) -> tuple[int, float]:
+    """DQ303's ``cohort_min_series`` and ``cohort_max_tail`` in the bars run's
+    config, from ``dorq config show``; dorq's defaults when it cannot say."""
+    import tomllib
+
+    args = [settings.path, "config", "show"]
+    args += ["--config", settings.config] if settings.config else ["--isolated"]
+    try:
+        done = subprocess.run(
+            args, capture_output=True, text=True, timeout=30, check=False
+        )
+        if done.returncode != 0:
+            raise subprocess.SubprocessError(
+                f"exit {done.returncode}: {done.stderr.strip()[:200]}"
+            )
+        coverage = tomllib.loads(done.stdout).get("coverage") or {}
+        if not isinstance(coverage, dict):
+            raise TypeError(f"[coverage] is {type(coverage).__name__}")
+        return (
+            int(coverage.get("cohort_min_series", COHORT_MIN_SERIES)),
+            float(coverage.get("cohort_max_tail", COHORT_MAX_TAIL)),
+        )
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        logger.warning("dorq: config show failed (%s); DQ303's defaults used", exc)
+        return COHORT_MIN_SERIES, COHORT_MAX_TAIL
+
+
+def poisson_tail(k: int, lam: float) -> float:
+    """P(X >= k) for X ~ Poisson(lam): DQ303's test of a session's missing count."""
+    if k <= 0:
+        return 1.0
+    if lam <= 0:
+        return 0.0
+    if k <= lam:
+        # The upper tail holds at least the median: far above any cohort threshold.
+        lower, term = 0.0, math.exp(-lam)
+        for i in range(k):
+            lower += term
+            term *= lam / (i + 1)
+        return max(0.0, 1.0 - lower)
+    # Above the mean the terms fall from the first: sum them in log space.
+    log_term = -lam + k * math.log(lam) - math.lgamma(k + 1)
+    total, i = 0.0, k
+    while True:
+        term = math.exp(log_term)
+        total += term
+        i += 1
+        log_term += math.log(lam / i)
+        if term < total * 1e-16 or i > k + 100_000:
+            return min(1.0, total)
+
+
+def ended_on(db: Database, exchange_code: str, day: dt.date) -> int:
+    """The near-daily securities that end on the session before ``day``: fafnir knows
+    their series stop there, and dorq counts each as missing on ``day``.
+
+    *Ended* is :func:`drop_not_trading`'s rule -- not actively trading, or nothing
+    feeds it (``feed_frozen_on``, ADR 0020) -- with the last bar on the open session
+    before ``day`` and none after. *Near-daily* is a bar on at least
+    :data:`ENDED_DENSITY_MIN_BARS` of the :data:`ENDED_DENSITY_SESSIONS` sessions
+    ending there, as DQ303 counts only the series it expected that day.
+    """
+    return int(
+        db.fetchval(
+            """
+            WITH sessions AS (
+                SELECT trade_date FROM ref.trading_calendar
+                 WHERE exchange_code = %(exchange)s AND is_open
+                   AND trade_date < %(day)s
+                 ORDER BY trade_date DESC
+                 LIMIT %(sessions)s
+            ), recent AS (
+                SELECT p.security_id, max(p.trade_date) AS last_bar,
+                       count(*) FILTER (
+                           WHERE p.trade_date IN (SELECT trade_date FROM sessions)
+                       ) AS bars
+                  FROM core.daily_price p
+                 WHERE p.trade_date >= (SELECT min(trade_date) FROM sessions)
+                 GROUP BY p.security_id
+            )
+            SELECT count(*)
+              FROM recent r
+              JOIN core.security s ON s.security_id = r.security_id
+             WHERE r.last_bar = (SELECT max(trade_date) FROM sessions)
+               AND r.bars >= %(min_bars)s
+               AND (NOT s.is_actively_trading OR s.feed_frozen_on IS NOT NULL)
+            """,
+            {
+                "exchange": exchange_code,
+                "day": day,
+                "sessions": ENDED_DENSITY_SESSIONS,
+                "min_bars": ENDED_DENSITY_MIN_BARS,
+            },
+        )
+        or 0
+    )
+
+
+def fed_missing_on(db: Database, exchange_code: str, day: dt.date) -> list[int]:
+    """fafnir's estimate of a cohort gap's members once the ended series are out:
+    the near-daily securities (as :func:`ended_on` reads it) with no bar on ``day``
+    and either a bar on the session before it or one after it, that have not
+    ended. DQ303 names no members, and its downgrade of each one's stale tail to
+    info hides them: on 2026-11-09, 37 thinly traded SFP ETFs that
+    Sharadar stopped sending after 11-06 had no DQ304 at warn and above."""
+    rows = db.fetchall(
+        """
+        WITH sessions AS (
+            SELECT trade_date FROM ref.trading_calendar
+             WHERE exchange_code = %(exchange)s AND is_open
+               AND trade_date < %(day)s
+             ORDER BY trade_date DESC
+             LIMIT %(sessions)s
+        ), recent AS (
+            SELECT p.security_id, max(p.trade_date) AS last_bar,
+                   count(*) FILTER (
+                       WHERE p.trade_date IN (SELECT trade_date FROM sessions)
+                   ) AS bars,
+                   bool_or(p.trade_date = %(day)s) AS on_day
+              FROM core.daily_price p
+             WHERE p.trade_date >= (SELECT min(trade_date) FROM sessions)
+             GROUP BY p.security_id
+        )
+        SELECT r.security_id
+          FROM recent r
+          JOIN core.security s ON s.security_id = r.security_id
+         WHERE r.bars >= %(min_bars)s AND NOT r.on_day
+           -- A series that stopped is counted once, on the session after its last
+           -- bar: one that stopped earlier was missing a session before this one.
+           AND (r.last_bar = (SELECT max(trade_date) FROM sessions)
+                OR r.last_bar > %(day)s)
+           AND NOT (r.last_bar = (SELECT max(trade_date) FROM sessions)
+                    AND (NOT s.is_actively_trading
+                         OR s.feed_frozen_on IS NOT NULL))
+         ORDER BY r.security_id
+        """,
+        {
+            "exchange": exchange_code,
+            "day": day,
+            "sessions": ENDED_DENSITY_SESSIONS,
+            "min_bars": ENDED_DENSITY_MIN_BARS,
+        },
+    )
+    return [int(r["security_id"]) for r in rows]
+
+
+def adjust_ended_cohorts(
+    db: Database,
+    settings: DorqSettings,
+    exchange_code: str,
+    records: Sequence[dict],
+) -> tuple[list[dict], dict[str, int]]:
+    """Judge each :data:`COHORT_GAP_CHECK` report again without the series that end
+    the session before its date (:func:`ended_on`); return the rows kept and the
+    count left out per check.
+
+    dorq counts a series that stops before the as-of date as missing on the session
+    after its last bar, and fafnir cannot tell it which series end. On 2026-11-10
+    3,946 funds nothing feeds were frozen at their 11-06 bar (ADR 0020), and every
+    night with 11-09 in its window DQ303 reported "4,008 of 15,837 series ... have
+    none on this one ... a failed load". 3,944 of them were the frozen funds; with
+    the 3,954 ended series out, 54 of 11,883 remain against about 24.1 expected,
+    still a cohort (tail 1.1e-7). The 11-02 cohort (66 of 15,838) had 11 delisted
+    series in it, and without them is not one (55 against 32.0, tail 1.4e-4).
+
+    The ended series come out of the session's expected count and its missing
+    count, and its expected misses shrink in proportion (dorq's per-series
+    miss rate, read off its own figures). The Poisson test is DQ303's own, at the
+    run's thresholds (:func:`cohort_thresholds`). A cohort that no longer passes is
+    left out. One that still passes is kept with its figures and message restated
+    on the fed series, and dorq's own figures under ``detail.fafnir``.
+
+    A kept cohort also names its members, fafnir's estimate
+    (:func:`fed_missing_on`), as ``detail.detail.members``: DQ303 names none, and it
+    downgrades each member's stale tail to info, below what the run reports. That is
+    what the frozen funds' cohort cost beyond a false error: on 11-09 it hid the
+    stale feeds of 37 SFP ETFs Sharadar stopped sending after 11-06, which the SQL
+    ``stale`` check flagged on 11-11. Those ETFs are a cohort on their own, so dorq
+    would downgrade their DQ304s even without the funds; restated, the cohort says
+    so at error and names them.
+
+    The ended series' bars still go to dorq, so their history is judged for bad
+    prints and the rest. Not undone: the downgrade itself. The stale tails dorq
+    reports at info are not in the run's output to restore, so a cohort that is
+    left out leaves its members' stale feeds unreported by dorq.
+    """
+    cohorts = [
+        i
+        for i, r in enumerate(records)
+        if r["check_name"] == COHORT_GAP_CHECK and r.get("security_id") is None
+    ]
+    if not cohorts:
+        return list(records), {}
+    min_series, max_tail = cohort_thresholds(settings)
+    out = list(records)
+    left_out: set[int] = set()
+    for i in cohorts:
+        record = out[i]
+        day = report_date(record)
+        detail = record.get("detail") or {}
+        inner = detail.get("detail") if isinstance(detail.get("detail"), dict) else {}
+        try:
+            expected = int(inner["series_expected"])
+            missing = int(inner["series_missing"])
+            explained = float(inner["expected_missing"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if day is None or expected <= 0:
+            continue
+        ended = min(ended_on(db, exchange_code, day), missing)
+        if not ended:
+            continue
+        fed_expected = expected - ended
+        fed_missing = missing - ended
+        fed_explained = explained * fed_expected / expected
+        tail = poisson_tail(fed_missing, fed_explained)
+        if fed_missing < min_series or tail > max_tail:
+            left_out.add(i)
+            logger.info(
+                "dorq: left out the cohort gap of %s: %d of its %d missing series "
+                "end the session before (not fed, or not trading)",
+                day,
+                ended,
+                missing,
+            )
+            continue
+        members = fed_missing_on(db, exchange_code, day)
+        new_detail = dict(detail)
+        new_detail["detail"] = {
+            **inner,
+            "series_expected": fed_expected,
+            "series_missing": fed_missing,
+            "expected_missing": fed_explained,
+            "tail_probability": tail,
+            # As dorq writes a cohort's members (a scalar: dq compare and the
+            # queue read it so), unless dorq named them itself.
+            **(
+                {"members": ",".join(str(m) for m in members)}
+                if members and "members" not in inner
+                else {}
+            ),
+        }
+        new_detail["fafnir"] = {
+            "series_ended": ended,
+            "members_estimated": bool(members) and "members" not in inner,
+            "dorq": {
+                k: inner.get(k)
+                for k in (
+                    "series_expected",
+                    "series_missing",
+                    "expected_missing",
+                    "tail_probability",
+                )
+            },
+            "message": detail.get("message"),
+        }
+        if "p_error" in detail:
+            new_detail["p_error"] = 1.0 - tail
+        new_detail["message"] = (
+            f"{fed_missing:,} of {fed_expected:,} series that have a bar on nearly "
+            "every session have none on this one, where healthy feeds would "
+            f"explain about {fed_explained:.1f}; a failed load, not {fed_missing:,} "
+            f"separate gaps ({ended:,} more stop the session before: not fed, or "
+            "not trading)"
+        )
+        out[i] = {**record, "detail": new_detail}
+    kept = [r for i, r in enumerate(out) if i not in left_out]
+    return kept, ({COHORT_GAP_CHECK: len(left_out)} if left_out else {})
 
 
 def stream_copy(
@@ -884,22 +1281,60 @@ def stream_copy(
 # its first night. Without this pass dorq never would.
 
 
-def backfill_securities(db: Database, endpoint: str, window: Window) -> list[int]:
-    """The securities whose history before ``window`` is new or was rewritten since
-    the run for the previous night started (:func:`previous_night_start`).
+#: Why a security's history before the window is judged again (:func:`rewritten`).
+#: The first four are deliberate writes, an operator's or a vendor correction's;
+#: ``loaded`` is any other write of an older bar, a vendor's own revision or a
+#: re-pull. Over ``[dq] dorq_backfill_max`` the deliberate ones go first
+#: (:data:`BACKFILL_FIRST`).
+BACKFILL_REASONS = ("new", "override", "correction", "merge", "loaded")
+BACKFILL_FIRST = frozenset({"new", "override", "correction", "merge"})
 
-    * **New:** minted since (``core.security.first_seen_at``), with bars before the
+#: The ``ops.ingestion_run`` endpoint a merge that moves bars records
+#: (:func:`fafnir.db.repository.merge_security`): the only dated trace a merge
+#: leaves, since the bars it moves keep their own ``loaded_at``.
+MERGE_ENDPOINT = repo.MERGE_BARS_ENDPOINT
+
+
+@dataclass(frozen=True)
+class Rewritten:
+    """A security whose history before a night's window is new or was rewritten
+    since the previous night started, and why (:data:`BACKFILL_REASONS`).
+    ``bars`` counts its bars before the window written since (reason ``loaded``)."""
+
+    security_id: int
+    reasons: frozenset
+    bars: int = 0
+
+    @property
+    def deliberate(self) -> bool:
+        return bool(self.reasons & BACKFILL_FIRST)
+
+
+def rewritten(db: Database, endpoint: str, window: Window) -> list[Rewritten]:
+    """The securities whose history before ``window`` is new or was rewritten since
+    the run for the previous night started (:func:`previous_night_start`), in the
+    order a capped pass takes them (:func:`backfill`).
+
+    * **new:** minted since (``core.security.first_seen_at``), with bars before the
       window. A listing with no older bars is the window's alone.
-    * **Rewritten:** an operator override made or revoked since, on a date before
+    * **override:** an operator override made or revoked since, on a date before
       the window: ``prices delete|shift|rescale``, ``actions add|delete|redate``,
       ``security split-history`` -- the source, and the destination its overrides
       name.
+    * **correction:** a ``vendor correct`` of a bar before the window made or
+      reverted since (``ops.vendor_correction``). A revert puts the old row back
+      with its old ``loaded_at``, so only this record dates it.
+    * **merge:** a ``security merge``, ``merge-rename``, ``dedupe`` or merge across
+      vendors that moved bars onto it since (the run :func:`merge_security
+      <fafnir.db.repository.merge_security>` records). The bars it moves keep their
+      ``loaded_at``.
+    * **loaded:** any bar before the window written since
+      (``core.daily_price.loaded_at``): a vendor revising its own history, a
+      re-pull, a gap fill, a correction's new rows.
 
-    Not caught: ``security merge`` (and ``merge-rename``, ``dedupe``), which moves
-    one security's bars onto another and leaves no dated record; nor a history
-    re-pulled for a security that already had one. Those want ``--full``.
-
-    Empty on the first night, and on a ``--full`` window: there is no "before".
+    Deliberate rewrites come first, then the rest by how many older bars were
+    written, most first; ties by security. Empty on the first night, and on a
+    ``--full`` window: there is no "before".
     """
     horizon = window.since or window.bars_from
     if window.as_of is None or horizon is None:
@@ -913,22 +1348,59 @@ def backfill_securities(db: Database, endpoint: str, window: Window) -> list[int
             SELECT security_id, detail FROM ops.operator_override
              WHERE (created_at > %(after)s OR revoked_at > %(after)s)
                AND key_date < %(horizon)s
+        ),
+        why AS (
+            SELECT s.security_id, 'new' AS reason, 0::bigint AS bars
+              FROM core.security s
+             WHERE s.first_seen_at > %(after)s
+               AND EXISTS (SELECT 1 FROM core.daily_price p
+                            WHERE p.security_id = s.security_id
+                              AND p.trade_date < %(horizon)s)
+            UNION ALL
+            SELECT security_id, 'override', 0 FROM touched
+            UNION ALL
+            SELECT (detail->'split'->>'destination_security_id')::bigint,
+                   'override', 0
+              FROM touched
+             WHERE detail->'split'->>'destination_security_id' IS NOT NULL
+            UNION ALL
+            SELECT security_id, 'correction', 0 FROM ops.vendor_correction
+             WHERE target = 'daily_price' AND key_date < %(horizon)s
+               AND (corrected_at > %(after)s OR reverted_at > %(after)s)
+            UNION ALL
+            SELECT (params->>'survivor_id')::bigint, 'merge', 0
+              FROM ops.ingestion_run
+             WHERE source = 'operator' AND endpoint = %(merge)s
+               AND status = 'success' AND started_at > %(after)s
+               AND (params->>'first_date')::date < %(horizon)s
+            UNION ALL
+            SELECT security_id, 'loaded', count(*)
+              FROM core.daily_price
+             WHERE trade_date < %(horizon)s AND loaded_at > %(after)s
+             GROUP BY security_id
         )
-        SELECT s.security_id FROM core.security s
-         WHERE s.first_seen_at > %(after)s
-           AND EXISTS (SELECT 1 FROM core.daily_price p
-                        WHERE p.security_id = s.security_id
-                          AND p.trade_date < %(horizon)s)
-        UNION
-        SELECT security_id FROM touched
-        UNION
-        SELECT (detail->'split'->>'destination_security_id')::bigint FROM touched
-         WHERE detail->'split'->>'destination_security_id' IS NOT NULL
-        ORDER BY 1
+        SELECT w.security_id, array_agg(DISTINCT w.reason) AS reasons,
+               max(w.bars) AS bars
+          FROM why w
+          JOIN core.security s ON s.security_id = w.security_id
+         GROUP BY w.security_id
         """,
-        {"after": after, "horizon": horizon},
+        {"after": after, "horizon": horizon, "merge": MERGE_ENDPOINT},
     )
-    return [int(r["security_id"]) for r in rows]
+    out = [
+        Rewritten(
+            security_id=int(r["security_id"]),
+            reasons=frozenset(r["reasons"]),
+            bars=int(r["bars"] or 0),
+        )
+        for r in rows
+    ]
+    return sorted(out, key=lambda c: (not c.deliberate, -c.bars, c.security_id))
+
+
+def backfill_securities(db: Database, endpoint: str, window: Window) -> list[int]:
+    """The securities :func:`rewritten` names, in order of security."""
+    return sorted(c.security_id for c in rewritten(db, endpoint, window))
 
 
 def report_date(record: dict) -> Optional[dt.date]:
@@ -983,6 +1455,11 @@ def condition_record_key(record: dict) -> dict:
         return key
     inner = (record.get("detail") or {}).get("detail")
     inner = inner if isinstance(inner, dict) else {}
+    if record.get("check_name") == COHORT_GAP_CHECK:
+        # One cohort gap per session: its date is the condition. Its members, which
+        # fafnir estimates when it restates the gap (:func:`adjust_ended_cohorts`),
+        # change as series end or come back, and must not make it a new one.
+        return key
     if record.get("check_name") == REVISION_COHORT_CHECK and "cohort" not in key:
         # DQ951 keys a cohort on its date alone, and a date can have two: the
         # series revised that day (info), and those carrying one finding in rows
@@ -1012,45 +1489,175 @@ def condition_key(record: dict) -> tuple:
     )
 
 
+#: dorq 0.18.0 reports one condition once (its DE-12): a period's versions that
+#: carry the same value or gap fold into the first's report, the identities one
+#: wrong field breaks into one report on the field, a period's basic and diluted
+#: share counts into one, and a series' restatements of one day into one. These
+#: are the checks whose record keys that changed; dorq's doc/output.md, "Record
+#: keys in 0.18.0", maps each old key to the report that now holds it.
+FOLDED_KEYS_VERSION = "0.18.0"
+IMPOSSIBLE_VALUE_CHECK = "dorq_impossible_value"
+IDENTITY_BREAK_CHECK = "dorq_identity_break"
+SHARE_COUNT_MISMATCH_CHECK = "dorq_share_count_mismatch"
+RESTATEMENT_CHECK = "dorq_restatement_implausible"
+REKEYED_CHECKS = frozenset(
+    {
+        IMPOSSIBLE_VALUE_CHECK,
+        IDENTITY_BREAK_CHECK,
+        SHARE_COUNT_MISMATCH_CHECK,
+        RESTATEMENT_CHECK,
+    }
+)
+
+#: A period's version as DQ932 lists it (``detail.restated``): "income quarter
+#: 2014-06-30 v2".
+_RESTATED = re.compile(r"^(\S+) (\S+) (\d{4}-\d{2}-\d{2})(?: v(\d+))?$")
+
+
+def _names(text) -> list[str]:
+    """A comma-separated list in a report's detail, as dorq writes one."""
+    if not isinstance(text, str) or not text:
+        return []
+    return [part for part in text.split(",") if part]
+
+
+def _versions(key: dict, inner: dict) -> list[Optional[int]]:
+    """The versions a report stands for: ``detail.version_nos`` where it folds
+    several (dorq 0.18.0), else its key's own (None on a whole period)."""
+    out = []
+    for part in _names(inner.get("version_nos")):
+        try:
+            out.append(int(part))
+        except ValueError:
+            continue
+    if out:
+        return out
+    version = key.get("version_no")
+    return [int(version) if version is not None else None]
+
+
+def _with_version(key: dict, version: Optional[int]) -> dict:
+    out = {k: v for k, v in key.items() if k != "version_no"}
+    if version is not None:
+        out["version_no"] = version
+    return out
+
+
+def condition_atoms(record: dict) -> frozenset:
+    """The conditions a report stands for, each keyed as dorq before 0.18.0 keyed
+    one: what lets a night on either side of :data:`FOLDED_KEYS_VERSION` be
+    compared with one on the other, and an earlier flag be matched to the report
+    that now holds it (fafnir DE-16).
+
+    Each atom is a :func:`condition_key`. For every check but
+    :data:`REKEYED_CHECKS` a report is one atom, its own key, whichever dorq wrote
+    it. For those four, an earlier key and a later report reduce to the same atoms:
+
+    * a version each: every one of ``detail.version_nos`` (DQ902, DQ903, DQ922);
+    * DQ903 an identity each, of ``detail.identities`` where one field breaks
+      several, and no ``item`` (an identity's report named the term its gap
+      matched, its condition is the identity's);
+    * DQ922 no ``item``: a period's basic and diluted counts are one condition;
+    * DQ932 a period each, of ``detail.restated`` where a day's restatements are
+      one report, and no ``known_from``.
+    """
+    check = record.get("check_name")
+    if check not in REKEYED_CHECKS or record.get("security_id") is None:
+        return frozenset({condition_key(record)})
+    sid = int(record["security_id"])
+    key = dict(record.get("record_key") or {})
+    inner = (record.get("detail") or {}).get("detail")
+    inner = inner if isinstance(inner, dict) else {}
+
+    def atom(k: dict) -> tuple:
+        return (check, sid, record_key_json(k))
+
+    if check == RESTATEMENT_CHECK:
+        key.pop("known_from", None)
+        out = {atom(key)}
+        for text in _names(inner.get("restated")):
+            m = _RESTATED.match(text.strip())
+            if m is None:
+                continue
+            member = {
+                "statement": m.group(1),
+                "period_type": m.group(2),
+                "fiscal_date": m.group(3),
+            }
+            if m.group(4):
+                member["version_no"] = int(m.group(4))
+            out.add(atom(member))
+        return frozenset(out)
+    if check in (IDENTITY_BREAK_CHECK, SHARE_COUNT_MISMATCH_CHECK):
+        key.pop("item", None)
+    identities = [None]
+    if check == IDENTITY_BREAK_CHECK:
+        identities = _names(inner.get("identities")) or [key.get("identity")]
+        key.pop("identity", None)
+    out = set()
+    for version in _versions(key, inner):
+        for identity in identities:
+            k = _with_version(key, version)
+            if identity is not None:
+                k["identity"] = identity
+            out.add(atom(k))
+    return frozenset(out)
+
+
 def backfill(
     db: Database,
     settings: DorqSettings,
     exchange_code: str,
     window: Window,
-    security_ids: Sequence[int],
+    candidates: Sequence,
     records: Sequence[dict],
 ) -> tuple[list[dict], dict]:
-    """Judge the whole history of ``security_ids`` and add what it finds before the
-    window to the night's ``records``. Returns the records and what the pass did,
-    for the run's ``params``.
+    """Judge the whole history of ``candidates`` (:class:`Rewritten`, or bare
+    security ids) and add what it finds before the window to the night's
+    ``records``. Returns the records and what the pass did, for the run's
+    ``params``.
 
     It is the call ``dq recheck`` makes: every bar of those securities, no
     ``--since``. Of its reports it keeps those dated before the window -- the
     window's own dates are the nightly run's to judge, with the context it had --
     less :data:`BACKFILL_LEFT_OUT`, and less any the night already holds.
 
-    Above ``settings.backfill_max`` securities it logs a warning and judges none.
+    It judges at most ``settings.backfill_max`` securities, the first in the order
+    given (:func:`rewritten`'s: deliberate rewrites, then the most bars written),
+    logs a warning naming how many it left out, and records them in ``left_out``.
     """
     before = window.since or window.bars_from
+    rewrites = [
+        c if isinstance(c, Rewritten) else Rewritten(int(c), frozenset())
+        for c in candidates
+    ]
+    reasons: dict[str, int] = {}
+    for c in rewrites:
+        for why in c.reasons:
+            reasons[why] = reasons.get(why, 0) + 1
+    taken = rewrites[: max(settings.backfill_max, 0)]
+    left = rewrites[len(taken) :]
+    security_ids = [c.security_id for c in taken]
     info: dict = {
-        "securities": len(security_ids),
-        "security_ids": list(security_ids),
+        "securities": len(rewrites),
+        "security_ids": security_ids,
         "before": before.isoformat() if before else None,
         "reports": 0,
+        "reasons": {k: reasons[k] for k in BACKFILL_REASONS if k in reasons},
+        "deliberate": sum(1 for c in rewrites if c.deliberate),
     }
-    if not security_ids or before is None:
-        return list(records), info
-    if len(security_ids) > settings.backfill_max:
+    if left:
+        info["left_out"] = [c.security_id for c in left]
         logger.warning(
             "dorq: %d securities have new or rewritten history before %s, over "
-            "[dq] dorq_backfill_max (%d): their history is not judged tonight. "
+            "[dq] dorq_backfill_max (%d): the history of %d is not judged tonight. "
             "A universe rebuild wants `fafnir dq run --engine dorq --full`.",
-            len(security_ids),
+            len(rewrites),
             before,
             settings.backfill_max,
+            len(left),
         )
-        info["security_ids"] = []
-        info["skipped"] = f"over dorq_backfill_max ({settings.backfill_max})"
+    if not security_ids or before is None:
         return list(records), info
     result = run_dorq(
         db,
@@ -1340,7 +1947,7 @@ def run(
     stopped.
 
     A nightly run then judges the history before its window that is new or was
-    rewritten (:func:`backfill_securities`, :func:`backfill`), and records which
+    rewritten (:func:`rewritten`, :func:`backfill`), and records which
     securities in ``params.backfill``. A failure there fails the run, so the
     watermark stays and the next night takes the same securities again.
 
@@ -1388,7 +1995,7 @@ def run(
                 settings,
                 exchange_code,
                 window,
-                backfill_securities(db, endpoint, window),
+                rewritten(db, endpoint, window),
                 records,
             )
         shadow_file = None
@@ -1415,6 +2022,8 @@ def run(
         flagged=sum(flagged.values()),
         params={
             "dorq_version": result.version,
+            # The fafnir whose SQL checks the night is compared with (DE-06).
+            "fafnir_version": fafnir_version(),
             "dorq_config_hash": result.config_hash,
             "dropped": result.dropped,
             **({"backfill": backfilled} if backfilled is not None else {}),

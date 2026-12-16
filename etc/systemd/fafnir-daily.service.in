@@ -18,6 +18,13 @@ Environment=FAFNIR_LOG_DIR=@LOG_DIR@
 ExecStart=@FAFNIR_HOME@/scripts/daily_update.sh
 StandardOutput=append:@LOG_DIR@/daily.log
 StandardError=append:@LOG_DIR@/daily.log
+# The Sharadar file prune is the night's step 7, and runs only when steps 1-6
+# succeed. Run it again after every run, one that failed or was killed (OOM)
+# included, so a run of failed nights cannot fill bulk_dir. It keeps every
+# current full file and every delta not yet applied, refuses outright when a
+# current file is missing, and after a good night has nothing left to do. The
+# leading '-': a prune that fails never marks the night failed.
+ExecStopPost=-@FAFNIR_HOME@/.venv/bin/fafnir source sharadar-prune
 # A first run against a universe that has never been backfilled can take hours.
 # The default 90s would kill it mid-load.
 TimeoutStartSec=6h

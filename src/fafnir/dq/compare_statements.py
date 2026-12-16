@@ -17,7 +17,14 @@ measures what the plan's cutover criteria (§6) ask of it:
     SQL checks' open flags at warn and above. The bar is 30% or less.
   * **New flags per night.** The conditions in this night's file absent from the
     previous night's, against the SQL flags written between the two runs' starts.
-    The bar is 70% fewer.
+    The bar is 70% fewer. A condition is absent when none of its atoms
+    (:func:`fafnir.dq.dorq.condition_atoms`) is in the previous night's, so a
+    night on dorq 0.18.0, which reports one condition once, compares like with
+    like with one on an earlier release.
+  * **As written.** Both figures again on what the statements ingest would write
+    to the queue: less the reports an SQL flag accepted before the run carries
+    (:class:`AcceptedPredecessors`), which the ingest withholds. The queue judged
+    those conditions already, under the SQL check's name.
   * **Precision.** With labels, the share of reports that were right (strict) or
     some fault, at warn and above, at error, and per code, judged as dorq-eval
     judges a statements label: on the same security, its statement, period type,
@@ -41,9 +48,10 @@ Reads only.
 from __future__ import annotations
 
 import datetime as dt
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional, Sequence
+from typing import Callable, Iterable, Iterator, Optional, Sequence
 
 from fafnir.db.connection import Database
 from fafnir.dq import dorq as engine
@@ -53,6 +61,7 @@ from fafnir.dq.compare import (
     NEW_FLAGS_BAR,
     Label,
     Precision,
+    Recall,
     _date,
     applicable,
     statement_name,
@@ -61,45 +70,6 @@ from fafnir.dq.compare import (
 #: The bar for the standing count at warn and above: dorq's at most this share of
 #: the SQL checks' (plan §6).
 STANDING_BAR = 0.30
-
-
-@dataclass
-class Recall:
-    """Confirmed errors, and how many each engine found: with a code the label
-    expects (``dorq``, ``sql``), or with any code (``dorq_any``, ``sql_any``)."""
-
-    labels: int = 0
-    dorq: int = 0
-    dorq_any: int = 0
-    sql: int = 0
-    sql_any: int = 0
-
-    def add(self, dorq: bool, dorq_any: bool, sql: bool, sql_any: bool) -> None:
-        self.labels += 1
-        self.dorq += dorq
-        self.dorq_any += dorq_any
-        self.sql += sql
-        self.sql_any += sql_any
-
-    def _of(self, n: int) -> Optional[float]:
-        return n / self.labels if self.labels else None
-
-    def as_dict(self) -> dict:
-        return {
-            "labels": self.labels,
-            "dorq": {
-                "found": self.dorq,
-                "any": self.dorq_any,
-                "recall": self._of(self.dorq),
-                "recall_any": self._of(self.dorq_any),
-            },
-            "sql": {
-                "found": self.sql,
-                "any": self.sql_any,
-                "recall": self._of(self.sql),
-                "recall_any": self._of(self.sql_any),
-            },
-        }
 
 
 @dataclass(frozen=True)
@@ -146,6 +116,11 @@ SUCCESSORS: dict[str, Rule] = {
 _SEVERE = ("warn", "error")
 
 
+def _csv(text) -> list[str]:
+    """A comma-separated list in a dorq report's detail (dorq writes scalars)."""
+    return [p for p in text.split(",") if p] if isinstance(text, str) else []
+
+
 def _int(value) -> Optional[int]:
     try:
         return int(value)
@@ -172,6 +147,24 @@ class StatementReport:
     currency: Optional[str] = None
     members: tuple[int, ...] = ()
     key: tuple = ()
+    # dorq 0.18.0 (DE-12): the identities one wrong field breaks
+    # (``detail.identities``) and the versions that carry one condition
+    # (``detail.version_nos``), where a report folds several. Empty for one that
+    # folds none: then ``name`` and ``version_no`` are the whole of it.
+    names: tuple[str, ...] = ()
+    versions: tuple[int, ...] = ()
+
+    @property
+    def identities(self) -> tuple[str, ...]:
+        """Every identity or tie the report is on."""
+        return self.names or ((self.name,) if self.name else ())
+
+    @property
+    def version_set(self) -> tuple[int, ...]:
+        """Every version the report is on; empty for one on a whole period."""
+        return self.versions or (
+            (self.version_no,) if self.version_no is not None else ()
+        )
 
     @classmethod
     def of(cls, record: dict) -> Optional["StatementReport"]:
@@ -201,6 +194,8 @@ class StatementReport:
                 tuple(engine.member_ids(inner.get("members"))) if sid is None else ()
             ),
             key=engine.condition_key(record),
+            names=tuple(_csv(inner.get("identities"))),
+            versions=tuple(v for v in map(_int, _csv(inner.get("version_nos"))) if v),
         )
 
 
@@ -221,7 +216,7 @@ def covers(rule: Rule, flag: dict, r: StatementReport) -> bool:
     statement = _flag_statement(rule, flag)
     if statement and r.statement and statement != r.statement:
         return False
-    if rule.names and r.name not in rule.names:
+    if rule.names and not set(r.identities) & set(rule.names):
         return False
     key = flag["record_key"] or {}
     if rule.match == "period":
@@ -243,6 +238,213 @@ def covers(rule: Rule, flag: dict, r: StatementReport) -> bool:
     return rule.match == "security"
 
 
+#: The SQL checks one flag of which names several items of its period in its
+#: ``detail``, and how to read them: such a flag covers only a report on one of its
+#: items (or, naming none, the whole period).
+ITEMIZED: dict[str, Callable[[dict], set]] = {
+    # {"items": [column, ...]}
+    "fundamentals_suspicious_zero": lambda d: set(d.get("items") or ()),
+    # {column: the negative value, ...}
+    "fundamentals_negative_impossible": lambda d: set(d),
+}
+
+
+def accepted_covers(flag: dict, r: StatementReport) -> bool:
+    """Whether accepted SQL ``flag`` carries report ``r`` into the queue's
+    acceptance: it covers the report (:func:`covers`, under its check's rule) and,
+    for an :data:`ITEMIZED` check that names items, the report is on one of them.
+    A report on no item (the whole row) is carried only by a flag naming none:
+    accepting two negative items is no verdict on the row's others.
+
+    Carrying withholds a write, so it is held to the SQL check's own condition,
+    which :func:`covers` (built to match, for the compare) is looser than:
+
+    * a flag naming a ``version_no`` carries only a report on that version: a
+      restated version that still fails is a new condition (``checks.py``);
+    * a ``fundamentals_stale`` flag carries only a report on its
+      ``latest_fiscal_date``: a later filing is a new occurrence;
+    * a ``fundamentals_ttm_incomplete`` flag, read from the income statement,
+      carries only a report on it: no verdict on another statement's gap;
+    * a report that folds several identities or versions (dorq 0.18.0) is
+      carried only when the flag's check names every identity and the flag's
+      version is the report's only one: the acceptance is no verdict on the
+      others, which were written before the fold too."""
+    check = flag["check_name"]
+    rule = SUCCESSORS.get(check)
+    if rule is None or not covers(rule, flag, r):
+        return False
+    if rule.names and not set(r.identities) <= set(rule.names):
+        return False
+    key = flag.get("record_key") or {}
+    version = _int(key.get("version_no"))
+    if version is not None and r.version_set and set(r.version_set) != {version}:
+        return False
+    if check == "fundamentals_stale" and r.first != _date(
+        key.get("latest_fiscal_date")
+    ):
+        return False
+    if check == "fundamentals_ttm_incomplete" and r.statement != statement_name(
+        flag["table_name"]
+    ):
+        return False
+    items_of = ITEMIZED.get(check)
+    if items_of is None:
+        return True
+    items = items_of(flag.get("detail") or {})
+    return not items or r.item in items
+
+
+def _slim(flag: dict) -> dict:
+    """An SQL flag as :func:`accepted_covers` reads it, its repeated strings (the
+    check, the table, the key's names, period types and dates) interned so that
+    164k flags share them."""
+
+    def intern(v):
+        return sys.intern(v) if isinstance(v, str) else v
+
+    key = flag.get("record_key") or {}
+    return {
+        "check_name": intern(flag["check_name"]),
+        "security_id": int(flag["security_id"]),
+        "table_name": intern(flag["table_name"]),
+        "record_key": {intern(k): intern(v) for k, v in key.items()},
+        "detail": flag.get("detail") if flag["check_name"] in ITEMIZED else None,
+    }
+
+
+class AcceptedPredecessors:
+    """The accepted flags of the thirteen SQL checks dorq succeeds, by security:
+    the queue's verdict on a condition, which carries to the successor report that
+    covers it (:func:`accepted_covers`).
+
+    dorq's write guard (:func:`fafnir.dq.dorq.ingest`) knows only dorq's own
+    ``check_name`` and ``record_key``. On 2026-11-11 175,748 of a statements night's
+    reports were on conditions the queue had accepted under an SQL check's name
+    (about 164k flags, SF1 as published), and at the cutover each would have
+    entered the queue again. The statements ingest withholds them through
+    :meth:`withhold`, and ``dq compare --statements`` counts what it would write.
+
+    Each flag is held as the few fields matching needs (no ``detail`` but an
+    itemized check's), its strings interned (:func:`_slim`): the ~164k accepted
+    on the host cost about 80 MB.
+    """
+
+    def __init__(self, flags: Iterable[dict]):
+        self.by_security: dict[int, list[dict]] = {}
+        for f in flags:
+            if f["security_id"] is not None:
+                self.by_security.setdefault(int(f["security_id"]), []).append(_slim(f))
+        self.flags = sum(len(v) for v in self.by_security.values())
+        self.withheld = 0
+
+    @classmethod
+    def load(
+        cls, db: Database, at: Optional[dt.datetime] = None
+    ) -> "AcceptedPredecessors":
+        """The flags accepted by ``at`` (by now when None), read a row at a time:
+        only their slim form is ever held."""
+        from psycopg.rows import dict_row
+
+        with db.conn.cursor(row_factory=dict_row) as cur:
+            return cls(
+                cur.stream(
+                    """
+                SELECT check_name, security_id, table_name, record_key,
+                       CASE WHEN check_name = ANY(%(itemized)s) THEN detail END
+                           AS detail
+                  FROM ops.data_quality_flag
+                 WHERE check_name = ANY(%(checks)s)
+                   AND security_id IS NOT NULL
+                   AND accepted_at IS NOT NULL
+                   AND accepted_at <= coalesce(%(t)s, now())
+                """,
+                    {"checks": list(SUCCESSORS), "itemized": list(ITEMIZED), "t": at},
+                )
+            )
+
+    def carries(self, r: StatementReport) -> bool:
+        if r.security_id is None:
+            return False
+        return any(
+            accepted_covers(f, r) for f in self.by_security.get(r.security_id, ())
+        )
+
+    def withhold(self, records: Iterable[dict]) -> Iterator[dict]:
+        """``records`` less those an accepted SQL flag carries, one at a time;
+        :attr:`withheld` counts what was left out."""
+        for record in records:
+            r = StatementReport.of(record)
+            if r is not None and self.carries(r):
+                self.withheld += 1
+                continue
+            yield record
+
+
+class HeldUnderEarlierKeys:
+    """The queue's flags of the checks dorq 0.18.0 re-keyed
+    (:data:`fafnir.dq.dorq.REKEYED_CHECKS`), open or accepted, as the conditions
+    they hold (:func:`fafnir.dq.dorq.condition_atoms`).
+
+    dorq 0.18.0 reports one condition once, under a key an earlier release did
+    not write: a period's versions that carry one gap are one report on the
+    first, the identities one wrong field breaks one report on the field, and so
+    on (its DE-12). The ingest's guards match keys exactly, so each such report
+    would enter the queue again beside the flag an earlier dorq wrote for it,
+    and one the queue accepted would come back. The statements ingest withholds a
+    report whose own key the queue does not hold, but every one of whose atoms an
+    open or accepted flag does (:meth:`withhold`). One with an atom no flag holds
+    is written, as it was before the fold: a version or an identity in it is new.
+    ``dq recheck`` closes the earlier flag once the report's own is in the queue
+    (:func:`fafnir.dq.recheck.recheck_dorq`).
+    """
+
+    def __init__(self, flags: Iterable[dict]):
+        self.keys: set[tuple] = set()
+        self.atoms: set[tuple] = set()
+        for f in flags:
+            self.keys.add(engine.condition_key(f))
+            self.atoms |= engine.condition_atoms(f)
+        self.withheld = 0
+
+    @classmethod
+    def load(cls, db: Database) -> "HeldUnderEarlierKeys":
+        """The open and accepted flags of the re-keyed checks, with the few fields
+        of their detail a fold names."""
+        rows = db.fetchall(
+            """
+            SELECT check_name, security_id, record_key,
+                   jsonb_build_object('detail', jsonb_build_object(
+                       'version_nos', detail->'detail'->'version_nos',
+                       'identities', detail->'detail'->'identities',
+                       'restated', detail->'detail'->'restated')) AS detail
+              FROM ops.data_quality_flag
+             WHERE check_name = ANY(%s)
+               AND security_id IS NOT NULL
+               AND (resolved_at IS NULL OR accepted_at IS NOT NULL)
+            """,
+            (sorted(engine.REKEYED_CHECKS),),
+        )
+        return cls(rows)
+
+    def holds(self, record: dict) -> bool:
+        """Whether the queue holds ``record``'s condition under another key."""
+        if record.get("check_name") not in engine.REKEYED_CHECKS:
+            return False
+        if engine.condition_key(record) in self.keys:
+            return False  # the ingest's own guards see it
+        atoms = engine.condition_atoms(record)
+        return bool(atoms) and atoms <= self.atoms
+
+    def withhold(self, records: Iterable[dict]) -> Iterator[dict]:
+        """``records`` less those the queue holds under an earlier key, one at a
+        time; :attr:`withheld` counts what was left out."""
+        for record in records:
+            if self.holds(record):
+                self.withheld += 1
+                continue
+            yield record
+
+
 # ---------------------------------------------------------------------------
 # Labels
 # ---------------------------------------------------------------------------
@@ -256,7 +458,11 @@ def _label_overlaps(r: StatementReport, lab: Label, slack: int) -> bool:
     if not (
         _same(lab.statement, r.statement)
         and _same(lab.period_type, r.period_type)
-        and _same(lab.version_no, r.version_no)
+        and (
+            lab.version_no is None
+            or not r.version_set
+            or lab.version_no in r.version_set
+        )
         and _same(lab.item, r.item)
     ):
         return False
@@ -318,6 +524,9 @@ class StatementsComparison:
     # reports covered by an SQL flag accepted before the run: the queue judged
     # the condition real or a fact
     on_accepted: int = 0
+    # reports the statements ingest withholds: an accepted SQL flag carries them
+    # (accepted_covers, which adds the itemized checks' item rule to covers)
+    withheld: int = 0
     # conditions at warn and above: dorq's against the SQL checks' open flags
     standing: dict = field(default_factory=dict)
     new_per_night: Optional[dict] = None
@@ -346,6 +555,7 @@ class StatementsComparison:
             "by_sql_check": self.by_sql_check,
             "by_code": self.by_code,
             "on_accepted": self.on_accepted,
+            "withheld": self.withheld,
             "standing": self.standing,
             "new_per_night": self.new_per_night,
             "precision": (
@@ -385,6 +595,7 @@ def _sql_flags(db: Database, state_at: Optional[dt.datetime]) -> list[dict]:
         """
         SELECT dq_flag_id, check_name, security_id, table_name, record_key,
                severity,
+               CASE WHEN check_name = ANY(%(itemized)s) THEN detail END AS detail,
                accepted_at IS NOT NULL
                    AND accepted_at <= coalesce(%(t)s, now()) AS accepted
           FROM ops.data_quality_flag
@@ -395,7 +606,7 @@ def _sql_flags(db: Database, state_at: Optional[dt.datetime]) -> list[dict]:
                     AND accepted_at <= coalesce(%(t)s, now())))
          ORDER BY dq_flag_id
         """,
-        {"t": state_at, "checks": list(SUCCESSORS)},
+        {"t": state_at, "checks": list(SUCCESSORS), "itemized": list(ITEMIZED)},
     )
 
 
@@ -461,7 +672,9 @@ def _recall(
     by_security: dict[int, list[StatementReport]],
     slack: int,
 ) -> None:
-    """Both engines' recall on the confirmed errors among ``used``."""
+    """Both engines' recall on the confirmed errors among ``used``. ``by_security``
+    holds dorq's reports at warn and above on the securities those errors name;
+    the pass over the night keeps no other."""
     from fafnir.dq import labels as lb
 
     errors = [
@@ -507,8 +720,6 @@ def compare(
 ) -> StatementsComparison:
     from fafnir.dq.compare import previous_shadow_file
 
-    records = engine.read_shadow(shadow_file)
-    reports = [r for r in (StatementReport.of(x) for x in records) if r is not None]
     as_of = _date(Path(shadow_file).stem)
     night = (
         engine.night_run(db, dorq_statements.ENDPOINT_SHADOW, as_of) if as_of else None
@@ -519,43 +730,18 @@ def compare(
         run_id=(night or {}).get("ingestion_run_id"),
         state_at=(night or {}).get("started_at"),
         dorq_version=str(((night or {}).get("params") or {}).get("dorq_version") or ""),
-        reports=len(reports),
-        conditions=len({r.key for r in reports}),
         labelled=labels is not None,
     )
     flags = _sql_flags(db, out.state_at)
     open_flags = [f for f in flags if not f["accepted"]]
-    accepted = [f for f in flags if f["accepted"]]
-    by_security: dict[int, list[StatementReport]] = {}
-    for r in reports:
-        if r.security_id is not None:
-            by_security.setdefault(r.security_id, []).append(r)
-
-    def covered_by(r: StatementReport, pool: Sequence[dict]) -> bool:
-        return any(covers(SUCCESSORS[f["check_name"]], f, r) for f in pool)
-
     flags_by_security: dict[int, list[dict]] = {}
-    accepted_by_security: dict[int, list[dict]] = {}
     for f in open_flags:
         flags_by_security.setdefault(f["security_id"], []).append(f)
-    for f in accepted:
-        accepted_by_security.setdefault(f["security_id"], []).append(f)
-
-    for check, rule in SUCCESSORS.items():
-        entry = {"codes": list(rule.codes), "flags": 0, "also_dorq": 0}
-        entry.update({"severe": 0, "severe_also_dorq": 0})
-        for f in open_flags:
-            if f["check_name"] != check:
-                continue
-            matched = any(
-                covers(rule, f, r) for r in by_security.get(f["security_id"], ())
-            )
-            entry["flags"] += 1
-            entry["also_dorq"] += matched
-            if f["severity"] in _SEVERE:
-                entry["severe"] += 1
-                entry["severe_also_dorq"] += matched
-        out.by_sql_check[check] = entry
+    # The accepted flags, as the statements ingest's guard holds them: slim, and
+    # the rows they came from let go.
+    accepted = AcceptedPredecessors(f for f in flags if f["accepted"])
+    accepted_by_security = accepted.by_security
+    del flags
 
     index = None
     if labels is not None:
@@ -579,24 +765,72 @@ def compare(
         (star if lab.series == "*" else by_series.setdefault(lab.series, [])).append(
             lab
         )
-    severe: set = set()
-    for r in reports:
+    # The securities the confirmed errors name: the only ones whose reports the
+    # recall needs after the pass, and only at warn and above.
+    error_sids = {
+        int(lab.series)
+        for lab in index or ()
+        if lab.label_class == "data_error" and lab.series.isdigit()
+    }
+
+    # One pass over the night's file, a report at a time (#219: the file is dorq's
+    # whole standing view, 693 MB on the host on 2026-11-10, and reading it whole
+    # cost 6.5 times that and the OOM killer). What the pass keeps is small against
+    # the file: the condition keys as hashes, the open flags a report covers by id,
+    # the counters, and the severe reports on the securities the recall asks about.
+    keys: set[int] = set()
+    severe: set[int] = set()
+    # the same, less the reports the ingest withholds: the queue's view
+    written: set[int] = set()
+    written_severe: set[int] = set()
+    # New against the previous night, by condition atoms: a release that re-keys a
+    # condition (dorq 0.18.0's DE-12) does not make it new (fafnir DE-16).
+    previous = previous_shadow_file(Path(shadow_file))
+    before = set(_atom_hashes(previous)) if previous is not None else None
+    new_keys: set[int] = set()
+    new_written_keys: set[int] = set()
+    covered: set[int] = set()
+    recall_reports: dict[int, list[StatementReport]] = {}
+    for record in engine.read_records(shadow_file):
+        r = StatementReport.of(record)
+        if r is None:
+            continue
+        out.reports += 1
+        h = _key_hash(r.key)
+        keys.add(h)
         entry = out.by_code.setdefault(
             r.code, {"reports": 0, "severe": 0, "also_sql": 0, "dorq_only": 0}
         )
         entry["reports"] += 1
         if r.severity in _SEVERE:
             entry["severe"] += 1
-            severe.add(r.key)
-        pool = flags_by_security.get(r.security_id, ()) if r.security_id else ()
-        if covered_by(r, pool):
-            entry["also_sql"] += 1
-        else:
-            entry["dorq_only"] += 1
-        if r.security_id is not None and covered_by(
-            r, accepted_by_security.get(r.security_id, ())
-        ):
-            out.on_accepted += 1
+            severe.add(h)
+        matched = False
+        withheld = False
+        if r.security_id is not None:
+            for f in flags_by_security.get(r.security_id, ()):
+                if covers(SUCCESSORS[f["check_name"]], f, r):
+                    covered.add(f["dq_flag_id"])
+                    matched = True
+            if any(
+                covers(SUCCESSORS[f["check_name"]], f, r)
+                for f in accepted_by_security.get(r.security_id, ())
+            ):
+                out.on_accepted += 1
+                withheld = accepted.carries(r)
+                out.withheld += withheld
+            if r.security_id in error_sids and r.severity in _SEVERE:
+                recall_reports.setdefault(r.security_id, []).append(r)
+        fresh = before is not None and is_new(record, before)
+        if fresh:
+            new_keys.add(h)
+        if not withheld:
+            written.add(h)
+            if fresh:
+                new_written_keys.add(h)
+            if r.severity in _SEVERE:
+                written_severe.add(h)
+        entry["also_sql" if matched else "dorq_only"] += 1
         if index is not None:
             own = by_series.get(str(r.security_id), []) if r.security_id else []
             outcome = judge(r, [*own, *star], slack_days)
@@ -605,10 +839,26 @@ def compare(
                 out.precision_by_code.setdefault(r.code, Precision()).add(outcome)
             if r.severity == "error":
                 out.precision_error.add(outcome)
+    out.conditions = len(keys)
     out.by_code = dict(sorted(out.by_code.items()))
     out.precision_by_code = dict(sorted(out.precision_by_code.items()))
+
+    for check, rule in SUCCESSORS.items():
+        entry = {"codes": list(rule.codes), "flags": 0, "also_dorq": 0}
+        entry.update({"severe": 0, "severe_also_dorq": 0})
+        for f in open_flags:
+            if f["check_name"] != check:
+                continue
+            matched = f["dq_flag_id"] in covered
+            entry["flags"] += 1
+            entry["also_dorq"] += matched
+            if f["severity"] in _SEVERE:
+                entry["severe"] += 1
+                entry["severe_also_dorq"] += matched
+        out.by_sql_check[check] = entry
+
     if index is not None:
-        _recall(db, out, index, by_security, slack_days)
+        _recall(db, out, index, recall_reports, slack_days)
 
     sql_severe = sum(e["severe"] for e in out.by_sql_check.values())
     out.standing = {
@@ -616,16 +866,17 @@ def compare(
         "sql": sql_severe,
         "ratio": len(severe) / sql_severe if sql_severe else None,
         "bar": STANDING_BAR,
+        # what the queue would hold: less the conditions an accepted SQL flag
+        # carries, which the statements ingest does not write
+        "written": {
+            "dorq": len(written_severe),
+            "ratio": len(written_severe) / sql_severe if sql_severe else None,
+        },
     }
 
-    previous = previous_shadow_file(Path(shadow_file))
     if previous is not None:
-        before = {
-            r.key
-            for r in (StatementReport.of(x) for x in engine.read_shadow(previous))
-            if r is not None
-        }
-        new = {r.key for r in reports} - before
+        new = new_keys
+        new_written = len(new_written_keys)
         prev_night = engine.night_run(
             db, dorq_statements.ENDPOINT_SHADOW, _date(previous.stem)
         )
@@ -640,8 +891,39 @@ def compare(
             "sql": sql_new,
             "change": (len(new) - sql_new) / sql_new if sql_new else None,
             "bar": NEW_FLAGS_BAR,
+            # the new conditions the statements ingest would write
+            "written": {
+                "dorq": new_written,
+                "change": (new_written - sql_new) / sql_new if sql_new else None,
+            },
         }
     return out
+
+
+def _key_hash(key: tuple) -> int:
+    """A condition key as one integer, so a night's distinct conditions cost a set
+    of ints rather than of tuples holding a JSON string each. ``hash`` is salted
+    per process, and both nights of a comparison are hashed in the same one."""
+    return hash(key)
+
+
+def _atom_hashes(shadow_file: Path) -> Iterator[int]:
+    """The conditions of a night's reports as atoms
+    (:func:`fafnir.dq.dorq.condition_atoms`: each keyed as dorq before 0.18.0
+    keyed one), hashed, one at a time."""
+    for record in engine.read_records(shadow_file):
+        if StatementReport.of(record) is not None:
+            for atom in engine.condition_atoms(record):
+                yield _key_hash(atom)
+
+
+def is_new(record: dict, before: set[int]) -> bool:
+    """Whether a report's condition is new against a night's atom hashes
+    (:func:`_atom_hashes`): none of its atoms was there. A night on dorq 0.18.0
+    against one on an earlier release compares like with like, as two nights on
+    one release do: a report that folds the earlier night's several is one
+    condition, and not a new one (fafnir DE-16)."""
+    return not any(_key_hash(a) in before for a in engine.condition_atoms(record))
 
 
 # ---------------------------------------------------------------------------
@@ -696,13 +978,22 @@ def format_comparison(c: StatementsComparison) -> str:
             f" {e['dorq_only']:>10}"
         )
     if c.on_accepted:
-        lines.append(f"  {c.on_accepted} on an SQL flag the queue accepted")
+        lines.append(
+            f"  {c.on_accepted} on an SQL flag the queue accepted, of which the"
+            f" ingest withholds {c.withheld}"
+        )
     s = c.standing
     lines.append("")
     lines.append(
         f"Standing at warn+: dorq {s['dorq']} against SQL {s['sql']}"
         f" ({_pct(s['ratio'])}; the bar is {_pct(s['bar'])} or less)"
     )
+    w = s.get("written")
+    if w is not None:
+        lines.append(
+            f"  as written to the queue: dorq {w['dorq']} ({_pct(w['ratio'])}),"
+            " less the conditions an accepted SQL flag carries"
+        )
     n = c.new_per_night
     if n is None:
         lines.append("New per night: n/a (no previous night)")
@@ -717,6 +1008,16 @@ def format_comparison(c: StatementsComparison) -> str:
                 else ""
             )
         )
+        w = n.get("written")
+        if w is not None:
+            lines.append(
+                f"  as written to the queue: dorq {w['dorq']}"
+                + (
+                    f" ({'+' if w['change'] >= 0 else ''}{100 * w['change']:.0f}%)"
+                    if w["change"] is not None
+                    else ""
+                )
+            )
     if c.labelled:
         scope = ("time-scoped" if c.labels_time_scoped else "every label") + (
             ", verified only" if c.labels_verified_only else ""

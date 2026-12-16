@@ -27,12 +27,35 @@ Config sections
     engine, dorq_path, dorq_config, dorq_shadow, dorq_shadow_dir, dorq_work_dir,
     dorq_lookback_sessions, dorq_threads, dorq_backfill_max -- see
     :mod:`fafnir.dq.dorq`; dorq_statements, dorq_statements_config,
-    dorq_statements_shadow -- see :mod:`fafnir.dq.dorq_statements`
+    dorq_statements_shadow, dorq_statements_info -- see
+    :mod:`fafnir.dq.dorq_statements`; dorq_indicators, dorq_indicators_config --
+    see :mod:`fafnir.dq.dorq_indicators`
+``[factor]``
+    store_dir, artifact_dir, artifact_retention_days -- the factor store and the
+    run artifacts ``fu`` writes (ADR 0024, ADR 0026)
+    nightly_model, fu_bin, fu_dsn, fu_state_dir, fu_sic_map, fu_industry_map,
+    fu_config, fu_diagnostics, nightly_max_sessions, nightly_min_bar_share -- the
+    nightly factor step (ADR 0029 §3, :mod:`fafnir.factor.nightly`)
+``[forecast]``
+    store_dir, artifact_dir, norn_state_dir, norn_work_dir,
+    artifact_retention_days -- the forecast store, the run artifacts norn writes,
+    and norn's run state and scratch space (ADR 0038, ADR 0039)
+``[regime]``
+    model_file, artifact_dir, nightly_max_runs -- the nightly regime step (ADR 0036
+    §4, :mod:`fafnir.regime.nightly`); it runs ``[factor] fu_bin`` against
+    ``[factor] fu_dsn``
+``[fred]``
+    dismal_path -- the ``dismal`` command the FRED loader runs (ADR 0027); the
+    FRED API key is ``dismal``'s, read by it from ``FRED_API_KEY``
+``[edgar]``
+    user_agent, rate_per_sec -- what SEC EDGAR is told the loader is (a name and
+    a contact address; required) and how fast it reads (ADR 0028)
 
 Environment overrides
 ---------------------
 ``FAFNIR_DSN``, ``FAFNIR_DB_PASSWORD``/``PGPASSWORD``, ``FMP_API_KEY``, ``FAFNIR_LOG_DIR``,
-``FAFNIR_DORQ_PATH``, ``SHARADAR_API_KEY`` (the only source of that key),
+``FAFNIR_DORQ_PATH``, ``FAFNIR_EDGAR_USER_AGENT``, ``FAFNIR_FU_DSN``,
+``SHARADAR_API_KEY`` (the only source of that key),
 ``SHARADAR_BASE_URL``.
 """
 
@@ -64,6 +87,10 @@ SCRIPT_KEYS = (
     "dq_engine",
     "log_dir",
     "sharadar_bulk_dir",
+    "factor_store_dir",
+    "factor_artifact_dir",
+    "forecast_store_dir",
+    "forecast_artifact_dir",
 )
 
 
@@ -205,6 +232,205 @@ class FafnirConfig:
         value = int(self._get("sharadar", "keep_days", 7))
         if value < 0:
             raise ValueError(f"[sharadar] keep_days must be 0 or more, not {value}")
+        return value
+
+    # -- factor platform ----------------------------------------------------
+    @property
+    def factor_store_dir(self) -> str:
+        """The factor store: the directory of Parquet files fafnir owns, registered
+        in ``factor.partition`` (ADR 0024 §2).
+
+        Relative by default, like ``sharadar_bulk_dir``, so a checkout writes inside
+        the tree; the host sets ``/mnt/fafnir-data/factor``.
+        """
+        return str(
+            self._get("factor", "store_dir", "var/fafnir/factor") or "var/fafnir/factor"
+        )
+
+    @property
+    def factor_artifact_dir(self) -> str:
+        """Where ``fu`` writes a run's artifact directory and ``fafnir factor load``
+        reads it (ADR 0026 §1). Beside the store by default, never inside it: the
+        store holds only what a load has promoted."""
+        return str(
+            self._get("factor", "artifact_dir", "var/fafnir/factor-artifacts")
+            or "var/fafnir/factor-artifacts"
+        )
+
+    @property
+    def factor_artifact_retention_days(self) -> int:
+        """Days a run's artifact directory is kept after its load, and a superseded
+        run's Parquet files after they were superseded (ADR 0026 §7)."""
+        value = int(self._get("factor", "artifact_retention_days", 30))
+        if value < 0:
+            raise ValueError(
+                f"[factor] artifact_retention_days must be 0 or more, not {value}"
+            )
+        return value
+
+    # -- the nightly regime step (ADR 0036 §4, EI-14) -------------------------
+    @property
+    def regime_model_file(self) -> str:
+        """The published regime model file (fu's, ``fu regime publish``) the nightly
+        regime step computes. Empty, the default, until the operator sets it after
+        the owner publishes the version and its history is backfilled: until then
+        the step does nothing and says so."""
+        return str(self._get("regime", "model_file", "") or "")
+
+    @property
+    def regime_artifact_dir(self) -> str:
+        """Where ``fu regime compute`` writes a run's artifact directory and the
+        nightly regime step loads it from (ADR 0036 §3)."""
+        return str(
+            self._get("regime", "artifact_dir", "var/fafnir/regime-artifacts")
+            or "var/fafnir/regime-artifacts"
+        )
+
+    @property
+    def regime_nightly_max_runs(self) -> int:
+        """The most as-of dates one night computes. More is a gap, caught up by the
+        operator's backfill (``fu regime backfill``), not by a night."""
+        value = int(self._get("regime", "nightly_max_runs", 10))
+        if value < 1:
+            raise ValueError(
+                f"[regime] nightly_max_runs must be at least 1, not {value}"
+            )
+        return value
+
+    # -- forecast platform (ADR 0038, ADR 0039) -----------------------------
+    @property
+    def forecast_store_dir(self) -> str:
+        """The forecast store: the directory of Parquet files fafnir owns, registered
+        in ``forecast.partition`` (ADR 0038 §2).
+
+        Relative by default, like ``factor_store_dir``, so a checkout writes inside
+        the tree; the host sets ``/mnt/fafnir-data/forecast``.
+        """
+        return str(
+            self._get("forecast", "store_dir", "var/fafnir/forecast")
+            or "var/fafnir/forecast"
+        )
+
+    @property
+    def forecast_artifact_dir(self) -> str:
+        """Where norn writes a run's artifact directory and ``fafnir forecast load``
+        reads it (ADR 0039 §1). Beside the store, never inside it."""
+        return str(
+            self._get("forecast", "artifact_dir", "var/fafnir/forecast-artifacts")
+            or "var/fafnir/forecast-artifacts"
+        )
+
+    @property
+    def forecast_norn_state_dir(self) -> str:
+        """norn's run state between runs (``--state-dir``; norn ADR 0006 §12)."""
+        return str(
+            self._get("forecast", "norn_state_dir", "var/fafnir/norn-state")
+            or "var/fafnir/norn-state"
+        )
+
+    @property
+    def forecast_norn_work_dir(self) -> str:
+        """norn's scratch space, and its ``TMPDIR``: never the root disk."""
+        return str(
+            self._get("forecast", "norn_work_dir", "var/fafnir/norn-work")
+            or "var/fafnir/norn-work"
+        )
+
+    @property
+    def forecast_artifact_retention_days(self) -> int:
+        """Days a run's artifact directory is kept after its load, and a superseded
+        run's security-level files after they were superseded (ADR 0038 §5)."""
+        value = int(self._get("forecast", "artifact_retention_days", 30))
+        if value < 0:
+            raise ValueError(
+                f"[forecast] artifact_retention_days must be 0 or more, not {value}"
+            )
+        return value
+
+    # -- the nightly factor step (ADR 0029 §3, M10) ---------------------------
+    @property
+    def factor_nightly_model(self) -> str:
+        """The model name the nightly computes: its production version, whichever
+        that is. One name per host; a second production model is computed by hand."""
+        return str(
+            self._get("factor", "nightly_model", "us_equity_v1") or "us_equity_v1"
+        )
+
+    @property
+    def fu_bin(self) -> str:
+        """The ``fu`` executable the nightly runs: the host's own virtual
+        environment, installed from a checkout of the released tag
+        (releasing.md, "Deploying fu")."""
+        return str(
+            self._get("factor", "fu_bin", "/opt/fu/.venv/bin/fu")
+            or "/opt/fu/.venv/bin/fu"
+        )
+
+    @property
+    def fu_dsn(self) -> str:
+        """The connection ``fu`` reads the warehouse through: a ``fafnir_app``
+        member, never a writable role (ADR 0029 §1). ``FAFNIR_FU_DSN`` wins over
+        the file. Empty means not configured, and the nightly refuses to compute."""
+        env = os.environ.get("FAFNIR_FU_DSN", "").strip()
+        if env:
+            return env
+        return str(self._get("factor", "fu_dsn", "") or "")
+
+    @property
+    def fu_state_dir(self) -> str:
+        """Where ``fu`` keeps the state one run leaves for the next. Relative by
+        default, like the store; the host sets the data volume."""
+        return str(
+            self._get("factor", "fu_state_dir", "var/fafnir/fu-state")
+            or "var/fafnir/fu-state"
+        )
+
+    @property
+    def fu_sic_map(self) -> str:
+        """The SIC to Fama-French file ``fu`` is given. No default: it is part of
+        the model's hash, so a guessed file would compute another model."""
+        return str(self._get("factor", "fu_sic_map", "") or "")
+
+    @property
+    def fu_industry_map(self) -> str:
+        """The Fama-French to model-industry file ``fu`` is given. No default, for
+        the same reason as ``fu_sic_map``."""
+        return str(self._get("factor", "fu_industry_map", "") or "")
+
+    @property
+    def fu_config(self) -> str:
+        """A JSON file of model settings ``fu`` is given with ``--config``, or empty
+        for fu's own defaults. Part of the model's hash."""
+        return str(self._get("factor", "fu_config", "") or "")
+
+    @property
+    def fu_diagnostics(self) -> str:
+        """A diagnostics configuration (JSON) for ``fu``'s thresholds, or empty for
+        fu's defaults. Not part of the model's hash (fu ADR 0008, amendment)."""
+        return str(self._get("factor", "fu_diagnostics", "") or "")
+
+    @property
+    def factor_nightly_max_sessions(self) -> int:
+        """The most sessions one night computes. A longer gap is a backfill, run by
+        hand from its runbook, not squeezed into the nightly's ten minutes."""
+        value = int(self._get("factor", "nightly_max_sessions", 10))
+        if value < 1:
+            raise ValueError(
+                f"[factor] nightly_max_sessions must be at least 1, not {value}"
+            )
+        return value
+
+    @property
+    def factor_nightly_min_bar_share(self) -> float:
+        """A session's price load counts as complete when it holds at least this
+        share of the median bar count of the five sessions before it. 2026-12-02's
+        night was killed inside the price load and left bars for 1 of 5,826 ETFs;
+        computing factors on such a session would be a silently wrong number."""
+        value = float(self._get("factor", "nightly_min_bar_share", 0.95))
+        if not 0 < value <= 1:
+            raise ValueError(
+                f"[factor] nightly_min_bar_share must be in (0, 1], not {value}"
+            )
         return value
 
     @property
@@ -370,6 +596,33 @@ class FafnirConfig:
         """How many years past the current year the rolling horizon stays ahead."""
         return int(self._get("general", "horizon_extra_years", 2))
 
+    # -- fred: Treasury rates, through dismal (ADR 0027) --------------------
+    @property
+    def dismal_path(self) -> str:
+        """The ``dismal`` command ``fafnir ingest rates`` runs. ``FAFNIR_DISMAL_PATH``
+        wins over the file. A bare name is looked up on PATH."""
+        env = os.environ.get("FAFNIR_DISMAL_PATH", "").strip()
+        if env:
+            return env
+        return str(self._get("fred", "dismal_path", "dismal") or "dismal")
+
+    # -- edgar: SEC EDGAR filing headers, for classification (ADR 0028) -------
+    @property
+    def edgar_user_agent(self) -> str:
+        """What the EDGAR loader declares itself as. The SEC asks for a name and a
+        contact address (``fafnir-warehouse ops@yourdomain``) and refuses clients
+        that send none. ``FAFNIR_EDGAR_USER_AGENT`` wins over the file. Empty when
+        unset: the loader then refuses to start."""
+        env = os.environ.get("FAFNIR_EDGAR_USER_AGENT", "").strip()
+        if env:
+            return env
+        return str(self._get("edgar", "user_agent", "") or "").strip()
+
+    @property
+    def edgar_rate_per_sec(self) -> int:
+        """Requests a second to EDGAR: 8 by default, at most 10 (the SEC's limit)."""
+        return int(self._get("edgar", "rate_per_sec", 8))
+
     # -- dq: the dorq engine (plan DR-0702; doc/dorq.md) -------------------
     @property
     def dq_engine(self) -> str:
@@ -436,8 +689,9 @@ class FafnirConfig:
     @property
     def dorq_backfill_max(self) -> int:
         """The most securities a nightly run judges the whole history of, for history
-        that is new or was rewritten before its window. Above it the pass is skipped
-        with a warning: that many is a universe rebuild, which wants ``--full``."""
+        that is new or was rewritten before its window. Above it the pass judges
+        this many, deliberate rewrites first, and records the rest as left out: that
+        many is a universe rebuild, which wants ``--full``."""
         return max(0, int(self._get("dq", "dorq_backfill_max", 500)))
 
     # -- dq: dorq on the statements (dorq plan DR-0912; doc/dorq.md) --------
@@ -455,11 +709,34 @@ class FafnirConfig:
         return str(self._get("dq", "dorq_statements_config", "") or "")
 
     @property
+    def dorq_statements_info(self) -> bool:
+        """Whether the statements nightly reports info too (dorq's
+        ``--show-info``). False by default (DE-15): about 283k info reports a
+        night, 87k of them DQ919's, which nothing reads at warn and above. A
+        run with ``fafnir dq run --statements-info`` judges with them on
+        demand, and ``dq recheck`` always does."""
+        return bool(self._get("dq", "dorq_statements_info", False))
+
+    @property
     def dorq_statements_shadow(self) -> bool:
         """Whether the statements run's flags go to ``<dorq_shadow_dir>/statements``
         instead of the queue. True by default, and apart from ``dorq_shadow``: the
         statements have a shadow period and a cutover of their own (DR-0914)."""
         return bool(self._get("dq", "dorq_statements_shadow", True))
+
+    @property
+    def dorq_indicators(self) -> bool:
+        """Whether `fafnir dq run` also runs dorq on the economic indicators, when
+        its engine includes dorq (ADR 0035 §4). False by default: turned on by an
+        operator once the indicators load. Always in shadow: there is no key that
+        sends its findings to the queue."""
+        return bool(self._get("dq", "dorq_indicators", False))
+
+    @property
+    def dorq_indicators_config(self) -> str:
+        """The base profile for the indicator run. Empty, the default, is the
+        repository's ``etc/dorq/indicators/dorq.toml``."""
+        return str(self._get("dq", "dorq_indicators_config", "") or "")
 
     def is_loaded(self) -> bool:
         return bool(self._data)

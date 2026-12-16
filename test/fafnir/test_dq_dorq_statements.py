@@ -533,6 +533,7 @@ def test_a_statements_night_in_shadow_writes_its_file_and_not_the_queue(
     assert (
         run["params"]["reports"] == 2 and run["params"]["dorq_version"] == "9.9.9-fake"
     )
+    assert run["params"]["fafnir_version"] == dorq.fafnir_version()
     assert dorq.read_watermark(db, dorq_statements.ENDPOINT_SHADOW) == days[-1]
     # The bars run's watermarks are untouched.
     assert dorq.read_watermark(db, dorq.WATERMARK_SHADOW) is None
@@ -612,6 +613,21 @@ def test_cli_statements_only_runs_no_sql_checks_and_no_bars(db, fake_dorq, tmp_p
     assert "1 violation written to the shadow file" in result.output
     (call,) = _calls(fake_dorq)
     assert "--kind statements" in call
+    assert "--show-info" not in call  # the nightly is at warn and above (DE-15)
+    again = CliRunner().invoke(
+        cli.main,
+        [
+            "--config",
+            str(rcfile),
+            "dq",
+            "run",
+            "--statements-only",
+            "--rerun",
+            "--statements-info",
+        ],
+    )
+    assert again.exit_code == 0, again.output
+    assert "--show-info" in _calls(fake_dorq)[-1]
 
     bad = CliRunner().invoke(
         cli.main, ["--config", str(rcfile), "dq", "run", "--statements-only", "--full"]
@@ -624,7 +640,7 @@ def test_cli_statements_only_runs_no_sql_checks_and_no_bars(db, fake_dorq, tmp_p
     )
     assert sql.exit_code == 0, sql.output
     assert "dorq statements: not run, the engine is sql" in sql.output
-    assert len(_calls(fake_dorq)) == 1
+    assert len(_calls(fake_dorq)) == 2
 
 
 @pytest.mark.parametrize(
@@ -995,11 +1011,13 @@ def test_cli_recheck_closes_the_fixed_statement_flag(db, fake_dorq, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _sql_flag(db, sid, check, table, key, severity="warn", *, accepted=False):
+def _sql_flag(
+    db, sid, check, table, key, severity="warn", *, accepted=False, detail=None
+):
     db.execute(
         "INSERT INTO ops.data_quality_flag (security_id, table_name, record_key,"
         " check_name, severity, detail, detected_at, accepted_at, resolved_at,"
-        " resolved_by) VALUES (%s, %s, %s, %s, %s, '{}', now() - interval '1 day',"
+        " resolved_by) VALUES (%s, %s, %s, %s, %s, %s, now() - interval '1 day',"
         " %s, %s, %s)",
         (
             sid,
@@ -1007,6 +1025,7 @@ def _sql_flag(db, sid, check, table, key, severity="warn", *, accepted=False):
             json.dumps(key),
             check,
             severity,
+            json.dumps(detail or {}),
             *(["now()", "now()", "test"] if accepted else [None, None, None]),
         ),
     )
@@ -1144,6 +1163,116 @@ def test_dq_compare_statements_matches_successors_by_security_period_and_stateme
     n = cst.compare(db, second.shadow_file).new_per_night
     assert n["previous"] == night.shadow_file.name
     assert n["dorq"] == 1 and n["sql"] == 6
+
+
+def _accepted_predecessors(db, sid):
+    """SF1 as published: the queue accepted Q1's balance-sheet identity break and
+    two negative items, under the SQL checks' names."""
+    _sql_flag(
+        db,
+        sid,
+        "balance_sheet_identity",
+        "core.balance_sheet",
+        {"period_type": "quarter", "fiscal_date": "2024-03-31"},
+        "error",
+        accepted=True,
+    )
+    _sql_flag(
+        db,
+        sid,
+        "fundamentals_negative_impossible",
+        "core.income_statement",
+        {"statement": "income", "period_type": "quarter", "fiscal_date": "2024-03-31"},
+        accepted=True,
+        detail={"revenue": -5, "cost_of_revenue": -2},
+    )
+
+
+def _successor_reports(sid):
+    """Two reports those acceptances carry, and two they do not."""
+
+    def dq902(item):
+        return _statement_row(
+            sid,
+            "2024-03-31",
+            check="dorq_impossible_sign",
+            code="DQ902",
+            statement="income",
+            extra_key={"item": item},
+        )
+
+    return [
+        _statement_row(sid, "2024-03-31", extra_key={"identity": "balance_sheet"}),
+        _statement_row(sid, "2024-03-31", extra_key={"identity": "debt_split"}),
+        dq902("revenue"),
+        dq902("sga"),
+    ]
+
+
+def test_ingest_withholds_what_an_accepted_sql_flag_carries(db, fake_dorq, tmp_path):
+    sid, _ = _company(db)
+    _accepted_predecessors(db, sid)
+    _emit(fake_dorq, _successor_reports(sid))
+    settings = _settings(fake_dorq, tmp_path)
+    out = dorq_statements.run(db, settings, "NASDAQ", shadow=False)
+    assert out.flagged == {"dorq_identity_break": 1, "dorq_impossible_sign": 1}
+    written = db.fetchall(
+        "SELECT record_key FROM ops.data_quality_flag WHERE check_name LIKE 'dorq%%'"
+        " ORDER BY check_name"
+    )
+    assert [
+        r["record_key"].get("identity") or r["record_key"].get("item") for r in written
+    ] == ["debt_split", "sga"]
+    params = db.fetchval(
+        "SELECT params FROM ops.ingestion_run ORDER BY ingestion_run_id DESC LIMIT 1"
+    )
+    assert params["withheld"] == 2 and params["reports"] == 4
+    # A shadow night withholds nothing: the file is dorq's whole view.
+    night = dorq_statements.run(db, settings, "NASDAQ", shadow=True, rerun=True)
+    assert len(dorq.read_shadow(night.shadow_file)) == 4
+
+
+def test_dq_compare_statements_counts_what_the_queue_would_take(
+    db, fake_dorq, tmp_path
+):
+    sid, days = _company(db)
+    db.execute("DELETE FROM core.daily_price WHERE trade_date = %s", (days[-1],))
+    _accepted_predecessors(db, sid)
+    reports = _successor_reports(sid)
+    _emit(fake_dorq, reports)
+    settings = _settings(fake_dorq, tmp_path)
+    first = dorq_statements.run(db, settings, "NASDAQ", shadow=True)
+    c = cst.compare(db, first.shadow_file)
+    # Both DQ902s are on the accepted negatives' period; one item is not theirs.
+    assert c.on_accepted == 3 and c.withheld == 2
+    assert c.standing["dorq"] == 4
+    assert c.standing["written"]["dorq"] == 2
+    text = cst.format_comparison(c)
+    assert "as written to the queue: dorq 2" in text
+
+    # The next night adds a carried condition and one that is not.
+    db.execute(
+        "UPDATE ops.ingestion_run SET started_at = started_at - interval '2 days'"
+    )
+    _prices(db, sid, [days[-1]])
+    _emit(
+        fake_dorq,
+        reports
+        + [
+            _statement_row(
+                sid,
+                "2024-03-31",
+                check="dorq_impossible_sign",
+                code="DQ902",
+                statement="income",
+                extra_key={"item": "cost_of_revenue"},
+            ),
+            _statement_row(sid, "2024-06-30", extra_key={"identity": "balance_sheet"}),
+        ],
+    )
+    second = dorq_statements.run(db, settings, "NASDAQ", shadow=True)
+    n = cst.compare(db, second.shadow_file).new_per_night
+    assert n["dorq"] == 2 and n["written"]["dorq"] == 1
 
 
 def test_dq_compare_statements_precision_uses_statement_labels_only(
@@ -1511,3 +1640,177 @@ def test_real_dorq_recheck_closes_a_unit_error_the_vendor_corrected(db, tmp_path
     results = rc.recheck_dorq(db, settings)
     closed = {i for r in results for i in r.stale_flag_ids}
     assert {int(f["dq_flag_id"]) for f in flagged} <= closed
+
+
+def test_recheck_holds_a_condition_dorq_re_keyed_and_closes_it_as_re_keyed(
+    db, fake_dorq, tmp_path, monkeypatch
+):
+    """dorq 0.18.0 reports one condition once (its DE-12): two identities one
+    wrong total breaks are one report on the field. An earlier dorq's flags for
+    them are not emitted under their own keys, but their condition holds (fafnir
+    DE-16)."""
+    a, _ = _company(db, "STMA")
+    earlier = [
+        _statement_row(a, "2024-03-31", extra_key={"identity": "balance_sheet"}),
+        _statement_row(
+            a,
+            "2024-03-31",
+            extra_key={"identity": "assets_split", "item": "total_noncurrent_assets"},
+        ),
+    ]
+    gone = _statement_row(a, "2024-06-30", extra_key={"identity": "balance_sheet"})
+    for row in (*earlier, gone):
+        _flag(db, a, row)
+    folded = _statement_row(
+        a,
+        "2024-03-31",
+        extra_key={"item": "total_assets"},
+        inner={"identities": "assets_split,balance_sheet", "field": "total_assets"},
+    )
+    _emit(fake_dorq, [folded])
+    monkeypatch.setenv("FAKE_DORQ_FILTER", "1")
+    ids = {
+        (r["record_key"].get("identity"), r["record_key"]["fiscal_date"]): int(
+            r["dq_flag_id"]
+        )
+        for r in db.fetchall(
+            "SELECT dq_flag_id, record_key FROM ops.data_quality_flag"
+            " WHERE check_name = 'dorq_identity_break'"
+        )
+    }
+
+    # The queue has no flag under the new key: the earlier flags hold the
+    # condition, and the statements ingest withholds the report.
+    (result,) = rc.recheck_dorq(db, _settings(fake_dorq, tmp_path))
+    assert result.stale_flag_ids == [ids[("balance_sheet", "2024-06-30")]]
+    assert cst.HeldUnderEarlierKeys.load(db).holds(folded)
+
+    # Once the new key's flag is open, the earlier flags are closed as re-keyed,
+    # with a note that names the release.
+    _flag(db, a, folded)
+    results = rc.recheck_dorq(db, _settings(fake_dorq, tmp_path))
+    rekeyed = [r for r in results if r.kind == "rekeyed"]
+    assert len(rekeyed) == 1
+    assert sorted(rekeyed[0].stale_flag_ids) == sorted(
+        [ids[("balance_sheet", "2024-03-31")], ids[("assets_split", "2024-03-31")]]
+    )
+    assert "as one report under another record_key" in rekeyed[0].reason
+    assert "dorq 0.18.0 reports one condition once" in rekeyed[0].reason
+    (stale,) = [r for r in results if r.kind == ""]
+    assert stale.stale_flag_ids == [ids[("balance_sheet", "2024-06-30")]]
+
+
+# ---------------------------------------------------------------------------
+# DE-15: the nightly's input
+# ---------------------------------------------------------------------------
+
+
+def test_the_nightly_runs_at_warn_and_above_and_reports_info_on_demand(
+    db, fake_dorq, tmp_path
+):
+    """About 283k info reports a night, 87k of them DQ919's, which nothing reads at
+    warn and above: the nightly leaves them out (DE-15). ``[dq]
+    dorq_statements_info``, or ``dq run --statements-info``, adds them; a re-run
+    for ``dq recheck`` always does (the export test above)."""
+    _company(db)
+    settings = _settings(fake_dorq, tmp_path)
+    dorq_statements.run(db, settings, "NASDAQ", shadow=True)
+    args = (fake_dorq.parent / "args-0.txt").read_text().splitlines()
+    assert "--show-info" not in args
+    params = db.fetchval(
+        "SELECT params FROM ops.ingestion_run ORDER BY ingestion_run_id DESC LIMIT 1"
+    )
+    assert params["show_info"] is False
+    dorq_statements.run(db, settings, "NASDAQ", shadow=True, rerun=True, show_info=True)
+    assert "--show-info" in (fake_dorq.parent / "args-1.txt").read_text().splitlines()
+    with_info = _settings(fake_dorq, tmp_path, statements_info=True)
+    dorq_statements.run(db, with_info, "NASDAQ", shadow=True, rerun=True)
+    assert "--show-info" in (fake_dorq.parent / "args-2.txt").read_text().splitlines()
+
+
+def _actions_file(db, bulk, rows):
+    """A current Sharadar ACTIONS file in the ledger, on disk in ``bulk``."""
+    header = "date,action,ticker,name,value,contraticker,contraname\n"
+    body = (
+        header + "".join(f"{d},{a},{t},{t} Co,{v},,\n" for d, a, t, v in rows)
+    ).encode()
+    sha = hashlib.sha256(body).hexdigest()
+    bulk.mkdir(parents=True, exist_ok=True)
+    (bulk / f"{sha}.csv").write_bytes(body)
+    repo.record_sharadar_file(
+        db,
+        vendor_table="actions",
+        kind="full",
+        filters={},
+        path=f"{sha}.csv",
+        member=None,
+        sha256=sha,
+        nbytes=len(body),
+        rows=len(rows),
+        columns=None,
+        ingestion_run_id=None,
+    )
+
+
+def _split(db, sid, day, n, d, source):
+    db.execute(
+        "INSERT INTO core.corporate_action (security_id, action_type, ex_date,"
+        " split_numerator, split_denominator, source) VALUES (%s, 'split', %s, %s,"
+        " %s, %s)",
+        (sid, day, n, d, source),
+    )
+
+
+def _sent_splits(fake, n):
+    lines = (fake.parent / f"actions-{n}.csv").read_text().splitlines()
+    assert lines[0].startswith("security_id,ex_date,action_type,split_numerator")
+    return [tuple(ln.split(",")[:5]) for ln in lines[1:]]
+
+
+def test_the_share_terms_are_the_splits_sf1_was_stored_by(db, fake_dorq, tmp_path):
+    """SF1's share counts are stored divided by Sharadar's ACTIONS splits (ADR
+    0018 §4), so dorq is sent those (DE-15): not core.corporate_action, whose
+    spin-offs are split rows carrying a price factor (#283), and whose FMP and
+    operator rows SF1 was never adjusted by."""
+    sid, _ = _company(db)
+    _expect_statements(db, sid, "555001")
+    # A 2:1 ACTIONS lists; a spin-off stored as a split (the operator's), and an
+    # FMP split ACTIONS does not list.
+    _split(db, sid, dt.date(2022, 6, 1), 2, 1, "sharadar")
+    _split(db, sid, dt.date(2023, 3, 1), 224278, 100000, "operator")
+    _split(db, sid, dt.date(2021, 9, 1), 3, 2, "fmp")
+    bulk = tmp_path / "bulk"
+    settings = _settings(fake_dorq, tmp_path, sharadar_bulk_dir=str(bulk))
+
+    # No ACTIONS file on disk: the ACTIONS rows core.corporate_action holds.
+    dorq_statements.run(db, settings, "NASDAQ", shadow=True)
+    assert _sent_splits(fake_dorq, 0) == [
+        (str(sid), "2022-06-01", "split", "2.000000", "1.000000")
+    ]
+    params = db.fetchval(
+        "SELECT params FROM ops.ingestion_run ORDER BY ingestion_run_id DESC LIMIT 1"
+    )
+    assert params["split_basis"] == "core.corporate_action" and params["splits"] == 1
+
+    # With the ledger's ACTIONS file: its splits, through the security's links,
+    # none after the run's as-of date.
+    _actions_file(
+        db,
+        bulk,
+        [
+            ("2022-06-01", "split", "T555001", "2.0"),
+            ("2024-02-01", "split", "T555001", "0.25"),
+            ("2030-01-01", "split", "T555001", "3.0"),
+            ("2024-02-01", "dividend", "T555001", "0.5"),
+            ("2022-06-01", "split", "OTHER", "2.0"),
+        ],
+    )
+    dorq_statements.run(db, settings, "NASDAQ", shadow=True, rerun=True)
+    assert _sent_splits(fake_dorq, 1) == [
+        (str(sid), "2022-06-01", "split", "2", "1"),
+        (str(sid), "2024-02-01", "split", "1", "4"),
+    ]
+    params = db.fetchval(
+        "SELECT params FROM ops.ingestion_run ORDER BY ingestion_run_id DESC LIMIT 1"
+    )
+    assert params["split_basis"] == "sharadar_actions" and params["splits"] == 2

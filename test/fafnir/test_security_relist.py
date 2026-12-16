@@ -576,3 +576,66 @@ def test_a_delisting_with_no_bars_before_the_link_is_relisted(db, run_cli):
     out = run_cli("relist", sid, "-m", "the fund trades", "--yes")
     assert out.exit_code == 0, out.output
     assert _row(db, sid)["is_actively_trading"]
+
+
+def _closed_period(db, symbol, start, end):
+    """Another issuer's closed period on ``symbol``, as a Sharadar-minted row of the
+    ticker's earlier (or later) issuer holds it."""
+    other = repo.upsert_security(
+        db,
+        primary_symbol=f"{symbol}9",
+        company_name=f"{symbol} other issuer",
+        exchange_code="NYSE",
+        is_actively_trading=False,
+    )
+    db.execute(
+        "INSERT INTO core.symbol_xref (security_id, symbol, valid_from, valid_to, "
+        "is_primary, source) VALUES (%s, %s, %s, %s, TRUE, 'sharadar')",
+        (other, symbol, start, end),
+    )
+    return other
+
+
+def test_an_older_issuers_period_does_not_hide_the_one_the_stamp_closed(db, run_cli):
+    """RVI (#390): FMP's row starts its period at 1900-01-01, and the ticker's
+    earlier issuer, minted from Sharadar, holds 2018-07-02..2022-04-05. That period
+    starts later but ended before the stamp: it supersedes nothing."""
+    _vendor(db, "900524", "ZZG")
+    sid = _security(
+        db, "ZZG", "900524", active=False, delisted=Y(2022, 4, 7), link_from=RECENT[0]
+    )
+    older = _closed_period(db, "ZZG", Y(2018, 7, 2), Y(2022, 4, 5))
+    assert [
+        p["symbol"]
+        for p in repo.periods_closed_by_delisting(
+            db, security_id=sid, delisted_date=Y(2022, 4, 7)
+        )
+    ] == ["ZZG"]
+
+    out = run_cli("relist", sid, "-m", "the fund trades", "--yes")
+
+    assert out.exit_code == 0, out.output
+    assert _row(db, sid)["is_actively_trading"]
+    assert _periods(db, sid) == [("ZZG", Y(1900, 1, 1), None)]
+    assert _periods(db, older) == [("ZZG", Y(2018, 7, 2), Y(2022, 4, 5))]
+
+
+def test_a_later_issuers_period_still_supersedes_the_one_the_stamp_closed(db, run_cli):
+    """The case the rule exists for: the ticker was listed again after the stamp."""
+    _vendor(db, "900525", "ZZH")
+    sid = _security(
+        db, "ZZH", "900525", active=False, delisted=Y(2022, 4, 7), link_from=RECENT[0]
+    )
+    _closed_period(db, "ZZH", Y(2023, 1, 3), Y(2024, 6, 28))
+    assert (
+        repo.periods_closed_by_delisting(
+            db, security_id=sid, delisted_date=Y(2022, 4, 7)
+        )
+        == []
+    )
+
+    out = run_cli("relist", sid, "-m", "x", "--yes")
+
+    assert out.exit_code != 0
+    assert "No ZZH ticker period of" in " ".join(out.output.split()), out.output
+    assert not _row(db, sid)["is_actively_trading"]

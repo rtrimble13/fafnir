@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rtrimble13/dismal/blob/main/src/dismal/bea/schemas/values.v1.schema.json",
+  "title": "dismal.bea.values, contract version 1",
+  "description": "Current BEA values from GetData, as BEA's text, with the request that produced them. Emitted by `dismal bea data DATASET ... --document` with --start and --end or an explicit Year parameter. BEA serves current values only: nothing here is a vintage. Within contract version 1 fields are only added, each optional; readers ignore fields they do not know.",
+  "type": "object",
+  "required": [
+    "contract",
+    "contract_version",
+    "dismal_version",
+    "request",
+    "filter",
+    "response",
+    "messages",
+    "notes",
+    "series"
+  ],
+  "properties": {
+    "contract": {"const": "dismal.bea.values"},
+    "contract_version": {"const": 1},
+    "dismal_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "request": {
+      "description": "The GetData parameters dismal sent (never the UserID); one request per table (ADR 0015).",
+      "type": "object",
+      "required": ["method", "dataset", "parameters", "table_parameter", "tables"],
+      "properties": {
+        "method": {"const": "GetData"},
+        "dataset": {"type": "string", "minLength": 1},
+        "parameters": {
+          "description": "Sorted by name; every value is the text sent.",
+          "type": "object",
+          "propertyNames": {"not": {"pattern": "^[Uu][Ss][Ee][Rr][Ii][Dd]$"}},
+          "additionalProperties": {"type": "string"}
+        },
+        "table_parameter": {"description": "TableName or TableID; null when no table was named.", "type": ["string", "null"]},
+        "tables": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "filter": {
+      "description": "The periods dismal kept from what BEA returned (ADR 0014); null bounds keep everything.",
+      "type": "object",
+      "required": ["filtered_by", "start", "end", "frequencies"],
+      "properties": {
+        "filtered_by": {"const": "dismal"},
+        "start": {"oneOf": [{"$ref": "#/$defs/month"}, {"type": "null"}]},
+        "end": {"oneOf": [{"$ref": "#/$defs/month"}, {"type": "null"}]},
+        "frequencies": {
+          "type": ["array", "null"],
+          "items": {"enum": ["monthly", "quarterly", "annual"]}
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": ["requests", "statistic", "utc_production_time"],
+      "properties": {
+        "requests": {"type": "integer", "minimum": 1},
+        "statistic": {"description": "BEA's Statistic, as sent.", "type": ["string", "null"]},
+        "utc_production_time": {"description": "BEA's UTCProductionTime of the first request, as sent.", "type": ["string", "null"]}
+      }
+    },
+    "messages": {
+      "description": "What dismal noticed about the response, such as rows with no time period.",
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "notes": {
+      "description": "BEA's notes (footnotes), each once, in the order first sent.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ref", "text"],
+        "properties": {"ref": {"type": "string"}, "text": {"type": "string"}}
+      }
+    },
+    "series": {
+      "description": "In the order BEA first sent them.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["series_id", "series_title", "rows"],
+        "properties": {
+          "series_id": {"description": "dismal's key: the dataset's identifying columns joined by ':'.", "type": "string", "minLength": 1},
+          "series_title": {"type": "string"},
+          "rows": {
+            "description": "Oldest first.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["time_period", "value", "columns"],
+              "properties": {
+                "time_period": {"type": "string", "minLength": 4},
+                "value": {"description": "BEA's DataValue, verbatim: digits with thousands separators, or a marker such as (D).", "type": "string"},
+                "columns": {
+                  "description": "The data row exactly as BEA sent it.",
+                  "type": "object",
+                  "required": ["DataValue"],
+                  "additionalProperties": {"type": ["string", "integer", "null"]}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "month": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"}
+  }
+}

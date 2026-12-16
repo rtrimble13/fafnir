@@ -68,7 +68,9 @@ The statements (DR-0913; the dorq fundamentals plan, §5.7)
     shape. A statement flag closed by judgement:
 
     * accepted (the filing shows it), SQL or dorq -> ``market_fact`` on the code
-      that succeeds its check, or its own (``<check>_accepted``);
+      that succeeds its check, or its own (``<check>_accepted``); except a check
+      in :data:`ACCEPTED_AS_VENDOR_ERROR`, whose condition is SF1's error however
+      it is closed -> ``data_error`` expecting that code (``<check>_accepted``);
     * resolved with a vendor correction of its period between its detection and
       its closure -> ``data_error`` on that code, added to the correction's label
       (``<check>_vendor_fixed`` when the correction moved nothing beyond
@@ -175,6 +177,17 @@ STATEMENT_KINDS = frozenset(
         "fiscal_year_change",
         "real_zero",
     }
+)
+
+#: Statement checks whose condition is the vendor's error by definition, so an
+#: accepted flag is a ``data_error`` label, not a filing fact. Quarters stored
+#: year to date: SF1's quarters are discrete (#83), and a 10-Q's year-to-date cash
+#: flow is SF1's to difference. Accepting one keeps the error on record when nobody
+#: will report it; it does not say the filing shows it. On 2026-11-19, 824 such
+#: flags were accepted at operator direction, which as ``market_fact`` labels
+#: would have judged every DQ916 report on them false.
+ACCEPTED_AS_VENDOR_ERROR = frozenset(
+    {"fundamentals_ytd_suspect", "dorq_cumulative_quarters"}
 )
 
 #: dorq's statement names, and fafnir's tables for them.
@@ -371,9 +384,12 @@ def _price_overrides(db: Database, out: LabelExport) -> dict[int, list[tuple]]:
         adds = [h for h in halves if h["operation"] == "add"]
         dates = [h["key_date"] for h in halves]
         first, last = min(dates), max(dates)
-        expect, name = (
-            ("DQ206", "date_shift") if kind == "shift" else ("DQ202", "scale_era")
-        )
+        if kind == "set":
+            expect, name = _set_expect(halves), "bar_corrected"
+        else:
+            expect, name = (
+                ("DQ206", "date_shift") if kind == "shift" else ("DQ202", "scale_era")
+            )
         removed = {h["key_date"] for h in adds} - {h["key_date"] for h in deletes}
         made = min(halves, key=lambda h: h["created_at"])
         out.labels.append(
@@ -413,6 +429,43 @@ def _price_overrides(db: Database, out: LabelExport) -> dict[int, list[tuple]]:
                 out.restore.append(restored)
         repaired.setdefault(sid, []).append((first, last))
     return repaired
+
+
+def _set_expect(halves: Sequence[dict]) -> str:
+    """The codes a `prices set` edit (#297) answers: a wrong price's, where it changed
+    a price, and a wrong volume's, where it changed the volume (the audit's
+    ``bad_price`` and ``bad_volume``)."""
+    from fafnir.dq.audit import BAR_FAULTS
+
+    old = next(
+        (
+            (h["detail"] or {}).get("row") or {}
+            for h in halves
+            if h["operation"] == "delete"
+        ),
+        {},
+    )
+    new = next(
+        (
+            (h["detail"] or {}).get("row") or {}
+            for h in halves
+            if h["operation"] == "add"
+        ),
+        {},
+    )
+
+    def differs(f) -> bool:
+        a, b = old.get(f), new.get(f)
+        if a in (None, "") or b in (None, ""):
+            return a != b
+        return float(a) != float(b)
+
+    codes: list[str] = []
+    if any(differs(f) for f in ("open", "high", "low", "close")):
+        codes += BAR_FAULTS["bad_price"]
+    if differs("volume"):
+        codes += BAR_FAULTS["bad_volume"]
+    return "|".join(dict.fromkeys(codes))
 
 
 def _action_overrides(db: Database, out: LabelExport, repaired: dict) -> None:
@@ -1026,18 +1079,24 @@ def _statement_flags(db: Database, out: LabelExport, found: _Corrections) -> Non
         source = f"dq_flag:{r['dq_flag_id']}"
         verified = _verified(r["judgement_basis"])
         if r["accepted"]:
+            # Most accepted statement flags are a filing fact. A few checks'
+            # conditions are the vendor's error whatever the filing says: an
+            # acceptance there keeps a known error on record, so it is a fault on
+            # the successor's code, not a false report.
+            vendor_error = r["check_name"] in ACCEPTED_AS_VENDOR_ERROR
             out.labels.append(
                 _label(
                     r["security_id"],
                     first,
                     last,
-                    "market_fact",
+                    "data_error" if vendor_error else "market_fact",
                     f"{r['check_name']}_accepted",
                     source,
                     r["resolution_note"],
                     decided_at=r["decided_at"],
                     verified=verified,
-                    codes=code,
+                    expect=code if vendor_error else "",
+                    codes="" if vendor_error else code,
                     scope=scope,
                 )
             )
@@ -1092,6 +1151,14 @@ def stated_label(row: dict) -> dict:
     extra: dict = {"label_id": int(row["label_id"])}
     if row.get("members"):
         extra["members"] = sorted(int(m) for m in row["members"])
+    # An audit cycle's label (DE-03): dorq's `sample` and `weight` (1 / the unit's
+    # inclusion probability), and the unit it judges.
+    if row.get("sample_id"):
+        extra["sample"] = row["sample_id"]
+        if row.get("sample_item") is not None:
+            extra["sample_item"] = int(row["sample_item"])
+    if row.get("weight") is not None:
+        extra["weight"] = float(row["weight"])
     scope = {f: row.get(f) for f in SCOPE_FIELDS}
     return _label(
         row["security_id"],
@@ -1141,13 +1208,17 @@ def _series_order(series: str) -> int:
     return -1 if series == "*" else int(series)
 
 
-def build(db: Database, *, verified_only: bool = False) -> LabelExport:
+def build(
+    db: Database, *, verified_only: bool = False, drop_unverified: bool = False
+) -> LabelExport:
     """Every label the warehouse can state, in a stable order.
 
     The derived labels, then the stated ones (ops.dq_label). Where a stated label
     and a derived one are the same decision -- same security, overlapping dates,
     same class -- the stated one wins. ``verified_only`` keeps the labels marked
-    ``verified: true``.
+    ``verified: true``; ``drop_unverified`` leaves out those marked ``false`` and
+    keeps those that say neither (DE-15: a ``dorq calibrate`` before 0.16.0 reads
+    no ``verified``).
     """
     out = LabelExport()
     repaired = _price_overrides(db, out)
@@ -1168,6 +1239,8 @@ def build(db: Database, *, verified_only: bool = False) -> LabelExport:
         ] + stated
     if verified_only:
         out.labels = [lab for lab in out.labels if lab.get("verified") is True]
+    elif drop_unverified:
+        out.labels = [lab for lab in out.labels if lab.get("verified") is not False]
     out.labels.sort(
         key=lambda lab: (
             _series_order(lab["series"]),

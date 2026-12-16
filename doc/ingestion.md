@@ -228,8 +228,16 @@ prices:nightly`) names the last file applied per table in `params.through`. Befo
 the first nightly, it reads the files recorded since the current full file, which
 the backfill read. A night that failed is read again the next night. A run with
 `--symbols` applies the files to those securities and leaves `through` where it was.
-Where two files hold a bar, the one stamped later wins. For each security Sharadar
-feeds:
+Where two files hold a bar, the one stamped later wins, and on the same stamp the
+later file's. The files are read through the same on-disk sort as the backfill:
+the rows wanted go to 256 bucket files (`.sharadar-sort-*` in `bulk_dir`), each a
+range of tickers, and one bucket at a time is merged and applied, so memory holds
+about 1/256 of the night's rows whatever the deltas' size. (Until 2026-12-03 the
+night merged every row in memory. Since 2026-11-20 a night's delta can hold a
+million rows of re-stamped history, about 1.3 KB a row held as Python, and the
+nights of 12-03 were OOM-killed.) The run's progress counts the tickers read
+(`tickers_done`) against those in scope (`tickers`); only tickers with rows are read.
+For each security Sharadar feeds:
 - **A date it does not hold** is written (`new`).
 - **A bar of Sharadar's own** is rewritten when the vendor revised it (`revised`):
   a price beyond `vendor correct`'s test, max($0.01, 1 bp) or the recovery's rounding,
@@ -249,7 +257,8 @@ security that stays in it for several nights has stopped being served.
 
 The bars pass the backfill's gates. Raw prices are recovered from ACTIONS: on the
 capture day the vendor's ratio must be 1, or the security is flagged
-`sharadar_split_ratio_mismatch`. Non-session and operator-edited dates are set
+`sharadar_split_ratio_mismatch` (for a bar the night writes; another vendor's bar it
+keeps is counted `ratio_mismatch_unwritten`). Non-session and operator-edited dates are set
 aside, and the validator quarantines bad bars. A bar the overlapping deltas bring
 back is flagged once, in both bulk and nightly modes, because no Sharadar watermark
 waits on the count. The watermark `(sharadar, SEP|SFP,
@@ -276,7 +285,7 @@ step 7, decides from the ledger what each file is still for:
 |---|---|
 | The current full file of each table | always: every loader reads it |
 | A delta its nightly has not applied (after its `through`, or after the current full before the first nightly): SEP's and SFP's by the price nightly, SF1's by the fundamentals nightly, which also counts the deltas before a whole backfill's file (#106) | always |
-| An applied delta | for 45 days, the universe step's 30-day window and a margin: a new listing reads it. SF1's are kept as long, for triage |
+| An applied delta | from 3 days before the universe step's window opens (30 days before its last successful run): a new listing reads it. About 33 days on an ordinary night; each night that failed before the step ran adds one. SF1's are kept as long, for triage |
 | A superseded full file | for `[sharadar] keep_days` (7), and the newest of each table whatever its age |
 | The TICKERS file a kept SEP, SFP or SF1 full file was fetched with (`filters.tickers_file_id`, #238) | as long as that full file: its readers map tickers through it |
 | `.*.part`, `.sharadar-sort-*` (a killed download or sort) | 24 hours |
@@ -290,12 +299,19 @@ step 7, decides from the ledger what each file is still for:
   `bulk_dir`. That means a misconfigured directory, in which everything would look
   deletable.
 - **In the night.** Step 7 runs only after steps 1 to 6 succeed, the dry-run
-  nights included. If it cannot run, it warns without failing the night.
+  nights included. If it cannot run, it warns without failing the night. The
+  `fafnir-daily` unit runs it again after every run (`ExecStopPost`), a failed or
+  OOM-killed one included, so a run of failed nights cannot fill `bulk_dir`; after a
+  good night it finds nothing left to do.
+- **Deltas are gzipped** (`<sha256>.csv.gz`, since 2026-12-03): since 2026-11-20 a
+  night's SEP or SFP delta can hold a million rows of re-stamped history, about
+  80 MB as plain CSV. The gzip is reproducible, so the same rows make the same file.
+  Every reader opens it as it does a plain CSV; older plain deltas age out as before.
 - **The record.** One run (`endpoint = prune`) records the counts, the bytes freed
   and what was kept.
 
 The directory then stays about the size of one full set (1.9 GB), plus a week of
-TICKERS/ACTIONS versions and 45 days of deltas. `monitor.sh sharadar` warns past
+TICKERS/ACTIONS versions and about 33 days of gzipped deltas. `monitor.sh sharadar` warns past
 `FAFNIR_SHARADAR_WARN_GB` (8 GB), and on a killed run's leftovers.
 
 **The nightly actions.** Both modes run over the ACTIONS file step 1 downloaded. The
@@ -396,6 +412,27 @@ fafnir ingest fundamentals                         # the SF1 deltas since the la
   report and loads as version 1, known from its date. The later ones are counted
   (`later_filing`) and not loaded: what they change reaches the period through its
   restated row, as a restatement. Rows that differ only in `lastupdated` are one row.
+- **Re-dated periods.** SF1 sometimes corrects a period's `reportperiod`, the filing
+  unchanged: a 52/53-week year end moved by a few days (GAP's FY2012 from 2013-01-29 to
+  2013-02-02). A period is keyed by its `reportperiod`, so before planning, an incoming
+  period is matched to a held one of the same key, period type and fiscal label, at
+  most 14 days apart, with the same first filing (or neither filed), that the rows do
+  not also carry, and that was last loaded no later than their file was fetched. With
+  nothing held under the new date, the held period's versions move to it: copied with
+  their values and knowledge intervals, the originals superseded, so a `load_as_of`
+  read before the run still finds them. When the same file also corrects or restates
+  the moved period, the copy it corrects is discarded, not superseded (it was written
+  in that load's transaction and seen by no one), and the corrected version takes its
+  place: before 3.33.2 the two collided on the statement table's key and failed the
+  night's load (BKE's 1996 Q1, 2026-12-11). With the new date already held, the old one
+  is superseded. Both are corrections in `fundamentals_vendor_correction`, moving
+  `fiscal_date`. Distinct periods SF1 files under one label (a fiscal-year change, a
+  transition year) differ in filing or lie further apart, and none matched on
+  production. A file older than the load that moved a period does not bring the old
+  date back: its rows for that period are counted `stale_date` and not read.
+  `fafnir ingest fundamentals --redated [--symbols ...] [--dry-run]` retires the pairs
+  loads before this rule kept, from the database alone: of the two, the one first
+  written after the other was last written is SF1's.
 - **Flags.** Restatements are flagged `fundamentals_restatement` and corrections
   `fundamentals_vendor_correction`, once per security and run, with the largest moves.
   A restatement is `info`: whether it is plausible is dorq's DQ932's judgement since
@@ -459,6 +496,10 @@ declared: AAPL's $0.77 of 2019-11-07 is 0.1925 (÷ 4). `core.corporate_action`
 holds the amount as declared, against the raw prior close (ADR 0001), so the loader
 multiplies by the product of the splits after the ex-date. A split missing from
 ACTIONS would mis-state every earlier dividend as well as the recovered prices.
+"After" is strict: a dividend on a split's own ex-date is left per post-split share,
+which is the basis `fafnir adjust` values it on (#286; [operations.md › A dividend
+on a split's ex-date is per post-split
+share](operations.md#a-dividend-on-a-splits-ex-date-is-per-post-split-share)).
 
 **Identity.**
 - **History is keyed by the current ticker.** META's bars start in 2012, under
@@ -588,7 +629,10 @@ amendment records:
   one is wrong. The bar is recovered with the vendor's own ratio, which is how its
   other prices were scaled. It is still loaded, and the security is flagged
   `sharadar_split_ratio_mismatch` once, with the count and the first and last such
-  dates.
+  dates. Only the bars the run writes count: a row read and not written (another
+  vendor's bar kept on a fed security, a date set aside or quarantined, a bar
+  compared `--as-if-fed`) changes nothing the warehouse holds, and is counted
+  `ratio_mismatch_unwritten` in the run's counts instead.
 - **Volume** is divided by the same factor, rounded to a whole share.
 - **A high below the close, or a low above it,** by no more than the recovery's own
   rounding (0.0005 × (factor + 1)) is set to the close, and counted
@@ -676,9 +720,16 @@ Its other actions are lifecycle events, already in `core.vendor_security_event`
     nothing says the vendor's action was wrong. The dividend flags of a removed
     dividend are closed with it, and the factors are recomputed. Its run is
     `sharadar` / `actions:prune`.
-- **Spin-offs are not adjusted.** ACTIONS records them, and they are kept as events
-  in `core.vendor_security_event`; fafnir has never adjusted for them, and does not
-  start here.
+- **A spin-off is adjusted as a split row (spin-as-split), and this loader does not
+  write one.** ACTIONS' `spinoff` rows are kept as events in
+  `core.vendor_security_event`, and nothing converts them. The adjustment is one
+  split row on the ex-date whose ratio carries the total-return factor: an operator
+  adds it with `fafnir actions add --spin-factor` (see [operations.md › A spin-off is
+  a split row](operations.md#a-spin-off-is-a-split-row)). FMP files its spin-offs the
+  same way, so its history already holds such rows, as `shares` until marked.
+  `fafnir actions mark-spins` marks the FMP rows on the ex-date of one of these
+  events (`split_kind = 'spin_factor'`, #283), so the share counts and adjusted volume
+  do not read them as share changes. No loader writes the kind.
 - **Factors.** It recomputes the factors of the securities it changed itself,
   because `adjust --changed` reads FMP's actions runs. A security with no bars yet
   (a dead issuer before #75 loads its prices) waits: `fafnir adjust` after the price
@@ -748,7 +799,7 @@ manual or the engine's, is never moved.
 | Outcome | When | Written |
 |---|---|---|
 | linked | a basis above has one winner | a link: `match_method = ticker_span_price` (`identifier` on that basis), `valid_from` the overlap's start, confidence `0.9 × agreed/sampled + 0.1 × corroboration` (1 for an identifier, else the name similarity). A link with any disagreeing sample also gets `vendor_history_disagrees` (`warn`), listing those samples: the bars to correct |
-| ambiguous | several agree with no identifier to choose (`several_agree`); one permaticker wins for several securities: the live one on the vendor's current ticker is linked and the others are `duplicate_of_linked` (a missed rename's rows, for `security merge` into the linked one), and with no such claimant none is linked (`key_claimed_twice`); the one that agrees is already held by another security's open link (`duplicate_of_linked`, so a later run reaches the same verdict as the run that linked the holder) | `vendor_xref_ambiguous` |
+| ambiguous | several agree with no identifier to choose (`several_agree`); one permaticker wins for several securities: the live one on the vendor's current ticker is linked and the others are `duplicate_of_linked` (a missed rename's rows, for `security merge` into the linked one; `--across-vendors` when FMP's row is left on a ticker the vendor renamed the key away from, operations.md), and with no such claimant none is linked (`key_claimed_twice`); the one that agrees is already held by another security's open link (`duplicate_of_linked`, so a later run reaches the same verdict as the run that linked the holder) | `vendor_xref_ambiguous` |
 | unmatched | `no_candidate`; `no_bars` (no span to compare: a re-mint shell); `price_disagrees` (a candidate had 4+ samples, and no basis decided); `insufficient_overlap` (none did, and no identifier decided); `not_covered_asset_type` at `info` (a mutual fund: `asset_type = 'fund'`, or `is_fund` and not an ETF with no candidate) | `vendor_xref_unmatched` |
 
 **Evidence.** The sampled dates and both prices are kept in the link's `evidence`
@@ -855,8 +906,8 @@ fafnir ingest sharadar-actions --backfill
 ```
 
 Where the whole population is already minted, measure all of it. The SQL checks
-judge every history each night. dorq's backfill pass skipped it (over
-`dorq_backfill_max`), so once the backfill is complete, run
+judge every history each night. dorq's backfill pass takes at most
+`dorq_backfill_max` securities a night, so once the backfill is complete, run
 `fafnir dq run --engine dorq --full`. What to do with the flags is in the fafnir-dba
 skill's sweep policy ("Dead Sharadar histories").
 
@@ -1128,6 +1179,208 @@ latest ex-date get factor 1.0. This is why adjusted prices are **point-in-time
 stable**: they are a deterministic function of the actions known as of a date, not a
 frozen snapshot. See [adr/0001](adr/0001-raw-prices-plus-adjustment-factors.md).
 
+## Treasury rates from FRED
+
+`fafnir ingest rates` loads the series in `core.economic_series` (the 3-month bill
+rate `DTB3` and the constant-maturity yields `DGS1MO` to `DGS30`) into
+`core.economic_observation` ([ADR 0027](adr/0027-treasury-rates-from-fred.md),
+[data dictionary](data_dictionary.md#economic-series-migration-0050-adr-0027)). It
+is neither vendor's step: every night runs it, after the bars and before the marts.
+
+| | |
+|---|---|
+| Source | FRED, through the `dismal` command: `dismal fred data <CODE> --format json --raw [--start D] [--meta]`, one call per series (`fafnir.sources.fred`). The FRED API key is `dismal`'s: it reads `FRED_API_KEY` from the environment. |
+| Target | `core.economic_observation`, grain `(series_id, obs_date, vintage_date)` |
+| Window | From ten days behind the last observation stored for the series, to catch a revision. A series that holds nothing is read whole. `--backfill` reads every series whole; `--since D` from a date. |
+| Idempotent | A date held at the same value writes nothing. A date held at another value is a new row (a later vintage); the earlier row stays. |
+| Lineage | `ops.ingestion_run` (`source = 'fred'`, `endpoint = 'rates'`): `params` hold the series, `dismal`'s version, each series' counts and `failed_series`. `ops.load_watermark('fred', 'rates', 0)` is the date every series has reached. No payload is landed. |
+| Validation | A value is the decimal text FRED sent, never a float. `"."` (a day with no value) is not stored. A value that is not a number, lies outside −10 to 100 percent, or is dated after the load is quarantined as a `rate_rejected` flag. On a first load or backfill the series' units at FRED must be percent and its frequency daily, or the series is refused whole. |
+
+**Vintages.** Each value is stored with the day it became known:
+
+- seen within seven days of the day it describes (the nightly case): `observed`, on
+  the load's date in US Eastern time. The Federal Reserve publishes a day's rates on
+  the next business day, so Monday's rate is seen by Tuesday night's load and dated
+  Tuesday;
+- older than that when first seen (a backfill, or a catch-up after missed nights):
+  `estimated`, on the next weekday after the day it describes;
+- a changed value: always `observed`, on the day the load saw the change.
+
+`--estimate-vintage` dates every new value by the release rule, for a catch-up run
+with `--since`. `--dry-run` asks FRED, reports the same counts, and writes nothing:
+not a rate, not a flag, not a run row.
+
+One series failing does not stop the others. The command exits 0 when every series
+loaded, 1 when one failed, and 75 when every failure was FRED being unreachable. In
+`daily_update.sh` it is an upkeep step: a failure is reported and the marts are
+still refreshed. `rate_stale` flags a series that stops advancing.
+
+## Economic indicators from dismal
+
+`fafnir ingest indicators` loads every series the [indicator
+registry](operations.md#the-indicator-registry) holds **active** into
+`core.indicator_vintage`, one row per vintage
+([ADR 0032](adr/0032-indicator-vintages-and-availability.md),
+[ADR 0035](adr/0035-indicator-loading-dq-and-operations.md) §1,
+[data dictionary](data_dictionary.md#economic-indicators-migration-0057-adrs-00310032)).
+`fafnir indicators backfill` is the same loader from the start of each series'
+history ([backfill.md](backfill.md#economic-indicators-ei-3-ei-8)). Neither is in the
+nightly yet: `daily_update.sh` gains the step in EI-9, after the pilot backfill
+(EI-8). The Treasury rates above are a separate loader and unchanged.
+
+| | |
+|---|---|
+| Source | dismal **v0.2.1**'s contract documents (`fafnir.sources.fred`, `.bls`, `.bea`, one `dismal` command each): FRED's ALFRED vintages, `dismal fred data ID --vintages all` on a series' first load and `--realtime-start W` (its watermark) after (`dismal.fred.vintages` v1); FRED's description of the series, `--raw --meta --latest`; its release, `dismal fred series release ID` (`dismal.fred.series_release` v1), on a backfill and while the release has no name; BLS's current values, `dismal bls data ID --document` (`dismal.bls.values` v1); BEA's, `dismal bea data DATASET --table T --frequency F --document` (`dismal.bea.values` v1, the inventory's `source_code` being `DATASET/TABLE/SERIES_KEY`). The API keys are dismal's: `FRED_API_KEY`, `BLS_API_KEY`, `BEA_API_KEY`. |
+| Which series | Every series active in the registry on the load's date (US Eastern), or those named with `--series` (a backfill also takes `--tier`). A series retired from a date is not loaded from that date, and naming it reports why. A derived series is computed, never fetched: naming one is refused. |
+| Window | FRED: every vintage on a first load, else the real-time periods current on or after the watermark. BLS: from 1913-01 on a first load, else from January two years back. BEA: from 1929, else two years back. |
+| Target | `landing.economic_payload` (every document, before it is parsed), then `core.indicator_vintage`, grain `(indicator_id, obs_date, realtime_start)` |
+| Idempotent | Change-only and append-only. A row held with the same text writes nothing, so a re-pull adds nothing. FRED clips a period begun before the window to start on it: that row is the vintage held current then when its text matches, and a conflict when it does not. |
+| Watermark | Not a separate row: the series' latest `realtime_start` stored. It moves exactly when the series' rows commit. |
+| Lineage | `ops.ingestion_run` (`source = 'dismal'`, `endpoint = 'indicators'`, `'indicators-backfill'`): `params` hold the series, the load date, dismal's version, each series' result and `failed_series`. Every vintage names its landed document (`landing_id`) and run. |
+| Validation | Below. |
+
+**Contracts.** Each document must name a contract and version fafnir reads, and
+validate against dismal v0.2.1's JSON schema for it, vendored byte for byte in
+`src/fafnir/indicators/schemas/` (a test holds their checksums). Anything else is
+refused before anything is written: the series fails, nothing is landed. Fields
+dismal adds within a version are read past. A value stays the source's text
+(`value_text`); `value` is its decimal, or NULL for a missing marker.
+
+**Dating** (ADR 0032 §2), every row carrying `available_on` no later than its
+`realtime_start`:
+
+- `alfred`: a FRED period, from the day ALFRED says it began; `available_at` is that
+  day at the series' `release_time_et`, when the registry has one;
+- `lag_rule`: back history republished in ALFRED's first vintage, dated
+  `period_end + lag_rule_days` where that is earlier; on a BLS or BEA first load,
+  every value whose `period_end + lag_rule_days` is before the load date
+  (`realtime_start` is then the load date);
+- `calendar`: a BLS or BEA value that the latest release date of its release, after
+  the period's end, after the series' watermark and no later than today, could have
+  published. If two releases fell since the last load, the later is taken: late,
+  never early. Only FRED releases have dates so far (`fafnir indicators calendar`),
+  so in practice BLS and BEA values are `observed` until a calendar exists for their
+  release;
+- `observed`: otherwise, on the day fafnir saw it.
+
+A row whose `release_date` the calendar holds names it (`release_date_id`).
+
+**Missing markers.** FRED's `.` is a withdrawal: a row with NULL `value` and its text
+kept (DOCUMENTED in dismal's ADR 0022 as what FRED sends; FRED's own documentation does not say). BLS's `-` is the marker
+dismal's schema names (DOCUMENTED there). BEA's `(D)`, `(NA)`, `(NM)`, `(L)`, `(S)`
+and `(X)` are its published notation, UNVERIFIED on a live response. Other text that
+is not a number refuses the series. BEA's thousands separators are read
+(`1,234.5` is 1234.5) and kept in `value_text`.
+
+**Quarantine.** A value the source sent under a key already stored, with another
+text, is never written: it raises `indicator_rejected` (error) with both texts, the
+stored `vintage_id` and the document's `landing_id`, and the stored row stays as it
+was. So does a FRED period that starts before the latest one held for its
+observation, and an agency value dated no later than the latest held.
+
+**Refusals** (the series is not loaded; the others are):
+
+- FRED's units, frequency or seasonal adjustment differ from the registry's:
+  `indicator_metadata_drift` (error), one flag per field. A changed title raises the
+  same flag (`refused` false in its detail) and the series still loads.
+- the registry has not recorded units or seasonal adjustment: nothing is compared
+  against a blank. `fafnir indicators measure-lags` prints what FRED states, for the
+  inventory;
+- FRED publishes the series in another release than the registry's, or in none or
+  several at once: `indicator_metadata_drift` with `field` `release`;
+- a BLS or BEA document holding none of the series' frequency (a series that
+  changed frequency): `indicator_metadata_drift` with `field` `frequency`. Rows of
+  other frequencies (BLS's annual averages, `M13`) are skipped and counted;
+- no lag rule (an active series has one; ADR 0032 §2).
+
+**One transaction per series**: its landed documents, rows and quarantine flags
+commit together or not at all. One series failing does not stop the others, and its
+watermark does not move. The command exits 0 when every series loaded, 1 when one
+failed or was refused, and 75 when every failure was a source being unreachable.
+
+**`--dry-run`** asks dismal, checks and plans everything, and writes nothing: not a
+landed document, not a row, not a flag, not a run row.
+
+**Pacing.** dismal does not pace itself (its ADR 0022 §11), and FRED documents 120
+requests a minute (DOCUMENTED in dismal; UNVERIFIED live). The loader waits `--pause`
+seconds between dismal commands: 0.5 for `ingest indicators`, 1.0 for a backfill. A
+FRED series costs two or three commands (description, vintages, release).
+
+**Replay.** `fafnir indicators replay [--series ...]` rebuilds each series' rows from
+its landed documents alone, in landing order, with each load's date and the calendar
+as that load found it, and compares them with the stored rows. It writes nothing and
+needs no vendor call (EI-R4); it exits 1 on any difference. A lag rule changed since
+a load makes that load's `lag_rule` rows differ, because the replay uses today's
+registry: that is a finding to read, not a fault.
+
+**The release calendar.** `fafnir indicators calendar --start D --end D [--release
+ID,...]` reads each FRED release the registry knows (or those named) over the range,
+`dismal fred releases calendar ID --start D --end D`
+(`dismal.fred.release_calendar` v1), lands each document and adds the dates
+`core.indicator_release_date` lacks. Both dates are required: nothing is counted
+from today. A date held is never changed or deleted (its `kind` included). Run row
+`('dismal', 'indicator-calendar')`; `--dry-run` writes nothing.
+
+## Industry classification from SEC EDGAR
+
+`fafnir ingest classification` reads the SIC code the SEC assigned each filer from
+the headers of its filings on EDGAR, and builds each security's classification
+history in `core.security_classification_history`
+([ADR 0028](adr/0028-point-in-time-classification-from-edgar.md),
+[data dictionary](data_dictionary.md#classification-history-migration-0052-adr-0028)).
+It is neither vendor's step: every night runs `--nightly`, after the rates and before
+the marts.
+
+| | |
+|---|---|
+| Source | SEC EDGAR's public files (`fafnir.sources.edgar`): `full-index/YYYY/QTRn/form.gz` (every filing of a quarter), `daily-index/YYYY/QTRn/form.YYYYMMDD.idx` (one day's), else the `company` index of the same quarter or day (the same filings, sorted by company: since 2026-12-07 EDGAR publishes the daily `company` index alone), and the header of each chosen submission, `data/<cik>/<accession>.txt`, read by range request and cut at the header's end tag. |
+| Which filings | Of CIKs fafnir knows: a security's (its Sharadar row's CIK, else `core.security.cik`) and every Sharadar common-stock or fundamentals row's. Per CIK and quarter, the first 10-K or 10-Q (or a variant: 10-K405, 10-KSB, 10-QSB, 10-KT, /A), else the first filing of any form public on its filing date: never SEC correspondence (`UPLOAD`, `CORRESP`) or a draft registration statement (`DRS`, `DRS/A`, `DRSLTR`), which are released later than their date (3.35.0; ADR 0028's amendment of 2026-12-11). The build passes over any of those landed before. The nightly reads a filing when its CIK has no header for the quarter yet, or it is a report and the quarter has none. |
+| Target | `landing.edgar_filing_header` (one row per header read), then `core.security_classification_history` |
+| Idempotent | A header already landed is not read again, so a stopped run resumes. A security's intervals are replaced only when they differ from what is built. `--rebuild` builds from the landed headers alone. |
+| Lineage | `ops.ingestion_run` (`source = 'edgar'`, `endpoint = 'filing-headers'` for a backfill or rebuild, `'daily-index'` for the nightly); `params.result` holds the counts. `ops.load_watermark('edgar', 'filing-headers', 0)` is the last day of the last quarter read whole; `('edgar', 'daily-index', 0)` the last day whose index was read (a weekday with no index is passed only with a later day that has one). Every interval names the filing that established it (`source_ref`). |
+| Validation | An index that does not parse is refused whole. A header is read at the block of the CIK the index listed the filing under, never the first block: a Form 144 names the issuer and an individual. A header with no code for that CIK (or `0000`) is landed with `sic_code` NULL and counted. A code whose `]` is on the next line (headers of mid-2000) reads as bracketed; one landed with no code before 3.35.0 is read from its `sic_description` by the build. |
+
+**Fair access.** The SEC requires automated clients to declare who they are: set
+`[edgar] user_agent` (or `FAFNIR_EDGAR_USER_AGENT`) to a name and a contact address;
+the command refuses to start without one. It reads at most `[edgar] rate_per_sec`
+requests a second (8; at most 10, the SEC's limit), and retries a 429 or a 5xx with
+backoff, honouring Retry-After. It needs outbound HTTPS to `www.sec.gov`.
+
+**How long.** A backfill from 1993 reads one quarterly index per quarter (about
+135, 1 to 6 MB each compressed) and one header per known CIK per quarter in which it
+filed: on the order of 20,000 to 25,000 CIKs over up to 135 quarters, which ADR 0028
+puts at about a million headers. At 8 a second that is about 35 hours, so it is run
+over several nights in `--from`/`--to` slices or with `--limit`; it resumes from what
+is landed. The nightly reads a day's index and a few hundred headers. Its first run
+(no `daily-index` watermark yet) starts at the first day of the current quarter, the
+one the backfill leaves to it.
+
+**A missing file is a 403.** EDGAR's archive answers for a file it does not hold (a
+holiday's daily index, one not yet published, a withdrawn filing) with HTTP 403 and
+its storage's `AccessDenied` XML document, not a 404; the client reads that as
+absence. Any other 403 (the SEC's HTML page for a refused client) is an error. The
+nightly runs around 03:30 UTC, the evening before in New York, so the index of the
+day before may not be out yet: a day that recent with no index is waited for, and the
+watermark stops before it.
+
+**A day with no index.** A day's `form` index is read, else its `company` index:
+from 2026-12-07 EDGAR publishes the daily `company` index alone (`form`, `master`
+and `crawler` stop at 2026-12-04; the two list the same filings, and the `company`
+index gives the form type at the column of its `Form Type` heading). A weekday with
+neither is a holiday, most likely, but the watermark passes it only with a later day
+that has an index, so an index EDGAR stops publishing is waited for rather than
+passed over a night at a time (3.32.2 and earlier passed 2026-12-07 to 12-09 so).
+More than three weekdays in a row with neither (EDGAR closes for two at most) fail
+the nightly, after it has built what it read before them: `index_missing` in the
+run's `params.result` lists them, and the watermark stays before the first.
+
+**Points in time.** A code takes effect on the filing date at which it first
+appears, and never earlier. Before a security's first matched filing the earliest
+code is carried back to its first trade date and marked `carried_back`.
+
+The command exits 0 when it finished, 1 on a refusal (a bad index, no user agent),
+and 75 when EDGAR could not be reached. In `daily_update.sh` it is an upkeep step.
+
 ## Order of operations (daily)
 
 In Sharadar mode, production's since the cutover:
@@ -1135,7 +1388,7 @@ In Sharadar mode, production's since the cutover:
 ```
 ensure-horizon → ingest sharadar → ingest fundamentals
   → [fmp_secondary] ingest tracked, prices, actions --allow-secondary → adjust --changed
-  → db refresh-marts → status
+  → ingest rates → ingest classification --nightly → db refresh-marts → status
 ```
 
 then, as its own job after the load, `dq run` (`fafnir-dq`). `ingest sharadar`
@@ -1165,6 +1418,8 @@ feed that is not fetched one security at a time. Corporate actions use both halv
 | `('fmp', 'corporate-actions', <id>)` | this security's full history has been pulled |
 | `('fmp', 'corporate-actions-calendar', 0)` | the market-wide calendar has been read through this date |
 | `('sharadar', 'SF1:<dimension>', <id>)` | the latest `reportperiod` of this SF1 dimension (ARQ, ARY, MRQ, MRY) applied to this security (#90) |
+| `('edgar', 'filing-headers', 0)` | EDGAR's quarterly indexes and their headers have been read whole through this quarter's last day |
+| `('edgar', 'daily-index', 0)` | EDGAR's daily indexes have been read through this date |
 
 The per-security row is a *presence* flag as much as a date — its absence is what puts
 a newly minted security on the full-history path — so it is stamped with the run date
@@ -1178,7 +1433,9 @@ FMP built the warehouse, and its loaders still run in two cases:
   true: `ingest tracked`, `prices` and `actions` with `--allow-secondary`, for what FMP
   alone still feeds (`repo.fmp_fed`: the funds and the securities with no Sharadar
   link). Its universe sweeps (`symbol-changes`, `securities`, `delisted`) do not run,
-  and the CLI refuses every FMP loader in Sharadar mode without the flag.
+  and the CLI refuses every FMP loader in Sharadar mode without the flag. With the
+  flag false, the night marks what FMP alone fed as frozen (`security freeze
+  --unfed`, ADR 0020): no vendor reaches it, so it is not stale.
 - **As the whole night**, in FMP mode. A fresh install starts there:
   `primary_price_vendor = "fmp"` is the default, and live securities are minted from
   FMP's screener ([install_hetzner.md](install_hetzner.md)). A rollback returns to it
@@ -1272,6 +1529,18 @@ Three things follow from the fund grain, and each is handled where it arises:
   NAV-pricing the same way the loader does, through `NAV_PRICED_PREDICATE`, and a
   test pins the two constants together. `dq recheck` negates the same CTEs, so a
   flag written under an older threshold clears on the next recheck.
+- **A security its vendor delivers late** (#285). Some thin Sharadar ETFs take
+  their bars days late, so both fixed thresholds read a late bar as a missing one,
+  and the flag reopened each time the next bar was late. Each security's own
+  delivery lag, measured from its bars (`delivery_lag_ctes` in `fafnir.dq.checks`):
+  a bar's lag is the open sessions from its trade date to the day it was loaded,
+  and over its last 20 bars from the last 90 days the 90th percentile, less the
+  on-time session, is its allowance, at most 8 sessions. Bars loaded more than 20
+  sessions late (a backfill) or with more than 5 of the window on one day (a
+  history load) do not count. `check_freshness` adds the allowance to the
+  threshold, at most `STALE_MAX_SESSIONS_BEHIND` (10) sessions in all, and
+  `check_gaps` waits until a missing session is older than it. Both flags carry it
+  as `detail.delivery_lag_sessions`, and `dq recheck` reads the same CTEs.
 - **Distributions.** Income dividends and capital-gain distributions both drop NAV by
   the distributed amount on the ex-date — arithmetically identical to a cash dividend
   — so they load as `action_type = 'dividend'`. No new action type, no change to the

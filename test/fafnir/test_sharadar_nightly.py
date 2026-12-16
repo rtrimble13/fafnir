@@ -10,6 +10,7 @@ download are faked. Every key, ticker and price is synthetic (ADR 0012 §8).
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import zipfile
@@ -24,6 +25,7 @@ from fafnir.db import repository as repo
 from fafnir.ingest import sharadar_actions as sa
 from fafnir.ingest import sharadar_bulk as bulk
 from fafnir.ingest import sharadar_prices as sp
+from fafnir.sources import sharadar_files as sf
 from fafnir.sources.base import TransientSourceError
 from fafnir.sources.sharadar import SharadarClient
 
@@ -252,11 +254,14 @@ def test_a_delta_is_recorded_in_the_bulk_column_order(db, tmp_path):
         {"lastupdated.gte": since},
         None,
     )
-    text = (tmp_path / entry["path"]).read_text()
-    assert text == PRICES + (
+    # Gzipped, named and recorded by the hash and size of the file as written.
+    data = (tmp_path / entry["path"]).read_bytes()
+    assert data[:2] == b"\x1f\x8b"
+    assert gzip.decompress(data).decode() == PRICES + (
         f"ZZA,2026-10-20,10.125,10.125,10.125,10.125,100,10.125,10.125,{today}\n"
     )
-    assert entry["path"] == hashlib.sha256(text.encode()).hexdigest() + ".csv"
+    assert entry["path"] == hashlib.sha256(data).hexdigest() + ".csv.gz"
+    assert (entry["sha256"], entry["bytes"]) == (entry["path"][:64], len(data))
     run = db.fetchone(
         "SELECT endpoint, status, params FROM ops.ingestion_run "
         "WHERE ingestion_run_id = %s",
@@ -271,6 +276,21 @@ def test_a_delta_is_recorded_in_the_bulk_column_order(db, tmp_path):
     empty = bulk.fetch_delta(db, client, "SEP", tmp_path, since=today + timedelta(1))
     assert (empty.outcome, empty.rows) == ("empty", 0)
     assert bulk.fetch_delta(db, client, "actions", tmp_path).outcome == "failed"
+
+
+def test_a_gzipped_delta_is_reproducible_and_read_as_a_plain_one(tmp_path):
+    rows = [
+        _json_bar("ZZA", "2026-10-20", 10.125, stamp="2026-10-21"),
+        _json_bar("ZZB", "2026-10-20", 7.5, stamp="2026-10-21"),
+    ]
+    columns = list(rows[0])
+    first, sha, nbytes = bulk.write_delta(rows, columns, tmp_path / "a", "stocks")
+    again, sha2, _ = bulk.write_delta(rows, columns, tmp_path / "b", "stocks")
+    assert (first.name, sha) == (again.name, sha2)  # no name or time in the header
+    assert first.name == f"{sha}.csv.gz" and nbytes == first.stat().st_size
+    assert not list((tmp_path / "a").glob(".*.part"))
+    assert sf.header(first) == columns
+    assert sf.count_rows(first) == 2
 
 
 def test_a_delta_the_filter_did_not_apply_to_is_refused(db, tmp_path):
@@ -315,7 +335,9 @@ def test_an_sf1_delta_is_read_by_filing_date_and_keeps_its_twins(db, tmp_path):
     assert table == "SF1" and params["sort"] == "date" and "offset" not in params
     entry = repo.sharadar_file(db, result.file_id)
     assert (entry["vendor_table"], entry["kind"]) == ("fundamentals", "delta")
-    assert (tmp_path / entry["path"]).read_text().splitlines() == [
+    assert gzip.decompress(
+        (tmp_path / entry["path"]).read_bytes()
+    ).decode().splitlines() == [
         "ticker,dimension,calendardate,date,reportperiod,fiscalperiod,lastupdated,"
         "revenue,netinc",
         f"ZZA,ARQ,2026-06-30,2026-08-01,2026-06-30,2026-Q2,{today},1000.5,",
@@ -491,6 +513,35 @@ def test_a_capture_day_ratio_off_one_is_flagged(db, tmp_path):
         (sp.RATIO_CHECK, fed),
     )
     assert flag["detail"] == {"bars": 1, "first": "2026-10-21", "last": "2026-10-21"}
+
+
+def test_a_ratio_off_one_on_a_bar_it_keeps_is_counted_not_flagged(db, tmp_path):
+    # FMP's bar is kept on a fed security: the vendor's row is read and not
+    # written, so the warehouse holds nothing recovered with its ratio. Flagging it
+    # raised standing flags on securities whose bars were untouched (2026-11-24).
+    fed = _security(db, "ZZK", source="sharadar", key="900103", feed=True)
+    _store(db, fed, Y(2026, 10, 20), "11", "fmp")
+    _fulls(db, tmp_path)
+    _record(
+        db,
+        tmp_path,
+        "stocks",
+        PRICES
+        + "ZZK,2026-10-20,5,5,5,5,200,5,10,2026-10-21\n"  # a 2:1 ACTIONS lacks; kept
+        + _csv_bar("ZZK", "2026-10-21", "12"),
+        kind="delta",
+        since="2026-10-18",
+    )
+    result = sp.nightly(db, tmp_path, as_of=Y(2026, 10, 22))
+    assert result.counts["kept:fmp"] == 1 and result.written == 1
+    assert result.mismatched_securities == 0
+    assert result.counts["ratio_mismatch_unwritten"] == 1
+    assert _bars(db, fed)[Y(2026, 10, 20)] == (D(11), "fmp")
+    assert not db.fetchall(
+        "SELECT 1 FROM ops.data_quality_flag WHERE check_name = %s "
+        "AND security_id = %s",
+        (sp.RATIO_CHECK, fed),
+    )
 
 
 def test_a_security_with_no_bars_reads_every_delta_since_the_full(db, tmp_path):

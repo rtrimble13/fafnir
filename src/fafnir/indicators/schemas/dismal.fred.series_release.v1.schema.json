@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rtrimble13/dismal/blob/main/src/dismal/fred/schemas/series_release.v1.schema.json",
+  "title": "dismal.fred.series_release, contract version 1",
+  "description": "The FRED release(s) that publish one series over a real-time window (dismal ADR 0022, section 7). Emitted by `dismal fred series release SERIES_ID --format json`. Every release row FRED returns is kept. Within contract version 1 fields are only added, each optional; readers ignore fields they do not know.",
+  "type": "object",
+  "required": ["contract", "contract_version", "dismal_version", "series_id", "request", "releases"],
+  "properties": {
+    "contract": {"const": "dismal.fred.series_release"},
+    "contract_version": {"const": 1},
+    "dismal_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "series_id": {"type": "string", "pattern": "^[A-Z0-9_.]+$"},
+    "request": {
+      "type": "object",
+      "required": ["endpoint", "realtime_start", "realtime_end"],
+      "properties": {
+        "endpoint": {"const": "series/release"},
+        "realtime_start": {"$ref": "#/$defs/date"},
+        "realtime_end": {"$ref": "#/$defs/date"}
+      }
+    },
+    "releases": {
+      "description": "FRED's release rows, sorted by realtime_start, realtime_end, id.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "press_release", "link", "realtime_start", "realtime_end"],
+        "properties": {
+          "id": {"type": "integer", "minimum": 1},
+          "name": {"type": "string", "minLength": 1},
+          "press_release": {"type": "boolean"},
+          "link": {"description": "null only where FRED sent no link.", "type": ["string", "null"]},
+          "realtime_start": {"$ref": "#/$defs/date"},
+          "realtime_end": {"$ref": "#/$defs/date"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+  }
+}

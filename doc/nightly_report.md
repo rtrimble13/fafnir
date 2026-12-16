@@ -47,7 +47,9 @@ pipeline configuration.
 
 ```
 fafnir-daily.timer          Mon–Fri 22:30 ET
-fafnir-dq.timer             Mon–Fri 23:00 ET   After=fafnir-daily.service
+fafnir-factors.timer        Mon–Fri 22:50 ET   After=fafnir-daily.service, Before=fafnir-dq.service
+fafnir-regime.timer         Mon–Fri 22:50 ET   After=fafnir-daily.service, Before=fafnir-dq.service
+fafnir-dq.timer             Mon–Fri 23:00 ET   After=fafnir-daily.service fafnir-factors.service fafnir-regime.service
 fafnir-dump.timer           Mon–Sat 04:00 ET
 fafnir-backup-offsite.timer Mon–Sat 04:45 ET
 fafnir-report.timer         Tue–Sat 06:15 ET   ← this
@@ -189,6 +191,19 @@ rest, because they are the two vendors disagreeing, not the market moving.
 `fafnir source vendor-gaps` (v1.5.0): live securities whose newest payload came back
 empty while their venue moved on. The email lists them, new ones first, as the
 evidence for an FMP ticket; their `stale` flags are not for closing.
+
+**It reports the economic indicators.** An `INDICATORS` section (v3.30.0) runs
+`fafnir indicators report` ([operations.md](operations.md#indicator-data-quality)):
+the night's indicator load (the series loaded, failed or skipped, and the new
+vintages), the releases the calendar expected that night and whether each brought
+one, quarantined values, registry drift (the source against the registry, and the
+registry against the inventory), the open `indicator_*` flags with the new ones
+counted, and dorq's newest indicator shadow run beside the SQL checks. Its "!!"
+lines are the problems; dorq's line never is one, because dorq gates nothing on
+the indicators ([dorq.md](dorq.md#indicators)). A release whose lags vary is "none
+yet", not a problem, until `indicator_release_missed` judges it. Before the first
+sync and load it says the registry is empty and no load is on record. The prompt
+gives it its own item, before "Needs a human".
 
 **It reports movement, not totals.** `nightly_report.sh` copies the previous
 run's evidence aside before collecting tonight's, and feeds both in, fenced.

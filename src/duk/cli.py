@@ -10,6 +10,7 @@ import difflib
 import io
 import json
 import logging
+import re
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -53,6 +54,10 @@ from duk.stats import compute_summary_stats, format_summary_stats, summary_stats
 fmp_api = lazy_import("duk.fmp_api")
 ds_live = lazy_import("duk.datasource.live")
 ds_sharadar = lazy_import("duk.datasource.sharadar")
+
+# The indicator vendors `duk -S ... macro` reads through dismal (fafnir ADR 0033 §6):
+# `duk macro`'s alone (duk.datasource.macro_vendor.VENDORS).
+MACRO_VENDORS = ("fred", "bls", "bea")
 
 # Key rate tenors for yield curve analysis
 KEY_RATE_TENORS = ["year1", "year5", "year10", "year20", "year30"]
@@ -230,7 +235,7 @@ def parse_security_argument(argument):
 def require_source_credentials(ctx, source, *, needs_key=True):
     """Exit 1 with an actionable message when the active source cannot be read.
 
-    ``db`` needs a DSN; ``fmp`` and ``sharadar`` need that vendor's key. Stated
+    ``db`` needs a DSN or an API address; ``fmp`` and ``sharadar`` need that vendor's key. Stated
     once so every command gives the same instruction, and so a missing DSN under
     the db default reads as configuration advice rather than a psycopg traceback.
     """
@@ -238,10 +243,12 @@ def require_source_credentials(ctx, source, *, needs_key=True):
     logger = ctx.obj.get("logger", logging.getLogger("duk"))
     if source == "db":
         if not cfg.dsn:
-            logger.error("No warehouse DSN configured")
+            logger.error("No warehouse DSN or API address configured")
             click.echo(
                 "Error: no fafnir DSN configured. Set FAFNIR_DSN or [database].dsn "
-                "in ~/.dukrc, or read a vendor directly with -S fmp / -S sharadar.",
+                "in ~/.dukrc (or, for the HTTP API, FAFNIR_API_URL / "
+                "[api].fafnir_url and a key), or read a vendor directly with "
+                "-S fmp / -S sharadar.",
                 err=True,
             )
             sys.exit(1)
@@ -384,10 +391,14 @@ def hint_reused_ticker(ctx, identifier):
 @click.option(
     "--source",
     "-S",
-    type=click.Choice(["db", "fmp", "sharadar", "live"], case_sensitive=False),
+    type=click.Choice(
+        ["db", "fmp", "sharadar", "live", *MACRO_VENDORS], case_sensitive=False
+    ),
     default=None,
     help="Data source: 'db' (the fafnir warehouse, the default), or a vendor's API "
     "directly: 'fmp' or 'sharadar' ('live' is the older name for fmp). "
+    "'fred', 'bls' and 'bea' are `duk macro`'s alone: indicators read live "
+    "through dismal, nothing stored. "
     "Defaults to [general].default_source, else db.",
 )
 @click.pass_context
@@ -417,7 +428,22 @@ def main(ctx, config, source):
     ctx.obj["logger"] = logger
 
     # Resolve the active data source (per-invocation override or configured default).
-    ctx.obj["source"] = ds_base.resolve_source(source, cfg.default_source)
+    # The indicator vendors are `duk macro`'s alone, and only when named: every
+    # other command would otherwise fall through to its warehouse branch and
+    # answer from the warehouse under a vendor's name.
+    if source and source.lower() in MACRO_VENDORS:
+        if ctx.invoked_subcommand != "macro":
+            click.echo(
+                f"Error: -S {source.lower()} reads economic indicators live through "
+                f"dismal, and only `duk -S {source.lower()} macro ...` does. "
+                f"{ctx.invoked_subcommand or 'This command'} reads the warehouse "
+                "(-S db) or -S fmp / -S sharadar.",
+                err=True,
+            )
+            sys.exit(1)
+        ctx.obj["source"] = source.lower()
+    else:
+        ctx.obj["source"] = ds_base.resolve_source(source, cfg.default_source)
 
     logger.debug("duk initialized")
     logger.debug(f"Configuration loaded from: {cfg.config_path}")
@@ -1345,6 +1371,13 @@ def _emit_mc_frame(
     default=4,
     help="Decimal precision for yield rates (default: 4)",
 )
+@click.option(
+    "--as-of",
+    "as_of",
+    metavar="YYYY-MM-DD",
+    help="The curve as it was known on this date: each rate at its latest vintage "
+    "published by then, and none published later. The warehouse only (-S db).",
+)
 @click.pass_context
 def yc(
     ctx,
@@ -1357,6 +1390,7 @@ def yc(
     tenors,
     key_rates,
     interval,
+    as_of,
     output_table,
     output_csv,
     output_json,
@@ -1367,7 +1401,13 @@ def yc(
     """
     Request yield curve data.
 
-    Retrieves treasury yield curve data from the FMP API.
+    The US Treasury par curve, percent per annum. From the warehouse (-S db, the
+    default) it is the constant-maturity yields fafnir loads from FRED: month1,
+    month3, month6 and year1 to year30, each from the date FRED's series starts;
+    a date before a tenor's first observation leaves it empty, and a tenor the
+    warehouse does not hold (FMP's month2) is not printed. --as-of reads the curve
+    as it was known on a date. Until the warehouse holds rates, -S db reads FMP's
+    curve and says so on stderr. -S fmp always reads FMP's.
     """
     # Get logger from context
     logger = ctx.obj.get("logger", logging.getLogger("duk"))
@@ -1430,39 +1470,77 @@ def yc(
     if key_rates:
         tenors_tuple = (KEY_RATE_TENORS[0], KEY_RATE_TENORS[-1])
 
-    # The warehouse holds no treasury data, so yc reads FMP whatever --source says.
-    # Under -S db that is a different source from the one asked for, so it is said
-    # on stderr, not only in the log: a curve that came from a vendor must not read
-    # as the warehouse's. stdout is untouched, so a pipe reads what it always did.
-    if source == "db":
-        logger.warning("yc has no db backend yet; falling back to the FMP source")
-        if not api_key:
-            click.echo(
-                "Error: yc requires the FMP API. Set FMP_API_KEY or use -S fmp.",
-                err=True,
+    # Under -S db the curve is the warehouse's, once it holds one (fafnir ADR 0027).
+    # Until then it is FMP's, which is a different source from the one asked for,
+    # so that is said on stderr, not only in the log: a curve that came from a
+    # vendor must not read as the warehouse's. stdout is untouched either way.
+    df = None
+    curve_source = "FMP"
+    if source == "db" and cfg.dsn:
+        try:
+            df = _warehouse_yield_curve(
+                cfg.dsn,
+                start_date=start_date,
+                end_date=end_date,
+                limit=limit,
+                zero_rates=zero_rates,
+                tenors=tenors_tuple,
+                interval=interval,
+                as_of=as_of,
             )
+        except _NoWarehouseCurve as exc:
+            logger.warning(f"yc: {exc}; falling back to the FMP source")
+            if as_of:
+                click.echo(f"Error: {exc}. --as-of needs the warehouse.", err=True)
+                sys.exit(1)
+        except ds_base.DataSourceError as exc:
+            logger.error(f"Failed to read the yield curve: {exc}")
+            click.echo(f"Error: {exc}", err=True)
             sys.exit(1)
+        except Exception as e:
+            logger.error(f"Failed to fetch yield curve: {e}")
+            click.echo(f"Error: Failed to fetch yield curve: {e}", err=True)
+            sys.exit(1)
+        else:
+            curve_source = "fafnir warehouse (FRED)"
+    elif as_of:
         click.echo(
-            "Note: the warehouse holds no treasury data; yc reads FMP's curve "
-            "(-S fmp says so explicitly).",
+            "Error: --as-of reads the warehouse's vintages (-S db with a DSN or an "
+            "API address); a vendor's curve has none.",
             err=True,
         )
-
-    # Fetch yield curve
-    try:
-        df = fmp_api.get_yield_curve(
-            api_key=api_key,
-            start_date=start_date,
-            end_date=end_date,
-            limit=limit,
-            zero_rates=zero_rates,
-            tenors=tenors_tuple,
-            interval=interval,
-        )
-    except Exception as e:
-        logger.error(f"Failed to fetch yield curve: {e}")
-        click.echo(f"Error: Failed to fetch yield curve: {e}", err=True)
         sys.exit(1)
+
+    if df is None:
+        if source == "db":
+            if not api_key:
+                click.echo(
+                    "Error: the warehouse holds no treasury rates yet, and yc "
+                    "requires the FMP API to read a curve elsewhere. Load them on "
+                    "the host (`fafnir ingest rates --backfill`), or set "
+                    "FMP_API_KEY / use -S fmp.",
+                    err=True,
+                )
+                sys.exit(1)
+            click.echo(
+                "Note: the warehouse holds no treasury rates yet; yc reads FMP's "
+                "curve (-S fmp says so explicitly).",
+                err=True,
+            )
+        try:
+            df = fmp_api.get_yield_curve(
+                api_key=api_key,
+                start_date=start_date,
+                end_date=end_date,
+                limit=limit,
+                zero_rates=zero_rates,
+                tenors=tenors_tuple,
+                interval=interval,
+            )
+        except Exception as e:
+            logger.error(f"Failed to fetch yield curve: {e}")
+            click.echo(f"Error: Failed to fetch yield curve: {e}", err=True)
+            sys.exit(1)
 
     if df.empty:
         logger.warning("No data returned for yield curve")
@@ -1536,7 +1614,7 @@ def yc(
                 output_df,
                 decimals=precision,
                 footer=f"{tables.plural(len(output_df), 'row')} · US Treasury "
-                f"{kind}, percent · FMP",
+                f"{kind}, percent · {curve_source}",
             )
         else:
             click.echo(output_df.to_csv(index=False))
@@ -1759,6 +1837,22 @@ def ls(
             ),
         )
         return
+
+    # FMP leaves `ls` in 4.0.0 (doc/plans/duk-screen.md, phase 4): duk reads the
+    # warehouse, and keeps vendor reads for reconciliation only (`ph`, `mc`).
+    # Said on stderr, so a pipe's stdout is unchanged until then.
+    if source == "fmp":
+        click.echo(
+            "Warning: `duk -S fmp ls` is deprecated and will be removed in duk "
+            "4.0.0; list and screen the warehouse with -S db (`duk ls`, `duk sc`).",
+            err=True,
+        )
+        if dividend:
+            click.echo(
+                "Warning: `ls --dividend` goes with it; screen the factor panel's "
+                'trailing yield instead: duk sc --where "dividend_yield_ttm > 0.03".',
+                err=True,
+            )
 
     if include_delisted and source != "db":
         click.echo(
@@ -2339,6 +2433,74 @@ def _ls_company_summary(
 FACTOR_DECIMALS = 4
 
 
+class _NoWarehouseCurve(Exception):
+    """The warehouse is reachable and holds no Treasury curve to print."""
+
+
+def _warehouse_yield_curve(
+    dsn, *, start_date, end_date, limit, zero_rates, tenors, interval, as_of
+):
+    """`yc` from the warehouse: the stored constant-maturity yields, shaped as
+    FMP's curve is (``rates_utils.shape_yield_curve``).
+
+    Raises :class:`_NoWarehouseCurve` when the warehouse has no rates to give (it
+    predates fafnir migration 0050, its host's fafnir does not serve the read yet,
+    or nothing has been loaded), so the caller can read FMP's and say so. A date
+    range that simply holds nothing is an empty frame, not that.
+    """
+    from duk._deferred import pandas as pd
+    from duk.rates_utils import shape_yield_curve
+
+    try:
+        answer = ds_db.treasury_rates(
+            dsn=dsn, start_date=start_date, end_date=end_date, limit=limit, as_of=as_of
+        )
+    except ds_base.DataSourceError as exc:
+        text = str(exc)
+        if "holds no treasury rates" in text or "does not serve" in text:
+            raise _NoWarehouseCurve(text) from exc
+        raise
+    held = [t["tenor"] for t in answer["tenors"] if t["observations"]]
+    if not held:
+        raise _NoWarehouseCurve("the warehouse holds no treasury rates yet")
+    rows = answer["rows"]
+    if not rows:
+        return pd.DataFrame()
+    order = [t["tenor"] for t in answer["tenors"]]
+    wide: dict = {}
+    for row in rows:
+        wide.setdefault(row["date"], {})[row["tenor"]] = float(row["value"])
+    df = pd.DataFrame.from_dict(wide, orient="index")
+    df.index.name = "date"
+    df = df.sort_index()
+    df = df[[t for t in order if t in df.columns]]
+    if zero_rates or interval:
+        # Bootstrapping and interpolation need a whole curve on every date. A
+        # tenor missing on some of them (month1 before 2001) is dropped, and said
+        # to be; it is never filled in.
+        partial = [c for c in df.columns if df[c].isna().any()]
+        if partial:
+            df = df.drop(columns=partial)
+            click.echo(
+                "Note: "
+                + ", ".join(partial)
+                + " has no value on some of these dates and is left out of the "
+                "curve being "
+                + ("bootstrapped" if zero_rates else "interpolated")
+                + ".",
+                err=True,
+            )
+        if df.shape[1] < 2:
+            raise ds_base.DataSourceError(
+                "too few tenors hold a value on every one of these dates to "
+                "build a curve; narrow the dates"
+            )
+    # The dates are already the ones asked for: the read applied --limit.
+    return shape_yield_curve(
+        df, zero_rates=zero_rates, tenors=tenors, interval=interval
+    )
+
+
 def _refuse_vendor_source(ctx, command, *, what="statements"):
     """`fs`, `fa`, `th`, `ca` and `tc` read the warehouse: no vendor backend, as
     `yc` has none on Sharadar."""
@@ -2772,6 +2934,421 @@ def fa(
 
 
 # ---------------------------------------------------------------------------
+# `duk sc`: the cross-sectional screen (doc/plans/duk-screen.md)
+# ---------------------------------------------------------------------------
+
+#: What a screen's table shows of each row before the columns asked for: enough to
+#: recognise it. CSV and JSON carry every column.
+_SC_TABLE_IDENTITY = ("symbol", "company_name", "sector_name", "market_cap")
+
+
+# `--where`'s text. Equality and its negations are matched only to be refused by
+# name: the read's operators are the four orderings.
+_SC_FILTER_TEXT = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(>=|<=|>|<|==|=|!=|<>)\s*(\S(?:.*\S)?)\s*$"
+)
+
+
+def _parse_screen_filter(text):
+    """``"roic > 0.12"`` as ``{"column": "roic", "op": ">", "value": "0.12"}``.
+
+    Only the spelling is checked here; :func:`ds_db.cross_section` checks the
+    column, the operator and the value, for every surface alike.
+    """
+    found = _SC_FILTER_TEXT.match(str(text or ""))
+    if not found:
+        raise ValueError(
+            f"cannot read the filter {text!r}: expected COLUMN OP VALUE, such as "
+            '"roic > 0.12", with OP one of ' + ", ".join(ds_db.SCREEN_OPERATORS)
+        )
+    column, op, value = found.groups()
+    return {"column": column, "op": op, "value": value}
+
+
+def _parse_screen_sort(text):
+    """``"fcf_yield:desc"`` as ``{"column": "fcf_yield", "descending": True}``; no
+    direction is ascending."""
+    column, _, direction = str(text or "").strip().partition(":")
+    direction = direction.strip().lower()
+    if direction not in ("", "asc", "desc"):
+        raise ValueError(
+            f"cannot read the sort {text!r}: expected COLUMN or COLUMN:asc|desc"
+        )
+    return {"column": column.strip(), "descending": direction == "desc"}
+
+
+def _sc_cell(value):
+    """A screen value as CSV text: decimals in full, NULL (and NaN) empty."""
+    if value is None or (isinstance(value, float) and value != value):
+        return ""
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, (dt.date, dt.datetime)):
+        return value.isoformat()
+    return value
+
+
+def _sc_csv(records, columns):
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(columns)
+    for record in records:
+        writer.writerow([_sc_cell(record.get(c)) for c in columns])
+    return buffer.getvalue()
+
+
+_SC_FUNNEL_COLUMNS = ("step", "remaining", "removed", "removed_null")
+
+
+def _sc_meta(found):
+    return {
+        "as_of_date": _plain(found["as_of_date"]),
+        "source": found["source"],
+        "lag_days": found["lag_days"],
+        "exact_date": found["exact_date"],
+        "refreshed_as_of": _plain(found["refreshed_as_of"]),
+        "matched": found["matched"],
+        "funnel": found["funnel"],
+    }
+
+
+def _sc_footer(found):
+    """``25 of 143 matched · mart.fundamental_panel · as of 2015-06-30``."""
+    parts = [
+        f"{len(found['frame']):,} of {found['matched']:,} matched",
+        found["source"],
+        f"as of {_plain(found['as_of_date']) or '-'}",
+    ]
+    if found["lag_days"]:
+        parts.append(f"statements lagged {found['lag_days']} days")
+    parts.append("classification and DQ are today's")
+    return " · ".join(parts)
+
+
+@main.command()
+@click.option(
+    "-v",
+    "--verbose",
+    is_flag=True,
+    help="Print log output to the console (default: log file only)",
+)
+@click.option("-q", "--quiet", is_flag=True, help="Suppress printing to stdout")
+@click.option(
+    "--as-of",
+    "as_of",
+    metavar="YYYY-MM-DD",
+    help="The knowledge date: the panel's month-end on or before it, every input "
+    "as known then (default: the latest snapshot)",
+)
+@click.option(
+    "--exact-date",
+    is_flag=True,
+    help="Screen at --as-of itself (mart.fn_fundamental_snapshot, computed on "
+    "read) instead of the panel's month-end",
+)
+@click.option(
+    "--lag",
+    "lag_days",
+    type=int,
+    default=None,
+    metavar="DAYS",
+    help="Statements as known DAYS before the as-of date; prices stay at it",
+)
+@click.option(
+    "--sector", "sectors_filter", help="Sectors (comma-separated; case-insensitive)"
+)
+@click.option(
+    "--industry",
+    "industries_filter",
+    help="Industries (comma-separated; case-insensitive)",
+)
+@click.option("--exchange", help="Exchange code (e.g. NYSE; case-insensitive)")
+@click.option("--currency", help="Trading currency (e.g. USD)")
+@click.option(
+    "--min-mcap", metavar="AMOUNT", help="Market cap at least this (trading currency)"
+)
+@click.option(
+    "--max-mcap", metavar="AMOUNT", help="Market cap at most this (trading currency)"
+)
+@click.option(
+    "--exclude-currency-mismatch",
+    is_flag=True,
+    help="Drop rows whose statements are not in the trading currency (ADRs)",
+)
+@click.option(
+    "--exclude-estimated",
+    is_flag=True,
+    help="Drop rows whose knowledge date is estimated (the strict historical rule)",
+)
+@click.option(
+    "--exclude-dq",
+    is_flag=True,
+    help="Drop securities with an open DQ flag (today's queue: latest snapshot only)",
+)
+@click.option(
+    "--where",
+    "where",
+    multiple=True,
+    metavar='"COL OP VALUE"',
+    help='A factor filter, e.g. "roic > 0.12"; OP is >, >=, < or <=. Repeatable; '
+    "the filters are ANDed and a NULL never passes",
+)
+@click.option(
+    "--pct",
+    multiple=True,
+    metavar="COL[,COL]",
+    help="Add COL_pct, the percentile of COL within --within; --where may use it",
+)
+@click.option(
+    "--within",
+    type=click.Choice(ds_db.SCREEN_WITHIN),
+    default="sector",
+    show_default=True,
+    help="The group --pct ranks within",
+)
+@click.option(
+    "--columns",
+    metavar="COL[,COL]|all",
+    help="Columns to add to the identity and provenance columns ('all': every "
+    "factor)",
+)
+@click.option(
+    "--sort",
+    multiple=True,
+    metavar="COL[:asc|desc]",
+    help="Repeatable; NULLs last, security_id breaks ties (default: "
+    "market_cap:desc)",
+)
+@click.option(
+    "-n", "--limit", type=int, help="Rows to return after sorting (default: all)"
+)
+@click.option(
+    "-p",
+    "--precision",
+    type=int,
+    default=FACTOR_DECIMALS,
+    help=f"Decimal places in the table (default: {FACTOR_DECIMALS}); CSV and JSON "
+    "are full precision",
+)
+@table_option
+@click.option("--csv", "output_csv", is_flag=True, help=CSV_HELP)
+@click.option(
+    "--json",
+    "output_json",
+    is_flag=True,
+    help="Output one JSON object: the provenance, the funnel and the rows",
+)
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(),
+    help="Write to a file (CSV beside a FILE.funnel.csv, or one JSON object). A "
+    "directory gets screen_<as-of>.<ext>",
+)
+@click.option(
+    "--funnel", "funnel_only", is_flag=True, help="Print only the funnel (exit 0)"
+)
+@click.pass_context
+def sc(
+    ctx,
+    verbose,
+    quiet,
+    as_of,
+    exact_date,
+    lag_days,
+    sectors_filter,
+    industries_filter,
+    exchange,
+    currency,
+    min_mcap,
+    max_mcap,
+    exclude_currency_mismatch,
+    exclude_estimated,
+    exclude_dq,
+    where,
+    pct,
+    within,
+    columns,
+    sort,
+    limit,
+    precision,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    funnel_only,
+):
+    """
+    Screen the whole universe on the factor panel, point in time.
+
+    Every security with statements that traded in the week to the date, the dead
+    included. Without --as-of, the latest snapshot
+    (mart.security_fundamentals_latest); with it, the panel's month-end on or
+    before that date (mart.fundamental_panel), every input as known then.
+
+    In order: the universe filters (--sector ... --exclude-dq), then the ranks
+    (--pct, within that universe), then the factor filters (--where), then
+    --sort and -n. Every result says how it got there: the source, the resolved
+    as-of date, and a funnel of how many securities each step removed (and how
+    many for holding NULL). duk selects and ranks; scoring is the caller's.
+
+    Columns that are today's state (dq_open_flags, feed_frozen_on,
+    delisted_date) are shown always but refused as a filter or sort with
+    --as-of: that would be look-ahead. Classification is today's. The warehouse
+    only (-S db).
+
+    \b
+    Examples:
+      duk sc --where "earnings_yield > 0.06" --where "roic > 0.12" -n 25
+      duk sc --as-of 2015-06-30 --sector Technology --min-mcap 2e9 \\
+             --where "fcf_yield > 0.05" --sort fcf_yield:desc -o screen.csv
+      duk sc --pct roic --within sector --where "roic_pct >= 0.8" --json
+    """
+    logger = ctx.obj.get("logger", logging.getLogger("duk"))
+    if verbose:
+        enable_console_logging(logger)
+    if ctx.obj.get("source", "db") != "db":
+        click.echo("Error: sc reads the warehouse; re-run with -S db.", err=True)
+        sys.exit(1)
+    console = output_format(ctx, output_table, output_csv, output_json)
+    if lag_days is not None and not as_of:
+        click.echo(
+            "Error: --lag needs --as-of: the latest snapshot is lag 0 by "
+            "construction.",
+            err=True,
+        )
+        sys.exit(1)
+    require_source_credentials(ctx, "db")
+    cfg = ctx.obj["config"]
+
+    def listed(values):
+        return [v.strip() for value in values for v in value.split(",") if v.strip()]
+
+    try:
+        universe = {
+            "exchange": exchange,
+            "currency": currency,
+            "min_mcap": min_mcap,
+            "max_mcap": max_mcap,
+            "exclude_currency_mismatch": exclude_currency_mismatch,
+            "exclude_estimated": exclude_estimated,
+            "exclude_dq": exclude_dq,
+        }
+        if sectors_filter or industries_filter:
+            known_sectors, known_industries = _known_classification(
+                cfg,
+                "db",
+                None,
+                need_sectors=bool(sectors_filter),
+                need_industries=bool(industries_filter),
+            )
+            if sectors_filter:
+                universe["sector"] = canonical_names(
+                    sectors_filter, known_sectors, "sector"
+                )
+            if industries_filter:
+                universe["industry"] = canonical_names(
+                    industries_filter, known_industries, "industry"
+                )
+        found = ds_db.cross_section(
+            dsn=cfg.dsn,
+            as_of=as_of,
+            exact_date=exact_date,
+            lag_days=lag_days or 0,
+            universe={k: v for k, v in universe.items() if v},
+            where=[_parse_screen_filter(w) for w in where],
+            pct=listed(pct),
+            within=within,
+            columns=listed([columns]) if columns else None,
+            sort=[_parse_screen_sort(s) for s in sort] or None,
+            limit=limit,
+        )
+    except (ValueError, ds_base.DataSourceError) as exc:
+        logger.error(f"Invalid screen: {exc}")
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except Exception as exc:
+        logger.error(f"Failed to screen: {exc}")
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+
+    frame = found["frame"]
+    cols = list(found["columns"])
+    records = frame.to_dict(orient="records")
+    meta = _sc_meta(found)
+    file_format = "json" if console == "json" else "csv"
+    stem = f"screen_{meta['as_of_date'] or 'latest'}"
+
+    def as_json(with_rows):
+        body = dict(meta)
+        if with_rows:
+            body["rows"] = plain_records(records)
+        return json.dumps(body)
+
+    funnel_csv = _sc_csv(found["funnel"], list(_SC_FUNNEL_COLUMNS))
+
+    if output:
+        path = Path(output)
+        if path.is_dir():
+            path = path / f"{stem}.{file_format}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if file_format == "json":
+            path.write_text(as_json(not funnel_only) + "\n", encoding="utf-8")
+            written = [path]
+        elif funnel_only:
+            path.write_text(funnel_csv, encoding="utf-8")
+            written = [path]
+        else:
+            side = path.with_name(f"{path.stem}.funnel.csv")
+            path.write_text(_sc_csv(records, cols), encoding="utf-8")
+            side.write_text(funnel_csv, encoding="utf-8")
+            written = [path, side]
+        for p in written:
+            logger.info(f"Data written to {p}")
+            if not quiet:
+                click.echo(f"Data written to {p}")
+    if quiet:
+        return
+
+    if console == "json":
+        click.echo(as_json(not funnel_only))
+        return
+    if console == "csv":
+        if funnel_only:
+            click.echo(funnel_csv.rstrip("\n"))
+            return
+        # The rows are stdout's; the funnel is how they were reached, for the
+        # person running the pipe.
+        click.echo(_sc_csv(records, cols).rstrip("\n"))
+        click.echo(
+            f"# {_sc_footer(found)}\n" + funnel_csv.rstrip("\n"),
+            err=True,
+        )
+        return
+
+    if not funnel_only:
+        if records:
+            shown = [
+                *_SC_TABLE_IDENTITY,
+                *(c for c in cols if c not in ds_db.SCREEN_ALWAYS),
+            ]
+            echo_table(
+                [{c: r.get(c) for c in shown} for r in records],
+                shown,
+                decimals=precision,
+                footer=_sc_footer(found),
+            )
+        else:
+            click.echo(f"No security passed the screen. {_sc_footer(found)}")
+    echo_table(
+        [{c: f.get(c) for c in _SC_FUNNEL_COLUMNS} for f in found["funnel"]],
+        list(_SC_FUNNEL_COLUMNS),
+        title="Funnel",
+        decimals=0,
+    )
+
+
+# ---------------------------------------------------------------------------
 # `duk th`, `duk ca`, `duk tc`: identity, actions and sessions, as stored
 # ---------------------------------------------------------------------------
 
@@ -2833,7 +3410,9 @@ def emit_records(
 
 
 def _split_ratio(row):
-    """``2-for-1`` from a split's numerator and denominator, as stored."""
+    """``2-for-1`` from a split's numerator and denominator, as stored; a spin-off
+    stored as a split (fafnir #283) is ``spin factor 224278:100000``: its ratio is
+    a price factor, not shares for shares."""
     num, den = row.get("split_numerator"), row.get("split_denominator")
     if num is None or den is None:
         return None
@@ -2841,6 +3420,8 @@ def _split_ratio(row):
     def text(value):
         return f"{Decimal(value).normalize():f}"
 
+    if row.get("split_kind") == "spin_factor":
+        return f"spin factor {text(num)}:{text(den)}"
     return f"{text(num)}-for-{text(den)}"
 
 
@@ -3045,9 +3626,11 @@ def ca(
     SYMBOL as for `duk ph`: a ticker, an identifier, sid:, or TICKER@YYYY-MM-DD.
     One row per event from mart.v_corporate_action: the ex-date (entitlement),
     record and payment dates (the cash), the split ratio or the dividend per
-    share, and the vendor that supplied it. Spinoffs, mergers and renames are not
-    corporate actions here: a rename is `duk th`. --exact prints the stored
-    NUMERIC text, as `ph --exact` does. The warehouse only (-S db).
+    share, and the vendor that supplied it. A spin-off is a split row whose ratio
+    is its total-return factor, shown as a spin factor (split_kind): it adjusts
+    prices and is no share change. Mergers and renames are not corporate actions
+    here: a rename is `duk th`. --exact prints the stored NUMERIC text, as `ph
+    --exact` does. The warehouse only (-S db).
     """
     logger = ctx.obj.get("logger", logging.getLogger("duk"))
     if verbose:
@@ -3076,7 +3659,8 @@ def ca(
         click.echo(f"No security found for {symbol}.", err=True)
         sys.exit(1)
     rows = found["rows"]
-    splits = sum(1 for r in rows if r["action_type"] == "split")
+    spins = sum(1 for r in rows if r.get("split_kind") == "spin_factor")
+    splits = sum(1 for r in rows if r["action_type"] == "split") - spins
     view = [
         {
             "ex_date": r["ex_date"],
@@ -3091,7 +3675,9 @@ def ca(
         for r in rows
     ]
     emit_records(
-        rows,
+        # JSON and CSV are portable's contract (test_db_portable_reads_integration):
+        # the kind is shown in the table, and left out of them until portable reads it.
+        [{k: v for k, v in r.items() if k != "split_kind"} for r in rows],
         table_rows=view,
         console=console,
         output=output,
@@ -3101,7 +3687,8 @@ def ca(
         exact=exact,
         empty_message=f"No corporate actions for {symbol}",
         footer=f"{symbol} · {tables.plural(splits, 'split')} · "
-        f"{tables.plural(len(rows) - splits, 'dividend')}",
+        + (f"{tables.plural(spins, 'spin factor')} · " if spins else "")
+        + f"{tables.plural(len(rows) - splits - spins, 'dividend')}",
     )
 
 
@@ -3201,6 +3788,923 @@ def tc(
         logger=logger,
         empty_message=empty,
         footer=footer,
+    )
+
+
+# ---------------------------------------------------------------------------
+# `duk panel`: the bulk point-in-time reads (fafnir ADR 0025)
+# ---------------------------------------------------------------------------
+PANEL_NAMES = (
+    "prices",
+    "statements",
+    "universe",
+    "classification",
+    "rates",
+    "filings",
+    "attribute-snapshots",
+    "bars",
+    "calendar",
+    "treasury-rates",
+    "dq-flags",
+)
+
+#: The bulk reads that cover no securities.
+_PANELS_WITHOUT_SECURITIES = ("rates", "calendar", "treasury-rates")
+
+
+def _comma_list(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    items = [v.strip() for v in value.split(",") if v.strip()]
+    return items or None
+
+
+@main.command()
+@click.argument("name", type=click.Choice(PANEL_NAMES))
+@click.option(
+    "-v",
+    "--verbose",
+    is_flag=True,
+    help="Print log output to the console (default: log file only)",
+)
+@click.option("-s", "--start-date", help="First day (YYYY-MM-DD)")
+@click.option("-e", "--end-date", help="Last day (YYYY-MM-DD)")
+@click.option(
+    "--security-ids",
+    help="Comma-separated security_ids (default: every security the read covers)",
+)
+@click.option(
+    "--items",
+    help="statements: comma-separated line items (column names of "
+    "ref.statement_line_item, or share_factor)",
+)
+@click.option(
+    "--map-version",
+    help="classification: name a loaded industry map version to add its industries",
+)
+@click.option(
+    "--exchange",
+    help="calendar: the venue (default NYSE)",
+)
+@click.option(
+    "--as-of",
+    "as_of",
+    help="treasury-rates: the curve as known on this date (YYYY-MM-DD); "
+    "default the latest vintage of everything",
+)
+@click.option(
+    "--min-severity",
+    type=click.Choice(["info", "warn", "error"]),
+    help="dq-flags: the lowest severity read (default error)",
+)
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(file_okay=False),
+    help="Directory to write NAME.parquet and NAME.lineage.json into (and "
+    "NAME.<extra>.parquet for a read's extra tables)",
+)
+@click.option(
+    "--json",
+    "output_json",
+    is_flag=True,
+    help="Print the lineage block as JSON on stdout",
+)
+@click.pass_context
+def panel(
+    ctx,
+    name,
+    verbose,
+    start_date,
+    end_date,
+    security_ids,
+    items,
+    map_version,
+    exchange,
+    as_of,
+    min_severity,
+    output,
+    output_json,
+):
+    """
+    A bulk point-in-time read: a universe at a time, as Parquet, with its lineage.
+
+    NAME is one of prices, statements, universe, classification or rates (fafnir
+    ADR 0025), filings or attribute-snapshots (ADR 0030), bars (adjusted open,
+    high, low and close, ADR 0041), or calendar and treasury-rates (a venue's
+    calendar, and the stored Treasury curve as known on --as-of: the rows of
+    `duk tc` and `duk yc -S db` with a lineage block), or dq-flags (the
+    data-quality flags on bars, open or since resolved, with when each was
+    detected and resolved, ADR 0042). Each writes NAME.parquet into --output and,
+    beside it, NAME.lineage.json: the relations read, the state of the fact tables
+    behind them (highest ingestion run, latest load), when the read ran, the fafnir
+    that served it and its arguments.
+    statements also writes NAME.splits.parquet, the share splits that restate its
+    share counts; treasury-rates writes NAME.tenors.parquet, what the warehouse
+    holds for each tenor. --json prints the lineage block.
+
+    Numbers are float64: these reads feed a statistical model. For exact decimals
+    use the per-security commands with --exact. Meant for a database connection
+    on the host: over the HTTP API a request beyond a size limit is refused.
+    The warehouse only (-S db).
+
+    \b
+    Examples:
+      duk panel prices -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel statements --items revenue,shares_outstanding \\
+          -s 1999-01-01 -e 2024-12-31 -o panels/
+      duk panel universe -s 2024-01-01 -e 2024-12-31 -o panels/ --json
+      duk panel filings -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel attribute-snapshots -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel bars -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel calendar -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel treasury-rates -s 2024-01-01 -e 2024-12-31 --as-of 2024-12-31 \\
+          -o panels/
+      duk panel dq-flags -s 2024-01-01 -e 2024-12-31 -o panels/
+      duk panel dq-flags -s 2024-01-01 -e 2024-12-31 --min-severity warn --json
+    """
+    logger = ctx.obj.get("logger", logging.getLogger("duk"))
+    if verbose:
+        enable_console_logging(logger)
+    _refuse_vendor_source(ctx, "panel", what="bulk reads")
+    if not output and not output_json:
+        raise click.UsageError(
+            "name a directory with -o, or print the lineage with --json"
+        )
+    require_source_credentials(ctx, "db")
+    cfg = ctx.obj["config"]
+    ids = _comma_list(security_ids)
+    kwargs: dict = {"dsn": cfg.dsn}
+    if name in (
+        "prices",
+        "statements",
+        "universe",
+        "rates",
+        "filings",
+        "attribute-snapshots",
+        "bars",
+        "calendar",
+        "treasury-rates",
+        "dq-flags",
+    ):
+        if not start_date or not end_date:
+            raise click.UsageError(f"panel {name} needs --start-date and --end-date")
+        kwargs.update(start_date=start_date, end_date=end_date)
+    elif start_date or end_date:
+        raise click.UsageError("panel classification reads every interval: no dates")
+    if ids is not None:
+        if name in _PANELS_WITHOUT_SECURITIES:
+            raise click.UsageError(f"panel {name} has no securities")
+        try:
+            kwargs["security_ids"] = [int(i) for i in ids]
+        except ValueError:
+            raise click.UsageError("--security-ids takes whole numbers") from None
+    if name == "statements":
+        wanted = _comma_list(items)
+        if not wanted:
+            raise click.UsageError("panel statements needs --items")
+        kwargs["items"] = wanted
+    elif items:
+        raise click.UsageError("--items is for panel statements")
+    if name == "classification":
+        kwargs["map_version"] = map_version
+    elif map_version:
+        raise click.UsageError("--map-version is for panel classification")
+    if name == "calendar":
+        kwargs["exchange"] = exchange or "NYSE"
+    elif exchange:
+        raise click.UsageError("--exchange is for panel calendar")
+    if name == "treasury-rates":
+        kwargs["as_of"] = as_of
+    elif as_of:
+        raise click.UsageError("--as-of is for panel treasury-rates")
+    if name == "dq-flags":
+        kwargs["min_severity"] = min_severity or "error"
+    elif min_severity:
+        raise click.UsageError("--min-severity is for panel dq-flags")
+    from duk.datasource import panels
+
+    try:
+        result = panels.PANELS[name](**kwargs)
+    except ds_base.DataSourceError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except Exception as exc:
+        logger.error(f"Failed to read panel {name}: {exc}")
+        click.echo(f"Error: Failed to read panel {name}: {exc}", err=True)
+        sys.exit(1)
+    lineage_text = json.dumps(result.lineage, indent=2, sort_keys=True)
+    if output:
+        import pyarrow.parquet as pq
+
+        out = Path(output)
+        out.mkdir(parents=True, exist_ok=True)
+        pq.write_table(result.table, out / f"{name}.parquet")
+        for extra, table in result.extras.items():
+            pq.write_table(table, out / f"{name}.{extra}.parquet")
+        (out / f"{name}.lineage.json").write_text(lineage_text + "\n", encoding="utf-8")
+        click.echo(
+            f"{name}: {result.table.num_rows:,} rows -> {out / (name + '.parquet')}",
+            err=True,
+        )
+    if output_json:
+        click.echo(lineage_text)
+
+
+# ---------------------------------------------------------------------------
+# `duk factor`: the factor API (roadmap M7; fafnir ADRs 0024, 0026)
+# ---------------------------------------------------------------------------
+_FACTOR_ESTIMATES = (
+    "Every number is a floating-point estimate of a statistical model: there is "
+    "no exact decimal form, so these commands have no --exact."
+)
+
+
+def _factor_value(value):
+    """A factor read's value as JSON or CSV carries it: dates as ISO text, a NaN
+    (never stored, but never let through) as null."""
+    if isinstance(value, (dt.date, dt.datetime)):
+        return value.isoformat()
+    if isinstance(value, float) and value != value:
+        return None
+    return value
+
+
+def _factor_rows(table) -> list[dict]:
+    return [{k: _factor_value(v) for k, v in row.items()} for row in table.to_pylist()]
+
+
+def _provenance_lines(prov: dict) -> list[str]:
+    """The provenance block as the lines a table heads with and CSV writes to
+    stderr: the model version, the dates, the runs, then each note."""
+    model = prov.get("model")
+    if model:
+        head = (
+            f"model {model['name']}@{model['version']} ({model['status']}), "
+            f"config {model['config_hash'][:12]}"
+        )
+    else:
+        head = "no model (raw descriptors)" if prov.get("dataset") else "all models"
+    span = None
+    if prov.get("as_of"):
+        span = f"as of {prov['as_of']}"
+    elif prov.get("start_date"):
+        span = (
+            prov["start_date"]
+            if prov["start_date"] == prov.get("end_date")
+            else f"{prov['start_date']}..{prov['end_date']}"
+        )
+    runs = prov.get("run_ids") or []
+    lines = [" · ".join(p for p in (head, span) if p)]
+    lines.append(f"runs: {', '.join(runs)}" if runs else "runs: none")
+    lines.extend(f"note: {n}" for n in prov.get("notes") or [])
+    return lines
+
+
+def _emit_factor(
+    panel,
+    *,
+    console,
+    output,
+    quiet,
+    logger,
+    default_name,
+    labels=None,
+    table_columns=None,
+    title,
+):
+    """A factor read's rows and provenance, as JSON (one object: provenance and
+    rows), CSV (rows on stdout, provenance on stderr as ``#`` lines; a file gets a
+    ``.provenance.json`` beside it) or a table headed by the provenance."""
+    rows = _factor_rows(panel.table)
+    if labels:
+        rows = [{"symbol": labels.get(r.get("security_id")), **r} for r in rows]
+    prov = panel.lineage
+    if rows:
+        columns = list(rows[0])
+    else:
+        columns = (["symbol"] if labels else []) + list(panel.table.column_names)
+
+    def csv_text():
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=columns, lineterminator="\n")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: "" if v is None else v for k, v in row.items()})
+        return buffer.getvalue()
+
+    def json_text():
+        return json.dumps({"provenance": prov, "rows": rows})
+
+    if output:
+        path = Path(output)
+        fmt = "json" if console == "json" else "csv"
+        if path.is_dir():
+            path = path / f"{default_name}.{fmt}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if fmt == "json":
+            path.write_text(json_text() + "\n", encoding="utf-8")
+        else:
+            path.write_text(csv_text(), encoding="utf-8")
+            side = path.with_name(f"{path.stem}.provenance.json")
+            side.write_text(
+                json.dumps(prov, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+        logger.info(f"Data written to {path}")
+        if not quiet:
+            click.echo(f"Data written to {path}", err=console == "json")
+    if quiet:
+        return
+    if console == "json":
+        click.echo(json_text())
+        return
+    if console == "csv":
+        click.echo(csv_text().rstrip("\n"))
+        click.echo("\n".join(f"# {line}" for line in _provenance_lines(prov)), err=True)
+        return
+    lines = _provenance_lines(prov)
+    if not rows:
+        click.echo(lines[0])
+        for line in lines[1:]:
+            click.echo(line)
+        click.echo("No rows.")
+        return
+    shown = table_columns or columns
+    echo_table(
+        [{k: r.get(k) for k in shown} for r in rows],
+        shown,
+        title=f"{title} — {lines[0]}",
+        notes=lines[1:],
+        footer=tables.plural(len(rows), "row"),
+    )
+
+
+def _factor_options(func):
+    """--model, the output flags, -o, -q and -v: every `duk factor` command's."""
+    options = [
+        click.option(
+            "--model",
+            metavar="NAME[@VERSION]",
+            help="The model version (default: the production version of the "
+            "one model that has one; NAME alone: its production version)",
+        ),
+        click.option(
+            "-v",
+            "--verbose",
+            is_flag=True,
+            help="Print log output to the console (default: log file only)",
+        ),
+        click.option("-q", "--quiet", is_flag=True, help="Suppress stdout"),
+        click.option(
+            "--table", "output_table", is_flag=True, help="Output a bordered table"
+        ),
+        click.option("--csv", "output_csv", is_flag=True, help="Output CSV"),
+        click.option(
+            "--json",
+            "output_json",
+            is_flag=True,
+            help="Output one JSON object: the provenance and the rows",
+        ),
+        click.option(
+            "-o",
+            "--output",
+            type=click.Path(),
+            help="Write to a file (CSV beside FILE.provenance.json, or one JSON "
+            "object); a directory gets factor_<command>.<ext>",
+        ),
+    ]
+    for option in reversed(options):
+        func = option(func)
+    return func
+
+
+def _factor_read(ctx, read, verbose, **kwargs):
+    """Run one read of duk.datasource.factors, or exit 1 with its message."""
+    logger = ctx.obj.get("logger", logging.getLogger("duk"))
+    if verbose:
+        enable_console_logging(logger)
+    _refuse_vendor_source(ctx, "factor", what="factor data")
+    require_source_credentials(ctx, "db")
+    cfg = ctx.obj["config"]
+    from duk.datasource import factors as ds_factors
+
+    try:
+        return ds_factors.READS[read](dsn=cfg.dsn, **kwargs), logger
+    except ds_base.DataSourceError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except Exception as exc:
+        logger.error(f"Failed to read factor {read}: {exc}")
+        click.echo(f"Error: Failed to read factor {read}: {exc}", err=True)
+        sys.exit(1)
+
+
+def _factor_list(values) -> list[str] | None:
+    out = []
+    for value in values or ():
+        out.extend(v.strip() for v in value.split(",") if v.strip())
+    return out or None
+
+
+@main.group()
+@click.pass_context
+def factor(ctx):
+    """
+    Factor data: the registry, exposures, returns, risk and diagnostics.
+
+    What `fafnir factor load` stored from fu's runs, read through the warehouse
+    (fafnir ADRs 0024, 0026). Every command takes --model NAME[@VERSION]
+    (default: the production version) and heads its output with a provenance
+    block: the model version and its configuration hash, the dates read, the run
+    ids the rows came from, and notes on what the rows cannot say (a factor not
+    yet fully observed, a model that is not the production version). Only each
+    session's current run is read.
+
+    Every number is a floating-point estimate of a statistical model: there is no
+    exact decimal form, so these commands have no --exact. The warehouse only
+    (-S db). Security-level reads (exposures, specific) open the factor store on
+    the host that serves them.
+    """
+
+
+@factor.command("models")
+@_factor_options
+@click.pass_context
+def factor_models_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output
+):
+    """
+    The registry: each model version's factors, in position order.
+
+    One row per model version and factor: its status (draft, published,
+    production, superseded), configuration hash, start date, and each factor's
+    role, family, status and first fully observed date (empty until measured).
+    --model NAME lists that model's versions; NAME@VERSION one version.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(ctx, "models", verbose, model=model)
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_models",
+        title="Factor models",
+        table_columns=[
+            "model_name",
+            "model_version",
+            "model_status",
+            "position",
+            "factor_code",
+            "role",
+            "factor_status",
+            "first_observed_date",
+        ],
+    )
+
+
+@factor.command("exposures")
+@click.argument("symbols", metavar="[SYMBOL]...", nargs=-1)
+@_factor_options
+@click.option(
+    "--symbols-file",
+    type=click.File("r"),
+    help="Read more SYMBOLs from a file ('-' for stdin)",
+)
+@click.option("--date", "day", metavar="YYYY-MM-DD", help="One session")
+@click.option("-s", "--start-date", help="First session (YYYY-MM-DD)")
+@click.option("-e", "--end-date", help="Last session (YYYY-MM-DD)")
+@click.option(
+    "--raw",
+    is_flag=True,
+    help="The model-independent raw descriptors instead of exposures",
+)
+@click.pass_context
+def factor_exposures_cmd(
+    ctx,
+    symbols,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    symbols_file,
+    day,
+    start_date,
+    end_date,
+    raw,
+):
+    """
+    Exposures per security and session.
+
+    SYMBOLs (as for `duk mc`: tickers, cik:/isin:/cusip:, sid:, TICKER@DATE)
+    over -s..-e, or --date for the whole cross-section on one session (SYMBOLs
+    narrow it). Per style in position order: the final exposure the regression
+    used, its transformed exposure (by the model's declared rule: stored, equal
+    to the final, or recovered from the run's restandardization; empty for an
+    imputed value) and whether it was imputed; with in_estu, covered, industry
+    and the run each row came from. --raw reads the raw descriptors instead.
+
+    \b
+    Examples:
+      duk factor exposures --date 2026-11-30 -o exposures.csv
+      duk factor exposures AAPL MSFT -s 2026-11-02 -e 2026-11-30 --json
+      duk factor exposures sid:2 --date 2026-11-30 --raw
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    arguments = list(symbols) + (
+        _symbols_from_file(symbols_file) if symbols_file else []
+    )
+    if day and (start_date or end_date):
+        raise click.UsageError("--date, or -s and -e: not both")
+    if not day and not (start_date and end_date):
+        raise click.UsageError("name --date, or -s and -e")
+    if not day and not arguments:
+        raise click.UsageError(
+            "name SYMBOLs for a range, or --date for a cross-section"
+        )
+    labels = None
+    ids = None
+    if arguments:
+        _refuse_vendor_source(ctx, "factor", what="factor data")
+        require_source_credentials(ctx, "db")
+        securities = _mc_securities(ctx, arguments)
+        ids = [sid for _, sid in securities]
+        labels = {sid: label for label, sid in securities}
+    panel, logger = _factor_read(
+        ctx,
+        "exposures",
+        verbose,
+        model=model,
+        security_ids=ids,
+        date=day,
+        start_date=start_date,
+        end_date=end_date,
+        raw=raw,
+    )
+    styles = (
+        []
+        if raw
+        else [
+            c
+            for c in panel.table.column_names
+            if not c.endswith(("__transformed", "__imputed"))
+            and f"{c}__transformed" in panel.table.column_names
+        ]
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_descriptors" if raw else "factor_exposures",
+        labels=labels,
+        title="Raw descriptors" if raw else "Exposures",
+        table_columns=(
+            None
+            if raw
+            else [
+                *(["symbol"] if labels else []),
+                "security_id",
+                "date",
+                "in_estu",
+                *styles,
+            ]
+        ),
+    )
+
+
+@factor.command("returns")
+@_factor_options
+@click.option(
+    "--factor",
+    "factors",
+    multiple=True,
+    help="Factor codes (repeatable or comma-separated; default: every factor)",
+)
+@click.option("-s", "--start-date", required=True, help="First session (YYYY-MM-DD)")
+@click.option("-e", "--end-date", required=True, help="Last session (YYYY-MM-DD)")
+@click.option(
+    "--cumulative",
+    is_flag=True,
+    help="Add each factor's compounded return from the first session",
+)
+@click.pass_context
+def factor_returns_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    factors,
+    start_date,
+    end_date,
+    cumulative,
+):
+    """
+    Factor returns per session, decimal, with standard errors and t-statistics.
+
+    \b
+    Example:
+      duk factor returns --factor momentum,value -s 2026-01-02 -e 2026-11-30 \\
+          --cumulative
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(
+        ctx,
+        "returns",
+        verbose,
+        model=model,
+        factors=_factor_list(factors),
+        start_date=start_date,
+        end_date=end_date,
+        cumulative=cumulative,
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_returns",
+        title="Factor returns",
+        table_columns=[
+            "trade_date",
+            "factor_code",
+            "factor_return",
+            "std_error",
+            "t_stat",
+            *(["cumulative_return"] if cumulative else []),
+        ],
+    )
+
+
+@factor.command("specific")
+@click.argument("symbols", metavar="[SYMBOL]...", nargs=-1)
+@_factor_options
+@click.option(
+    "--symbols-file",
+    type=click.File("r"),
+    help="Read more SYMBOLs from a file ('-' for stdin)",
+)
+@click.option("-s", "--start-date", required=True, help="First session (YYYY-MM-DD)")
+@click.option("-e", "--end-date", required=True, help="Last session (YYYY-MM-DD)")
+@click.option(
+    "--delisted-only",
+    is_flag=True,
+    help="Only the rows whose return is an imputed delisting return",
+)
+@click.pass_context
+def factor_specific_cmd(
+    ctx,
+    symbols,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    symbols_file,
+    start_date,
+    end_date,
+    delisted_only,
+):
+    """
+    Specific returns and specific risk per security and session.
+
+    SYMBOLs (as for `duk mc`: tickers, cik:/isin:/cusip:, sid:, TICKER@DATE), or
+    read them from --symbols-file, one or more per line, for a portfolio's
+    securities. Specific risk is daily: the EWMA of the security's own specific
+    returns, or the structural fallback where its history is short
+    (specific_risk_structural). --delisted-only keeps the rows whose total return
+    is fu's imputed delisting return (return_imputed).
+
+    \b
+    Examples:
+      duk factor specific AAPL MSFT -s 2026-11-02 -e 2026-11-30 --json
+      duk factor specific --symbols-file ids.txt -s 2026-11-02 -e 2026-11-30 -o specific.csv
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    arguments = list(symbols) + (
+        _symbols_from_file(symbols_file) if symbols_file else []
+    )
+    if not arguments:
+        raise click.UsageError("name at least one SYMBOL, or give --symbols-file.")
+    _refuse_vendor_source(ctx, "factor", what="factor data")
+    require_source_credentials(ctx, "db")
+    securities = _mc_securities(ctx, arguments)
+    panel, logger = _factor_read(
+        ctx,
+        "specific",
+        verbose,
+        model=model,
+        security_ids=[sid for _, sid in securities],
+        start_date=start_date,
+        end_date=end_date,
+        # Sent only when asked, so a host on an older release still answers the rest.
+        **({"delisted_only": True} if delisted_only else {}),
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_specific",
+        title="Specific returns",
+        labels={sid: label for label, sid in securities},
+    )
+
+
+@factor.command("covariance")
+@_factor_options
+@click.option(
+    "--date",
+    "day",
+    required=True,
+    metavar="YYYY-MM-DD",
+    help="The matrix in force on this session (the latest on or before it)",
+)
+@click.option("--correlation", is_flag=True, help="The correlation matrix instead")
+@click.pass_context
+def factor_covariance_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    day,
+    correlation,
+):
+    """
+    The factor covariance matrix, labelled, in daily variance units.
+
+    One row per factor, one column per factor, both in position order.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(
+        ctx, "covariance", verbose, model=model, date=day, correlation=correlation
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_correlation" if correlation else "factor_covariance",
+        title="Factor correlation" if correlation else "Factor covariance",
+    )
+
+
+@factor.command("indices")
+@_factor_options
+@click.option(
+    "--factor",
+    "factors",
+    multiple=True,
+    help="Factor codes (repeatable or comma-separated; default: every factor)",
+)
+@click.option("-s", "--start-date", required=True, help="First session (YYYY-MM-DD)")
+@click.option("-e", "--end-date", required=True, help="Last session (YYYY-MM-DD)")
+@click.pass_context
+def factor_indices_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    factors,
+    start_date,
+    end_date,
+):
+    """Factor-mimicking (pure-factor) index levels and returns per session."""
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(
+        ctx,
+        "indices",
+        verbose,
+        model=model,
+        factors=_factor_list(factors),
+        start_date=start_date,
+        end_date=end_date,
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_indices",
+        title="Factor indices",
+        table_columns=["trade_date", "factor_code", "method", "level", "index_return"],
+    )
+
+
+@factor.command("runs")
+@_factor_options
+@click.option("--since", metavar="YYYY-MM-DD", help="Runs ending on or after this day")
+@click.pass_context
+def factor_runs_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output, since
+):
+    """
+    The runs fafnir promoted, oldest first, with their code and configuration.
+
+    Each run's fu version and commit, configuration hash, row counts and status
+    (promoted, or superseded by a later run of the same dates). The input lineage
+    of each run (what fu read) is the operations tier's: `fafnir factor runs`.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _factor_read(ctx, "runs", verbose, model=model, since=since)
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_runs",
+        title="Factor runs",
+        table_columns=[
+            "run_id",
+            "model_name",
+            "model_version",
+            "run_type",
+            "date_from",
+            "date_to",
+            "status",
+            "fu_version",
+        ],
+    )
+
+
+@factor.command("diagnostics")
+@_factor_options
+@click.option("--date", "day", metavar="YYYY-MM-DD", help="The run current that day")
+@click.option("--run", "run_id", metavar="RUN_ID", help="Every row of one run")
+@click.option("--breached", is_flag=True, help="Only diagnostics that breached")
+@click.pass_context
+def factor_diagnostics_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    day,
+    run_id,
+    breached,
+):
+    """
+    Stored diagnostics and their breaches (fu ADR 0008).
+
+    --date: the rows of the run current on that session, dated that day or
+    whole-run. --run: every row of one run.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    if bool(day) == bool(run_id):
+        raise click.UsageError("name --date or --run")
+    panel, logger = _factor_read(
+        ctx,
+        "diagnostics",
+        verbose,
+        model=model,
+        date=day,
+        run_id=run_id,
+        breached_only=breached,
+    )
+    _emit_factor(
+        panel,
+        console=console,
+        output=output,
+        quiet=quiet,
+        logger=logger,
+        default_name="factor_diagnostics",
+        title="Factor diagnostics",
+        table_columns=[
+            "trade_date",
+            "scope",
+            "name",
+            "factor_code",
+            "value",
+            "threshold",
+            "breached",
+        ],
     )
 
 
@@ -3936,6 +5440,12 @@ def macd(
         precision=precision,
         output=output,
     )
+
+
+# `duk macro`: the economic indicators (fafnir ADR 0033 §6), in their own module.
+from duk.macro_cli import macro as _macro_group  # noqa: E402
+
+main.add_command(_macro_group)
 
 
 if __name__ == "__main__":

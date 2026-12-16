@@ -257,7 +257,11 @@ RSYNC_ARGS+=(--exclude '*.partial')
 # filesystem's own lost+found and not some future dump directory named that.
 RSYNC_ARGS+=(--exclude '/lost+found')
 
+# The factor store's copy (backup_dump.sh, factor-store/) is inside BACKUP_DIR,
+# so it travels with the dumps: its files are immutable, so after the first night
+# rsync sends only the new ones.
 echo "==> Copying ${#DUMPS[@]} dump(s) from ${BACKUP_DIR} to ${REMOTE}"
+[[ -d "${BACKUP_DIR}/factor-store" ]] && echo "    with the factor store's copy (factor-store/)"
 [[ -n "${SSH_PORT}" ]] && echo "    over ssh port ${SSH_PORT}"
 [[ "${MIRROR}" == "yes" ]] && echo "    mirroring (--delete): the remote matches local retention"
 [[ "${DRY_RUN}" == "yes" ]] && echo "    DRY RUN -- nothing will be transferred"

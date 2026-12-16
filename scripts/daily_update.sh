@@ -119,6 +119,15 @@ retry_transient() {
 fafnir db ensure-horizon
 
 fmp_night() {
+    # FMP feeds every security it minted, so none of them is frozen (ADR 0020). A
+    # rollback from Sharadar mode with fmp_secondary false leaves the markers `freeze
+    # --unfed` stamped, and the freshness check would go on skipping fed securities:
+    # a feed that broke would raise no stale flag. Clear them first. Most nights
+    # there is nothing to clear, and then it writes nothing. Upkeep, as on the
+    # Sharadar night's fmp_secondary branch: the next night tries again.
+    echo "==> Frozen feeds (FMP feeds them)"
+    upkeep fafnir security thaw --unfed --yes
+
     # Renames FIRST, before the security master reads the screener. A renamed ticker
     # is indistinguishable from a new listing on the screener side, so if the master
     # ran first it would mint a second security_id for a company fafnir already holds
@@ -204,12 +213,17 @@ sharadar_night() {
     secondary=$(fafnir config get fmp_secondary)
     if [ "${secondary}" = "true" ]; then
         echo "==> FMP as secondary (funds, unlinked securities)"
+        # FMP feeds them again: clear the markers `freeze --unfed` stamped.
+        upkeep fafnir security thaw --unfed --yes
         upkeep fafnir ingest tracked --allow-secondary
         upkeep fafnir ingest prices --allow-secondary
         upkeep fafnir ingest actions --allow-secondary
         upkeep fafnir adjust --changed
     else
         echo "==> FMP as secondary: off ([general] fmp_secondary = false)"
+        # Nothing feeds what only FMP fed: mark them frozen, not stale (ADR 0020).
+        # Idempotent; stamps only what is not marked yet.
+        upkeep fafnir security freeze --unfed --yes
     fi
 }
 
@@ -218,6 +232,52 @@ if [ "${PRIMARY}" = "sharadar" ]; then
 else
     fmp_night
 fi
+
+# Treasury rates from FRED, through dismal (ADR 0027). Whichever vendor ran the
+# night: the rates are neither's. Upkeep: a FRED outage or a missing key must not
+# cost the night its marts; the run it leaves, and the rate_stale check, say so.
+# The rates published today describe the last business day, which is what the next
+# session's risk-free return reads.
+echo "==> Treasury rates (FRED)"
+upkeep fafnir ingest rates
+
+# Economic indicators from FRED, through dismal (ADR 0035 §3): the new vintages of
+# every active registered series, from each one's watermark. The release calendar
+# is re-read first, over a window from five weeks back to about a year ahead: FRED
+# lists a release's dates only to the end of the current year, and the checks that
+# expect a release (indicator_release_missed, the report's "expected" column) read
+# the calendar, so it must keep moving with the nights. A date already held stays;
+# nothing is deleted. Upkeep: a FRED outage or a missing key must not cost the night
+# its marts; the runs they leave, indicator_stale and the report's INDICATORS
+# section say so, and the next night resumes from the watermarks.
+echo "==> Economic indicators (FRED)"
+upkeep fafnir indicators calendar --start "$(date -u -d '35 days ago' +%F)" \
+    --end "$(date -u -d '400 days' +%F)"
+upkeep fafnir ingest indicators
+
+# Industry classification from SEC EDGAR filing headers (ADR 0028): the day's
+# index, and the header of each new filing by a known CIK that its quarter does
+# not have yet. Upkeep: an EDGAR outage or a missing [edgar] user_agent must not
+# cost the night its marts; the run it leaves, and classification_stale, say so.
+echo "==> Classification (EDGAR)"
+upkeep fafnir ingest classification --nightly
+
+# The attributes fafnir holds only as of today (exchange, vendor category, trading
+# currency, fund and ETF flags), recorded as they change (ADR 0030), so the history
+# fu's estimation universe cannot read today accrues from the first snapshot on.
+# After the universe steps of the vendor night, so it records the night's state.
+# Upkeep: a failure must not cost the night its marts; attribute_snapshot_stale
+# says so.
+echo "==> Attribute snapshot"
+upkeep fafnir ingest attribute-snapshot
+
+# The factor store's retention (ADR 0026 §7): the files of runs superseded more
+# than 30 days ago, and loaded run artifacts older than [factor]
+# artifact_retention_days. Footers only (--quick): the checksums are `fafnir factor
+# verify`'s, by hand. Upkeep: a store problem must not cost the night its marts;
+# it exits 4, and the nightly dq run's factor_store_register flags it.
+echo "==> Factor store retention"
+upkeep fafnir factor verify --prune-superseded --quick
 
 echo "==> Refresh marts"
 fafnir db refresh-marts

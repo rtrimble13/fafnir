@@ -19,7 +19,7 @@ preconditions.
 | Tier | Checks | What a sweep may do |
 |---|---|---|
 | **Never** | `price_scale_collapse`, `corporate_action_drift`, `symbol_change_conflict`, `price_price_out_of_range`, `price_subresolution_price`, `security_duplicate_identity`, `dorq_scale_shift`, `dorq_split_without_jump`, `dorq_split_double_applied`, `dorq_statement_key` | Report only. Never propose a `dq resolve`, whatever the evidence looks like. |
-| **Repair-first** | `adjustment_failed`, `dividend_no_prior_close`, `stale` (live name), `price_missing_or_nonnumeric_ohlc` (systematic), `security_missing_classification`, `security_delisting_contradicted` (the repair is `security venue-transfer` or `security delist`, which close it; never a resolve), `price_restatement_conflict` (probe, then the explicit re-fetch of the side that is right, which resolves it; or accept a vendor that keeps restating), `price_split_scale_mismatch` (a quarantine: re-fetch once the vendor serves the raw bar), `split_duplicate_suspect` (`actions delete` the row the closes do not move on), `tracked_symbol_delisted` (the repair is `security venue-transfer` or `track rm`), `vendor_xref_unmatched` and `vendor_xref_ambiguous` (the repair is a fold or a manual link; the next `vendor link` resolves them), `vendor_history_disagrees` (the repair is the correction from Sharadar, #75; or a `vendor link reject` when the link is wrong), `vendor_history_overlap` (the repair is a mint and a `split-history`, or a link; the next `vendor overlap` resolves it), `sharadar_split_ratio_mismatch` (the repair is the missing split as an `actions add`, then `adjust`), and every other `dorq_*` check at `error` | Propose the *repair*. Resolve only after the repair ran and the condition is verifiably gone. |
+| **Repair-first** | `adjustment_failed`, `dividend_no_prior_close`, `stale` (live name), `price_missing_or_nonnumeric_ohlc` (systematic), `security_missing_classification`, `security_delisting_contradicted` (the repair is `security venue-transfer` or `security delist`, which close it; never a resolve), `price_restatement_conflict` (probe, then the explicit re-fetch of the side that is right, which resolves it; or accept a vendor that keeps restating), `price_split_scale_mismatch` (a quarantine: re-fetch once the vendor serves the raw bar), `split_duplicate_suspect` (`actions delete` the row the closes do not move on), `tracked_symbol_delisted` (the repair is `security venue-transfer` or `track rm`), `vendor_xref_unmatched` and `vendor_xref_ambiguous` (the repair is a fold or a manual link; the next `vendor link` resolves them), `vendor_history_disagrees` (the repair is the correction from Sharadar, #75; or a `vendor link reject` when the link is wrong), `vendor_history_overlap` (the repair is a mint and a `split-history`, or a link; the next `vendor overlap` resolves it), `sharadar_split_ratio_mismatch` (the repair is the missing split as an `actions add`, then `adjust`), `dividend_split_basis_suspect` (the repair is the dividend restated per post-split share, or deleted when it never went ex), and every other `dorq_*` check at `error` | Propose the *repair*. Resolve only after the repair ran and the condition is verifiably gone. |
 | **Judgement** | `gap`, `outlier`, `stale` (delisted/fund), `dividend_exceeds_price`, `split_invalid`, `dividend_invalid`, `adjustment_factor_extreme`, `security_company_name_drift`, `security_inactive_but_trading`, `tracked_symbol_unknown_to_source`, `dorq_*` at `warn` | May be proposed for resolve, **only** when its precondition below is met and the evidence is in the note. |
 
 A `stale` flag on a name `fafnir source vendor-gaps` lists is **report only**: the
@@ -365,6 +365,49 @@ dry-run against a prediction computed from its id file and approved before it ra
    file and build the command from the file; never retype dates.
 
 ---
+
+## Approved plans
+
+Once the operator has approved a plan, asking again for each command the plan
+needs is not care, it is latency: on 2026-11-10 three of the day's round trips were
+"may I run the step you already said yes to". An approval covers the plan, not
+every keystroke.
+
+**What makes a plan approvable.** It names its steps, each with the predicted
+dry-run count (or the exact rows it changes), in the order they run, and says what
+each step leaves behind. "Yes", "go ahead" or "run the plan" against that text is
+the approval. A plan is a sweep's batches, a repair with its follow-on closures, or
+both.
+
+**What the approval covers:**
+
+- each named step: its dry run and its real command, in one turn, when the dry
+  run's count equals the prediction;
+- the step's **mechanical consequences**: the recheck that closes what a repair
+  settled, a follow-on dry run that only exists after the previous step ran
+  (SKILL.md, "A step whose dry run exists only after the previous step ran"),
+  the SQL verification of every effect (standing rule 10), the memory note;
+- a **fallback the plan named** ("if Sharadar's row is suppressed by the override,
+  an operator 1:15 row").
+
+**What it never covers**, and still stops and asks:
+
+- a security, check or date the plan did not name;
+- anything in the **Never** tier (report only), and `vendor link accept` or
+  `reject` (standing rule 12), and the operator commands (standing rule 6);
+- a dry run whose count differs from the prediction, or whose shape differs from
+  what the plan described (blockers, a different security, an unexpected
+  `No stored bar`): that stops the step and every step after it, and the report
+  shows both outputs. This holds in every mode;
+- a repair whose dry run reveals something the plan did not know (a second
+  issuer on the row, a split the plan did not mention).
+
+The approval of a plan **lifts the batch caps for that plan**, as operator-directed
+mode does for a named scope: the operator has taken the decision the caps protect.
+Everything else about a batch stands: one cause, one note, `--by claude`,
+`--per-flag` or `--by-rule`, verification in SQL before it is reported. A standing
+approval ("run the plan" given before the dry runs exist) is a yes to the counts
+stated, not to whatever the dry runs then show.
 
 ## Operator-directed bulk mode
 

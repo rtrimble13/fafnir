@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Iterable, NamedTuple, Optional, Sequence
 
 import psycopg
@@ -945,8 +946,13 @@ def periods_closed_by_delisting(
     """The ticker periods :func:`mark_delisted` closed on this security.
 
     It closes every open period at ``GREATEST(valid_from, delisted_date)``, so a
-    period ending there is one of them -- provided it is still the ticker's latest
-    period, which a later issuer re-listing the ticker would have superseded.
+    period ending there is one of them -- provided no period of the ticker starts
+    on or after that end, which is what a later issuer re-listing the ticker (or
+    this row taking it again) would leave.
+
+    Not "the ticker's latest ``valid_from``" (#390): FMP's rows start their period at
+    1900-01-01, so an older issuer's period on the same ticker -- a Sharadar-minted
+    row ended years before -- starts later and would hide the period it closed.
     """
     return db.fetchall(
         """
@@ -954,8 +960,11 @@ def periods_closed_by_delisting(
           FROM core.symbol_xref x
          WHERE x.security_id = %s
            AND x.valid_to = GREATEST(x.valid_from, %s::date)
-           AND x.valid_from = (SELECT max(y.valid_from) FROM core.symbol_xref y
-                                WHERE y.symbol = x.symbol)
+           AND NOT EXISTS (SELECT 1 FROM core.symbol_xref y
+                            WHERE y.symbol = x.symbol
+                              AND y.valid_from >= x.valid_to
+                              AND (y.security_id, y.valid_from)
+                                  <> (x.security_id, x.valid_from))
          ORDER BY x.symbol, x.valid_from
         """,
         (security_id, delisted_date),
@@ -1089,7 +1098,7 @@ def vendor_master_row(
     return db.fetchone(
         """
         SELECT vendor_key, vendor_table, ticker, name, exchange, is_delisted,
-               first_price_date, last_price_date, cik
+               first_price_date, last_price_date, cik, related_tickers
           FROM core.vendor_security
          WHERE vendor = %s AND vendor_key = %s AND vendor_table = ANY(%s)
          ORDER BY vendor_table
@@ -1477,6 +1486,54 @@ def compare_securities(db: Database, *, survivor_id: int, victim_id: int) -> Mer
     )
 
 
+#: The ``ops.ingestion_run`` endpoint (source ``operator``) of the record a merge
+#: that moves bars leaves (:func:`record_bars_merged`).
+MERGE_BARS_ENDPOINT = "security-merge-bars"
+
+
+def record_bars_merged(
+    db: Database,
+    *,
+    survivor_id: int,
+    victim_id: int,
+    bars: int,
+    first_date: Optional[date],
+) -> int:
+    """Record that a merge moved ``bars`` of ``victim_id``'s bars, from
+    ``first_date``, onto ``survivor_id``: an ``ops.ingestion_run`` row (source
+    ``operator``, endpoint :data:`MERGE_BARS_ENDPOINT`), written in the merge's own
+    transaction, so it stands or falls with it.
+
+    The moved bars keep their ``loaded_at`` and ``ingestion_run_id``, which say when
+    and by which load they were fetched. That leaves the merge itself undated, and
+    dorq's nightly history pass (:func:`fafnir.dq.dorq.rewritten`) reads this row to
+    judge the survivor's history again. Returns the run's id."""
+    return int(
+        db.fetchval(
+            """
+            INSERT INTO ops.ingestion_run
+                (source, endpoint, params, window_from, rows_inserted, status,
+                 started_at, finished_at)
+            VALUES ('operator', %s, %s::jsonb, %s, %s, 'success', now(), now())
+            RETURNING ingestion_run_id
+            """,
+            (
+                MERGE_BARS_ENDPOINT,
+                json.dumps(
+                    {
+                        "survivor_id": survivor_id,
+                        "victim_id": victim_id,
+                        "bars": bars,
+                        "first_date": first_date.isoformat() if first_date else None,
+                    }
+                ),
+                first_date,
+                bars,
+            ),
+        )
+    )
+
+
 class MergeReport(NamedTuple):
     """What a completed merge actually moved."""
 
@@ -1545,6 +1602,18 @@ def merge_security(
     # rows hold keeps the survivor's copy, and the guard has already established
     # the two copies say the same thing.
     only = "" if victim_dates is None else "AND trade_date = ANY(%s)"
+    dates_arg = () if victim_dates is None else (list(victim_dates),)
+    # The first session the survivor gains, for the record below.
+    first_moved = db.fetchval(
+        f"""
+        SELECT min(v.trade_date) FROM core.daily_price v
+         WHERE v.security_id = %s {only.replace("trade_date", "v.trade_date")}
+           AND NOT EXISTS (SELECT 1 FROM core.daily_price s
+                            WHERE s.security_id = %s
+                              AND s.trade_date = v.trade_date)
+        """,
+        (victim_id,) + dates_arg + (survivor_id,),
+    )
     bars_moved = db.execute(
         f"""
         INSERT INTO core.daily_price
@@ -1555,10 +1624,17 @@ def merge_security(
           FROM core.daily_price WHERE security_id = %s {only}
         ON CONFLICT (security_id, trade_date) DO NOTHING
         """,
-        (survivor_id, victim_id)
-        + (() if victim_dates is None else (list(victim_dates),)),
+        (survivor_id, victim_id) + dates_arg,
     )
     db.execute("DELETE FROM core.daily_price WHERE security_id = %s", (victim_id,))
+    if bars_moved:
+        record_bars_merged(
+            db,
+            survivor_id=survivor_id,
+            victim_id=victim_id,
+            bars=bars_moved,
+            first_date=first_moved,
+        )
 
     actions_dropped = 0
     if actions_before is not None:
@@ -1567,9 +1643,11 @@ def merge_security(
             "AND ex_date >= %s",
             (victim_id, actions_before),
         )
-    # Corporate actions carry UNIQUE (security_id, action_type, ex_date), so the
-    # victim's duplicates of actions the survivor already has must go before the
-    # repoint rather than aborting it.
+    # The victim's actions on a date where the survivor already has one of that type
+    # go before the repoint: the survivor's history wins on the date. Matched without
+    # the kind (the key since 0070, #392): a victim's spin factor beside a survivor's
+    # share split could be a second copy of a spin-off the survivor's row already
+    # folds in, and that is an operator's call, not a merge's.
     actions_dropped += db.execute(
         """
         DELETE FROM core.corporate_action v
@@ -3071,7 +3149,9 @@ def upsert_corporate_action(
     reports 0 rows and leaves `loaded_at` / `ingestion_run_id` alone, which is what
     makes "this run touched these securities" a true statement rather than "this
     run looked at these securities". A row is compared on its mutable columns only;
-    the three identity columns are the conflict key and cannot differ.
+    the key columns cannot differ. An ex-date that holds a share split and a spin
+    factor (0070, #392) is written on the writer's own row there, or else on the
+    share split.
 
     ``ingestion_run_id`` is updated too (it was not before), so it names the run
     that last *changed* the row -- the question anyone reading lineage is asking.
@@ -3107,14 +3187,19 @@ def upsert_corporate_action(
     ):
         tally("skipped_suppressed")
         return False
+    # The row this write lands on. An ex-date can hold a share split and a spin
+    # factor (0070, #392): a writer revises the row its own source holds there, and
+    # otherwise meets the share split, never an operator's spin factor beside it.
     existing = db.fetchone(
         f"""
         SELECT corporate_action_id, source, ingestion_run_id, loaded_at,
                {", ".join(_ACTION_VALUES)}
           FROM core.corporate_action
          WHERE security_id = %s AND action_type = %s AND ex_date = %s
+         ORDER BY source = %s DESC, split_kind = %s DESC
+         LIMIT 1
         """,
-        (security_id, action_type, ex_date),
+        (security_id, action_type, ex_date, source, SPLIT_KIND_SHARES),
     )
     if existing is not None and existing["source"] != source:
         differs = db.fetchval(
@@ -3160,6 +3245,29 @@ def upsert_corporate_action(
         if replaced:
             tally("corrected")
         return replaced > 0
+    if existing is not None:
+        # The writer's own row: revised in place, whatever its kind (a vendor's
+        # revision of a row marked spin_factor keeps the mark, 0048), and only when
+        # a value moved, so an unchanged reload reports nothing.
+        return (
+            db.execute(
+                f"""
+            UPDATE core.corporate_action
+               SET {", ".join(f"{f} = %s" for f in _ACTION_VALUES)},
+                   ingestion_run_id = %s, loaded_at = now()
+             WHERE corporate_action_id = %s
+               AND ({", ".join(_ACTION_VALUES)}) IS DISTINCT FROM
+                   ({", ".join(f"%s::{t}" for t in _ACTION_TYPES)})
+            """,
+                (
+                    *(values[f] for f in _ACTION_VALUES),
+                    ingestion_run_id,
+                    existing["corporate_action_id"],
+                    *(values[f] for f in _ACTION_VALUES),
+                ),
+            )
+            > 0
+        )
     return (
         db.execute(
             """
@@ -3168,32 +3276,7 @@ def upsert_corporate_action(
              declaration_date, split_numerator, split_denominator, dividend_amount,
              currency, source, ingestion_run_id, loaded_at)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
-        ON CONFLICT (security_id, action_type, ex_date) DO UPDATE SET
-            record_date = EXCLUDED.record_date,
-            payment_date = EXCLUDED.payment_date,
-            declaration_date = EXCLUDED.declaration_date,
-            split_numerator = EXCLUDED.split_numerator,
-            split_denominator = EXCLUDED.split_denominator,
-            dividend_amount = EXCLUDED.dividend_amount,
-            currency = EXCLUDED.currency,
-            ingestion_run_id = EXCLUDED.ingestion_run_id,
-            loaded_at = now()
-        WHERE core.corporate_action.source = EXCLUDED.source
-          AND (core.corporate_action.record_date,
-               core.corporate_action.payment_date,
-               core.corporate_action.declaration_date,
-               core.corporate_action.split_numerator,
-               core.corporate_action.split_denominator,
-               core.corporate_action.dividend_amount,
-               core.corporate_action.currency)
-              IS DISTINCT FROM
-              (EXCLUDED.record_date,
-               EXCLUDED.payment_date,
-               EXCLUDED.declaration_date,
-               EXCLUDED.split_numerator,
-               EXCLUDED.split_denominator,
-               EXCLUDED.dividend_amount,
-               EXCLUDED.currency)
+        ON CONFLICT (security_id, action_type, ex_date, split_kind) DO NOTHING
         """,
             (
                 security_id,
@@ -3331,7 +3414,7 @@ def corporate_actions_for(db: Database, security_id: int) -> list[dict]:
     return db.fetchall(
         """
         SELECT action_type, ex_date, split_numerator, split_denominator,
-               dividend_amount, source
+               dividend_amount, source, split_kind
         FROM core.corporate_action
         WHERE security_id = %s
         ORDER BY ex_date ASC
@@ -3370,6 +3453,17 @@ def delete_corporate_action(
 # ---------------------------------------------------------------------------
 
 OPERATOR_SOURCE = "operator"
+
+#: What a split row is (core.corporate_action.split_kind, migration 0048, #283): a
+#: share split, or a spin-off's total-return factor stored as a split
+#: (spin-as-split, #282), which the price factors read and the share counts and
+#: adjusted volume do not.
+SPLIT_KIND_SHARES = "shares"
+SPLIT_KIND_SPIN = "spin_factor"
+SPLIT_KINDS = (SPLIT_KIND_SHARES, SPLIT_KIND_SPIN)
+#: Why a row's kind changed (ops.split_kind_change.basis): by hand; the operator's
+#: add names a spin-off; Sharadar's ACTIONS has a spin-off on the ex-date.
+SPLIT_KIND_BASES = ("operator", "operator_note", "sharadar_spinoff")
 
 #: Why an operator edit was made (ops.operator_override.reason, migration 0028).
 #: Only a ``data_error`` override is a statement that the vendor's row was wrong,
@@ -3451,7 +3545,7 @@ def corporate_action_by_id(db: Database, corporate_action_id: int) -> Optional[d
                ca.action_type, ca.ex_date, ca.record_date, ca.payment_date,
                ca.declaration_date, ca.split_numerator, ca.split_denominator,
                ca.dividend_amount, ca.currency, ca.source, ca.ingestion_run_id,
-               ca.loaded_at
+               ca.loaded_at, ca.split_kind
           FROM core.corporate_action ca
           JOIN core.security s USING (security_id)
          WHERE ca.corporate_action_id = %s
@@ -3461,16 +3555,27 @@ def corporate_action_by_id(db: Database, corporate_action_id: int) -> Optional[d
 
 
 def corporate_action_at(
-    db: Database, *, security_id: int, action_type: str, ex_date: date
+    db: Database,
+    *,
+    security_id: int,
+    action_type: str,
+    ex_date: date,
+    split_kind: Optional[str] = None,
 ) -> Optional[dict]:
+    """The action at a key, or None. An ex-date can hold a share split and a spin
+    factor (0070, #392): ``split_kind`` picks one, and without it the share split
+    comes first."""
     return db.fetchone(
         """
         SELECT corporate_action_id, action_type, ex_date, split_numerator,
-               split_denominator, dividend_amount, source
+               split_denominator, dividend_amount, source, split_kind
           FROM core.corporate_action
          WHERE security_id = %s AND action_type = %s AND ex_date = %s
+           AND (%s::text IS NULL OR split_kind = %s::text)
+         ORDER BY split_kind = 'shares' DESC
+         LIMIT 1
         """,
-        (security_id, action_type, ex_date),
+        (security_id, action_type, ex_date, split_kind, split_kind),
     )
 
 
@@ -3496,7 +3601,8 @@ def list_corporate_actions(
     return db.fetchall(
         f"""
         SELECT corporate_action_id, action_type, ex_date, split_numerator,
-               split_denominator, dividend_amount, currency, source, loaded_at
+               split_denominator, dividend_amount, currency, source, loaded_at,
+               split_kind
           FROM core.corporate_action
          WHERE {' AND '.join(clauses)}
          ORDER BY ex_date, action_type
@@ -3518,6 +3624,333 @@ _SPLIT_OF_ANOTHER_VENDOR = """
         false
     )
 """
+
+
+def set_split_kind(
+    db: Database,
+    *,
+    corporate_action_id: int,
+    kind: str,
+    basis: str,
+    note: str,
+    created_by: str,
+    evidence: Optional[dict] = None,
+) -> Optional[int]:
+    """Mark a split row a spin factor or a share split (#283), and record the change
+    in ``ops.split_kind_change``. Returns the change id, or None when the row is
+    already of that kind (nothing changes, nothing is recorded).
+
+    Only the kind changes: the ratio, the source and the load lineage stay, so the
+    reconciliation and the loaders see the row they wrote. Does not recompute the
+    adjustment factors: the caller does, once per security.
+    """
+    import json
+
+    if kind not in SPLIT_KINDS:
+        raise OverrideRefused(f"Unknown split kind {kind!r}.")
+    if basis not in SPLIT_KIND_BASES:
+        raise OverrideRefused(f"Unknown basis {basis!r}.")
+    if not (note or "").strip():
+        raise OverrideRefused("A change of kind needs a note: it is the record.")
+    row = corporate_action_by_id(db, corporate_action_id)
+    if row is None:
+        raise OverrideRefused(f"No corporate action {corporate_action_id}.")
+    if row["action_type"] != "split":
+        raise OverrideRefused(
+            f"Corporate action {corporate_action_id} is a {row['action_type']}: only "
+            "a split has a kind."
+        )
+    if row["split_kind"] == kind:
+        return None
+    db.execute(
+        "UPDATE core.corporate_action SET split_kind = %s"
+        " WHERE corporate_action_id = %s",
+        (kind, corporate_action_id),
+    )
+    return int(
+        db.fetchval(
+            """
+            INSERT INTO ops.split_kind_change
+                (corporate_action_id, security_id, ex_date, split_numerator,
+                 split_denominator, source, old_kind, new_kind, basis, evidence,
+                 note, created_by)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            RETURNING change_id
+            """,
+            (
+                corporate_action_id,
+                row["security_id"],
+                row["ex_date"],
+                row["split_numerator"],
+                row["split_denominator"],
+                row["source"],
+                row["split_kind"],
+                kind,
+                basis,
+                json.dumps(evidence or {}, default=str),
+                note,
+                created_by,
+            ),
+        )
+    )
+
+
+def split_kind_changes(
+    db: Database, *, security_id: Optional[int] = None, limit: int = 0
+) -> list[dict]:
+    """The record of split kinds changed, newest first."""
+    where = "WHERE security_id = %s" if security_id is not None else ""
+    lim = f"LIMIT {int(limit)}" if limit else ""
+    return db.fetchall(
+        f"""
+        SELECT change_id, corporate_action_id, security_id, ex_date, split_numerator,
+               split_denominator, source, old_kind, new_kind, basis, evidence, note,
+               created_by, created_at
+          FROM ops.split_kind_change
+          {where}
+         ORDER BY change_id DESC
+          {lim}
+        """,
+        [security_id] if security_id is not None else [],
+    )
+
+
+#: Sharadar's ACTIONS names for a spin-off on the parent's ticker. The spun-off
+#: company's own row (``spunofffrom``) is not one: no split of the child is a spin
+#: factor.
+SPINOFF_ACTIONS = ("spinoff", "spinoffdividend")
+#: An operator's add whose note matches this names a spin-off (#282's repairs: HON,
+#: NVRI, CTVA, VHI).
+SPIN_NOTE_PATTERN = r"spin|spun"
+#: A spin-off event this many calendar days from a split's ex-date is shown beside
+#: the split for the operator to judge; only the same date marks it.
+SPIN_EVENT_NEAR_DAYS = 7
+#: The shape #283 counted candidates by: a ratio with a side of 1,000 or more. An
+#: upper bound on the spin factors: odd real splits and stock dividends have it too.
+SPIN_SHAPE_MIN = 1000
+#: A reverse ratio whose sides, in lowest terms, are both at most this is a round
+#: share consolidation (1:2, 1:3, 2:5), not a vendor's arithmetic (#384).
+SPIN_ROUND_SIDE_MAX = 10
+#: Why a candidate on a spin-off's ex-date is not marked (#384). A spin factor's
+#: ratio is (P_ex + value) / P_ex, above 1: the price falls by what was spun off.
+#: A ratio below 1 is a share consolidation, so the row is the date's share split
+#: (``reverse_split``: EXPE 1:2 and TripAdvisor, SBRA 1:3, ENOV 1:3 and ESAB), or a
+#: vendor's product of a consolidation and the spin factor (``combined``: MSI
+#: 400:1617, LDOS 81:200, HLT 250:513, DD 189:400), which an operator splits into a
+#: share split and a spin factor on the same date (0070, #392).
+SPIN_REASON_REVERSE = "reverse_split"
+SPIN_REASON_COMBINED = "combined"
+
+
+def _reverse_ratio_reason(numerator, denominator) -> Optional[str]:
+    """:data:`SPIN_REASON_REVERSE` or :data:`SPIN_REASON_COMBINED` for a ratio
+    below 1, None for any other."""
+    try:
+        ratio = Fraction(Decimal(numerator)) / Fraction(Decimal(denominator))
+    except (TypeError, ArithmeticError, ValueError):
+        return None
+    if ratio <= 0 or ratio >= 1:
+        return None
+    if max(ratio.numerator, ratio.denominator) <= SPIN_ROUND_SIDE_MAX:
+        return SPIN_REASON_REVERSE
+    return SPIN_REASON_COMBINED
+
+
+def spin_factor_candidates(
+    db: Database, *, security_id: Optional[int] = None
+) -> list[dict]:
+    """The share splits that may be spin factors (#283), each with ``basis``: the
+    rule that marks it, or None for one left for an operator to classify.
+
+    - ``operator_note``: an operator row whose active add's note names a spin-off.
+    - ``sharadar_spinoff``: an FMP row on the ex-date of a spin-off in Sharadar's
+      ACTIONS (``core.vendor_security_event``, :data:`SPINOFF_ACTIONS`) of a key
+      linked to the security, open or closed, whose ratio is above 1, as a spin
+      factor's is. One below 1 is a share consolidation on the spin-off's date
+      (#384) and is left for an operator, with ``reason`` saying which kind
+      (:data:`SPIN_REASON_REVERSE`, :data:`SPIN_REASON_COMBINED`).
+    - None: any other split with a side of :data:`SPIN_SHAPE_MIN` or more, or with a
+      spin-off within :data:`SPIN_EVENT_NEAR_DAYS`: an odd split, a stock dividend,
+      or a spin factor no rule can tell.
+
+    Each row has ``event`` (the nearest spin-off event, or None), ``noted`` (the
+    add override's id and note, or None), ``reason`` (above, or None) and
+    ``dividend_same_day``: a cash dividend on the ex-date, the one case whose
+    adjusted prices a marking moves (the dividend is no longer re-based by the
+    ratio). Rows already marked are not candidates, and neither is a row whose kind
+    an operator set (``actions kind``, basis ``operator``): that decision is final,
+    so no later run undoes it (#384).
+    """
+    rows = db.fetchall(
+        """
+        WITH splits AS (
+            SELECT ca.corporate_action_id, ca.security_id, s.primary_symbol,
+                   ca.ex_date, ca.split_numerator, ca.split_denominator, ca.source
+              FROM core.corporate_action ca
+              JOIN core.security s USING (security_id)
+             WHERE ca.action_type = 'split' AND ca.split_kind = %(shares)s
+               AND (%(sid)s::bigint IS NULL OR ca.security_id = %(sid)s::bigint)
+               -- An operator's `actions kind` is final (#384).
+               AND NOT EXISTS (SELECT 1 FROM ops.split_kind_change k
+                                WHERE k.corporate_action_id = ca.corporate_action_id
+                                  AND k.basis = 'operator')
+        ),
+        spin AS (
+            SELECT DISTINCT ON (x.corporate_action_id)
+                   x.corporate_action_id, e.event_date, e.action, e.ticker,
+                   e.contra_ticker, e.contra_name, e.value, e.vendor_key
+              FROM splits x
+              JOIN core.security_vendor_xref l
+                ON l.security_id = x.security_id AND l.vendor = 'sharadar'
+              JOIN core.vendor_security_event e
+                ON e.vendor = 'sharadar' AND e.vendor_key = l.vendor_key
+               AND e.action = ANY(%(actions)s::text[])
+               AND e.event_date BETWEEN x.ex_date - %(near)s AND x.ex_date + %(near)s
+             ORDER BY x.corporate_action_id, abs(e.event_date - x.ex_date),
+                      e.event_date, e.action
+        ),
+        noted AS (
+            SELECT DISTINCT ON (x.corporate_action_id)
+                   x.corporate_action_id, o.override_id, o.note
+              FROM splits x
+              JOIN ops.operator_override o
+                ON o.security_id = x.security_id AND o.target = 'corporate_action'
+               AND o.action_type = 'split' AND o.key_date = x.ex_date
+               AND o.operation = 'add' AND o.revoked_at IS NULL
+             WHERE x.source = %(operator)s AND o.note ~* %(pattern)s
+             ORDER BY x.corporate_action_id, o.override_id DESC
+        )
+        SELECT x.*,
+               sp.event_date, sp.action AS event_action, sp.ticker AS event_ticker,
+               sp.contra_ticker, sp.contra_name, sp.value AS event_value,
+               sp.vendor_key AS event_vendor_key,
+               n.override_id, n.note AS override_note,
+               EXISTS (SELECT 1 FROM core.corporate_action d
+                        WHERE d.security_id = x.security_id
+                          AND d.action_type = 'dividend'
+                          AND d.ex_date = x.ex_date) AS dividend_same_day
+          FROM splits x
+          LEFT JOIN spin sp USING (corporate_action_id)
+          LEFT JOIN noted n USING (corporate_action_id)
+         WHERE sp.corporate_action_id IS NOT NULL
+            OR n.corporate_action_id IS NOT NULL
+            OR x.split_numerator >= %(shape)s OR x.split_denominator >= %(shape)s
+         ORDER BY x.security_id, x.ex_date
+        """,
+        {
+            "shares": SPLIT_KIND_SHARES,
+            "sid": security_id,
+            "actions": list(SPINOFF_ACTIONS),
+            "near": SPIN_EVENT_NEAR_DAYS,
+            "operator": OPERATOR_SOURCE,
+            "pattern": SPIN_NOTE_PATTERN,
+            "shape": SPIN_SHAPE_MIN,
+        },
+    )
+    out = []
+    for r in rows:
+        event = (
+            {
+                "event_date": r["event_date"],
+                "action": r["event_action"],
+                "ticker": r["event_ticker"],
+                "contra_ticker": r["contra_ticker"],
+                "contra_name": r["contra_name"],
+                "value": r["event_value"],
+                "vendor_key": r["event_vendor_key"],
+            }
+            if r["event_date"] is not None
+            else None
+        )
+        noted = (
+            {"override_id": r["override_id"], "note": r["override_note"]}
+            if r["override_id"] is not None
+            else None
+        )
+        reason = None
+        if noted is not None:
+            basis = "operator_note"
+        elif (
+            event is not None
+            and event["event_date"] == r["ex_date"]
+            and r["source"] == "fmp"
+        ):
+            reason = _reverse_ratio_reason(r["split_numerator"], r["split_denominator"])
+            basis = "sharadar_spinoff" if reason is None else None
+        else:
+            basis = None
+        out.append(
+            {
+                "corporate_action_id": r["corporate_action_id"],
+                "security_id": r["security_id"],
+                "primary_symbol": r["primary_symbol"],
+                "ex_date": r["ex_date"],
+                "split_numerator": r["split_numerator"],
+                "split_denominator": r["split_denominator"],
+                "source": r["source"],
+                "basis": basis,
+                "reason": reason,
+                "event": event,
+                "noted": noted,
+                "dividend_same_day": bool(r["dividend_same_day"]),
+            }
+        )
+    return out
+
+
+def spin_factors_to_recheck(
+    db: Database, *, security_id: Optional[int] = None
+) -> list[dict]:
+    """Rows ``actions mark-spins`` marked spin_factor (basis ``sharadar_spinoff``)
+    whose ratio is below 1: a share consolidation on the spin-off's date, which the
+    rule marks no longer (#384). Each has ``reason``
+    (:data:`SPIN_REASON_REVERSE`, :data:`SPIN_REASON_COMBINED`) and ``change_id``,
+    the marking's. A row an operator has since set by hand is not listed.
+
+    The repair is an operator's: ``actions kind --shares`` for the row, and for a
+    spin-off whose value the row does not carry, ``actions add --spin-factor`` on
+    the same date (#392).
+    """
+    rows = db.fetchall(
+        """
+        SELECT DISTINCT ON (ca.corporate_action_id)
+               ca.corporate_action_id, ca.security_id, s.primary_symbol, ca.ex_date,
+               ca.split_numerator, ca.split_denominator, ca.source,
+               k.change_id, k.basis
+          FROM core.corporate_action ca
+          JOIN core.security s USING (security_id)
+          JOIN ops.split_kind_change k USING (corporate_action_id)
+         WHERE ca.action_type = 'split' AND ca.split_kind = %(spin)s
+           AND ca.split_numerator < ca.split_denominator
+           AND (%(sid)s::bigint IS NULL OR ca.security_id = %(sid)s::bigint)
+         ORDER BY ca.corporate_action_id, k.change_id DESC
+        """,
+        {"spin": SPLIT_KIND_SPIN, "sid": security_id},
+    )
+    out = []
+    for r in rows:
+        if r["basis"] != "sharadar_spinoff":
+            continue  # the latest change is an operator's, or a note's
+        reason = _reverse_ratio_reason(r["split_numerator"], r["split_denominator"])
+        if reason is None:
+            continue
+        out.append(
+            {
+                k: r[k]
+                for k in (
+                    "corporate_action_id",
+                    "security_id",
+                    "primary_symbol",
+                    "ex_date",
+                    "split_numerator",
+                    "split_denominator",
+                    "source",
+                    "change_id",
+                )
+            }
+            | {"reason": reason}
+        )
+    return sorted(out, key=lambda r: (r["security_id"], r["ex_date"]))
 
 
 def suppressed_action_keys(
@@ -3675,14 +4108,21 @@ def add_operator_action(
     created_by: str,
     detail_extra: Optional[dict] = None,
     reason: str = DEFAULT_OVERRIDE_REASON,
+    split_kind: str = SPLIT_KIND_SHARES,
 ) -> tuple[int, int]:
     """Write a corporate action the feed has wrong or missing.
 
     Returns ``(corporate_action_id, override_id)``. Refuses a key that already holds
-    a row -- delete that one first, so the record says what was replaced -- and a
+    a row of the same kind -- delete that one first, so the record says what was
+    replaced; a spin factor beside the date's share split is no clash (#392) -- and a
     future ex-date, for the reason the loader refuses one (see the module docstring of
-    fafnir.ingest.corporate_actions).
+    fafnir.ingest.corporate_actions). ``split_kind`` is a split's
+    (:data:`SPLIT_KINDS`): ``spin_factor`` for a spin-off stored as a split.
     """
+    if split_kind not in SPLIT_KINDS:
+        raise OverrideRefused(f"Unknown split kind {split_kind!r}.")
+    if split_kind != SPLIT_KIND_SHARES and action_type != "split":
+        raise OverrideRefused("Only a split can be a spin factor.")
     if action_type == "split":
         if not (
             split_numerator
@@ -3703,22 +4143,36 @@ def add_operator_action(
             f"{ex_date} is in the future. A future ex-date back-adjusts today's "
             "prices for an event that has not happened; add it once it has gone ex."
         )
+    # A share split and a spin factor may share an ex-date (0070, #392): only a row
+    # of the same kind is in the way.
     existing = corporate_action_at(
-        db, security_id=security_id, action_type=action_type, ex_date=ex_date
+        db,
+        security_id=security_id,
+        action_type=action_type,
+        ex_date=ex_date,
+        split_kind=split_kind,
     )
     if existing is not None:
+        what = "spin factor" if split_kind == SPLIT_KIND_SPIN else action_type
         raise OverrideRefused(
-            f"Security {security_id} already has a {action_type} on {ex_date} "
+            f"Security {security_id} already has a {what} on {ex_date} "
             f"(corporate action {existing['corporate_action_id']}, source "
-            f"{existing['source']}). Delete it first with `fafnir actions delete`."
+            f"{existing['source']}). Delete it first with `fafnir actions delete`"
+            + (
+                ", or mark it a share split with `fafnir actions kind --shares` if "
+                "it is the date's share change."
+                if split_kind == SPLIT_KIND_SPIN
+                else "."
+            )
         )
     action_id = int(
         db.fetchval(
             """
             INSERT INTO core.corporate_action
                 (security_id, action_type, ex_date, split_numerator,
-                 split_denominator, dividend_amount, currency, source, loaded_at)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s, now())
+                 split_denominator, dividend_amount, currency, source, split_kind,
+                 loaded_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
             RETURNING corporate_action_id
             """,
             (
@@ -3730,6 +4184,7 @@ def add_operator_action(
                 dividend_amount,
                 currency,
                 OPERATOR_SOURCE,
+                split_kind,
             ),
         )
     )
@@ -3748,6 +4203,7 @@ def add_operator_action(
                     "split_denominator": split_denominator,
                     "dividend_amount": dividend_amount,
                     "currency": currency,
+                    "split_kind": split_kind,
                 }
             ),
             **(detail_extra or {}),
@@ -3794,6 +4250,7 @@ def redate_operator_action(
         security_id=row["security_id"],
         action_type=row["action_type"],
         ex_date=new_ex_date,
+        split_kind=row["split_kind"],
     )
     if clash is not None:
         raise OverrideRefused(
@@ -3826,6 +4283,7 @@ def redate_operator_action(
             "redated_from_override": delete_id,
         },
         reason=reason,
+        split_kind=row["split_kind"],
     )
     db.execute(
         "UPDATE ops.operator_override SET detail = detail || %s WHERE override_id = %s",
@@ -3899,7 +4357,10 @@ def delete_operator_bars(
 # ---------------------------------------------------------------------------
 # Bar transforms: `fafnir prices shift|rescale` (migration 0026)
 # ---------------------------------------------------------------------------
-PRICE_TRANSFORM_KINDS = ("shift", "rescale")
+#: `prices shift`, `prices rescale`, `prices set` (one bar replaced from a cited
+#: source, #297), and `prices unadjust-fund` (a fund's raw NAV rebuilt before the
+#: seam where FMP's distribution-adjusted NAV ends, #381).
+PRICE_TRANSFORM_KINDS = ("shift", "rescale", "set", "unadjust")
 
 _BAR_COLUMNS = (
     "trade_date, open, high, low, close, volume, vwap, source, ingestion_run_id, "
@@ -4289,13 +4750,12 @@ def revoke_price_edit(
         db, security_id=security_id, edit_id=edit_id
     )
     for r in [a for a in action_rows if a["operation"] == "add"]:
-        db.execute(
-            """
-            DELETE FROM core.corporate_action
-             WHERE security_id = %s AND action_type = %s AND ex_date = %s
-               AND source = %s
-            """,
-            (security_id, r["action_type"], r["key_date"], OPERATOR_SOURCE),
+        _delete_operator_add(
+            db,
+            security_id=security_id,
+            action_type=r["action_type"],
+            key_date=r["key_date"],
+            detail=r["detail"],
         )
     for r in [a for a in action_rows if a["operation"] == "delete"]:
         row = (r["detail"] or {}).get("row") or {}
@@ -4304,10 +4764,11 @@ def revoke_price_edit(
             INSERT INTO core.corporate_action
                 (security_id, action_type, ex_date, record_date, payment_date,
                  declaration_date, split_numerator, split_denominator,
-                 dividend_amount, currency, source, ingestion_run_id, loaded_at)
+                 dividend_amount, currency, source, ingestion_run_id, loaded_at,
+                 split_kind)
             VALUES (%s,%s,%s,%s,%s,%s,%s::numeric,%s::numeric,%s::numeric,%s,%s,%s,
-                    COALESCE(%s::timestamptz, now()))
-            ON CONFLICT (security_id, action_type, ex_date) DO NOTHING
+                    COALESCE(%s::timestamptz, now()), %s)
+            ON CONFLICT (security_id, action_type, ex_date, split_kind) DO NOTHING
             """,
             (
                 security_id,
@@ -4323,6 +4784,7 @@ def revoke_price_edit(
                 row.get("source") or "fmp",
                 row.get("ingestion_run_id"),
                 row.get("loaded_at"),
+                row.get("split_kind") or SPLIT_KIND_SHARES,
             ),
         )
     db.execute(
@@ -4365,6 +4827,39 @@ def list_operator_overrides(
          ORDER BY o.override_id
         """,
         params,
+    )
+
+
+def _delete_operator_add(
+    db: Database, *, security_id: int, action_type: str, key_date: date, detail
+) -> int:
+    """Remove the operator's row an 'add' override wrote. Returns the rows removed.
+
+    By the id the add recorded, when it still names a row at that key: an ex-date
+    can hold two operator rows, a share split and a spin factor (0070, #392), and
+    undoing one must leave the other. An add recorded without an id, or whose row
+    has since been re-written under another, removes the operator's rows at the
+    key, as before 0070.
+    """
+    row_id = ((detail or {}).get("row") or {}).get("corporate_action_id")
+    if row_id is not None:
+        removed = db.execute(
+            """
+            DELETE FROM core.corporate_action
+             WHERE corporate_action_id = %s AND security_id = %s
+               AND action_type = %s AND ex_date = %s AND source = %s
+            """,
+            (int(row_id), security_id, action_type, key_date, OPERATOR_SOURCE),
+        )
+        if removed:
+            return removed
+    return db.execute(
+        """
+        DELETE FROM core.corporate_action
+         WHERE security_id = %s AND action_type = %s AND ex_date = %s
+           AND source = %s
+        """,
+        (security_id, action_type, key_date, OPERATOR_SOURCE),
     )
 
 
@@ -4428,13 +4923,12 @@ def revoke_operator_override(
                 "add is written only by `prices shift|rescale`, which always names "
                 "its edit."
             )
-        db.execute(
-            """
-            DELETE FROM core.corporate_action
-             WHERE security_id = %s AND action_type = %s AND ex_date = %s
-               AND source = %s
-            """,
-            (row["security_id"], row["action_type"], row["key_date"], OPERATOR_SOURCE),
+        _delete_operator_add(
+            db,
+            security_id=row["security_id"],
+            action_type=row["action_type"],
+            key_date=row["key_date"],
+            detail=row["detail"],
         )
     db.execute(
         """
@@ -4685,6 +5179,96 @@ def fmp_price_universe(db: Database, *, include_inactive: bool = False) -> list[
     ]
 
 
+# The frozen-feed marker (ADR 0020, migration 0045). A security nothing feeds any
+# more still trades; the warehouse's copy of it stops at feed_frozen_on. The
+# freshness check, its recheck, `dq compare` and dorq's stale-feed drop all read the
+# marker, so a frozen security is never stale. `security freeze --unfed` stamps the
+# securities FMP alone fed once [general] fmp_secondary is false; `security thaw`,
+# `vendor feed` and a feeding link clear it.
+UNFED_FREEZE_NOTE = "fmp_secondary=false: no vendor feeds this security"
+
+
+def unfed_securities(db: Database) -> list[dict]:
+    """The securities nothing feeds that are not marked frozen yet: FMP's
+    (:func:`fmp_fed`), in the nightly universe, with their last bar. What
+    `security freeze --unfed` would stamp; empty once they are all marked."""
+    return db.fetchall(f"""
+        SELECT s.security_id, s.primary_symbol, s.company_name, s.is_fund,
+               (SELECT max(p.trade_date) FROM core.daily_price p
+                 WHERE p.security_id = s.security_id) AS last_bar
+          FROM core.security s
+         WHERE {fmp_fed("s.")} AND {nightly_universe("s.")}
+           AND s.feed_frozen_on IS NULL
+         ORDER BY s.security_id
+        """)
+
+
+def freeze_feed(db: Database, security_ids: Sequence[int], *, note: str) -> list[int]:
+    """Mark ``security_ids`` frozen on their last bar's date (today, for one with no
+    bars), with ``note``; those already marked are left as they are. Returns the
+    ids marked."""
+    if not security_ids:
+        return []
+    rows = db.fetchall(
+        """
+        UPDATE core.security s
+           SET feed_frozen_on = COALESCE(
+                   (SELECT max(p.trade_date) FROM core.daily_price p
+                     WHERE p.security_id = s.security_id),
+                   current_date),
+               feed_frozen_note = %s
+         WHERE s.security_id = ANY(%s) AND s.feed_frozen_on IS NULL
+        RETURNING s.security_id
+        """,
+        (note, list(security_ids)),
+    )
+    return [int(r["security_id"]) for r in rows]
+
+
+def frozen_securities(
+    db: Database,
+    *,
+    note: Optional[str] = None,
+    security_ids: Optional[Sequence[int]] = None,
+) -> list[dict]:
+    """The securities marked frozen: all of them, those with ``note``, or those
+    among ``security_ids``."""
+    return db.fetchall(
+        """
+        SELECT security_id, primary_symbol, company_name, is_fund,
+               feed_frozen_on, feed_frozen_note
+          FROM core.security
+         WHERE feed_frozen_on IS NOT NULL
+           AND (%s::text IS NULL OR feed_frozen_note = %s)
+           AND (%s::bigint[] IS NULL OR security_id = ANY(%s::bigint[]))
+         ORDER BY security_id
+        """,
+        (
+            note,
+            note,
+            list(security_ids) if security_ids is not None else None,
+            list(security_ids) if security_ids is not None else None,
+        ),
+    )
+
+
+def thaw_feed(db: Database, security_ids: Sequence[int]) -> list[int]:
+    """Clear the frozen-feed marker on ``security_ids``. Returns the ids that were
+    marked."""
+    if not security_ids:
+        return []
+    rows = db.fetchall(
+        """
+        UPDATE core.security
+           SET feed_frozen_on = NULL, feed_frozen_note = NULL
+         WHERE security_id = ANY(%s) AND feed_frozen_on IS NOT NULL
+        RETURNING security_id
+        """,
+        (list(security_ids),),
+    )
+    return [int(r["security_id"]) for r in rows]
+
+
 def is_operator_security(db: Database, security_id: int) -> bool:
     """True for a security minted by `security split-history`, which no loader feeds."""
     return bool(
@@ -4908,7 +5492,8 @@ def plan_history_split(
         """
         SELECT corporate_action_id, action_type, ex_date, record_date, payment_date,
                declaration_date, split_numerator, split_denominator,
-               dividend_amount, currency, source, ingestion_run_id, loaded_at
+               dividend_amount, currency, source, ingestion_run_id, loaded_at,
+               split_kind
           FROM core.corporate_action
          WHERE security_id = %s AND ex_date BETWEEN %s AND %s
          ORDER BY ex_date, action_type
@@ -5320,8 +5905,8 @@ def split_security_history(
                 INSERT INTO core.corporate_action
                     (security_id, action_type, ex_date, record_date, payment_date,
                      declaration_date, split_numerator, split_denominator,
-                     dividend_amount, currency, source, loaded_at)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
+                     dividend_amount, currency, source, split_kind, loaded_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
                 RETURNING corporate_action_id
                 """,
                 (
@@ -5336,6 +5921,7 @@ def split_security_history(
                     a["dividend_amount"],
                     a["currency"],
                     OPERATOR_SOURCE,
+                    a["split_kind"],
                 ),
             )
         )
@@ -5629,13 +6215,12 @@ def undo_history_split(
             returned_dates.append(d)
         elif o["operation"] == "add":
             # The destination's operator copy of a moved action.
-            db.execute(
-                """
-                DELETE FROM core.corporate_action
-                 WHERE security_id = %s AND action_type = %s AND ex_date = %s
-                   AND source = %s
-                """,
-                (destination_id, o["action_type"], d, OPERATOR_SOURCE),
+            _delete_operator_add(
+                db,
+                security_id=destination_id,
+                action_type=o["action_type"],
+                key_date=d,
+                detail=o["detail"],
             )
             _revoke(o["override_id"])
         else:
@@ -5644,10 +6229,11 @@ def undo_history_split(
                 INSERT INTO core.corporate_action
                     (security_id, action_type, ex_date, record_date, payment_date,
                      declaration_date, split_numerator, split_denominator,
-                     dividend_amount, currency, source, ingestion_run_id, loaded_at)
+                     dividend_amount, currency, source, ingestion_run_id, loaded_at,
+                     split_kind)
                 VALUES (%s,%s,%s,%s,%s,%s,%s::numeric,%s::numeric,%s::numeric,%s,%s,
-                        %s, COALESCE(%s::timestamptz, now()))
-                ON CONFLICT (security_id, action_type, ex_date) DO NOTHING
+                        %s, COALESCE(%s::timestamptz, now()), %s)
+                ON CONFLICT (security_id, action_type, ex_date, split_kind) DO NOTHING
                 """,
                 (
                     source_id,
@@ -5663,6 +6249,7 @@ def undo_history_split(
                     row.get("source") or "fmp",
                     row.get("ingestion_run_id"),
                     row.get("loaded_at"),
+                    row.get("split_kind") or SPLIT_KIND_SHARES,
                 ),
             )
             _revoke(o["override_id"])
@@ -5756,7 +6343,9 @@ def close_before(db: Database, security_id: int, d: date) -> Optional[Decimal]:
     Used to value a dividend for adjustment: the reference price is the last close
     that still carried the dividend, i.e. the close before the ex-date, never the
     ex-date's own (already-lower) close. Returns NUMERIC as ``Decimal`` so the
-    factor math stays exact.
+    factor math stays exact. It is on the pre-split basis: when a split shares the
+    ex-date, ``adjustments.compute_for_security`` multiplies it by the split's
+    den/num before valuing the dividend (#286).
     """
     return db.fetchval(
         """
@@ -6806,7 +7395,7 @@ def list_dq_labels(
                l.last_date, l.class, l.kind, l.expect, l.codes, l.note, l.verified,
                l.source, l.decided_by, l.decided_at, l.applies_until, l.revoked_at,
                l.revoked_by, l.revoked_note, l.statement, l.period_type,
-               l.version_no, l.item
+               l.version_no, l.item, l.sample_id, l.sample_item, l.weight
           FROM ops.dq_label l
           LEFT JOIN core.security s ON s.security_id = l.security_id
          WHERE {' AND '.join(clauses)}
@@ -7541,7 +8130,10 @@ def insert_vendor_link(
     is_feed: bool = False,
 ) -> None:
     """Open a link from a security to a vendor key. Only a security the vendor
-    minted (#71) is fed from the start; #98 assigns every other feed."""
+    minted (#71) is fed from the start; #98 assigns every other feed. A feeding
+    link clears the frozen-feed marker (ADR 0020): a fed security is not frozen."""
+    if is_feed:
+        thaw_feed(db, [security_id])
     db.execute(
         """
         INSERT INTO core.security_vendor_xref
@@ -8128,6 +8720,157 @@ def supersede_statement_row(
     )
 
 
+def discard_statement_copy(
+    db: Database,
+    table: str,
+    *,
+    security_id: int,
+    period_type: str,
+    fiscal_date: date,
+    version_no: int,
+) -> int:
+    """Delete a version's current row when this transaction wrote it (``loaded_at``
+    is the transaction's ``now()``): a re-dating's copy that the same load then
+    corrects. Superseding it would leave it beside its correction under one key, both
+    loaded at ``now()``. No reader ever saw it, so the load timeline loses nothing.
+    Returns rows deleted (0 for a row an earlier load wrote)."""
+    if table not in STATEMENT_TABLES:
+        raise ValueError(f"not a statement table: {table}")
+    return db.execute(
+        f"""
+        DELETE FROM {table}
+         WHERE security_id = %s AND period_type = %s AND fiscal_date = %s
+           AND version_no = %s AND superseded_at IS NULL AND loaded_at = now()
+        """,
+        (security_id, period_type, fiscal_date, version_no),
+    )
+
+
+#: The columns a re-dating sets rather than copies.
+_REDATE_SET = (
+    "fiscal_date",
+    "calendar_date",
+    "loaded_at",
+    "superseded_at",
+    "ingestion_run_id",
+)
+
+
+def redate_statement_period(
+    db: Database,
+    table: str,
+    *,
+    security_id: int,
+    period_type: str,
+    from_date: date,
+    to_date: date,
+    calendar_date: Optional[date],
+    run_id: Optional[int],
+) -> int:
+    """Re-date a period SF1 moved: copy its current rows, every version, to
+    ``to_date`` (values, versions and knowledge intervals as they are, ``extra``
+    byte for byte), then supersede the originals, so a read on the load timeline
+    before now still finds them. Returns rows copied."""
+    if table not in STATEMENT_TABLES:
+        raise ValueError(f"not a statement table: {table}")
+    schema, name = table.split(".")
+    cols = [
+        r["column_name"]
+        for r in db.fetchall(
+            """
+            SELECT column_name FROM information_schema.columns
+             WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position
+            """,
+            (schema, name),
+        )
+        if r["column_name"] not in _REDATE_SET
+    ]
+    kept = ", ".join(cols)
+    copied = db.execute(
+        f"""
+        INSERT INTO {table} ({kept}, fiscal_date, calendar_date, ingestion_run_id)
+        SELECT {kept}, %s, coalesce(%s, calendar_date), %s FROM {table}
+         WHERE security_id = %s AND period_type = %s AND fiscal_date = %s
+           AND superseded_at IS NULL
+        """,
+        (to_date, calendar_date, run_id, security_id, period_type, from_date),
+    )
+    retire_statement_period(
+        db,
+        table,
+        security_id=security_id,
+        period_type=period_type,
+        fiscal_date=from_date,
+    )
+    return copied
+
+
+def redated_statement_pairs(
+    db: Database,
+    table: str,
+    *,
+    max_days: int,
+    security_ids: Optional[Sequence[int]] = None,
+) -> list[dict]:
+    """Periods a load kept twice when SF1 re-dated them (``ingest.fundamentals``,
+    *Re-dated periods*): two periods of one security and key with current rows, one
+    period type and fiscal label, at most ``max_days`` apart, the same first filing
+    (or neither filed), the newer first written after the older was last written.
+    One row per pair: ``security_id``, ``vendor_key``, ``period_type``,
+    ``old_date``, ``new_date``, ``old_runs``."""
+    if table not in STATEMENT_TABLES:
+        raise ValueError(f"not a statement table: {table}")
+    ids = list(security_ids) if security_ids is not None else None
+    return db.fetchall(
+        f"""
+        WITH p AS (
+            SELECT security_id, vendor_key, period_type, fiscal_year, fiscal_period,
+                   fiscal_date, min(loaded_at) AS first_load, max(loaded_at) AS last_load,
+                   min(filing_date) FILTER (WHERE version_no = 1
+                                              AND knowledge_source = 'filed') AS filing,
+                   array_agg(DISTINCT ingestion_run_id) AS runs
+              FROM {table}
+             WHERE superseded_at IS NULL
+               AND (%s::bigint[] IS NULL OR security_id = ANY(%s::bigint[]))
+             GROUP BY security_id, vendor_key, period_type, fiscal_year, fiscal_period,
+                      fiscal_date)
+        SELECT o.security_id, o.vendor_key, o.period_type,
+               o.fiscal_date AS old_date, n.fiscal_date AS new_date, o.runs AS old_runs
+          FROM p o JOIN p n
+            ON n.security_id = o.security_id AND n.vendor_key = o.vendor_key
+           AND n.period_type = o.period_type AND n.fiscal_year = o.fiscal_year
+           AND n.fiscal_period = o.fiscal_period AND n.fiscal_date <> o.fiscal_date
+           AND abs(n.fiscal_date - o.fiscal_date) <= %s
+           AND n.filing IS NOT DISTINCT FROM o.filing
+           AND n.first_load > o.last_load
+         ORDER BY o.security_id, o.period_type, o.fiscal_date, n.fiscal_date
+        """,
+        (ids, ids, max_days),
+    )
+
+
+def retire_statement_period(
+    db: Database,
+    table: str,
+    *,
+    security_id: int,
+    period_type: str,
+    fiscal_date: date,
+) -> int:
+    """Supersede every current row of a period: one SF1 no longer files under this
+    date. Returns rows superseded."""
+    if table not in STATEMENT_TABLES:
+        raise ValueError(f"not a statement table: {table}")
+    return db.execute(
+        f"""
+        UPDATE {table} SET superseded_at = now()
+         WHERE security_id = %s AND period_type = %s AND fiscal_date = %s
+           AND superseded_at IS NULL
+        """,
+        (security_id, period_type, fiscal_date),
+    )
+
+
 def _move_statements(db: Database, *, from_id: int, to_id: int) -> int:
     """Move a security's statements to the one that survives a merge. A period both
     hold keeps the survivor's versions, as bars do: the victim's are dropped, every
@@ -8165,3 +8908,3423 @@ def has_statements(db: Database, security_id: int) -> bool:
             (security_id,) * len(STATEMENT_TABLES),
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# The factor registry (0049; ADR 0024, ADR 0026)
+# ---------------------------------------------------------------------------
+def lock_factor_registry(db: Database) -> None:
+    """Serialise registry writers for the rest of the transaction.
+
+    A sync reads the stored registry, plans, then writes. Two at once would each
+    plan against a state the other is changing; the lock makes the second wait.
+    Readers are not blocked.
+    """
+    db.execute(
+        "LOCK TABLE factor.factor_def, factor.model_def, factor.index_def "
+        "IN SHARE ROW EXCLUSIVE MODE"
+    )
+
+
+def factor_registry_state(db: Database) -> dict:
+    """The stored registry, as :func:`fafnir.factor.registry.plan_sync` reads it:
+    factors by code, and model versions by (name, version) with their status,
+    hash and index definitions."""
+    factors = {row["code"]: row for row in db.fetchall("""
+            SELECT code, name, description, factor_family, definition_ref,
+                   definition_version, inputs, lookback_sessions,
+                   first_observed_date, status
+              FROM factor.factor_def
+            """)}
+    models: dict = {}
+    for row in db.fetchall(
+        "SELECT model_id, name, version, status, config_hash FROM factor.model_def"
+    ):
+        models[(row["name"], row["version"])] = {**row, "indices": {}}
+    indices = db.fetchall("""
+        SELECT m.name, m.version, f.code AS factor, d.method, d.base_date,
+               d.base_level
+          FROM factor.index_def d
+          JOIN factor.model_def m ON m.model_id = d.model_id
+          JOIN factor.factor_def f ON f.factor_id = d.factor_id
+        """)
+    for row in indices:
+        models[(row["name"], row["version"])]["indices"][
+            (row["factor"], row["method"])
+        ] = row
+    return {"factors": factors, "models": models}
+
+
+def _factor_def_params(factor: dict) -> tuple:
+    return (
+        factor["name"],
+        factor["description"],
+        factor["factor_family"],
+        factor["definition_ref"],
+        factor["definition_version"],
+        json.dumps(factor["inputs"]),
+        factor["lookback_sessions"],
+        factor["first_observed_date"],
+        factor["status"],
+    )
+
+
+def _factor_ids(db: Database) -> dict[str, int]:
+    return {
+        r["code"]: r["factor_id"]
+        for r in db.fetchall("SELECT code, factor_id FROM factor.factor_def")
+    }
+
+
+def _write_model_factors(db: Database, model_id: int, model: dict) -> None:
+    """Replace a draft model's factor rows with the file's. The model must be
+    draft: factor.tg_model_factor_frozen refuses otherwise."""
+    ids = _factor_ids(db)
+    db.execute("DELETE FROM factor.model_factor WHERE model_id = %s", (model_id,))
+    db.executemany(
+        """
+        INSERT INTO factor.model_factor
+               (model_id, factor_id, role, position, definition_version,
+                orthogonalize_against, descriptor_weights)
+        VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+        """,
+        [
+            (
+                model_id,
+                ids[f["code"]],
+                f["role"],
+                f["position"],
+                f["definition_version"],
+                [ids[c] for c in f["orthogonalize_against"]],
+                json.dumps(f["descriptor_weights"]),
+            )
+            for f in model["factors"]
+        ],
+    )
+
+
+def _publish_model(db: Database, model_id: int) -> None:
+    db.execute(
+        "UPDATE factor.model_def SET status = 'published', published_at = now() "
+        "WHERE model_id = %s AND status = 'draft'",
+        (model_id,),
+    )
+
+
+def _model_id(db: Database, model: dict) -> int:
+    return db.fetchval(
+        "SELECT model_id FROM factor.model_def WHERE name = %s AND version = %s",
+        (model["name"], model["version"]),
+    )
+
+
+def apply_factor_registry_sync(db: Database, plan: Any) -> None:
+    """Write a :class:`fafnir.factor.registry.SyncPlan`. The caller holds
+    :func:`lock_factor_registry`, planned against the state read under it, and
+    commits. A plan with refusals is never applied."""
+    if plan.refusals:
+        raise ValueError("a refused registry sync writes nothing")
+    for factor in plan.factors_add:
+        db.execute(
+            """
+            INSERT INTO factor.factor_def
+                   (code, name, description, factor_family, definition_ref,
+                    definition_version, inputs, lookback_sessions,
+                    first_observed_date, status, retired_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s,
+                    CASE WHEN %s = 'retired' THEN now() END)
+            """,
+            (factor["code"], *_factor_def_params(factor), factor["status"]),
+        )
+    for factor in plan.factors_update:
+        db.execute(
+            """
+            UPDATE factor.factor_def
+               SET name = %s, description = %s, factor_family = %s,
+                   definition_ref = %s, definition_version = %s,
+                   inputs = %s::jsonb, lookback_sessions = %s,
+                   first_observed_date = %s, status = %s,
+                   updated_at = now(),
+                   retired_at = CASE WHEN %s = 'retired'
+                                     THEN COALESCE(retired_at, now()) END
+             WHERE code = %s
+            """,
+            (*_factor_def_params(factor), factor["status"], factor["code"]),
+        )
+    for model in plan.models_add:
+        model_id = db.fetchval(
+            """
+            INSERT INTO factor.model_def
+                   (name, version, model_family, config, config_hash, start_date)
+            VALUES (%s, %s, %s, %s::jsonb, %s, %s)
+            RETURNING model_id
+            """,
+            (
+                model["name"],
+                model["version"],
+                model["model_family"],
+                json.dumps(model["config"]),
+                model["config_hash"],
+                model["start_date"],
+            ),
+        )
+        _write_model_factors(db, model_id, model)
+        if model["status"] == "published":
+            _publish_model(db, model_id)
+    for model in plan.models_update:
+        model_id = _model_id(db, model)
+        db.execute(
+            """
+            UPDATE factor.model_def
+               SET model_family = %s, config = %s::jsonb, config_hash = %s,
+                   start_date = %s
+             WHERE model_id = %s AND status = 'draft'
+            """,
+            (
+                model["model_family"],
+                json.dumps(model["config"]),
+                model["config_hash"],
+                model["start_date"],
+                model_id,
+            ),
+        )
+        _write_model_factors(db, model_id, model)
+        if model["status"] == "published":
+            _publish_model(db, model_id)
+    for model in plan.models_publish:
+        _publish_model(db, _model_id(db, model))
+    ids = _factor_ids(db)
+    for model, index in plan.indices_add:
+        db.execute(
+            """
+            INSERT INTO factor.index_def
+                   (model_id, factor_id, method, base_date, base_level)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (
+                _model_id(db, model),
+                ids[index["factor"]],
+                index["method"],
+                index["base_date"],
+                index["base_level"],
+            ),
+        )
+    for model, index in plan.indices_update:
+        db.execute(
+            """
+            UPDATE factor.index_def
+               SET base_date = %s, base_level = %s
+             WHERE model_id = %s AND factor_id = %s AND method = %s
+            """,
+            (
+                index["base_date"],
+                index["base_level"],
+                _model_id(db, model),
+                ids[index["factor"]],
+                index["method"],
+            ),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Factor runs: the loader, the store register, retention (ADR 0024, ADR 0026,
+# ADR 0029; milestone M6)
+# ---------------------------------------------------------------------------
+def factor_model_by_label(db: Database, name: str, version: str) -> Optional[dict]:
+    """The model version named ``name`` and ``version``, or None."""
+    return db.fetchone(
+        """
+        SELECT model_id, name, version, model_family, config, config_hash,
+               start_date, status
+          FROM factor.model_def
+         WHERE name = %s AND version = %s
+        """,
+        (name, version),
+    )
+
+
+def factor_model_factors(db: Database, model_id: int) -> list[dict]:
+    """The model's factors in position order: id, code, role and position."""
+    return db.fetchall(
+        """
+        SELECT f.factor_id, f.code, mf.role, mf.position
+          FROM factor.model_factor mf
+          JOIN factor.factor_def f ON f.factor_id = mf.factor_id
+         WHERE mf.model_id = %s
+         ORDER BY mf.position
+        """,
+        (model_id,),
+    )
+
+
+def factor_descriptor_codes(db: Database, model_id: Optional[int] = None) -> set[str]:
+    """The descriptors a model version names (the keys of its factors'
+    ``descriptor_weights``), or, with no model, those any registered version names."""
+    rows = db.fetchall(
+        """
+        SELECT DISTINCT jsonb_object_keys(descriptor_weights) AS code
+          FROM factor.model_factor
+         WHERE jsonb_typeof(descriptor_weights) = 'object'
+           AND (%(model_id)s::bigint IS NULL OR model_id = %(model_id)s::bigint)
+        """,
+        {"model_id": model_id},
+    )
+    return {r["code"] for r in rows}
+
+
+def factor_index_defs(db: Database, model_id: int) -> dict:
+    """The model's indices by (factor code, method): id, base date and level."""
+    return {
+        (r["code"], r["method"]): r
+        for r in db.fetchall(
+            """
+            SELECT d.index_id, f.code, d.method, d.base_date, d.base_level
+              FROM factor.index_def d
+              JOIN factor.factor_def f ON f.factor_id = d.factor_id
+             WHERE d.model_id = %s
+            """,
+            (model_id,),
+        )
+    }
+
+
+def factor_sessions(
+    db: Database, date_from: date, date_to: date, exchange_code: str = "NYSE"
+) -> list[date]:
+    """The open sessions of the exchange's calendar from ``date_from`` to
+    ``date_to``, in order."""
+    return [
+        r["trade_date"]
+        for r in db.fetchall(
+            """
+            SELECT trade_date FROM ref.trading_calendar
+             WHERE exchange_code = %s AND is_open
+               AND trade_date BETWEEN %s AND %s
+             ORDER BY trade_date
+            """,
+            (exchange_code, date_from, date_to),
+        )
+    ]
+
+
+def factor_production_model(db: Database, name: str) -> Optional[dict]:
+    """The production version of the named model, or None (the nightly's model)."""
+    return db.fetchone(
+        """
+        SELECT model_id, name, version, config_hash, start_date
+          FROM factor.model_def
+         WHERE name = %s AND status = 'production'
+        """,
+        (name,),
+    )
+
+
+def factor_production_models(db: Database) -> list[dict]:
+    """Every production model version with its last current session."""
+    return db.fetchall("""
+        SELECT m.model_id, m.name, m.version, m.config_hash,
+               (SELECT max(c.trade_date) FROM factor.current_run c
+                 WHERE c.model_id = m.model_id) AS last_session
+          FROM factor.model_def m
+         WHERE m.status = 'production'
+         ORDER BY m.name
+        """)
+
+
+def factor_last_current_session(db: Database, model_id: int) -> Optional[date]:
+    """The model's latest session with a current (promoted) run."""
+    return db.fetchval(
+        "SELECT max(trade_date) FROM factor.current_run WHERE model_id = %s",
+        (model_id,),
+    )
+
+
+def recent_open_sessions(
+    db: Database, on_or_before: date, n: int, exchange_code: str = "NYSE"
+) -> list[date]:
+    """The exchange's ``n`` latest open sessions on or before a date, newest first."""
+    return [
+        r["trade_date"]
+        for r in db.fetchall(
+            """
+            SELECT trade_date FROM ref.trading_calendar
+             WHERE exchange_code = %s AND is_open AND trade_date <= %s
+             ORDER BY trade_date DESC LIMIT %s
+            """,
+            (exchange_code, on_or_before, n),
+        )
+    ]
+
+
+def daily_bar_counts(db: Database, days: Sequence[date]) -> dict:
+    """Raw bars held per trade date, for each of ``days`` (0 for a date with none).
+
+    Bounded by the dates' range as well as the list, so the planner prunes
+    ``core.daily_price``'s yearly partitions."""
+    if not days:
+        return {}
+    counts = {d: 0 for d in days}
+    for r in db.fetchall(
+        """
+        SELECT trade_date, count(*) AS bars FROM core.daily_price
+         WHERE trade_date BETWEEN %s AND %s AND trade_date = ANY(%s)
+         GROUP BY trade_date
+        """,
+        (min(days), max(days), list(days)),
+    ):
+        counts[r["trade_date"]] = r["bars"]
+    return counts
+
+
+def factor_open_flag_counts(db: Database) -> list[dict]:
+    """Open factor flags (``factor_*`` checks) by check and severity."""
+    return db.fetchall(r"""
+        SELECT check_name, severity, count(*) AS flags
+          FROM ops.data_quality_flag
+         WHERE resolved_at IS NULL AND check_name LIKE 'factor\_%'
+         GROUP BY check_name, severity
+         ORDER BY check_name, severity
+        """)
+
+
+def factor_latest_breaches(db: Database, model_id: int) -> list[dict]:
+    """The breached diagnostics of the model's most recently loaded promoted run."""
+    return db.fetchall(
+        """
+        WITH latest AS (
+            SELECT run_id FROM factor.run
+             WHERE model_id = %s AND status = 'promoted'
+             ORDER BY loaded_at DESC LIMIT 1)
+        SELECT d.run_id::text AS run_id, d.trade_date, d.scope, d.name,
+               f.code AS factor_code, d.value, d.threshold
+          FROM factor.diagnostic d
+          JOIN latest l ON l.run_id = d.run_id
+          LEFT JOIN factor.factor_def f ON f.factor_id = d.factor_id
+         WHERE d.breached
+         ORDER BY d.trade_date NULLS FIRST, d.scope, d.name, f.code
+        """,
+        (model_id,),
+    )
+
+
+def factor_previous_session(
+    db: Database, before: date, exchange_code: str = "NYSE"
+) -> Optional[date]:
+    """The last open session of the exchange's calendar before ``before``."""
+    return db.fetchval(
+        """
+        SELECT max(trade_date) FROM ref.trading_calendar
+         WHERE exchange_code = %s AND is_open AND trade_date < %s
+        """,
+        (exchange_code, before),
+    )
+
+
+def factor_run(db: Database, run_id: str) -> Optional[dict]:
+    """A loaded run's record, or None."""
+    return db.fetchone(
+        """
+        SELECT run_id::text AS run_id, model_id, run_type, date_from, date_to,
+               artifact_sha256, status, loaded_at, superseded_at
+          FROM factor.run WHERE run_id = %s
+        """,
+        (run_id,),
+    )
+
+
+def factor_index_levels_before(db: Database, model_id: int, before: date) -> dict:
+    """Each of the model's indices' latest stored level before ``before``, by
+    (factor code, method)."""
+    return {
+        (r["code"], r["method"]): r["level"]
+        for r in db.fetchall(
+            """
+            SELECT DISTINCT ON (d.index_id) f.code, d.method, l.level
+              FROM factor.index_def d
+              JOIN factor.factor_def f ON f.factor_id = d.factor_id
+              JOIN factor.index_level l ON l.index_id = d.index_id
+             WHERE d.model_id = %s AND l.trade_date < %s
+             ORDER BY d.index_id, l.trade_date DESC
+            """,
+            (model_id, before),
+        )
+    }
+
+
+def factor_return_history(
+    db: Database, model_id: int, before: date, sessions: int
+) -> list[dict]:
+    """The model's stored factor returns over the last ``sessions`` dates before
+    ``before``: factor code, date, return."""
+    return db.fetchall(
+        """
+        WITH dates AS (
+            SELECT DISTINCT trade_date FROM factor.factor_return
+             WHERE model_id = %s AND trade_date < %s
+             ORDER BY trade_date DESC LIMIT %s)
+        SELECT f.code AS factor_code, r.trade_date AS date, r.factor_return
+          FROM factor.factor_return r
+          JOIN factor.factor_def f ON f.factor_id = r.factor_id
+         WHERE r.model_id = %s AND r.trade_date IN (SELECT trade_date FROM dates)
+        """,
+        (model_id, before, sessions, model_id),
+    )
+
+
+def factor_estu_history(
+    db: Database, model_id: int, before: date, sessions: int
+) -> list[dict]:
+    """The model's stored ``n_estu`` over the last ``sessions`` dates before
+    ``before``."""
+    return db.fetchall(
+        """
+        SELECT trade_date AS date, n_estu FROM factor.regression_stat
+         WHERE model_id = %s AND trade_date < %s
+         ORDER BY trade_date DESC LIMIT %s
+        """,
+        (model_id, before, sessions),
+    )
+
+
+def factor_current_exposure_file(
+    db: Database, model_id: int, trade_date: date
+) -> Optional[dict]:
+    """The registered exposure file holding the model's current row for the date:
+    its path and run."""
+    return db.fetchone(
+        """
+        SELECT p.path, p.run_id::text AS run_id, p.sha256
+          FROM factor.current_run c
+          JOIN factor.partition p
+            ON p.run_id = c.run_id AND p.dataset = 'exposure'
+           AND p.model_id = c.model_id
+           AND %s BETWEEN p.date_from AND p.date_to
+         WHERE c.model_id = %s AND c.trade_date = %s
+        """,
+        (trade_date, model_id, trade_date),
+    )
+
+
+def _copy_rows(db: Database, table: str, columns: Sequence[str], rows) -> int:
+    """COPY ``rows`` into an existing (temporary) table; returns the count."""
+    n = 0
+    with db.conn.cursor() as cur:
+        with cur.copy(f"COPY {table} ({', '.join(columns)}) FROM STDIN") as copy:
+            for row in rows:
+                copy.write_row(row)
+                n += 1
+    return n
+
+
+def promote_factor_run(
+    db: Database,
+    *,
+    run: dict,
+    model_id: Optional[int],
+    model_sessions: Sequence[date],
+    descriptor_sessions: Sequence[date],
+    partitions: Sequence[dict],
+    factor_returns: Iterable[tuple],
+    regression_stats: Iterable[tuple],
+    covariances: Iterable[tuple],
+    index_levels: Iterable[tuple],
+    diagnostics: Iterable[tuple],
+) -> dict:
+    """Step 4 of a load (ADR 0026 §3), inside the caller's transaction.
+
+    Records the run; replaces the small tables' rows for its dates with its own
+    (their natural keys are the model and date, so a later run's rows replace an
+    earlier one's); registers its files; makes it current for its model's sessions
+    and, where it carries descriptors, for the descriptor sessions; and marks
+    superseded every earlier run left current for no session. Returns the counts
+    and the superseded run ids. The caller commits, and renames the files only
+    after the commit (ADR 0024 §3).
+    """
+    db.execute(
+        """
+        INSERT INTO factor.run
+               (run_id, model_id, run_type, date_from, date_to, fu_version,
+                fu_git_sha, config_hash, inputs, manifest, artifact_sha256,
+                row_counts, status, host, started_at, finished_at,
+                ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s,
+                %s::jsonb, 'promoted', %s, %s, %s, %s)
+        """,
+        (
+            run["run_id"],
+            model_id,
+            run["run_type"],
+            run["date_from"],
+            run["date_to"],
+            run["fu_version"],
+            run["fu_git_sha"],
+            run["config_hash"],
+            json.dumps(run["inputs"]),
+            json.dumps(run["manifest"]),
+            run["artifact_sha256"],
+            json.dumps(run["row_counts"]),
+            run["host"],
+            run["started_at"],
+            run["finished_at"],
+            run["ingestion_run_id"],
+        ),
+    )
+    run_id = run["run_id"]
+    counts: dict[str, int] = {}
+
+    db.execute(
+        "CREATE TEMP TABLE _fr (factor_id bigint, trade_date date, "
+        "factor_return double precision, std_error double precision, "
+        "t_stat double precision) ON COMMIT DROP"
+    )
+    counts["factor_return"] = _copy_rows(
+        db,
+        "_fr",
+        ("factor_id", "trade_date", "factor_return", "std_error", "t_stat"),
+        factor_returns,
+    )
+    db.execute(
+        """
+        INSERT INTO factor.factor_return
+               (model_id, factor_id, trade_date, factor_return, std_error, t_stat,
+                run_id)
+        SELECT %s, factor_id, trade_date, factor_return, std_error, t_stat, %s
+          FROM _fr
+        ON CONFLICT (model_id, factor_id, trade_date) DO UPDATE SET
+               factor_return = EXCLUDED.factor_return,
+               std_error = EXCLUDED.std_error, t_stat = EXCLUDED.t_stat,
+               run_id = EXCLUDED.run_id
+        """,
+        (model_id, run_id),
+    )
+
+    db.execute(
+        "CREATE TEMP TABLE _rs (trade_date date, n_obs integer, n_estu integer, "
+        "r2 double precision, adj_r2 double precision, "
+        "condition_number double precision) ON COMMIT DROP"
+    )
+    counts["regression_stat"] = _copy_rows(
+        db,
+        "_rs",
+        ("trade_date", "n_obs", "n_estu", "r2", "adj_r2", "condition_number"),
+        regression_stats,
+    )
+    db.execute(
+        """
+        INSERT INTO factor.regression_stat
+               (model_id, trade_date, n_obs, n_estu, r2, adj_r2, condition_number,
+                run_id)
+        SELECT %s, trade_date, n_obs, n_estu, r2, adj_r2, condition_number, %s
+          FROM _rs
+        ON CONFLICT (model_id, trade_date) DO UPDATE SET
+               n_obs = EXCLUDED.n_obs, n_estu = EXCLUDED.n_estu, r2 = EXCLUDED.r2,
+               adj_r2 = EXCLUDED.adj_r2,
+               condition_number = EXCLUDED.condition_number,
+               run_id = EXCLUDED.run_id
+        """,
+        (model_id, run_id),
+    )
+
+    db.execute(
+        "CREATE TEMP TABLE _cv (trade_date date, n_factors integer, "
+        "packed_upper double precision[], half_life_sessions integer) "
+        "ON COMMIT DROP"
+    )
+    counts["factor_covariance"] = _copy_rows(
+        db,
+        "_cv",
+        ("trade_date", "n_factors", "packed_upper", "half_life_sessions"),
+        covariances,
+    )
+    db.execute(
+        """
+        INSERT INTO factor.factor_covariance
+               (model_id, trade_date, n_factors, packed_upper, half_life_sessions,
+                run_id)
+        SELECT %s, trade_date, n_factors, packed_upper, half_life_sessions, %s
+          FROM _cv
+        ON CONFLICT (model_id, trade_date) DO UPDATE SET
+               n_factors = EXCLUDED.n_factors,
+               packed_upper = EXCLUDED.packed_upper,
+               half_life_sessions = EXCLUDED.half_life_sessions,
+               run_id = EXCLUDED.run_id
+        """,
+        (model_id, run_id),
+    )
+
+    db.execute(
+        "CREATE TEMP TABLE _il (index_id bigint, trade_date date, "
+        "level double precision, index_return double precision) ON COMMIT DROP"
+    )
+    counts["index_level"] = _copy_rows(
+        db, "_il", ("index_id", "trade_date", "level", "index_return"), index_levels
+    )
+    db.execute(
+        """
+        INSERT INTO factor.index_level (index_id, trade_date, level, index_return,
+                                        run_id)
+        SELECT index_id, trade_date, level, index_return, %s FROM _il
+        ON CONFLICT (index_id, trade_date) DO UPDATE SET
+               level = EXCLUDED.level, index_return = EXCLUDED.index_return,
+               run_id = EXCLUDED.run_id
+        """,
+        (run_id,),
+    )
+
+    db.execute(
+        "CREATE TEMP TABLE _dg (trade_date date, scope text, name text, "
+        "factor_id bigint, value double precision, threshold double precision, "
+        "breached boolean) ON COMMIT DROP"
+    )
+    counts["diagnostic"] = _copy_rows(
+        db,
+        "_dg",
+        ("trade_date", "scope", "name", "factor_id", "value", "threshold", "breached"),
+        diagnostics,
+    )
+    db.execute(
+        """
+        INSERT INTO factor.diagnostic
+               (run_id, model_id, trade_date, scope, name, factor_id, value,
+                threshold, breached)
+        SELECT %s, %s, trade_date, scope, name, factor_id, value, threshold, breached
+          FROM _dg
+        """,
+        (run_id, model_id),
+    )
+
+    db.executemany(
+        """
+        INSERT INTO factor.partition
+               (run_id, dataset, model_id, year, path, sha256, row_count,
+                date_from, date_to, columns, is_current)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, true)
+        """,
+        [
+            (
+                run_id,
+                p["dataset"],
+                p["model_id"],
+                p["year"],
+                p["path"],
+                p["sha256"],
+                p["row_count"],
+                p["date_from"],
+                p["date_to"],
+                json.dumps(p["columns"]),
+            )
+            for p in partitions
+        ],
+    )
+    counts["partition"] = len(partitions)
+
+    current = [(model_id, d) for d in model_sessions] if model_id is not None else []
+    current += [(None, d) for d in descriptor_sessions]
+    db.executemany(
+        """
+        INSERT INTO factor.current_run (model_id, trade_date, run_id)
+        VALUES (%s, %s, %s)
+        ON CONFLICT ON CONSTRAINT ux_current_run_model_date
+        DO UPDATE SET run_id = EXCLUDED.run_id
+        """,
+        [(m, d, run_id) for m, d in current],
+    )
+    counts["current_run"] = len(current)
+
+    superseded = [
+        r["run_id"]
+        for r in db.fetchall(
+            """
+            UPDATE factor.run r SET status = 'superseded', superseded_at = now()
+             WHERE r.status = 'promoted' AND r.run_id <> %s
+               AND NOT EXISTS (SELECT 1 FROM factor.current_run c
+                                WHERE c.run_id = r.run_id)
+            RETURNING r.run_id::text AS run_id
+            """,
+            (run_id,),
+        )
+    ]
+    if superseded:
+        db.execute(
+            "UPDATE factor.partition SET is_current = false "
+            "WHERE run_id = ANY(%s::uuid[])",
+            (superseded,),
+        )
+    return {"counts": counts, "superseded": superseded}
+
+
+def factor_runs(
+    db: Database,
+    *,
+    model: Optional[str] = None,
+    since: Optional[date] = None,
+    limit: Optional[int] = None,
+) -> list[dict]:
+    """Loaded runs, newest first: the model label, dates, status and counts."""
+    where, params = ["true"], []
+    if model is not None:
+        where.append("(m.name = %s OR m.name || '.' || m.version = %s)")
+        params += [model, model]
+    if since is not None:
+        where.append("r.date_to >= %s")
+        params.append(since)
+    sql = f"""
+        SELECT r.run_id::text AS run_id, m.name AS model, m.version,
+               r.run_type, r.date_from, r.date_to, r.status, r.fu_version,
+               r.loaded_at, r.superseded_at, r.row_counts,
+               (SELECT count(*) FROM factor.current_run c
+                 WHERE c.run_id = r.run_id) AS current_sessions
+          FROM factor.run r
+          LEFT JOIN factor.model_def m ON m.model_id = r.model_id
+         WHERE {' AND '.join(where)}
+         ORDER BY r.loaded_at DESC, r.run_id
+    """
+    if limit is not None:
+        sql += " LIMIT %s"
+        params.append(limit)
+    return db.fetchall(sql, params)
+
+
+def factor_partitions(db: Database) -> list[dict]:
+    """Every registered file with its run's status and when it was superseded."""
+    return db.fetchall("""
+        SELECT p.partition_id, p.run_id::text AS run_id, p.dataset, p.model_id,
+               p.year, p.path, p.sha256, p.row_count, p.is_current,
+               r.status AS run_status, r.superseded_at
+          FROM factor.partition p
+          JOIN factor.run r ON r.run_id = p.run_id
+         ORDER BY p.path
+        """)
+
+
+def factor_known_run_ids(db: Database, run_ids: Sequence[str]) -> set[str]:
+    """Of ``run_ids``, those with a ``factor.run`` row."""
+    if not run_ids:
+        return set()
+    return {
+        r["run_id"]
+        for r in db.fetchall(
+            "SELECT run_id::text AS run_id FROM factor.run "
+            "WHERE run_id::text = ANY(%s)",
+            (list(run_ids),),
+        )
+    }
+
+
+def delete_factor_partitions(db: Database, partition_ids: Sequence[int]) -> int:
+    """Remove the register rows of files that were deleted from the store."""
+    if not partition_ids:
+        return 0
+    return db.execute(
+        "DELETE FROM factor.partition WHERE partition_id = ANY(%s)",
+        (list(partition_ids),),
+    )
+
+
+def factor_model_versions(db: Database, name: str) -> list[dict]:
+    """Every version of a model, newest published first."""
+    return db.fetchall(
+        """
+        SELECT model_id, name, version, status, published_at, created_at,
+               (SELECT count(*) FROM factor.run r
+                 WHERE r.model_id = m.model_id) AS runs
+          FROM factor.model_def m
+         WHERE name = %s
+         ORDER BY published_at DESC NULLS LAST, created_at DESC
+        """,
+        (name,),
+    )
+
+
+def factor_model_partitions(db: Database, model_id: int) -> list[dict]:
+    """The model version's registered exposure files."""
+    return db.fetchall(
+        """
+        SELECT partition_id, path, run_id::text AS run_id, row_count
+          FROM factor.partition
+         WHERE dataset = 'exposure' AND model_id = %s
+         ORDER BY path
+        """,
+        (model_id,),
+    )
+
+
+def set_factor_model_production(db: Database, model_id: int, name: str) -> list[str]:
+    """Make the model version production and its name's previous production
+    version superseded, in the caller's transaction. Returns the versions that
+    stopped being production."""
+    demoted = [
+        r["version"]
+        for r in db.fetchall(
+            """
+            UPDATE factor.model_def SET status = 'superseded'
+             WHERE name = %s AND status = 'production' AND model_id <> %s
+            RETURNING version
+            """,
+            (name, model_id),
+        )
+    ]
+    db.execute(
+        "UPDATE factor.model_def SET status = 'production' WHERE model_id = %s",
+        (model_id,),
+    )
+    return demoted
+
+
+def factor_production_gaps(db: Database, exchange_code: str = "NYSE") -> list[dict]:
+    """For each production model, the sessions between its first and last current
+    session that have no current run (``factor_run_gap``)."""
+    return db.fetchall(
+        """
+        WITH span AS (
+            SELECT m.model_id, m.name, m.version,
+                   min(c.trade_date) AS first_date, max(c.trade_date) AS last_date
+              FROM factor.model_def m
+              JOIN factor.current_run c ON c.model_id = m.model_id
+             WHERE m.status = 'production'
+             GROUP BY m.model_id, m.name, m.version)
+        SELECT s.model_id, s.name, s.version, t.trade_date
+          FROM span s
+          JOIN ref.trading_calendar t
+            ON t.exchange_code = %s AND t.is_open
+           AND t.trade_date BETWEEN s.first_date AND s.last_date
+         WHERE NOT EXISTS (SELECT 1 FROM factor.current_run c
+                            WHERE c.model_id = s.model_id
+                              AND c.trade_date = t.trade_date)
+         ORDER BY s.model_id, t.trade_date
+        """,
+        (exchange_code,),
+    )
+
+
+def factor_runs_loaded_since(db: Database, days: int) -> list[dict]:
+    """Promoted runs of a model loaded in the last ``days`` days: what the nightly
+    re-checks on stored data."""
+    return db.fetchall(
+        """
+        SELECT run_id::text AS run_id, model_id, date_from, date_to, manifest
+          FROM factor.run
+         WHERE status = 'promoted' AND model_id IS NOT NULL
+           AND loaded_at >= now() - make_interval(days => %s)
+         ORDER BY loaded_at
+        """,
+        (days,),
+    )
+
+
+def factor_model_labels(db: Database) -> dict[int, str]:
+    """Every model version's ``name.version`` by id."""
+    return {
+        r["model_id"]: f"{r['name']}.{r['version']}"
+        for r in db.fetchall("SELECT model_id, name, version FROM factor.model_def")
+    }
+
+
+def factor_current_runs(
+    db: Database, model_id: int, date_from: date, date_to: date
+) -> dict:
+    """The model's current run for each session in the range, by date."""
+    return {
+        r["trade_date"]: r["run_id"]
+        for r in db.fetchall(
+            """
+            SELECT trade_date, run_id::text AS run_id FROM factor.current_run
+             WHERE model_id = %s AND trade_date BETWEEN %s AND %s
+            """,
+            (model_id, date_from, date_to),
+        )
+    }
+
+
+def factor_current_exposure_files(
+    db: Database, model_id: int, date_from: date, date_to: date
+) -> list[dict]:
+    """The registered, current exposure files of the model overlapping the range."""
+    return db.fetchall(
+        """
+        SELECT path, run_id::text AS run_id FROM factor.partition
+         WHERE dataset = 'exposure' AND model_id = %s AND is_current
+           AND date_to >= %s AND date_from <= %s
+         ORDER BY path
+        """,
+        (model_id, date_from, date_to),
+    )
+
+
+def factor_current_small_tables(
+    db: Database, model_id: int, date_from: date, date_to: date
+) -> dict:
+    """The model's stored factor returns, regression statistics and index levels
+    over the range, whichever run each row now belongs to."""
+    return {
+        "factor_return": db.fetchall(
+            """
+            SELECT f.code AS factor_code, r.trade_date AS date, r.factor_return
+              FROM factor.factor_return r
+              JOIN factor.factor_def f ON f.factor_id = r.factor_id
+             WHERE r.model_id = %s AND r.trade_date BETWEEN %s AND %s
+            """,
+            (model_id, date_from, date_to),
+        ),
+        "regression_stat": db.fetchall(
+            """
+            SELECT trade_date AS date, n_estu FROM factor.regression_stat
+             WHERE model_id = %s AND trade_date BETWEEN %s AND %s
+            """,
+            (model_id, date_from, date_to),
+        ),
+        "index_level": db.fetchall(
+            """
+            SELECT f.code AS factor_code, d.method, l.trade_date AS date, l.level,
+                   l.index_return
+              FROM factor.index_level l
+              JOIN factor.index_def d ON d.index_id = l.index_id
+              JOIN factor.factor_def f ON f.factor_id = d.factor_id
+             WHERE d.model_id = %s AND l.trade_date BETWEEN %s AND %s
+            """,
+            (model_id, date_from, date_to),
+        ),
+    }
+
+
+def write_factor_flags(db: Database, conditions: Sequence[dict]) -> int:
+    """Insert factor DQ conditions as flags, once per open (or accepted) condition.
+
+    Each condition is ``check``, ``severity``, ``key`` and ``detail``; the key is
+    the flag's ``record_key`` and ``table_name`` is ``factor.run``. Returns the
+    number of new flags.
+    """
+    written = 0
+    for c in conditions:
+        row = db.fetchone(
+            """
+            INSERT INTO ops.data_quality_flag
+                   (security_id, table_name, record_key, check_name, severity,
+                    detail, detected_at)
+            SELECT NULL, 'factor.run', %s::jsonb, %s, %s, %s::jsonb, now()
+             WHERE NOT EXISTS (
+                    SELECT 1 FROM ops.data_quality_flag f
+                     WHERE f.check_name = %s AND f.security_id IS NULL
+                       AND f.record_key = %s::jsonb
+                       AND (f.resolved_at IS NULL OR f.accepted_at IS NOT NULL))
+            RETURNING 1
+            """,
+            (
+                json.dumps(c["key"], sort_keys=True),
+                c["check"],
+                c["severity"],
+                json.dumps(c["detail"], default=str),
+                c["check"],
+                json.dumps(c["key"], sort_keys=True),
+            ),
+        )
+        written += row is not None
+    return written
+
+
+# ---------------------------------------------------------------------------
+# Economic series: Treasury rates from FRED (ADR 0027, migration 0050)
+# ---------------------------------------------------------------------------
+def economic_series(
+    db: Database, source: str, codes: Optional[Sequence[str]] = None
+) -> list[dict]:
+    """The series ``source`` supplies, in code order, each with the latest
+    observation date stored for it (``last_obs_date``, None when it holds none).
+    ``codes`` narrows the list; a code that is not a series is simply absent."""
+    return db.fetchall(
+        """
+        SELECT s.series_id, s.series_code, s.title, s.units, s.frequency,
+               s.quote_convention, s.tenor_months, s.yc_tenor, s.is_risk_free,
+               (SELECT max(o.obs_date) FROM core.economic_observation o
+                 WHERE o.series_id = s.series_id) AS last_obs_date
+          FROM core.economic_series s
+         WHERE s.source = %s
+           AND (%s::text[] IS NULL OR s.series_code = ANY(%s::text[]))
+         ORDER BY s.series_code
+        """,
+        (source, list(codes) if codes else None, list(codes) if codes else None),
+    )
+
+
+def set_economic_series_title(db: Database, series_id: int, title: str) -> bool:
+    """Record the title the source gives a series. True when it changed."""
+    row = db.fetchone(
+        """
+        UPDATE core.economic_series SET title = %s, updated_at = now()
+         WHERE series_id = %s AND title IS DISTINCT FROM %s
+        RETURNING series_id
+        """,
+        (title, series_id, title),
+    )
+    return row is not None
+
+
+class ObservationCounts(NamedTuple):
+    new: int  # an observation date the series did not hold
+    revised: int  # a date it held, at a different value: a new vintage
+    unchanged: int  # a date it held at this value: nothing written
+
+
+def write_economic_observations(
+    db: Database,
+    series_id: int,
+    source: str,
+    rows: Iterable[tuple[date, Any, date, str]],
+    *,
+    seen_on: date,
+    ingestion_run_id: Optional[int],
+) -> ObservationCounts:
+    """Store ``rows`` of ``(obs_date, value, vintage_date, vintage_source)`` for
+    one series, as vintages.
+
+    - A date the series does not hold is written with the vintage the row carries.
+    - A date it holds at the same value (as numbers: 5.2 is 5.20) writes nothing,
+      so loading the same answer twice changes nothing.
+    - A date it holds at another value is a revision: a new row whose vintage is
+      ``seen_on`` and ``observed``, whatever the row carried, because the day
+      fafnir saw the change is the only date it has for it. The earlier vintage
+      stays. Two revisions seen on one day leave that day's last value.
+    """
+    staged = 0
+    with db.transaction():
+        db.execute(
+            "CREATE TEMP TABLE _obs_stage (obs_date date, value numeric, "
+            "vintage_date date, vintage_source text) ON COMMIT DROP"
+        )
+        with db.conn.cursor() as cur:
+            with cur.copy(
+                "COPY _obs_stage (obs_date, value, vintage_date, vintage_source) "
+                "FROM STDIN"
+            ) as copy:
+                for row in rows:
+                    copy.write_row(row)
+                    staged += 1
+        written = db.fetchall(
+            """
+            WITH judged AS (
+                SELECT st.obs_date, st.value, st.vintage_date, st.vintage_source,
+                       cur.value AS stored
+                  FROM _obs_stage st
+                  LEFT JOIN LATERAL (
+                        SELECT o.value FROM core.economic_observation o
+                         WHERE o.series_id = %(series_id)s
+                           AND o.obs_date = st.obs_date
+                         ORDER BY o.vintage_date DESC LIMIT 1) cur ON TRUE
+            )
+            INSERT INTO core.economic_observation AS t
+                   (series_id, obs_date, vintage_date, vintage_source, value,
+                    source, ingestion_run_id)
+            SELECT %(series_id)s, j.obs_date,
+                   CASE WHEN j.stored IS NULL THEN j.vintage_date
+                        ELSE %(seen_on)s END,
+                   CASE WHEN j.stored IS NULL THEN j.vintage_source
+                        ELSE 'observed' END,
+                   j.value, %(source)s, %(run_id)s
+              FROM judged j
+             WHERE j.stored IS NULL OR j.stored <> j.value
+            ON CONFLICT (series_id, obs_date, vintage_date) DO UPDATE
+               SET value = EXCLUDED.value,
+                   vintage_source = EXCLUDED.vintage_source,
+                   ingestion_run_id = EXCLUDED.ingestion_run_id,
+                   loaded_at = now()
+            RETURNING (SELECT count(*) FROM core.economic_observation o
+                        WHERE o.series_id = t.series_id
+                          AND o.obs_date = t.obs_date) AS vintages_before
+            """,
+            {
+                "series_id": series_id,
+                "seen_on": seen_on,
+                "source": source,
+                "run_id": ingestion_run_id,
+            },
+        )
+        db.execute("DROP TABLE _obs_stage")
+    # The RETURNING subquery reads the statement's snapshot: 0 vintages before
+    # means the date was new, anything else that it was revised.
+    new = sum(1 for r in written if r["vintages_before"] == 0)
+    return ObservationCounts(new, len(written) - new, staged - len(written))
+
+
+# ---------------------------------------------------------------------------
+# Classification history from SEC EDGAR (ADR 0028, migration 0052)
+# ---------------------------------------------------------------------------
+#: A CIK as fafnir stores it on the security master or a vendor row, made the
+#: ten-digit, zero-padded form EDGAR writes; NULL when the text is not one.
+_CIK10 = (
+    "CASE WHEN btrim({c}) ~ '^[0-9]{{1,10}}$' "
+    "THEN lpad(ltrim(btrim({c}), '0'), 10, '0') END"
+)
+
+
+def classification_securities(db: Database) -> list[dict]:
+    """Every security with a CIK, and which one: ``security_id``, ``cik`` (ten
+    digits) and ``cik_conflict``.
+
+    The CIK of the security's Sharadar row wins, through its open link or else its
+    latest (ADR 0016: Sharadar is the identity authority); the master's
+    ``core.security.cik`` stands in for a security Sharadar does not describe.
+    ``cik_conflict`` is True where both exist and differ.
+    """
+    vendor = _CIK10.format(c="v.cik")
+    master = _CIK10.format(c="s.cik")
+    return db.fetchall(f"""
+        SELECT security_id, coalesce(vendor_cik, master_cik) AS cik,
+               (vendor_cik IS NOT NULL AND master_cik IS NOT NULL
+                AND vendor_cik <> master_cik) AS cik_conflict
+          FROM (
+            SELECT s.security_id,
+                   {master} AS master_cik,
+                   (SELECT {vendor}
+                      FROM core.security_vendor_xref x
+                      JOIN core.vendor_security v
+                        ON v.vendor = x.vendor AND v.vendor_key = x.vendor_key
+                     WHERE x.security_id = s.security_id
+                       AND x.vendor = 'sharadar'
+                       AND {vendor} IS NOT NULL
+                     ORDER BY (x.valid_to IS NULL) DESC, x.valid_from DESC,
+                              v.vendor_table
+                     LIMIT 1) AS vendor_cik
+              FROM core.security s
+          ) c
+         WHERE coalesce(vendor_cik, master_cik) IS NOT NULL
+         ORDER BY security_id
+        """)
+
+
+def classification_vendor_ciks(db: Database) -> set[str]:
+    """CIKs of Sharadar's common-stock and fundamentals rows, linked to a fafnir
+    security or not: the filers whose headers are worth reading (ADR 0028 §1)."""
+    rows = db.fetchall(f"""
+        SELECT DISTINCT {_CIK10.format(c="cik")} AS cik
+          FROM core.vendor_security
+         WHERE vendor = 'sharadar' AND vendor_table IN ('stocks', 'fundamentals')
+           AND {_CIK10.format(c="cik")} IS NOT NULL
+        """)
+    return {r["cik"] for r in rows}
+
+
+def first_trade_dates(db: Database, security_ids: Sequence[int]) -> dict[int, date]:
+    """Each security's first stored bar, where it has one. One index probe per
+    security and partition (``min`` over ``core.daily_price``'s key)."""
+    if not security_ids:
+        return {}
+    rows = db.fetchall(
+        """
+        SELECT ids.security_id,
+               (SELECT min(p.trade_date) FROM core.daily_price p
+                 WHERE p.security_id = ids.security_id) AS first_trade_date
+          FROM unnest(%s::bigint[]) AS ids(security_id)
+        """,
+        (list(security_ids),),
+    )
+    return {
+        r["security_id"]: r["first_trade_date"] for r in rows if r["first_trade_date"]
+    }
+
+
+def landed_edgar_accessions(db: Database, keys: Iterable[tuple[str, str]]) -> set:
+    """Which ``(cik, accession_no)`` pairs are already in the landing table."""
+    keys = list(keys)
+    if not keys:
+        return set()
+    rows = db.fetchall(
+        """
+        SELECT h.cik, h.accession_no
+          FROM landing.edgar_filing_header h
+          JOIN unnest(%s::text[], %s::text[]) AS k(cik, accession_no)
+            USING (cik, accession_no)
+        """,
+        ([k[0] for k in keys], [k[1] for k in keys]),
+    )
+    return {(r["cik"], r["accession_no"]) for r in rows}
+
+
+def land_edgar_headers(
+    db: Database, rows: Iterable[dict], *, ingestion_run_id: Optional[int]
+) -> int:
+    """Store read headers. A header is a fact about a filing that does not change,
+    so one already landed is left as it is. Returns how many were new."""
+    written = 0
+    for row in rows:
+        written += db.execute(
+            """
+            INSERT INTO landing.edgar_filing_header
+                (cik, accession_no, form_type, filing_date, sic_code,
+                 sic_description, header_layout, ingestion_run_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (cik, accession_no) DO NOTHING
+            """,
+            (
+                row["cik"],
+                row["accession_no"],
+                row["form_type"],
+                row["filing_date"],
+                row["sic_code"],
+                row["sic_description"],
+                row["header_layout"],
+                ingestion_run_id,
+            ),
+        )
+    return written
+
+
+def edgar_headers(db: Database, ciks: Optional[Sequence[str]] = None) -> list[dict]:
+    """The landed headers of ``ciks`` (every CIK when None), ordered by CIK,
+    filing date and accession number."""
+    return db.fetchall(
+        """
+        SELECT cik, accession_no, form_type, filing_date, sic_code,
+               sic_description, header_layout
+          FROM landing.edgar_filing_header
+         WHERE %s::text[] IS NULL OR cik = ANY(%s::text[])
+         ORDER BY cik, filing_date, accession_no
+        """,
+        (list(ciks) if ciks is not None else None,) * 2,
+    )
+
+
+def edgar_quarter_headers(
+    db: Database, ciks: Sequence[str], quarter_start: date, quarter_end: date
+) -> dict[str, list[str]]:
+    """Per CIK, the form types of the headers landed for filings in a quarter."""
+    if not ciks:
+        return {}
+    rows = db.fetchall(
+        """
+        SELECT cik, array_agg(form_type ORDER BY form_type) AS forms
+          FROM landing.edgar_filing_header
+         WHERE cik = ANY(%s::text[]) AND filing_date BETWEEN %s AND %s
+         GROUP BY cik
+        """,
+        (list(ciks), quarter_start, quarter_end),
+    )
+    return {r["cik"]: list(r["forms"]) for r in rows}
+
+
+def classification_rows(db: Database, security_ids: Sequence[int]) -> dict[int, list]:
+    """The stored ``sic`` intervals of ``security_ids``, as comparable tuples
+    ``(code, valid_from, valid_to, knowledge_source, source_ref)`` in date order."""
+    out: dict[int, list] = {sid: [] for sid in security_ids}
+    if not security_ids:
+        return out
+    rows = db.fetchall(
+        """
+        SELECT security_id, code, valid_from, valid_to, knowledge_source, source_ref
+          FROM core.security_classification_history
+         WHERE scheme = 'sic' AND security_id = ANY(%s::bigint[])
+         ORDER BY security_id, valid_from
+        """,
+        (list(security_ids),),
+    )
+    for r in rows:
+        out[r["security_id"]].append(
+            (
+                r["code"],
+                r["valid_from"],
+                r["valid_to"],
+                r["knowledge_source"],
+                r["source_ref"],
+            )
+        )
+    return out
+
+
+def replace_classification(
+    db: Database,
+    security_id: int,
+    intervals: Sequence[tuple],
+    *,
+    ingestion_run_id: Optional[int],
+) -> None:
+    """Make ``intervals`` (as :func:`classification_rows` gives them) the
+    security's ``sic`` history. The no-overlap rule is judged at commit."""
+    db.execute(
+        "DELETE FROM core.security_classification_history "
+        "WHERE security_id = %s AND scheme = 'sic'",
+        (security_id,),
+    )
+    for code, valid_from, valid_to, knowledge, source_ref in intervals:
+        db.execute(
+            """
+            INSERT INTO core.security_classification_history
+                (security_id, scheme, code, valid_from, valid_to, knowledge_source,
+                 source, source_ref, ingestion_run_id)
+            VALUES (%s, 'sic', %s, %s, %s, %s, 'edgar', %s, %s)
+            """,
+            (
+                security_id,
+                code,
+                valid_from,
+                valid_to,
+                knowledge,
+                source_ref,
+                ingestion_run_id,
+            ),
+        )
+
+
+def classification_intervals_for(db: Database, security_id: int) -> list[dict]:
+    """One security's ``sic`` intervals with how each is known, for display."""
+    return db.fetchall(
+        """
+        SELECT code, valid_from, valid_to, knowledge_source, source_ref,
+               ingestion_run_id
+          FROM core.security_classification_history
+         WHERE security_id = %s AND scheme = 'sic'
+         ORDER BY valid_from
+        """,
+        (security_id,),
+    )
+
+
+def industry_map_version(db: Database, map_version: str) -> Optional[dict]:
+    return db.fetchone(
+        "SELECT * FROM ref.industry_map_version WHERE map_version = %s",
+        (map_version,),
+    )
+
+
+def write_industry_map(
+    db: Database,
+    *,
+    map_version: str,
+    provenance: str,
+    source_file: str,
+    source_sha256: str,
+    description: str,
+    rows: Sequence[tuple[str, int, str, str]],
+    ingestion_run_id: Optional[int],
+) -> None:
+    """Store a new map version: ``rows`` of ``(code, ff49_code, ff49_name,
+    model_industry)``, every code a SIC code."""
+    db.execute(
+        """
+        INSERT INTO ref.industry_map_version
+            (map_version, scheme, provenance, source_file, source_sha256,
+             description, codes, ingestion_run_id)
+        VALUES (%s, 'sic', %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            map_version,
+            provenance,
+            source_file,
+            source_sha256,
+            description,
+            len(rows),
+            ingestion_run_id,
+        ),
+    )
+    db.executemany(
+        """
+        INSERT INTO ref.industry_map
+            (map_version, scheme, code, ff49_code, ff49_name, model_industry)
+        VALUES (%s, 'sic', %s, %s, %s, %s)
+        """,
+        [(map_version, *row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# The attribute snapshot (ADR 0030, migration 0054)
+# ---------------------------------------------------------------------------
+#: Each security's attributes as fafnir holds them now: exactly the
+#: ``*_current`` columns of mart.v_security_universe (migration 0053), which fu's
+#: estimation universe reads. A test holds the two equal.
+_CURRENT_ATTRIBUTES = """
+    SELECT s.security_id, s.exchange_code, v.category AS vendor_category,
+           s.currency AS trading_currency, s.is_etf, s.is_fund
+      FROM core.security s
+      LEFT JOIN LATERAL (
+        SELECT vs.category
+          FROM core.security_vendor_xref x
+          JOIN core.vendor_security vs
+            ON vs.vendor = x.vendor AND vs.vendor_key = x.vendor_key
+         WHERE x.security_id = s.security_id AND x.vendor = 'sharadar'
+         ORDER BY (x.valid_to IS NULL) DESC, x.valid_from DESC,
+                  (vs.vendor_table = 'stocks') DESC, (vs.vendor_table = 'funds') DESC
+         LIMIT 1
+      ) v ON TRUE
+"""
+
+#: The security's latest recorded row strictly before the snapshot date.
+_LATEST_BEFORE = """
+    SELECT DISTINCT ON (security_id)
+           security_id, exchange_code, vendor_category, trading_currency,
+           is_etf, is_fund
+      FROM core.security_attribute_snapshot
+     WHERE snapshot_date < %(day)s
+     ORDER BY security_id, snapshot_date DESC
+"""
+
+_ATTRIBUTE_TUPLE = (
+    "(c.exchange_code, c.vendor_category, c.trading_currency, c.is_etf, c.is_fund)"
+)
+_PRIOR_TUPLE = (
+    "(p.exchange_code, p.vendor_category, p.trading_currency, p.is_etf, p.is_fund)"
+)
+
+
+def attribute_snapshot_plan(db: Database, day: date) -> dict:
+    """What a snapshot on ``day`` would record, writing nothing: how many
+    securities it judges, how many it records, and of those how many are first
+    rows (no earlier row) and how many changes."""
+    row = db.fetchone(
+        f"""
+        WITH c AS ({_CURRENT_ATTRIBUTES}),
+             p AS ({_LATEST_BEFORE})
+        SELECT count(*) AS securities,
+               count(*) FILTER (WHERE p.security_id IS NULL) AS first_rows,
+               count(*) FILTER (WHERE p.security_id IS NOT NULL
+                                  AND {_ATTRIBUTE_TUPLE} IS DISTINCT FROM {_PRIOR_TUPLE})
+                   AS changed
+          FROM c LEFT JOIN p ON p.security_id = c.security_id
+        """,
+        {"day": day},
+    )
+    return {
+        "securities": int(row["securities"]),
+        "first_rows": int(row["first_rows"]),
+        "changed": int(row["changed"]),
+    }
+
+
+def write_attribute_snapshot(
+    db: Database, day: date, ingestion_run_id: Optional[int]
+) -> int:
+    """Record ``day``'s snapshot: a row for every security with no earlier row or
+    whose attributes differ from its latest earlier row. A second run the same day
+    replaces that day's rows with the state it finds, and removes a row that has
+    become equal to the row before it, so the table stays a history of changes.
+    Returns the number of rows the day holds afterwards."""
+    db.execute(
+        f"""
+        WITH c AS ({_CURRENT_ATTRIBUTES}),
+             p AS ({_LATEST_BEFORE})
+        INSERT INTO core.security_attribute_snapshot
+            (security_id, snapshot_date, exchange_code, vendor_category,
+             trading_currency, is_etf, is_fund, ingestion_run_id)
+        SELECT c.security_id, %(day)s, c.exchange_code, c.vendor_category,
+               c.trading_currency, c.is_etf, c.is_fund, %(run)s
+          FROM c LEFT JOIN p ON p.security_id = c.security_id
+         WHERE p.security_id IS NULL
+            OR {_ATTRIBUTE_TUPLE} IS DISTINCT FROM {_PRIOR_TUPLE}
+        ON CONFLICT (security_id, snapshot_date) DO UPDATE SET
+            exchange_code = EXCLUDED.exchange_code,
+            vendor_category = EXCLUDED.vendor_category,
+            trading_currency = EXCLUDED.trading_currency,
+            is_etf = EXCLUDED.is_etf,
+            is_fund = EXCLUDED.is_fund,
+            ingestion_run_id = EXCLUDED.ingestion_run_id,
+            recorded_at = now()
+        """,
+        {"day": day, "run": ingestion_run_id},
+    )
+    # A row an earlier run wrote today for a security whose state is now back to
+    # its row before today (the change was undone the same day): not a change.
+    db.execute(
+        f"""
+        WITH c AS ({_CURRENT_ATTRIBUTES}),
+             p AS ({_LATEST_BEFORE})
+        DELETE FROM core.security_attribute_snapshot t
+         USING c JOIN p ON p.security_id = c.security_id
+         WHERE t.snapshot_date = %(day)s
+           AND t.security_id = c.security_id
+           AND {_ATTRIBUTE_TUPLE} IS NOT DISTINCT FROM {_PRIOR_TUPLE}
+        """,
+        {"day": day},
+    )
+    return int(
+        db.fetchval(
+            "SELECT count(*) FROM core.security_attribute_snapshot "
+            "WHERE snapshot_date = %s",
+            (day,),
+        )
+    )
+
+
+def attribute_snapshot_later_than(db: Database, day: date) -> Optional[date]:
+    """The latest snapshot date after ``day``, if any: a snapshot is never written
+    behind one already recorded."""
+    return db.fetchval(
+        "SELECT max(snapshot_date) FROM core.security_attribute_snapshot "
+        "WHERE snapshot_date > %s",
+        (day,),
+    )
+
+
+# ---------------------------------------------------------------------------
+# The economic indicator registry (migration 0057, ADR 0031)
+# ---------------------------------------------------------------------------
+#: core.indicator_series' columns as the inventory names them; ``release`` is
+#: the source's release id, held through core.indicator_release.
+_INDICATOR_COLUMNS = {
+    "source": "s.source",
+    "source_code": "s.source_code",
+    "title": "s.title",
+    "units": "s.units",
+    "frequency": "s.frequency",
+    "seasonal_adjustment": "s.seasonal_adjustment",
+    "geography": "s.geography",
+    "tier": "s.tier",
+    "licence": "s.licence",
+    "licence_note": "s.licence_note",
+    "release": "r.source_release_id",
+    "release_time_et": "to_char(s.release_time_et, 'HH24:MI')",
+    "lag_rule_days": "s.lag_rule_days",
+    "published_within_period": "s.published_within_period",
+    "bound_low": "s.bound_low",
+    "bound_high": "s.bound_high",
+    "derivation": "s.derivation",
+    "derivation_version": "s.derivation_version",
+    "inputs": "s.inputs",
+    "composite_of": "s.composite_of",
+    "base_year": "s.base_year",
+    "min_member_share": "s.min_member_share",
+    "composite": "s.composite",
+    "composite_basis": "s.composite_basis",
+    "composite_change": "s.composite_change",
+    "sign": "s.sign",
+    "note": "s.note",
+}
+
+
+def lock_indicator_registry(db: Database) -> None:
+    """Serialise registry writers for the rest of the transaction: a sync reads
+    the registry, plans, then writes, and two at once would each plan against a
+    state the other is changing. Readers are not blocked."""
+    db.execute(
+        "LOCK TABLE core.indicator_series, core.indicator_lifecycle, "
+        "core.indicator_classification, core.indicator_event "
+        "IN SHARE ROW EXCLUSIVE MODE"
+    )
+
+
+def indicator_registry_state(db: Database) -> Any:
+    """The registry as :func:`fafnir.indicators.registry.plan_sync` reads it:
+    each series' fields, its current lifecycle record and its current
+    classification record of each basis, and the codes purged. Dates are text, so
+    that ``-infinity`` reads back as itself."""
+    from fafnir.indicators import registry as reg
+
+    columns = ", ".join(f"{sql} AS {name}" for name, sql in _INDICATOR_COLUMNS.items())
+    rows = db.fetchall(f"""
+        SELECT s.indicator_id, s.code, {columns}
+          FROM core.indicator_series s
+          LEFT JOIN core.indicator_release r ON r.release_id = s.release_id
+         ORDER BY s.code
+        """)
+    # ORDER BY names the qualified date column: an unqualified effective_from
+    # would match the ::text output alias and sort by collation, under which
+    # en_US puts '-infinity' after '2027-01-01'.
+    states = {row["indicator_id"]: row for row in db.fetchall("""
+            SELECT DISTINCT ON (l.indicator_id) l.indicator_id, l.state,
+                   l.effective_from::text AS effective_from
+              FROM core.indicator_lifecycle l
+             ORDER BY l.indicator_id, l.effective_from DESC
+            """)}
+    records: dict = {}
+    classified = db.fetchall("""
+        SELECT DISTINCT ON (c.indicator_id, c.basis) c.indicator_id, c.basis, c.panel,
+               c.source, c.method, c.evidence, c.is_record_of_use,
+               c.effective_from::text AS effective_from
+          FROM core.indicator_classification c
+         ORDER BY c.indicator_id, c.basis, c.effective_from DESC
+        """)
+    for row in classified:
+        records.setdefault(row["indicator_id"], {})[row["basis"]] = row
+    series = {}
+    for row in rows:
+        sid = row["indicator_id"]
+        life = states.get(sid)
+        if life is None:
+            raise ValueError(
+                f"indicator series {row['code']} has no lifecycle record; the "
+                "registry is not one a sync wrote"
+            )
+        series[row["code"]] = reg.Stored(
+            indicator_id=sid,
+            fields={name: row[name] for name in _INDICATOR_COLUMNS},
+            state=life["state"],
+            state_from=life["effective_from"],
+            canonical=records.get(sid, {}).get("canonical"),
+            empirical=records.get(sid, {}).get("empirical"),
+        )
+    purged = {row["code"]: row["occurred_at"].isoformat() for row in db.fetchall("""
+            SELECT code, max(occurred_at) AS occurred_at
+              FROM core.indicator_event
+             WHERE action = 'purge'
+             GROUP BY code
+            """) if row["code"] not in series}
+    return reg.State(series=series, purged=purged)
+
+
+def _indicator_release_id(db: Database, source: str, release: Optional[str]) -> Any:
+    """core.indicator_release's id for a source's release, adding the row (with
+    nothing but its ids: the loader reads its name and link) where it is new."""
+    if release is None:
+        return None
+    db.execute(
+        "INSERT INTO core.indicator_release (source, source_release_id) "
+        "VALUES (%s, %s) ON CONFLICT (source, source_release_id) DO NOTHING",
+        (source, release),
+    )
+    return db.fetchval(
+        "SELECT release_id FROM core.indicator_release "
+        "WHERE source = %s AND source_release_id = %s",
+        (source, release),
+    )
+
+
+def _indicator_value(db: Database, name: str, value: Any, source: str) -> Any:
+    if name == "release":
+        return _indicator_release_id(db, source, value)
+    if name == "inputs" and value is not None:
+        return list(value)
+    return value
+
+
+def apply_indicator_changes(
+    db: Database,
+    changes: Sequence[Any],
+    *,
+    actor: str,
+    command: str,
+    reason: str,
+    authorisation: Optional[str] = None,
+    pull_request: Optional[int] = None,
+    inventory_commit: Optional[str] = None,
+) -> list[int]:
+    """Write :class:`fafnir.indicators.registry.Change` s in order, one
+    ``core.indicator_event`` each, with the records it makes. The caller holds
+    :func:`lock_indicator_registry`, planned under it, and commits. Returns the
+    event ids."""
+    from fafnir.indicators import registry as reg
+
+    ids = {
+        row["code"]: row["indicator_id"]
+        for row in db.fetchall("SELECT code, indicator_id FROM core.indicator_series")
+    }
+    events = []
+    for change in changes:
+        if change.action == "add":
+            fields = change.fields
+            names = list(_INDICATOR_COLUMNS)
+            values = [
+                _indicator_value(db, n, fields[n], fields["source"]) for n in names
+            ]
+            columns = ["release_id" if n == "release" else n for n in names]
+            ids[change.code] = db.fetchval(
+                f"INSERT INTO core.indicator_series (code, {', '.join(columns)}) "
+                f"VALUES (%s, {', '.join(['%s'] * len(columns))}) "
+                "RETURNING indicator_id",
+                (change.code, *values),
+            )
+        indicator_id = ids.get(change.code)
+        if indicator_id is None:
+            raise ValueError(f"{change.code} is not registered")
+        event_id = db.fetchval(
+            """
+            INSERT INTO core.indicator_event
+                   (actor, authorisation, command, action, code, indicator_id,
+                    change, reason, pull_request, inventory_commit)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+            RETURNING event_id
+            """,
+            (
+                actor,
+                authorisation,
+                command,
+                change.action,
+                change.code,
+                indicator_id,
+                json.dumps(change.event_change(), sort_keys=True),
+                reason,
+                pull_request,
+                inventory_commit,
+            ),
+        )
+        events.append(event_id)
+        if change.action == "update":
+            source = db.fetchval(
+                "SELECT source FROM core.indicator_series WHERE indicator_id = %s",
+                (indicator_id,),
+            )
+            sets, params = [], []
+            for name, value in change.fields.items():
+                sets.append(("release_id" if name == "release" else name) + " = %s")
+                params.append(_indicator_value(db, name, value, source))
+            db.execute(
+                f"UPDATE core.indicator_series SET {', '.join(sets)}, "
+                "updated_at = now() WHERE indicator_id = %s",
+                (*params, indicator_id),
+            )
+        for record in change.lifecycle:
+            db.execute(
+                "INSERT INTO core.indicator_lifecycle "
+                "(indicator_id, state, effective_from, event_id) "
+                "VALUES (%s, %s, %s::date, %s)",
+                (indicator_id, record["state"], record["effective_from"], event_id),
+            )
+        for record in change.classifications:
+            db.execute(
+                """
+                INSERT INTO core.indicator_classification
+                       (indicator_id, basis, panel, source, method, evidence,
+                        is_record_of_use, effective_from, event_id)
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s::date, %s)
+                """,
+                (
+                    indicator_id,
+                    record["basis"],
+                    record["panel"],
+                    record["source"],
+                    record["method"],
+                    (
+                        None
+                        if record["evidence"] is None
+                        else json.dumps(
+                            reg.jsonable(record["evidence"]), sort_keys=True
+                        )
+                    ),
+                    record["is_record_of_use"],
+                    record["effective_from"],
+                    event_id,
+                ),
+            )
+    return events
+
+
+def indicator_last_write(db: Database, code: str) -> Optional[datetime]:
+    """The last time anything about a series was written: its events, its
+    lifecycle and classification records, its vintages and its landed documents.
+    A purge needs a dump taken after it. None for an unknown code."""
+    return db.fetchval(
+        """
+        WITH s AS (SELECT indicator_id FROM core.indicator_series WHERE code = %s)
+        SELECT greatest(
+            (SELECT max(occurred_at) FROM core.indicator_event WHERE code = %s),
+            (SELECT max(recorded_at) FROM core.indicator_lifecycle
+              WHERE indicator_id = (SELECT indicator_id FROM s)),
+            (SELECT max(recorded_at) FROM core.indicator_classification
+              WHERE indicator_id = (SELECT indicator_id FROM s)),
+            (SELECT max(loaded_at) FROM core.indicator_vintage
+              WHERE indicator_id = (SELECT indicator_id FROM s)),
+            (SELECT max(landed_at) FROM landing.economic_payload
+              WHERE indicator_id = (SELECT indicator_id FROM s)))
+         WHERE EXISTS (SELECT 1 FROM s)
+        """,
+        (code, code),
+    )
+
+
+def indicator_purge_counts(db: Database, code: str) -> dict:
+    """The rows a purge of ``code`` would delete, per table, as the purge
+    function reports them: what ``purge --dry-run`` prints."""
+    row = db.fetchone(
+        """
+        SELECT
+          (SELECT count(*) FROM core.indicator_vintage v
+            WHERE v.indicator_id = s.indicator_id) AS vintage,
+          (SELECT count(*) FROM landing.economic_payload p
+            WHERE p.indicator_id = s.indicator_id) AS landing,
+          (SELECT count(*) FROM core.indicator_classification c
+            WHERE c.indicator_id = s.indicator_id) AS classification,
+          (SELECT count(*) FROM core.indicator_lifecycle l
+            WHERE l.indicator_id = s.indicator_id) AS lifecycle
+          FROM core.indicator_series s
+         WHERE s.code = %s
+        """,
+        (code,),
+    )
+    if row is None:
+        return {}
+    return {
+        "core.indicator_vintage": row["vintage"],
+        "landing.economic_payload": row["landing"],
+        "core.indicator_classification": row["classification"],
+        "core.indicator_lifecycle": row["lifecycle"],
+        "core.indicator_series": 1,
+    }
+
+
+def purge_indicator(
+    db: Database,
+    code: str,
+    *,
+    actor: str,
+    reason: str,
+    authorisation: Optional[str] = None,
+) -> dict:
+    """``core.fn_indicator_purge``: delete a retired series and everything below
+    it, and write the purge event. Returns the rows deleted per table. The
+    function's refusals (unknown, not retired, an input of another series) raise
+    as the database raises them."""
+    return db.fetchval(
+        "SELECT core.fn_indicator_purge(%s, %s, %s, %s)",
+        (code, actor, reason, authorisation),
+    )
+
+
+def indicator_registry_rows(db: Database) -> list[dict]:
+    """One row per registered series for ``fafnir indicators status``: its tier,
+    source, current state and panel of use, how many vintages are stored and when
+    the last was loaded, and its last event."""
+    return db.fetchall("""
+        SELECT s.code, s.tier, s.source, s.frequency,
+               l.state, l.effective_from::text AS state_from,
+               coalesce('composite:' || s.composite_of, c.panel) AS panel,
+               (SELECT count(*) FROM core.indicator_vintage v
+                 WHERE v.indicator_id = s.indicator_id) AS vintages,
+               (SELECT max(loaded_at) FROM core.indicator_vintage v
+                 WHERE v.indicator_id = s.indicator_id) AS last_loaded_at,
+               (SELECT max(occurred_at) FROM core.indicator_event e
+                 WHERE e.code = s.code) AS last_event_at
+          FROM core.indicator_series s
+          JOIN LATERAL (
+                SELECT state, effective_from FROM core.indicator_lifecycle
+                 WHERE indicator_id = s.indicator_id
+                 ORDER BY effective_from DESC LIMIT 1) l ON true
+          LEFT JOIN LATERAL (
+                SELECT panel FROM core.indicator_classification
+                 WHERE indicator_id = s.indicator_id AND is_record_of_use
+                 ORDER BY effective_from DESC LIMIT 1) c ON true
+         ORDER BY s.code
+        """)
+
+
+# ---------------------------------------------------------------------------
+# NBER's turn announcements (migrations 0058 and 0060, #383)
+# ---------------------------------------------------------------------------
+def lock_nber_turns(db: Database) -> None:
+    """Serialise ``nber-sync`` writers for the rest of the transaction: a sync
+    reads the table, plans, then writes."""
+    db.execute(
+        "LOCK TABLE core.nber_turn_announcement, core.nber_turn_event "
+        "IN SHARE ROW EXCLUSIVE MODE"
+    )
+
+
+def nber_turn_state(db: Database) -> list:
+    """The turns loaded, as :func:`fafnir.indicators.nber.plan` reads them."""
+    from fafnir.indicators import nber
+
+    return [
+        nber.Turn(
+            r["turn_month"],
+            r["turn_type"],
+            r["announced_on"],
+            r["source_ref"],
+            r["basis"],
+        )
+        for r in db.fetchall(
+            "SELECT turn_month, turn_type, announced_on, source_ref, basis "
+            "FROM core.nber_turn_announcement "
+            'ORDER BY turn_month, turn_type COLLATE "C"'
+        )
+    ]
+
+
+def apply_nber_turns(
+    db: Database,
+    turns: list,
+    *,
+    actor: str,
+    reason: str,
+    source_commit: str,
+    pull_request: Optional[int] = None,
+    authorisation: Optional[str] = None,
+) -> list[int]:
+    """Insert each turn and its ``add`` event; the caller holds
+    :func:`lock_nber_turns`, planned under it, and commits. Returns the event
+    ids, in order."""
+    events = []
+    for turn in turns:
+        row = turn.row()
+        db.execute(
+            "INSERT INTO core.nber_turn_announcement "
+            "(turn_month, turn_type, announced_on, basis, source_ref, source_commit) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                turn.turn_month,
+                turn.turn_type,
+                turn.announced_on,
+                turn.basis,
+                turn.source_ref,
+                source_commit,
+            ),
+        )
+        events.append(
+            db.fetchval(
+                """
+                INSERT INTO core.nber_turn_event
+                       (actor, authorisation, action, turn_month, turn_type, change,
+                        reason, pull_request, source_commit)
+                VALUES (%s, %s, 'add', %s, %s, %s::jsonb, %s, %s, %s)
+                RETURNING event_id
+                """,
+                (
+                    actor,
+                    authorisation,
+                    turn.turn_month,
+                    turn.turn_type,
+                    json.dumps(
+                        {**row, "evidence": turn.evidence, "note": turn.note},
+                        sort_keys=True,
+                    ),
+                    reason,
+                    pull_request,
+                    source_commit,
+                ),
+            )
+        )
+    return events
+
+
+# ---------------------------------------------------------------------------
+# Indicator loading (EI-3: ADR 0032 §1-§2, ADR 0035 §1-§2)
+# ---------------------------------------------------------------------------
+def indicator_load_targets(db: Database, on: date) -> list[dict]:
+    """Every registered series with what the loader needs of it, and its
+    lifecycle state on ``on`` (NULL before its first record). Ordered by code."""
+    return db.fetchall(
+        """
+        SELECT s.indicator_id, s.code, s.source, s.source_code, s.title, s.units,
+               s.frequency, s.seasonal_adjustment, s.tier, s.lag_rule_days,
+               s.release_time_et, s.release_id, r.source_release_id,
+               r.name AS release_name,
+               l.state, l.effective_from::text AS state_from
+          FROM core.indicator_series s
+          LEFT JOIN core.indicator_release r ON r.release_id = s.release_id
+          LEFT JOIN LATERAL (
+                SELECT state, effective_from FROM core.indicator_lifecycle
+                 WHERE indicator_id = s.indicator_id AND effective_from <= %s
+                 ORDER BY effective_from DESC LIMIT 1) l ON true
+         ORDER BY s.code COLLATE "C"
+        """,
+        (on,),
+    )
+
+
+def indicator_stored_vintages(db: Database, indicator_id: int) -> list[dict]:
+    """A fetched series' stored vintages (not derived rows), by observation and
+    start."""
+    return db.fetchall(
+        """
+        SELECT vintage_id, obs_date, realtime_start, value_text
+          FROM core.indicator_vintage
+         WHERE indicator_id = %s AND derivation_version IS NULL
+         ORDER BY obs_date, realtime_start
+        """,
+        (indicator_id,),
+    )
+
+
+def indicator_release_dates(
+    db: Database, release_id: Optional[int], *, landed_before: Optional[int] = None
+) -> dict[date, int]:
+    """A release's calendar, date -> release_date_id. ``landed_before`` keeps the
+    dates landed by a document before that landing id (a replay's view of the
+    calendar as the load saw it)."""
+    if release_id is None:
+        return {}
+    rows = db.fetchall(
+        """
+        SELECT release_date, release_date_id FROM core.indicator_release_date
+         WHERE release_id = %s
+           AND (%s::bigint IS NULL OR landing_id < %s::bigint)
+        """,
+        (release_id, landed_before, landed_before),
+    )
+    return {r["release_date"]: r["release_date_id"] for r in rows}
+
+
+def land_economic_payload(
+    db: Database,
+    *,
+    source: str,
+    document: Any,
+    subject: str,
+    ingestion_run_id: int,
+    indicator_id: Optional[int] = None,
+    release_id: Optional[int] = None,
+) -> int:
+    """Land one dismal contract document (``fafnir.sources.dismal.Document``) in
+    ``landing.economic_payload``; returns its landing_id."""
+    return db.fetchval(
+        """
+        INSERT INTO landing.economic_payload
+               (source, contract, contract_version, dismal_version, indicator_id,
+                release_id, subject, payload, payload_sha256, bytes, ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+        RETURNING landing_id
+        """,
+        (
+            source,
+            document.contract,
+            document.contract_version,
+            document.dismal_version,
+            indicator_id,
+            release_id,
+            subject,
+            document.text,
+            document.sha256,
+            document.nbytes,
+            ingestion_run_id,
+        ),
+    )
+
+
+def economic_payload(db: Database, landing_id: int) -> dict:
+    """A landed document's payload, as stored: what core rows are parsed from."""
+    return db.fetchval(
+        "SELECT payload FROM landing.economic_payload WHERE landing_id = %s",
+        (landing_id,),
+    )
+
+
+def landed_indicator_documents(
+    db: Database, indicator_id: int, contract: str
+) -> list[dict]:
+    """A series' landed documents of one contract, in landing order, each with the
+    load date its run recorded (``params.seen_on``)."""
+    return db.fetchall(
+        """
+        SELECT p.landing_id, p.payload, r.params->>'seen_on' AS seen_on
+          FROM landing.economic_payload p
+          JOIN ops.ingestion_run r ON r.ingestion_run_id = p.ingestion_run_id
+         WHERE p.indicator_id = %s AND p.contract = %s
+         ORDER BY p.landing_id
+        """,
+        (indicator_id, contract),
+    )
+
+
+def insert_indicator_vintages(
+    db: Database,
+    indicator_id: int,
+    rows: Sequence[Any],
+    *,
+    landing_id: int,
+    ingestion_run_id: int,
+    release_date_ids: dict,
+) -> int:
+    """Write planned ``fafnir.indicators.vintages.NewVintage`` rows. The key is
+    unique: a row already stored would raise, never be overwritten (the planner
+    leaves stored keys out)."""
+    if not rows:
+        return 0
+    db.executemany(
+        """
+        INSERT INTO core.indicator_vintage
+               (indicator_id, obs_date, period_end, realtime_start, value_text, value,
+                vintage_source, available_on, available_at, release_date_id,
+                landing_id, ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        [
+            (
+                indicator_id,
+                r.obs_date,
+                r.period_end,
+                r.realtime_start,
+                r.value_text,
+                r.value,
+                r.vintage_source,
+                r.available_on,
+                r.available_at,
+                release_date_ids.get(r.release_date) if r.release_date else None,
+                landing_id,
+                ingestion_run_id,
+            )
+            for r in rows
+        ],
+    )
+    return len(rows)
+
+
+def update_indicator_release(
+    db: Database,
+    release_id: int,
+    *,
+    name: str,
+    link: Optional[str],
+    press_release: bool,
+) -> bool:
+    """Record a release's name, link and press-release flag as FRED states them
+    (reference data the loader keeps current). True when anything changed."""
+    return (
+        db.execute(
+            """
+            UPDATE core.indicator_release
+               SET name = %s, link = %s, press_release = %s, updated_at = now()
+             WHERE release_id = %s
+               AND (name, link, press_release) IS DISTINCT FROM (%s, %s, %s)
+            """,
+            (name, link, press_release, release_id, name, link, press_release),
+        )
+        > 0
+    )
+
+
+def indicator_releases(db: Database, source: str = "fred") -> list[dict]:
+    """The releases the registry knows of a source, with how many registered
+    series each publishes."""
+    return db.fetchall(
+        """
+        SELECT r.release_id, r.source_release_id, r.name,
+               (SELECT count(*) FROM core.indicator_series s
+                 WHERE s.release_id = r.release_id) AS series
+          FROM core.indicator_release r
+         WHERE r.source = %s
+         ORDER BY r.source_release_id::bigint
+        """,
+        (source,),
+    )
+
+
+def insert_indicator_release_dates(
+    db: Database,
+    release_id: int,
+    dates: Sequence[date],
+    *,
+    landing_id: int,
+    ingestion_run_id: int,
+) -> int:
+    """Add a release's dates; a date already held is left as it is (its kind,
+    from a reviewed file, included). Returns how many were new."""
+    if not dates:
+        return 0
+    return (
+        db.fetchval(
+            """
+            WITH ins AS (
+                INSERT INTO core.indicator_release_date
+                       (release_id, release_date, landing_id, ingestion_run_id)
+                SELECT %s, d, %s, %s FROM unnest(%s::date[]) AS d
+                ON CONFLICT (release_id, release_date) DO NOTHING
+                RETURNING 1)
+            SELECT count(*) FROM ins
+            """,
+            (release_id, landing_id, ingestion_run_id, list(dates)),
+        )
+        or 0
+    )
+
+
+# ---------------------------------------------------------------------------
+# The forecast registry (0059; ADR 0038, ADR 0039 §7)
+# ---------------------------------------------------------------------------
+def lock_forecast_registry(db: Database) -> None:
+    """Serialise forecast registry writers for the rest of the transaction.
+
+    A sync reads the stored registry, plans, then writes; the lock makes a second
+    sync wait for the first. Readers are not blocked. ``model_series`` is locked
+    with its models, so a promote cannot change which version is production
+    between the plan and the write.
+    """
+    db.execute(
+        "LOCK TABLE forecast.series_def, forecast.aggregate_def, "
+        "forecast.asset_class_def, forecast.model_def, forecast.model_series "
+        "IN SHARE ROW EXCLUSIVE MODE"
+    )
+
+
+def forecast_registry_state(db: Database) -> dict:
+    """The stored registry, as :func:`fafnir.forecast.registry.plan_sync` reads
+    it: series, aggregates and asset classes by code with the file's field names,
+    and model versions by (name, version) with their status, hash and series
+    codes. The caller adds ``fu_model_refs`` and ``security_ids``."""
+    series = {row["code"]: row for row in db.fetchall("""
+            SELECT s.code, s.name, s.description, s.target, s.level, s.method,
+                   s.unit, s.horizons, s.stored_horizons, s.cadence,
+                   s.definition_ref, s.definition_version, s.inputs,
+                   s.min_history_sessions, b.code AS benchmark, s.fu_model_ref,
+                   s.first_origin, s.status
+              FROM forecast.series_def s
+              LEFT JOIN forecast.series_def b
+                ON b.series_id = s.benchmark_series_id
+            """)}
+    aggregates = {row["code"]: row for row in db.fetchall("""
+            SELECT code, name, kind, universe, weighting, definition,
+                   definition_version, first_date, status, gate
+              FROM forecast.aggregate_def
+            """)}
+    classes = {row["code"]: row for row in db.fetchall("""
+            SELECT c.code, c.name, c.construction, a.code AS proxy_aggregate,
+                   c.proxy_security_id, c.curve_series, c.duration_bucket,
+                   c.inception_date, c.first_origin, c.gap_note, c.status
+              FROM forecast.asset_class_def c
+              LEFT JOIN forecast.aggregate_def a
+                ON a.aggregate_id = c.proxy_aggregate_id
+            """)}
+    models: dict = {}
+    for row in db.fetchall(
+        "SELECT model_id, name, version, status, config_hash FROM forecast.model_def"
+    ):
+        models[(row["name"], row["version"])] = {**row, "series": []}
+    named = db.fetchall("""
+        SELECT m.name, m.version, s.code
+          FROM forecast.model_series ms
+          JOIN forecast.model_def m ON m.model_id = ms.model_id
+          JOIN forecast.series_def s ON s.series_id = ms.series_id
+         ORDER BY m.name, m.version, ms.position
+        """)
+    for row in named:
+        models[(row["name"], row["version"])]["series"].append(row["code"])
+    return {
+        "series": series,
+        "aggregates": aggregates,
+        "asset_classes": classes,
+        "models": models,
+    }
+
+
+def factor_model_refs(db: Database, refs: Sequence[str]) -> set[str]:
+    """Which of ``refs`` (``NAME@VERSION``) name a fu model version fafnir holds,
+    read through ``mart.v_factor_model`` as the forecast contract states."""
+    if not refs:
+        return set()
+    rows = db.fetchall(
+        """
+        SELECT DISTINCT model_name || '@' || model_version AS ref
+          FROM mart.v_factor_model
+         WHERE model_name || '@' || model_version = ANY(%s)
+        """,
+        (list(refs),),
+    )
+    return {r["ref"] for r in rows}
+
+
+def existing_security_ids(db: Database, ids: Sequence[int]) -> set[int]:
+    """Which of ``ids`` are rows of ``core.security``."""
+    if not ids:
+        return set()
+    rows = db.fetchall(
+        "SELECT security_id FROM core.security WHERE security_id = ANY(%s)",
+        (list(ids),),
+    )
+    return {r["security_id"] for r in rows}
+
+
+def _forecast_ids(db: Database, table: str, key: str) -> dict[str, int]:
+    return {
+        r["code"]: r[key]
+        for r in db.fetchall(f"SELECT code, {key} FROM forecast.{table}")
+    }
+
+
+def _write_aggregate(db: Database, agg: dict, insert: bool) -> None:
+    params = (
+        agg["name"],
+        agg["kind"],
+        agg["universe"],
+        agg["weighting"],
+        json.dumps(agg["definition"]),
+        agg["definition_version"],
+        agg["first_date"],
+        agg["status"],
+        agg["gate"],
+        agg["code"],
+    )
+    if insert:
+        db.execute(
+            """
+            INSERT INTO forecast.aggregate_def
+                   (name, kind, universe, weighting, definition, definition_version,
+                    first_date, status, gate, code)
+            VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s)
+            """,
+            params,
+        )
+    else:
+        db.execute(
+            """
+            UPDATE forecast.aggregate_def
+               SET name = %s, kind = %s, universe = %s, weighting = %s,
+                   definition = %s::jsonb, definition_version = %s,
+                   first_date = %s, status = %s, gate = %s, updated_at = now()
+             WHERE code = %s
+            """,
+            params,
+        )
+
+
+def _write_asset_class(
+    db: Database, ac: dict, aggregate_ids: dict[str, int], insert: bool
+) -> None:
+    params = (
+        ac["name"],
+        ac["construction"],
+        None if ac["proxy_aggregate"] is None else aggregate_ids[ac["proxy_aggregate"]],
+        ac["proxy_security_id"],
+        ac["curve_series"],
+        ac["duration_bucket"],
+        ac["inception_date"],
+        ac["first_origin"],
+        ac["gap_note"],
+        ac["status"],
+        ac["code"],
+    )
+    if insert:
+        db.execute(
+            """
+            INSERT INTO forecast.asset_class_def
+                   (name, construction, proxy_aggregate_id, proxy_security_id,
+                    curve_series, duration_bucket, inception_date, first_origin,
+                    gap_note, status, code)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            params,
+        )
+    else:
+        db.execute(
+            """
+            UPDATE forecast.asset_class_def
+               SET name = %s, construction = %s, proxy_aggregate_id = %s,
+                   proxy_security_id = %s, curve_series = %s,
+                   duration_bucket = %s, inception_date = %s, first_origin = %s,
+                   gap_note = %s, status = %s, updated_at = now()
+             WHERE code = %s
+            """,
+            params,
+        )
+
+
+def _write_series(db: Database, series: dict, insert: bool) -> None:
+    """Write a series without its benchmark, which may be a series written after
+    it; :func:`_link_benchmarks` sets it once every series exists."""
+    params = (
+        series["name"],
+        series["description"],
+        series["target"],
+        series["level"],
+        series["method"],
+        series["unit"],
+        series["horizons"],
+        series["stored_horizons"],
+        series["cadence"],
+        series["definition_ref"],
+        series["definition_version"],
+        json.dumps(series["inputs"]),
+        series["min_history_sessions"],
+        series["fu_model_ref"],
+        series["first_origin"],
+        series["status"],
+        series["status"],
+        series["code"],
+    )
+    if insert:
+        db.execute(
+            """
+            INSERT INTO forecast.series_def
+                   (name, description, target, level, method, unit, horizons,
+                    stored_horizons, cadence, definition_ref, definition_version,
+                    inputs, min_history_sessions, fu_model_ref, first_origin,
+                    status, retired_at, code)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,
+                    %s, %s, CASE WHEN %s = 'retired' THEN now() END, %s)
+            """,
+            params,
+        )
+    else:
+        db.execute(
+            """
+            UPDATE forecast.series_def
+               SET name = %s, description = %s, target = %s, level = %s,
+                   method = %s, unit = %s, horizons = %s, stored_horizons = %s,
+                   cadence = %s, definition_ref = %s, definition_version = %s,
+                   inputs = %s::jsonb, min_history_sessions = %s,
+                   fu_model_ref = %s, first_origin = %s, status = %s,
+                   retired_at = CASE WHEN %s = 'retired'
+                                     THEN COALESCE(retired_at, now()) END,
+                   updated_at = now()
+             WHERE code = %s
+            """,
+            params,
+        )
+
+
+def _link_benchmarks(db: Database, written: list[dict]) -> None:
+    ids = _forecast_ids(db, "series_def", "series_id")
+    for series in written:
+        bench = series["benchmark"]
+        db.execute(
+            "UPDATE forecast.series_def SET benchmark_series_id = %s "
+            "WHERE code = %s AND benchmark_series_id IS DISTINCT FROM %s",
+            (
+                None if bench is None else ids[bench],
+                series["code"],
+                None if bench is None else ids[bench],
+            ),
+        )
+
+
+def _forecast_model_id(db: Database, model: dict) -> int:
+    return db.fetchval(
+        "SELECT model_id FROM forecast.model_def WHERE name = %s AND version = %s",
+        (model["name"], model["version"]),
+    )
+
+
+def _write_model_series(db: Database, model_id: int, model: dict) -> None:
+    """Replace a draft model's series rows with the file's. The model must be
+    draft: forecast.tg_model_series_frozen refuses otherwise."""
+    ids = _forecast_ids(db, "series_def", "series_id")
+    db.execute("DELETE FROM forecast.model_series WHERE model_id = %s", (model_id,))
+    db.executemany(
+        """
+        INSERT INTO forecast.model_series
+               (model_id, series_id, position, role, definition_version)
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        [
+            (
+                model_id,
+                ids[s["code"]],
+                s["position"],
+                s["role"],
+                s["definition_version"],
+            )
+            for s in model["series"]
+        ],
+    )
+
+
+def _publish_forecast_model(db: Database, model_id: int) -> None:
+    db.execute(
+        "UPDATE forecast.model_def SET status = 'published', published_at = now() "
+        "WHERE model_id = %s AND status = 'draft'",
+        (model_id,),
+    )
+
+
+def apply_forecast_registry_sync(db: Database, plan: Any) -> None:
+    """Write a :class:`fafnir.forecast.registry.SyncPlan`. The caller holds
+    :func:`lock_forecast_registry`, planned against the state read under it, and
+    commits. A plan with refusals is never applied."""
+    if plan.refusals:
+        raise ValueError("a refused registry sync writes nothing")
+    for agg in plan.aggregates_add:
+        _write_aggregate(db, agg, insert=True)
+    for agg in plan.aggregates_update:
+        _write_aggregate(db, agg, insert=False)
+    aggregate_ids = _forecast_ids(db, "aggregate_def", "aggregate_id")
+    for ac in plan.asset_classes_add:
+        _write_asset_class(db, ac, aggregate_ids, insert=True)
+    for ac in plan.asset_classes_update:
+        _write_asset_class(db, ac, aggregate_ids, insert=False)
+    for series in plan.series_add:
+        _write_series(db, series, insert=True)
+    for series in plan.series_update:
+        _write_series(db, series, insert=False)
+    _link_benchmarks(db, plan.series_add + plan.series_update)
+    for model in plan.models_add:
+        model_id = db.fetchval(
+            """
+            INSERT INTO forecast.model_def
+                   (name, version, model_family, config, config_hash, start_date)
+            VALUES (%s, %s, %s, %s::jsonb, %s, %s)
+            RETURNING model_id
+            """,
+            (
+                model["name"],
+                model["version"],
+                model["model_family"],
+                json.dumps(model["config"]),
+                model["config_hash"],
+                model["start_date"],
+            ),
+        )
+        _write_model_series(db, model_id, model)
+        if model["status"] == "published":
+            _publish_forecast_model(db, model_id)
+    for model in plan.models_update:
+        model_id = _forecast_model_id(db, model)
+        db.execute(
+            """
+            UPDATE forecast.model_def
+               SET model_family = %s, config = %s::jsonb, config_hash = %s,
+                   start_date = %s
+             WHERE model_id = %s AND status = 'draft'
+            """,
+            (
+                model["model_family"],
+                json.dumps(model["config"]),
+                model["config_hash"],
+                model["start_date"],
+                model_id,
+            ),
+        )
+        _write_model_series(db, model_id, model)
+        if model["status"] == "published":
+            _publish_forecast_model(db, model_id)
+    for model in plan.models_publish:
+        _publish_forecast_model(db, _forecast_model_id(db, model))
+
+
+# ---------------------------------------------------------------------------
+# Forecast runs (0059; ADR 0039 §3, ADR 0040 §3 and §4): what `fafnir forecast
+# load|runs|verify` read and write. Copied from the factor run functions, not
+# shared with them (ADR 0039 §6).
+# ---------------------------------------------------------------------------
+def forecast_sessions(
+    db: Database, date_from: date, date_to: date, exchange_code: str = "NYSE"
+) -> list[date]:
+    """The open sessions of the exchange's calendar from ``date_from`` to
+    ``date_to``, in order."""
+    return [
+        r["trade_date"]
+        for r in db.fetchall(
+            """
+            SELECT trade_date FROM ref.trading_calendar
+             WHERE exchange_code = %s AND is_open
+               AND trade_date BETWEEN %s AND %s
+             ORDER BY trade_date
+            """,
+            (exchange_code, date_from, date_to),
+        )
+    ]
+
+
+def forecast_model_by_label(db: Database, name: str, version: str) -> Optional[dict]:
+    """A forecast model version by name and version, or None."""
+    return db.fetchone(
+        """
+        SELECT model_id, name, version, model_family, config, config_hash,
+               start_date, status
+          FROM forecast.model_def
+         WHERE name = %s AND version = %s
+        """,
+        (name, version),
+    )
+
+
+def forecast_model_series(db: Database, model_id: int) -> list[dict]:
+    """A model version's series in position order, with their definitions."""
+    return db.fetchall(
+        """
+        SELECT s.series_id, s.code, s.target, s.level, s.method, s.status,
+               ms.role, ms.position
+          FROM forecast.model_series ms
+          JOIN forecast.series_def s USING (series_id)
+         WHERE ms.model_id = %s
+         ORDER BY ms.position
+        """,
+        (model_id,),
+    )
+
+
+def forecast_realized_series(db: Database) -> dict[str, dict]:
+    """The registered realized series (target ``realized``), by code: what a
+    realized-set run's columns may be."""
+    return {r["code"]: r for r in db.fetchall("""
+            SELECT series_id, code, level, method, status
+              FROM forecast.series_def
+             WHERE target = 'realized'
+            """)}
+
+
+def forecast_run(db: Database, run_id: str) -> Optional[dict]:
+    """A loaded forecast run's record, or None."""
+    return db.fetchone(
+        """
+        SELECT run_id::text AS run_id, model_id, run_type, claimed_provenance,
+               provenance, date_from, date_to, artifact_sha256, status, loaded_at,
+               superseded_at
+          FROM forecast.run WHERE run_id = %s
+        """,
+        (run_id,),
+    )
+
+
+def promote_forecast_run(
+    db: Database,
+    *,
+    run: dict,
+    model_id: Optional[int],
+    origins: Sequence[tuple[date, str]],
+    partitions: Sequence[dict],
+) -> dict:
+    """Step 4 of a forecast load (ADR 0039 §3), inside the caller's transaction,
+    which holds the load's advisory lock.
+
+    Records the run with the provenance the loader assigned (``run["provenance"]``,
+    from ``run["loaded_at"]``, the promotion time), registers its files, and
+    designates it origin by origin by ADR 0040 §4, ``origins`` being each origin
+    with the run's provenance there:
+
+    - an origin no run holds yet: this run (``first``);
+    - an origin whose designated row is live: this run only if its row is live too
+      (``later_live``: a re-run the same night); a backfilled row leaves it;
+    - an origin whose designated row is backfilled: this run (``live_over_backfill``
+      or ``later_backfill``: the latest-promoted backfill is current).
+
+    A research run is designated nowhere. A file is current while its run is
+    designated for an origin it holds (for parameters, an origin on or after the
+    file's first refit, which they may serve). Every run this one displaced, and
+    this run itself, is superseded once it is designated for no origin; a research
+    run never is. Returns the counts, the reasons and the superseded runs. The
+    caller commits, and renames the files only after the commit (ADR 0024 §3).
+    """
+    db.execute(
+        """
+        INSERT INTO forecast.run
+               (run_id, model_id, run_type, claimed_provenance, provenance,
+                date_from, date_to, norn_version, norn_git_sha, arch_version,
+                config_hash, inputs, manifest, artifact_sha256, row_counts, status,
+                host, started_at, finished_at, loaded_at, ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb,
+                %s, %s::jsonb, 'promoted', %s, %s, %s, %s, %s)
+        """,
+        (
+            run["run_id"],
+            model_id,
+            run["run_type"],
+            run["claimed_provenance"],
+            run["provenance"],
+            run["date_from"],
+            run["date_to"],
+            run["norn_version"],
+            run["norn_git_sha"],
+            run["arch_version"],
+            run["config_hash"],
+            json.dumps(run["inputs"]),
+            json.dumps(run["manifest"]),
+            run["artifact_sha256"],
+            json.dumps(run["row_counts"], default=str),
+            run["host"],
+            run["started_at"],
+            run["finished_at"],
+            run["loaded_at"],
+            run["ingestion_run_id"],
+        ),
+    )
+    run_id = run["run_id"]
+    loaded_at = run["loaded_at"]
+    db.executemany(
+        """
+        INSERT INTO forecast.partition
+               (run_id, dataset, model_id, year, path, sha256, row_count,
+                date_from, date_to, columns, is_current)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, false)
+        """,
+        [
+            (
+                run_id,
+                p["dataset"],
+                p["model_id"],
+                p["year"],
+                p["path"],
+                p["sha256"],
+                p["row_count"],
+                p["date_from"],
+                p["date_to"],
+                json.dumps(p["columns"]),
+            )
+            for p in partitions
+        ],
+    )
+
+    reasons: dict[str, int] = {}
+    kept: list[date] = []
+    replaced: set[str] = set()
+    if run["run_type"] != "research":
+        held = {
+            r["origin_date"]: r
+            for r in db.fetchall(
+                """
+                SELECT origin_date, run_id::text AS run_id, provenance
+                  FROM forecast.designated_run
+                 WHERE model_id IS NOT DISTINCT FROM %s
+                   AND origin_date = ANY(%s::date[])
+                   FOR UPDATE
+                """,
+                (model_id, [d for d, _ in origins]),
+            )
+        }
+        rows = []
+        for origin, provenance in origins:
+            old = held.get(origin)
+            if old is None:
+                reason = "first"
+            elif old["provenance"] == "live":
+                if provenance != "live":
+                    kept.append(origin)
+                    continue
+                reason = "later_live"
+            else:
+                reason = (
+                    "live_over_backfill" if provenance == "live" else "later_backfill"
+                )
+            if old is not None:
+                replaced.add(old["run_id"])
+            reasons[reason] = reasons.get(reason, 0) + 1
+            rows.append(
+                (
+                    origin,
+                    provenance,
+                    reason,
+                    None if old is None else old["run_id"],
+                )
+            )
+        db.execute(
+            "CREATE TEMP TABLE _fd (origin_date date, provenance text, reason text, "
+            "replaced_run_id uuid) ON COMMIT DROP"
+        )
+        _copy_rows(
+            db, "_fd", ("origin_date", "provenance", "reason", "replaced_run_id"), rows
+        )
+        db.execute(
+            """
+            INSERT INTO forecast.designated_run
+                   (model_id, origin_date, run_id, provenance, designated_at,
+                    replaced_run_id, reason)
+            SELECT %s, origin_date, %s, provenance, %s, replaced_run_id, reason
+              FROM _fd
+            ON CONFLICT ON CONSTRAINT ux_designated_run_model_origin DO UPDATE SET
+                   run_id = EXCLUDED.run_id, provenance = EXCLUDED.provenance,
+                   designated_at = EXCLUDED.designated_at,
+                   replaced_run_id = EXCLUDED.replaced_run_id,
+                   reason = EXCLUDED.reason
+            """,
+            (model_id, run_id, loaded_at),
+        )
+
+    affected = sorted(replaced | {run_id})
+    db.execute(
+        """
+        UPDATE forecast.partition p SET is_current = EXISTS (
+               SELECT 1 FROM forecast.designated_run d
+                WHERE d.run_id = p.run_id
+                  AND d.origin_date >= p.date_from
+                  AND (p.dataset = 'security_param' OR d.origin_date <= p.date_to))
+         WHERE p.run_id = ANY(%s::uuid[]) AND p.removed_at IS NULL
+        """,
+        (affected,),
+    )
+    superseded = [
+        r["run_id"]
+        for r in db.fetchall(
+            """
+            UPDATE forecast.run r SET status = 'superseded', superseded_at = %s
+             WHERE r.run_id = ANY(%s::uuid[]) AND r.status = 'promoted'
+               AND r.run_type <> 'research'
+               AND NOT EXISTS (SELECT 1 FROM forecast.designated_run d
+                                WHERE d.run_id = r.run_id)
+            RETURNING r.run_id::text AS run_id
+            """,
+            (loaded_at, affected),
+        )
+    ]
+    return {
+        "counts": {
+            "partition": len(partitions),
+            "designated": sum(reasons.values()),
+            "kept_live": len(kept),
+        },
+        "reasons": dict(sorted(reasons.items())),
+        "kept_live": kept,
+        "replaced": sorted(replaced),
+        "superseded": sorted(superseded),
+    }
+
+
+def forecast_runs(
+    db: Database,
+    *,
+    model: Optional[str] = None,
+    since: Optional[date] = None,
+    provenance: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> list[dict]:
+    """Loaded forecast runs, newest first. ``model`` is a name or ``NAME@VERSION``;
+    ``realized`` names the realized set (model null)."""
+    where, params = ["true"], []
+    if model == "realized":
+        where.append("r.model_id IS NULL")
+    elif model is not None:
+        where.append("(m.name = %s OR m.name || '@' || m.version = %s)")
+        params += [model, model]
+    if since is not None:
+        where.append("r.date_to >= %s")
+        params.append(since)
+    if provenance is not None:
+        where.append("r.provenance = %s")
+        params.append(provenance)
+    sql = f"""
+        SELECT r.run_id::text AS run_id, m.name AS model, m.version, r.run_type,
+               r.claimed_provenance, r.provenance, r.date_from, r.date_to,
+               r.status, r.norn_version, r.loaded_at, r.superseded_at,
+               r.row_counts, r.ingestion_run_id,
+               (SELECT count(*) FROM forecast.designated_run d
+                 WHERE d.run_id = r.run_id) AS designated_origins
+          FROM forecast.run r
+          LEFT JOIN forecast.model_def m ON m.model_id = r.model_id
+         WHERE {' AND '.join(where)}
+         ORDER BY r.loaded_at DESC, r.run_id
+    """
+    if limit is not None:
+        sql += " LIMIT %s"
+        params.append(limit)
+    return db.fetchall(sql, params)
+
+
+def forecast_partitions(db: Database, model_id: Optional[int] = None) -> list[dict]:
+    """Every registered forecast file (or only a model version's) with its run's
+    status and its model version's name."""
+    return db.fetchall(
+        """
+        SELECT p.partition_id, p.run_id::text AS run_id, p.dataset, p.model_id,
+               m.name AS model_name, m.version AS model_version,
+               p.year, p.path, p.sha256, p.row_count, p.date_from, p.date_to,
+               p.is_current, p.removed_at,
+               r.status AS run_status, r.superseded_at, r.loaded_at
+          FROM forecast.partition p
+          JOIN forecast.run r ON r.run_id = p.run_id
+          LEFT JOIN forecast.model_def m ON m.model_id = p.model_id
+         WHERE %(model_id)s::bigint IS NULL OR p.model_id = %(model_id)s::bigint
+         ORDER BY p.path
+        """,
+        {"model_id": model_id},
+    )
+
+
+def forecast_mark_removed(
+    db: Database, partition_ids: Sequence[int], removed_at: datetime
+) -> int:
+    """Record that files were removed from the store (retention or purge): the
+    register rows stay, not current, with when they went (ADR 0038 §5)."""
+    if not partition_ids:
+        return 0
+    return db.execute(
+        """
+        UPDATE forecast.partition SET is_current = false, removed_at = %s
+         WHERE partition_id = ANY(%s) AND removed_at IS NULL
+        """,
+        (removed_at, list(partition_ids)),
+    )
+
+
+def forecast_runs_loaded_at(
+    db: Database, run_ids: Sequence[str]
+) -> dict[str, datetime]:
+    """Of ``run_ids``, those with a ``forecast.run`` row, with when each was
+    promoted."""
+    if not run_ids:
+        return {}
+    return {
+        r["run_id"]: r["loaded_at"]
+        for r in db.fetchall(
+            "SELECT run_id::text AS run_id, loaded_at FROM forecast.run "
+            "WHERE run_id::text = ANY(%s)",
+            (list(run_ids),),
+        )
+    }
+
+
+def forecast_model_versions(db: Database, name: str) -> list[dict]:
+    """Every version of a forecast model, the most recently promoted first, then
+    the rest by version."""
+    return db.fetchall(
+        """
+        SELECT model_id, name, version, model_family, status, published_at,
+               promoted_at
+          FROM forecast.model_def
+         WHERE name = %s
+         ORDER BY promoted_at DESC NULLS LAST, version
+        """,
+        (name,),
+    )
+
+
+def forecast_challengers(db: Database, model_id: int) -> list[dict]:
+    """A model version's challenger series."""
+    return db.fetchall(
+        """
+        SELECT s.series_id, s.code
+          FROM forecast.model_series ms
+          JOIN forecast.series_def s USING (series_id)
+         WHERE ms.model_id = %s AND ms.role = 'challenger'
+         ORDER BY ms.position
+        """,
+        (model_id,),
+    )
+
+
+def forecast_accuracy_rows(
+    db: Database, run_id: str, model_id: int, series_id: int
+) -> int:
+    """How many accuracy rows ``run_id`` stored for a series of a model version:
+    the evaluation report a challenger's promotion rests on (norn ADR 0003 §6)."""
+    return int(
+        db.fetchval(
+            """
+            SELECT count(*) FROM forecast.accuracy
+             WHERE run_id::text = %s AND model_id = %s AND series_id = %s
+            """,
+            (run_id, model_id, series_id),
+        )
+        or 0
+    )
+
+
+def forecast_promoted_run_count(db: Database, model_id: int) -> int:
+    """A model version's promoted daily and backfill runs."""
+    return int(
+        db.fetchval(
+            """
+            SELECT count(*) FROM forecast.run
+             WHERE model_id = %s AND run_type <> 'research'
+            """,
+            (model_id,),
+        )
+        or 0
+    )
+
+
+def set_forecast_model_production(
+    db: Database, model_id: int, name: str, promoted_at: datetime
+) -> list[str]:
+    """Make a version production and the name's previous production version
+    superseded, in the caller's transaction; returns the superseded versions. The
+    one-production index holds the rule; this only orders the two writes."""
+    demoted = [
+        r["version"]
+        for r in db.fetchall(
+            """
+            UPDATE forecast.model_def SET status = 'superseded'
+             WHERE name = %s AND status = 'production' AND model_id <> %s
+            RETURNING version
+            """,
+            (name, model_id),
+        )
+    ]
+    db.execute(
+        """
+        UPDATE forecast.model_def SET status = 'production', promoted_at = %s
+         WHERE model_id = %s
+        """,
+        (promoted_at, model_id),
+    )
+    return demoted
+
+
+def record_forecast_promotion(db: Database, params: dict) -> int:
+    """Record a ``fafnir forecast promote`` and its evidence (the evaluation report
+    run ids, or the owner's review) in ``ops.ingestion_run``, in the caller's
+    transaction; returns its id."""
+    return int(
+        db.fetchval(
+            """
+            INSERT INTO ops.ingestion_run
+                (source, endpoint, params, status, started_at, finished_at)
+            VALUES ('fafnir', 'forecast_promote', %s::jsonb, 'success', now(), now())
+            RETURNING ingestion_run_id
+            """,
+            (json.dumps(params, default=str),),
+        )
+    )
+
+
+def forecast_live_origins(db: Database, model_id: int) -> list[date]:
+    """The origins a model version holds a live designation for: what a purge
+    would take that no backfill can recreate (ADR 0040 §3)."""
+    return [
+        r["origin_date"]
+        for r in db.fetchall(
+            """
+            SELECT origin_date FROM forecast.designated_run
+             WHERE model_id = %s AND provenance = 'live'
+             ORDER BY origin_date
+            """,
+            (model_id,),
+        )
+    ]
+
+
+def forecast_known_run_ids(db: Database, run_ids: Sequence[str]) -> set[str]:
+    """Of ``run_ids``, those with a ``forecast.run`` row."""
+    if not run_ids:
+        return set()
+    return {
+        r["run_id"]
+        for r in db.fetchall(
+            "SELECT run_id::text AS run_id FROM forecast.run "
+            "WHERE run_id::text = ANY(%s)",
+            (list(run_ids),),
+        )
+    }
+
+
+# ---------------------------------------------------------------------------
+# Composites (EI-13, migration 0062): what `fafnir indicators composite` reads
+# and writes. The arithmetic is fafnir.indicators.composite's; the run is
+# fafnir.indicators.composite_run's.
+# ---------------------------------------------------------------------------
+_COMPOSITE_SERIES_COLUMNS = """
+    s.indicator_id, s.code, s.source, s.units, s.frequency, s.derivation,
+    s.derivation_version, s.inputs, s.composite_of, s.base_year, s.min_member_share,
+    s.composite, s.composite_basis, s.composite_change, s.sign
+"""
+
+
+def composite_series(db: Database) -> list[dict]:
+    """Every registered composite and every registered member of one, in byte order
+    of code (``composite_of`` marks a composite; ``composite`` a member)."""
+    return db.fetchall(f"""
+        SELECT {_COMPOSITE_SERIES_COLUMNS}
+          FROM core.indicator_series s
+         WHERE s.composite_of IS NOT NULL OR s.composite IS NOT NULL
+         ORDER BY s.code COLLATE "C"
+        """)
+
+
+def composite_input_ids(db: Database, codes: Sequence[str]) -> dict[str, int]:
+    """The indicator ids of stored inputs, by code (an unregistered one is absent)."""
+    rows = db.fetchall(
+        "SELECT code, indicator_id FROM core.indicator_series WHERE code = ANY(%s)",
+        (list(codes),),
+    )
+    return {r["code"]: int(r["indicator_id"]) for r in rows}
+
+
+def composite_high_water(
+    db: Database, indicator_ids: Sequence[int], treasury: Sequence[str]
+) -> tuple[int, Optional[datetime]]:
+    """The highest vintage id of the inputs, and the latest load of their Treasury
+    rates, once every insert begun before this call has committed.
+
+    ``LOCK ... IN SHARE MODE`` waits for every transaction inserting into the
+    vintage table (and the Treasury observations) to finish, and the caller commits
+    straight after: a vintage written later is given a higher id than this, so no
+    computation ever reads a set that a late commit could still change under it.
+    """
+    db.execute("LOCK TABLE core.indicator_vintage IN SHARE MODE")
+    if treasury:
+        db.execute("LOCK TABLE core.economic_observation IN SHARE MODE")
+    high = db.fetchval(
+        "SELECT coalesce(max(vintage_id), 0) FROM core.indicator_vintage "
+        "WHERE indicator_id = ANY(%s) AND derivation_version IS NULL",
+        (list(indicator_ids),),
+    )
+    loaded = None
+    if treasury:
+        loaded = db.fetchval(
+            """
+            SELECT max(o.loaded_at)
+              FROM core.economic_observation o
+              JOIN core.economic_series s USING (series_id)
+             WHERE s.series_code = ANY(%s)
+            """,
+            (list(treasury),),
+        )
+    return int(high), loaded
+
+
+_COMPOSITE_INPUTS = """
+    SELECT 'indicator:' || s.code AS leg, v.obs_date, v.value, v.available_on,
+           v.realtime_start, v.vintage_id, v.vintage_source, NULL::timestamptz AS loaded_at
+      FROM core.indicator_vintage v
+      JOIN core.indicator_series s USING (indicator_id)
+     WHERE s.code = ANY(%(indicators)s) AND v.derivation_version IS NULL
+       AND v.vintage_id <= %(high)s
+    UNION ALL
+    SELECT 'treasury:' || s.series_code, o.obs_date, o.value, o.vintage_date,
+           o.vintage_date, NULL::bigint, 'treasury', o.loaded_at
+      FROM core.economic_observation o
+      JOIN core.economic_series s USING (series_id)
+     WHERE s.series_code = ANY(%(treasury)s)
+       AND s.quote_convention IN ('bank_discount_act360', 'cmt_bond_equivalent')
+       AND o.loaded_at <= %(loaded)s
+"""
+
+
+def stream_composite_inputs(
+    db: Database,
+    indicators: Sequence[str],
+    treasury: Sequence[str],
+    high: int,
+    loaded: Optional[datetime],
+) -> Iterable[dict]:
+    """Every vintage of the inputs a computation up to these high-water marks may
+    read, in availability order, a row at a time (the connection serves nothing
+    else until the iteration ends)."""
+    from psycopg.rows import dict_row
+
+    sql = f"""
+        SELECT * FROM ({_COMPOSITE_INPUTS}) i
+         ORDER BY i.available_on, i.realtime_start, i.vintage_id NULLS FIRST, i.leg,
+                  i.obs_date
+        """
+    with db.conn.cursor(row_factory=dict_row) as cur:
+        yield from cur.stream(
+            sql,
+            {
+                "indicators": list(indicators),
+                "treasury": list(treasury),
+                "high": high,
+                "loaded": loaded or datetime(1900, 1, 1),
+            },
+        )
+
+
+def stream_composite_inputs_scheduled(
+    db: Database,
+    indicator_id: int,
+    version: int,
+    indicators: Sequence[str],
+    treasury: Sequence[str],
+) -> Iterable[dict]:
+    """Every vintage the stored computations of a composite read, each with the
+    as-of date of the first computation that read it (``included``), in that
+    order: the set each one read, rebuilt by its rule (migration 0062).
+
+    A vintage is read from the first computation dated after its availability
+    (``by_date``) whose high-water mark reaches it (``by_load``, the first by its
+    mark); the marks rise with the date, so that is the later of the two (a mark
+    that falls is a mismatch of its own). ``previous_high`` is the
+    high-water mark of the last computation dated on or before its availability:
+    when that already reached it, a computation should exist the day after its
+    availability.
+    """
+    from psycopg.rows import dict_row
+
+    # Each lookup is one probe of an index on the computations (0062), never a scan:
+    # the vintages number about a million at the core load's scale.
+    c = (
+        "core.indicator_composite_computation c WHERE c.indicator_id = %(id)s "
+        "AND c.derivation_version = %(version)s"
+    )
+    sql = f"""
+        WITH i AS ({_COMPOSITE_INPUTS})
+        SELECT i.*, t.by_date, t.by_load, t.previous_high,
+               greatest(t.by_date, t.by_load) AS included
+          FROM i
+         CROSS JOIN LATERAL (
+                SELECT (SELECT c.as_of FROM {c} AND c.as_of > i.available_on
+                         ORDER BY c.as_of LIMIT 1) AS by_date,
+                       CASE WHEN i.vintage_id IS NOT NULL
+                            THEN (SELECT c.as_of FROM {c}
+                                     AND c.vintage_high_water >= i.vintage_id
+                                   ORDER BY c.vintage_high_water, c.as_of LIMIT 1)
+                            ELSE (SELECT c.as_of FROM {c}
+                                     AND c.treasury_loaded_through >= i.loaded_at
+                                   ORDER BY c.treasury_loaded_through, c.as_of LIMIT 1)
+                       END AS by_load,
+                       (SELECT CASE WHEN i.vintage_id IS NOT NULL
+                                    THEN c.vintage_high_water >= i.vintage_id
+                                    ELSE c.treasury_loaded_through >= i.loaded_at END
+                          FROM {c} AND c.as_of <= i.available_on
+                         ORDER BY c.as_of DESC LIMIT 1) AS previous_high
+               ) t
+         WHERE t.by_date IS NOT NULL AND t.by_load IS NOT NULL
+         ORDER BY included, i.available_on, i.realtime_start, i.vintage_id NULLS FIRST,
+                  i.leg, i.obs_date
+        """
+    with db.conn.cursor(row_factory=dict_row) as cur:
+        yield from cur.stream(
+            sql,
+            {
+                "id": indicator_id,
+                "version": version,
+                "indicators": list(indicators),
+                "treasury": list(treasury),
+                "high": 2**62,
+                "loaded": datetime(9999, 1, 1),
+            },
+        )
+
+
+def composite_computations(db: Database, indicator_id: int, version: int) -> list[dict]:
+    """A composite's computations of one method version, by as-of date."""
+    return db.fetchall(
+        """
+        SELECT computation_id, as_of, vintage_high_water, treasury_loaded_through,
+               members, base, base_month, rows_stored
+          FROM core.indicator_composite_computation
+         WHERE indicator_id = %s AND derivation_version = %s
+         ORDER BY as_of
+        """,
+        (indicator_id, version),
+    )
+
+
+def composite_last_computation(
+    db: Database, indicator_id: int, version: int
+) -> Optional[dict]:
+    return db.fetchone(
+        """
+        SELECT as_of, vintage_high_water, treasury_loaded_through, members
+          FROM core.indicator_composite_computation
+         WHERE indicator_id = %s AND derivation_version = %s
+         ORDER BY as_of DESC LIMIT 1
+        """,
+        (indicator_id, version),
+    )
+
+
+def composite_stored_latest(
+    db: Database, indicator_id: int, version: int
+) -> list[dict]:
+    """Each month's latest stored composite row: what a new computation is compared
+    with to decide whether it stores a row."""
+    return db.fetchall(
+        """
+        SELECT DISTINCT ON (v.obs_date)
+               v.obs_date, v.value_text, x.members_present, x.null_reason
+          FROM core.indicator_vintage v
+          JOIN core.indicator_composite_value x USING (vintage_id)
+         WHERE v.indicator_id = %s AND v.derivation_version = %s
+         ORDER BY v.obs_date, v.realtime_start DESC
+        """,
+        (indicator_id, version),
+    )
+
+
+def stream_composite_stored(
+    db: Database, indicator_id: int, version: int
+) -> Iterable[dict]:
+    """Every stored composite row of one method version, by realtime_start."""
+    from psycopg.rows import dict_row
+
+    with db.conn.cursor(row_factory=dict_row) as cur:
+        yield from cur.stream(
+            """
+            SELECT v.vintage_id, v.obs_date, v.realtime_start, v.available_on,
+                   v.value_text, x.members_present, x.members_total, x.null_reason
+              FROM core.indicator_vintage v
+              JOIN core.indicator_composite_value x USING (vintage_id)
+             WHERE v.indicator_id = %s AND v.derivation_version = %s
+             ORDER BY v.realtime_start, v.obs_date
+            """,
+            (indicator_id, version),
+        )
+
+
+def stream_composite_reads(
+    db: Database, indicator_id: int, version: int
+) -> Iterable[dict]:
+    """Every recorded read of a composite's computations, by as-of date and input."""
+    from psycopg.rows import dict_row
+
+    with db.conn.cursor(row_factory=dict_row) as cur:
+        yield from cur.stream(
+            """
+            SELECT c.as_of, r.input, r.vintages_read, r.observations, r.max_vintage_id,
+                   r.last_available_on, r.dated_by_rule, r.dated_until
+              FROM core.indicator_composite_read r
+              JOIN core.indicator_composite_computation c USING (computation_id)
+             WHERE c.indicator_id = %s AND c.derivation_version = %s
+             ORDER BY c.as_of, r.input COLLATE "C"
+            """,
+            (indicator_id, version),
+        )
+
+
+def insert_composite_computation(
+    db: Database,
+    *,
+    indicator_id: int,
+    version: int,
+    as_of: date,
+    high: int,
+    loaded: Optional[datetime],
+    members: Sequence[str],
+    base: str,
+    base_month: Optional[date],
+    rows: Sequence[Any],
+    reads: Sequence[Any],
+    ingestion_run_id: Optional[int],
+) -> int:
+    """One computation, the composite rows it stores (``MonthValue``\\ s), their
+    members present, and what it read (``Read``\\ s). Returns its id."""
+    computation_id = db.fetchval(
+        """
+        INSERT INTO core.indicator_composite_computation
+               (indicator_id, derivation_version, as_of, vintage_high_water,
+                treasury_loaded_through, members, base, base_month, rows_stored,
+                ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING computation_id
+        """,
+        (
+            indicator_id,
+            version,
+            as_of,
+            high,
+            loaded,
+            list(members),
+            base,
+            base_month,
+            len(rows),
+            ingestion_run_id,
+        ),
+    )
+    if rows:
+        stored = db.fetchall(
+            """
+            INSERT INTO core.indicator_vintage
+                   (indicator_id, obs_date, period_end, realtime_start, value_text,
+                    value, vintage_source, available_on, derivation_version,
+                    ingestion_run_id)
+            SELECT %s, t.obs_date, t.period_end, %s, t.value_text, t.value, 'derived',
+                   %s, %s, %s
+              FROM unnest(%s::date[], %s::date[], %s::text[], %s::numeric[])
+                   AS t(obs_date, period_end, value_text, value)
+            RETURNING vintage_id, obs_date
+            """,
+            (
+                indicator_id,
+                as_of,
+                as_of - timedelta(days=1),
+                version,
+                ingestion_run_id,
+                [r.obs_date for r in rows],
+                [r.period_end for r in rows],
+                [r.value_text for r in rows],
+                [r.value for r in rows],
+            ),
+        )
+        ids = {s["obs_date"]: int(s["vintage_id"]) for s in stored}
+        db.execute(
+            """
+            INSERT INTO core.indicator_composite_value
+                   (vintage_id, indicator_id, computation_id, members_present,
+                    members_total, null_reason)
+            SELECT t.vintage_id, %s, %s, t.present, t.total, t.reason
+              FROM unnest(%s::bigint[], %s::smallint[], %s::smallint[], %s::text[])
+                   AS t(vintage_id, present, total, reason)
+            """,
+            (
+                indicator_id,
+                computation_id,
+                [ids[r.obs_date] for r in rows],
+                [r.present for r in rows],
+                [r.total for r in rows],
+                [r.null_reason for r in rows],
+            ),
+        )
+    if reads:
+        db.execute(
+            """
+            INSERT INTO core.indicator_composite_read
+                   (computation_id, indicator_id, input, vintages_read, observations,
+                    max_vintage_id, last_available_on, dated_by_rule, dated_until)
+            SELECT %s, %s, t.input, t.n, t.obs, t.max_id, t.last_on, t.dated, t.until
+              FROM unnest(%s::text[], %s::int[], %s::int[], %s::bigint[], %s::date[],
+                          %s::int[], %s::date[])
+                   AS t(input, n, obs, max_id, last_on, dated, until)
+            """,
+            (
+                computation_id,
+                indicator_id,
+                [r.leg for r in reads],
+                [r.vintages_read for r in reads],
+                [r.observations for r in reads],
+                [r.max_vintage_id for r in reads],
+                [r.last_available_on for r in reads],
+                [r.dated_by_rule for r in reads],
+                [r.dated_until for r in reads],
+            ),
+        )
+    return int(computation_id)

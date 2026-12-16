@@ -30,7 +30,7 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `core.security` | one row per listed security (`security_id`; keyed on `(source, symbol)`). `source` is the party that minted it; the FMP loaders feed `source = 'fmp'` rows that no other vendor feeds (`repo.fmp_fed`, ADR 0015); `fafnir vendor feed` moves a feed (#98) |
 | `core.symbol_xref` | `(security_id, symbol, valid_from)` — ticker over time |
 | `core.daily_price` | `(security_id, trade_date)`, partitioned by year, **raw** |
-| `core.corporate_action` | `(security_id, action_type, ex_date)` |
+| `core.corporate_action` | `(security_id, action_type, ex_date, split_kind)`: a share split and a spin factor may share a date (0070) |
 | `core.adjustment_factor` | `(security_id, effective_date)` |
 | `core.symbol_change` | the durable rename queue; `status` is terminal at `applied`/`ignored`/`dismissed` |
 | `ops.ingestion_run` | one row per load |
@@ -48,6 +48,21 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `ops.dq_label` | `label_id`; a label a person stated (`dq label`, `--label`); `security_id` NULL for a cohort (`members`) |
 | `landing.fmp_raw` | `raw_id` — endpoint + symbol + `fetched_at` |
 | `landing.sharadar_file` | `file_id`; one row per downloaded file (sha256 unique), the file itself on disk under `[sharadar] bulk_dir` |
+| `core.economic_series` | `series_id`; one row per FRED series, with its quote convention and `duk yc` tenor (0050) |
+| `core.economic_observation` | `(series_id, obs_date, vintage_date)`; a revision is a new vintage, never an update. `vintage_source`: `observed` (fafnir saw it published) or `estimated` (the next weekday, for a backfill) |
+| `landing.edgar_filing_header` | `(cik, accession_no)`; one SEC filing header read, with the SIC code it gives that CIK (0052) |
+| `core.security_attribute_snapshot` | `(security_id, snapshot_date)`; a row per change of the five attributes fafnir holds only as of today (0054, ADR 0030) |
+| `core.security_classification_history` | `(security_id, scheme, valid_from)`; SIC intervals, inclusive, never overlapping. `knowledge_source`: `filed` or `carried_back` (before the first matched filing; look-ahead, marked) |
+| `ref.industry_map_version`, `ref.industry_map` | `map_version`; `(map_version, scheme, code)`. SIC to Fama-French 49 and model industries; a version never changes |
+| `factor.run` | `run_id`; one row per run of `fu` loaded (M6), never deleted. `status` `promoted`, or `superseded` once a later run recomputed every session it held; `manifest` and `inputs` are the run's lineage |
+| `factor.current_run` | `(model_id, trade_date)`, NULLs equal: the run current for a model's session; `model_id` NULL is the descriptor set |
+| `factor.partition` | `partition_id`; one row per Parquet file in the store, `path` relative to `[factor] store_dir`, with its `sha256`; `is_current` false once its run is superseded |
+| `factor.factor_return`, `factor.regression_stat`, `factor.factor_covariance`, `factor.index_level` | `(model_id[, factor_id], trade_date)`, `(index_id, trade_date)`: current values; a recomputing run replaces the row |
+| `factor.diagnostic` | per run: `(run_id, model_id, trade_date, scope, name, factor_id)` |
+| the factor store (files) | `<store_dir>/exposure/model=<model_id>/year=YYYY/<run_id>.parquet` and `descriptor/year=YYYY/...`; `.staging/` is a load in progress. Read through `factor.partition` only; never edit a file (data_dictionary.md, "The factor store"). `duk factor exposures` reads them, current runs only, under `FAFNIR_FACTOR_STORE` or `[factor] store_dir` |
+| `forecast.model_def`, `forecast.series_def`, `forecast.model_series`, `forecast.aggregate_def`, `forecast.asset_class_def` | the forecast registry (0059, ADR 0037): model versions frozen once out of `draft`, one `production` per name; written by `fafnir forecast registry sync` |
+| `forecast.run`, `forecast.designated_run`, `forecast.partition` | `run_id`; `(model_id, origin_date)`, NULLs equal (NULL: the realized set): the run a reader gets, with its `provenance`; `partition_id`, one row per Parquet file under `[forecast] store_dir` |
+| `forecast.param`, `forecast.aggregate_state`, `forecast.aggregate_forecast`, `forecast.cma`, `forecast.asset_class_covariance`, `forecast.aggregate_target`, `forecast.pending_target`, `forecast.accuracy`, `forecast.diagnostic` | the forecast platform's small results, targets and accuracy (data_dictionary.md, "Schema: forecast"); empty until the loader (VM-A7) |
 | `meta.schema_migration` | `version` |
 
 **What landing actually keeps.** `landing.fmp_raw` holds the payloads for prices,
@@ -97,6 +112,25 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_industry_fundamentals` | the panel by sector and by industry per month-end: counts and quartiles; groups under three suppressed (#101) | live over the panel, so **as lagged as it** |
 | `mart.security_fundamentals_latest` | each security's factors as of the last refresh, with symbol and name; screens opt into it by joining on `security_id` (#101) | **materialized, lagged** |
 | `mart.v_security_dq_open` | open flags: counts, keys, dates — **never `detail`** | live |
+| `mart.v_treasury_rate`, `mart.v_treasury_rate_vintage` | Treasury rates from FRED, percent per annum: the latest vintage of each observation, and every vintage (0050, ADR 0027) | live |
+| `mart.fn_treasury_rate_as_of(as_of)` | the curve as known on a date: nothing published after it | live — **the backtest read** |
+| `mart.fn_risk_free(start, end)` | per NYSE session, the 3-month bill rate published before it and the session's return; `rate_carried` marks an old rate, NULL means none was published | live |
+| `mart.v_treasury_rate_state` | per series, what it holds and the load behind it | live |
+| `mart.v_classification_history` | each security's SIC intervals (0052, ADR 0028) | live |
+| `mart.fn_classification_as_of(as_of, map_version)` | per security, the code in force on a date, and its industries in a map version; no `valid_to` (known only later) | live — **the backtest read** |
+| `mart.v_classification_state`, `mart.v_industry_map_version` | the history's size and last load; the map versions and their provenance | live |
+| `mart.v_security_cik` | each security's CIK, the classification loader's rule (0054, ADR 0030) | live |
+| `mart.v_security_filing` | every landed EDGAR header, per security its CIK belongs to: what `panel_filings` reads (0054) | live |
+| `mart.v_security_attribute_snapshot` | exchange, vendor category, trading currency, fund flags, recorded as they change (0054) | live; history only from the first snapshot |
+| `mart.fn_total_return_panel(start, end, ids)` | per security and bar: raw and adjusted close, total return from the previous bar, `sessions_spanned`, market cap (0053, ADR 0025) | live — **the bulk price read**; a year of everything is tens of seconds |
+| `mart.fn_bars_panel(start, end, ids)` | per security and bar: adjusted open, high, low and close, the previous bar's adjusted close and `sessions_spanned` (`fn_total_return_panel`'s previous bar), `ohlc_degenerate` for a bar with no range (0056, ADR 0041) | once migration 0056 is applied (fafnir 3.23.0); what `duk panel bars` reads |
+| `mart.v_daily_price_lineage` | each bar's raw close and volume with the run that wrote it (0053) | live |
+| `mart.v_statement_item_versions` | every statement version, one row per line item, NULLs kept (0053) | live — filter on `statement` and `item` |
+| `mart.v_security_universe` | lifecycle events, share-class role and today's attributes as `*_current` (0053) | live |
+| `mart.v_factor_*` (0049) | the factor registry, runs, factor returns, regression statistics, covariance (packed), index levels, diagnostics, the current files and the current run per session: what `duk factor` reads | live |
+| `mart.v_factor_model_config` | each model version's full configuration as published; `config.artifact` declares how each style's transformed exposure is served (0055, M7) | live |
+| `mart.v_forecast_*` (0059) | the forecast registry, runs, designated run per origin, current files, aggregate and asset-class forecasts, CMAs, covariance, targets, accuracy, diagnostics: what `duk forecast` will read (VM-A9) | once migration 0059 is applied (fafnir 3.27.0); empty until the loader |
+| `mart.v_panel_input_state` | per fact table, its highest run, latest load and size: what a bulk read's lineage reports (0053, 0063) | live — reads only the tables it names; since 0063 the maxima are index probes and the counts index-only scans |
 
 **`core.daily_price` is partitioned by year.** A per-security probe of it —
 `min`/`max(trade_date)`, a bar count, a median — touches every partition and hits

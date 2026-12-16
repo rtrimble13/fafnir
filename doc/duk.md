@@ -3,6 +3,46 @@
 `duk` is fafnir's primary read client. It keeps its original command surface and
 adds a global `--source/-S` to choose between the warehouse and a vendor's API.
 
+## Installing duk alone
+
+A Linux machine that only reads the warehouse (a workstation, through the
+[HTTP API](#without-a-tunnel-the-http-api) or the SSH tunnel) needs no PostgreSQL,
+no `fafnir` user and no nightly units. `scripts/install_duk.py` installs fafnir's
+distribution into a private virtual environment and links `duk` alone onto PATH;
+the server's commands (`fafnir`, `fafnir-api`, `fafnir-mcp`) stay inside it,
+unused. duk and the warehouse are one distribution and one version
+([ADR 0011](adr/0011-versioning.md)), so install the release the host runs.
+It needs Python 3.11 or later and `python3-venv`; it is standard library only and
+Linux only.
+
+```bash
+# Without a checkout: fetch the script, then install a release (no git needed)
+curl -fsSLO https://raw.githubusercontent.com/rtrimble13/fafnir/v3.22.5/scripts/install_duk.py
+python3 install_duk.py --ref v3.22.5
+
+# Or from a checkout: installs that checkout's code (a copy, not an editable link)
+python3 scripts/install_duk.py
+```
+
+| Default | Where |
+|---|---|
+| The environment | `~/.local/share/duk/venv` (`$XDG_DATA_HOME/duk`; `--prefix DIR`) |
+| The `duk` command | a link in `~/.local/bin` (`--bin-dir DIR`) |
+
+- It checks that the installed `duk --version` is the version asked for, and stops
+  if it is not.
+- It never overwrites a `duk` it did not link: another file or link of that name
+  in the bin directory is refused.
+- It writes no configuration. Point `duk` at the warehouse with `FAFNIR_API_URL`
+  and `FAFNIR_API_KEY`, or `[api] fafnir_url` and `fafnir_key` in `~/.dukrc`
+  ([Configuration](#configuration); a starting file is
+  [`etc/api/dukrc.example`](../etc/api/dukrc.example)), then `duk ph AAPL -n 5`.
+- `--with mcp` adds the MCP server, for an agent on the same machine
+  ([From Claude Code on a laptop](#from-claude-code-on-a-laptop)).
+- **Upgrade** by running it again with the new `--ref` (or after `git pull`); the
+  environment is reused, and `--fresh` rebuilds it. **Remove** it with
+  `rm -r ~/.local/share/duk ~/.local/bin/duk`.
+
 ## Sources
 
 | Source | Reads from | When to use |
@@ -10,6 +50,7 @@ adds a global `--source/-S` to choose between the warehouse and a vendor's API.
 | `db` (**default**) | fafnir PostgreSQL `mart` | normal use; fast, offline, point-in-time stable, every security the warehouse holds |
 | `fmp` | FMP's API, through the warehouse's client | a symbol not yet in the warehouse; checking a series against FMP; no-DB use. `live` is the older name and still works |
 | `sharadar` | Sharadar's SEP/SFP price tables and DAILY's market cap, through the warehouse's client | checking a series against Sharadar; reading a security before it is loaded. `ph` and `mc` only |
+| `fred`, `bls`, `bea` | FRED (with ALFRED), BLS or BEA **live**, by running the owner's `dismal` command through the warehouse's clients; nothing is stored | checking an indicator against its source; `macro` only ([below](#macro--economic-indicators)) |
 
 Both vendor sources request through the clients in `fafnir.sources`
 ([ADR 0017](adr/0017-vendor-access-is-one-library-not-a-distribution-per-vendor.md)):
@@ -52,13 +93,18 @@ listing, say) prints the candidates on stderr and exits 1. Pass the ticker inste
 | `ph` | ✅ | ✅ | ✅ |
 | `ph cik:` / `isin:` / `cusip:` | ✅ warehouse identifiers | ✅ FMP search | ✖ pass a ticker, or resolve with `-S db` / `-S fmp` |
 | `mc`, `ph --mcap` (market cap) | ✅ derived on read | ✖ FMP's is not read | ✅ DAILY's own figure, to compare |
-| `ls` (list, screen) | ✅ | ✅ | ✖ |
+| `ls` (list, screen) | ✅ | ✅ deprecated, removed in 4.0.0 | ✖ |
 | `ls SYMBOL` (company summary) | ✅ | ✖ | ✖ |
 | `fs`, `fa` (statements, factors) | ✅ | ✖ db mode only | ✖ db mode only |
+| `sc` (screen the universe on the factor panel) | ✅ | ✖ the warehouse only | ✖ the warehouse only |
 | `th`, `ca`, `tc` (ticker history, corporate actions, calendar) | ✅ | ✖ db mode only | ✖ db mode only |
 | `sid:` (a warehouse `security_id`) | ✅ | ✖ the warehouse's own key | ✖ |
-| `yc` | ⤳ falls back to FMP: the warehouse holds no treasury data | ✅ | ✖ no treasury data |
+| `yc` | ✅ the stored curve (FRED); ⤳ FMP's until the warehouse holds one | ✅ | ✖ no treasury data |
 | `rc`, `ti` | source-agnostic | source-agnostic | source-agnostic |
+
+`-S fred`, `-S bls` and `-S bea` serve `macro` and nothing else: any other command
+with one of them is refused. What each answers is in [the macro
+section](#macro--economic-indicators).
 
 ### The Sharadar source
 
@@ -90,8 +136,14 @@ fmp_key = ""              # or FMP_API_KEY env (-S fmp)
 sharadar_key = ""         # or SHARADAR_API_KEY env (-S sharadar)
 # sharadar_base_url = "https://api.sharadar.com/v1.0/data"   # override if the probe says so
 
+# fafnir_url = "https://fafnir.example.com"   # the warehouse's HTTP API (-S db), or FAFNIR_API_URL env
+# fafnir_key = "ffn_..."                      # its key, or FAFNIR_API_KEY env
+
 [database]
 dsn = "host=localhost dbname=fafnir user=fafnir_app"   # or FAFNIR_DSN env (-S db)
+
+[dismal]
+# path = "/home/rob/.local/bin/dismal"   # or FAFNIR_DISMAL_PATH env; `dismal` on PATH otherwise (-S fred|bls|bea)
 
 [general]
 default_source = "db"     # "db" (default), "fmp" or "sharadar"
@@ -104,20 +156,29 @@ Every relation `duk` reads is a `mart` (or `ref`) one, so that role is sufficien
 see [ADR 0009](adr/0009-mart-is-the-read-seam.md). It was not before migration 0020,
 when symbol resolution still read `core`.
 
+The warehouse is reached one of two ways, and the commands do not differ between
+them: by a libpq DSN (`[database].dsn`), on the host or through the SSH tunnel, or
+with no database connection at all through the host's HTTP API
+(`[api].fafnir_url` and a key): [Without a tunnel](#without-a-tunnel-the-http-api).
+
 ## Commands
 
 | Command | Description | `db` | `fmp` |
 |---|---|---|---|
 | `ph SYMBOL` | price history (OHLCV, raw or `--adj`; `--mcap` adds the market cap) | ✅ warehouse | ✅ FMP (and ✅ `sharadar`) |
 | `mc SYMBOL...` | daily market cap, with the count, factor and filing behind it; several securities in one read | ✅ `mart.fn_daily_market_cap` | ✖ (✅ `sharadar`: DAILY) |
-| `ls` | list/screen securities, sectors, industries | ✅ `mart.security_latest` / `ref.*` | ✅ FMP |
+| `ls` | list/screen securities, sectors, industries | ✅ `mart.security_latest` / `ref.*` | ✅ FMP (deprecated; removed in 4.0.0) |
 | `ls SYMBOL\|NAME` | everything the warehouse holds on one company | ✅ `mart.v_security_*` | ✖ db only |
 | `fs SYMBOL` | a financial statement, point in time with `--as-of` | ✅ `mart.v_*_versions` | ✖ db only |
 | `fa SYMBOL` | one security's row of the factor panel | ✅ `mart.fundamental_panel` | ✖ db only |
+| `sc` | screen the whole universe on the factor panel, point in time, with a funnel | ✅ `mart.fundamental_panel` / `mart.security_fundamentals_latest` | ✖ db only |
 | `th SYMBOL` | which security a ticker named, and when | ✅ `mart.v_symbol_lookup` | ✖ db only |
 | `ca SYMBOL` | splits and cash dividends, one row per event | ✅ `mart.v_corporate_action` | ✖ db only |
 | `tc [EXCHANGE]` | a venue's sessions, or which venues have a calendar | ✅ `ref.trading_calendar` | ✖ db only |
-| `yc` | treasury yield curve | ⤳ falls back to FMP | ✅ FMP |
+| `yc` | treasury yield curve | ✅ `mart.v_treasury_rate` / `mart.fn_treasury_rate_as_of` (⤳ FMP until loaded) | ✅ FMP |
+| `panel NAME` | a bulk point-in-time read (`prices`, `statements`, `universe`, `classification`, `rates`, `filings`, `attribute-snapshots`, `bars`) as Parquet with its lineage block; [below](#panel--bulk-point-in-time-reads-with-a-lineage-block) | ✅ `mart.fn_total_return_panel` / `mart.v_statement_item_versions` / `mart.v_security_universe` / … | ✖ db only |
+| `factor NOUN` | factor data: `models`, `exposures`, `returns`, `specific`, `covariance`, `indices`, `runs`, `diagnostics`, each with a provenance block; [below](#factor--the-factor-api) | ✅ `mart.v_factor_*` and the factor store | ✖ db only |
+| `macro NOUN` | economic indicators: `series`, `panel`, `obs`, `vintages`, `calendar`, each with a lineage block; [below](#macro--economic-indicators) | ✅ `mart.fn_indicator_*` / `mart.v_indicator_*` | ✖ (`-S fred\|bls\|bea`: live through dismal) |
 | `rc` | return calculations from an input file | source-agnostic | source-agnostic |
 | `ti` | technical indicators (sma/ema/rsi/macd) from a file | source-agnostic | source-agnostic |
 
@@ -132,11 +193,24 @@ the warehouse's side (`fafnir source reconcile`, [operations.md](operations.md#r
 vendors return their own adjusted series — close, but a moving vendor snapshot
 rather than a reproducible one, so small differences on old dates are expected.
 
-> `yc` reads FMP in every mode: the warehouse holds no treasury data, and none is
-> planned (FRED was not adopted, 2026-10-30). In db mode it reads FMP (requires an
-> FMP key) and says so on stderr -- `Note: the warehouse holds no treasury data; yc
-> reads FMP's curve` -- so a vendor's curve never passes for the warehouse's.
-> stdout is unchanged. `-S fmp` asks for FMP explicitly and prints no note.
+> `yc` in db mode reads the warehouse's own curve: the constant-maturity Treasury
+> yields fafnir loads from FRED ([ADR 0027](adr/0027-treasury-rates-from-fred.md),
+> fafnir 3.14.0), tenors `month1`, `month3`, `month6`, `year1`, `year2`, `year3`,
+> `year5`, `year7`, `year10`, `year20` and `year30`. It prints what FMP's curve
+> prints: a `date` column and one column per tenor, or for a single date one row per
+> tenor (`tenor, years, date, par_rate`). Three differences from FMP's, all stated
+> rather than papered over: there is no `month2` (FRED's set has none); a tenor is
+> empty on a date before its series starts or on a day with no value, never zero and
+> never filled; and `--zero-rates` or `--interval` leave such a tenor out of the
+> curve they build and say so on stderr. `--as-of YYYY-MM-DD` prints the curve as it
+> was known on that date (each rate at its latest vintage published by then).
+>
+> Until the warehouse holds rates (its host has not applied migration 0050, or has
+> not run `fafnir ingest rates --backfill`), db mode reads FMP's curve instead
+> (requires an FMP key) and says so on stderr -- `Note: the warehouse holds no
+> treasury rates yet; yc reads FMP's curve` -- so a vendor's curve never passes for
+> the warehouse's. stdout is unchanged. `-S fmp` asks for FMP explicitly and prints
+> no note. `--as-of` never falls back: a vendor's curve has no vintages.
 
 ## Console output
 
@@ -397,9 +471,15 @@ duk ls --industry "furnishings, fixtures & appliances"
   `security_count` (and, for industries, `sector_name`) columns are there as
   explicit nulls with a note on stderr, and a screening flag on a list is
   refused there.
+- **`ls -S fmp` is deprecated** (3.11.0) and is removed in 4.0.0, with the
+  removals of `ti` and `yc` ([plan](plans/duk-screen.md#phase-4-retire-fmp-from-duk-ls)).
+  It warns on stderr and works as before; stdout is unchanged. duk reads the
+  warehouse; vendor reads stay for reconciliation only (`ph`, `mc`).
 - **`--dividend` is refused in the warehouse** (`-S db`):
   `mart.security_latest` holds no dividend, and the filter used to be dropped
-  silently, printing the unfiltered screen. It still screens with `-S fmp`.
+  silently, printing the unfiltered screen. The refusal names its replacement,
+  the factor panel's trailing yield: `duk sc --where "dividend_yield_ttm > 0.03"`.
+  It still screens with `-S fmp`, with a deprecation warning, until 4.0.0.
 
 ## `th`, `ca`, `tc` — identity, actions and sessions, as stored
 
@@ -442,8 +522,13 @@ warehouse is refused, naming it).
 - `--exact` prints every number as the stored decimal text, JSON strings
   included (`"0.242500"`, `"4.000000"`), as `ph --exact` does. CSV is always the
   stored text.
-- Spinoffs, mergers and renames are not corporate actions here: a rename is a
-  ticker period (`duk th`), a delisting's reason is `mart.v_security_lifecycle`.
+- Mergers and renames are not corporate actions here: a rename is a ticker period
+  (`duk th`), a delisting's reason is `mart.v_security_lifecycle`. A spin-off
+  appears as a split row on its ex-date whose ratio is a total-return factor, not a
+  share count (spin-as-split; operations.md, "A spin-off is a split row"). Marked
+  (`split_kind`, fafnir #283), the table shows it as `spin factor 224278:100000`, and
+  the footer counts it apart from the splits. JSON and CSV are unchanged, since they
+  are portable's contract: read `mart.v_corporate_action.split_kind` for the kind.
 
 **`duk tc [EXCHANGE] [-s DATE] [-e DATE]`** -- the trading calendar.
 - Without `EXCHANGE`, every venue with a calendar: `first_date`, `last_date`,
@@ -663,6 +748,607 @@ several classes holding statements, there is no fallback.
 The MCP read profile has the same two reads as `statements_as_of` and `factor_row`
 ([agent.md](agent.md#the-tools)), and they return the same rows.
 
+## `sc` — screen the universe, point in time
+
+```bash
+duk sc --where "earnings_yield > 0.06" --where "roic > 0.12" -n 25
+duk sc --as-of 2015-06-30 --sector Technology,Industrials --min-mcap 2e9 \
+       --where "fcf_yield > 0.05" --sort fcf_yield:desc -o screen.csv
+duk sc --as-of 2026-11-14 --exact-date --lag 45 --where "piotroski_f >= 7"
+duk sc --pct roic,fcf_yield --within sector --where "roic_pct >= 0.8" --json
+duk sc --columns earnings_yield,book_to_price,net_debt_to_ebitda --sort market_cap:desc
+duk sc --as-of 2015-06-30 --where "fcf_yield > 0.05" --funnel   # only the funnel
+```
+
+`sc` answers "which securities, with which values, as known on D", and says how it got
+there. It reads the warehouse only. It is one served read, `cross_section`, so it
+answers the same over a DSN and over the [HTTP API](#without-a-tunnel-the-http-api);
+the MCP read profile has the same read as `factor_screen`
+([agent.md](agent.md#screening-the-universe)). The
+[plan](plans/duk-screen.md) has the design.
+
+**Which rows.** The universe is the source's rows: every security with statements that
+traded in the week to the date (a raw close > 0) and had a basis then, ending within two
+years. Funds, ETFs and secondary share classes have no statements, so no row. Dead issuers
+keep their rows for as long as they traded, so a historical screen is survivorship-free;
+a security whose feed froze ([ADR 0020](adr/0020-an-unfed-security-is-frozen-not-stale.md))
+stops having rows after its last session.
+
+| Invocation | Source | `as_of_date` reported |
+|---|---|---|
+| no `--as-of` | `mart.security_fundamentals_latest` | the day of the last `fafnir db refresh-marts` |
+| `--as-of D` | `mart.fundamental_panel` at the last month-end on or before `D`, as `fa --as-of` resolves it | that month-end |
+| `--as-of D --lag N` | `mart.fn_fundamental_panel(ARRAY[month_end], N)`: statements as known `N` days before, prices at the month-end | that month-end |
+| `--as-of D --exact-date [--lag N]` | `mart.fn_fundamental_snapshot(D, N)`, computed on read | `D` |
+
+`--exact-date` and `--lag` are answered over a direct database connection (a DSN) only.
+Over the HTTP API they are refused before anything is sent, and the API itself refuses
+them whoever asks; MCP's `factor_screen` has neither. See *Cost* below.
+
+**In order**, which fixes what a percentile means:
+
+1. **Universe filters:** `--sector`, `--industry` (comma-separated, any case, the nearest
+   names on a miss), `--exchange`, `--currency` (the trading currency), `--min-mcap`
+   and `--max-mcap` (inclusive, on the panel's market cap in the trading currency),
+   `--exclude-currency-mismatch`, `--exclude-estimated` (rows whose knowledge date
+   is inferred) and `--exclude-dq` (today's queue: latest snapshot only).
+2. **Ranks:** `--pct COL` adds `COL_pct`, the `percent_rank()` of the column over the
+   non-NULL values in its group, `--within sector` (the default), `industry` (sector and
+   industry, as `mart.v_industry_fundamentals` groups) or `universe`. Ascending: a
+   higher value is a higher rank, so invert a multiple or rank the yield. A NULL value,
+   a NULL group, or a group with fewer than three values gets a NULL rank.
+3. **Factor filters:** `--where "COL OP VALUE"`, repeatable and ANDed, with `OP` one of
+   `>`, `>=`, `<`, `<=`. `VALUE` is a number (`1e9`, `0.06`, `-0.2`), or a date for a
+   date column. A range is two filters; there is no OR (run two screens). **A NULL
+   never passes**, and the funnel counts NULL removals apart, so "fell to the filter"
+   and "n.m." can be told apart. `COL_pct` is filterable once `--pct` computes it.
+4. **Sort and limit:** `--sort COL[:asc|desc]`, repeatable; NULLs last in either
+   direction, and `security_id` breaks ties, so the order is deterministic. The default
+   is `market_cap:desc`. `-n` applies after the sort; there is no limit by default.
+
+**Columns.** Every row carries who it is (`security_id`; `symbol`, the ticker it traded
+under on `as_of_date`, so a 2015 screen shows the 2015 ticker; today's `primary_symbol`
+and `company_name`), what it was priced at (`as_of_date`, `price_date`, `close_raw`,
+`market_cap`, `trading_currency`), how it is classified (`sector_name`, `industry_name`,
+`exchange_code`: **today's**, as the [look-ahead rules](fundamentals.md#the-look-ahead-rules)
+say), which statements the factors came from and when they were known (`basis`,
+`fiscal_date`, `known_from`, `knowledge_source`, `days_since_filing`, `currency_mismatch`),
+and what is known about it today (`dq_open_flags`, `feed_frozen_on`). `--columns` adds
+any other column (`--columns all`: every factor), and a column filtered, sorted or ranked
+on is added too. The factors are the panel's, defined once in
+[fundamentals.md](fundamentals.md#definitions): a ratio is NULL where its denominator is
+missing, zero or negative, and nothing is winsorized.
+
+**The allowlist.** A column a screen can name is one of three kinds, held in code
+(`duk.datasource.db.SCREEN_COLUMNS`) and to the panel by a test that reads the
+function's columns from the catalog:
+
+- **identity:** shown, sorted and selected, never compared (`sector_name`, `basis`, …);
+- **filterable:** a factor or market-state number (`roic`, `market_cap`,
+  `days_since_filing`, …);
+- **context:** today's state (`dq_open_flags`, `feed_frozen_on`, `delisted_date`,
+  `is_actively_trading`), shown always and filtered or sorted on only in the latest
+  snapshot.
+
+Filters are structured: a column name never reaches SQL except from the allowlist, and
+every value is a bound parameter.
+
+**The funnel.** Every screen reports how it got its rows. It is counted in the same
+statement as the rows, in one pass:
+
+```text
+STEP                                         REMAINING  REMOVED  REMOVED NULL
+universe (mart.fundamental_panel 2015-06-30)     4,212
+sector in (Technology, Industrials)              1,108    3,104         0
+market_cap >= 2000000000                           611      497         0
+fcf_yield > 0.05                                   143      468        61
+matched                                            143
+returned (limit 25)                                 25
+```
+
+`matched` is the count before `-n`, so "25 rows" and "the first 25 of 143" differ. A
+table prints the funnel under the rows. CSV writes the rows to stdout and the funnel to
+stderr; `-o FILE.csv` writes the funnel beside it as `FILE.funnel.csv`. `--json` (and
+`-o` with it) is one object: `as_of_date`, `source`, `lag_days`, `exact_date`,
+`refreshed_as_of` (the materialized source's newest date; null when computed on read),
+`matched`, `funnel` and `rows`. CSV and JSON carry every column at full precision; `-p`
+sets the table's decimals (4).
+
+**Selection, not scoring.** duk filters, ranks within a group, sorts, limits and counts.
+Composite scores, z-scores, winsorizing and neutralizing are the caller's research
+decisions, made on these raw values.
+
+| Situation | Behaviour |
+|---|---|
+| `-S fmp` / `-S sharadar` | `sc reads the warehouse; re-run with -S db.`, exit 1 |
+| a column not on the allowlist | `filter 1: 'rioc' is not a column a screen can use. Did you mean: roic?`, exit 1 |
+| today's state with `--as-of` (`--where`, `--sort` or `--exclude-dq`) | `` `delisted_date` is today's state; filtering a screen as of 2015-06-30 on it is look-ahead ``, exit 1 |
+| `--as-of` before the panel | `--as-of 1997-12-31 is before the factor panel …`, exit 1 |
+| `--lag` or `--exact-date` without `--as-of` | `--lag needs --as-of: the latest snapshot is lag 0 by construction.`, exit 1 |
+| `--lag` or `--exact-date` over the HTTP API | `An exact-date screen computes the whole cross-section on read, so the warehouse answers it over a direct database connection (a DSN) only …`, exit 1 |
+| an unknown sector or industry | `Unknown sector 'tech'. Did you mean: …?`, exit 1 |
+| the source never refreshed | `… has not been refreshed yet: run fafnir db refresh-marts`, exit 1 |
+| no row survives | the empty table, its funnel, exit 0: an empty screen is an answer |
+
+**Cost.** A month-end, or the latest snapshot, reads a materialized view: 0.03-0.04 s on
+a synthetic thousand securities, filters and ranks included. `--exact-date` and `--lag`
+compute a whole cross-section on read through the panel's function: 2.0-2.6 s there, and
+an estimated 15-20 s on production's universe, close to a serving role's 30 s
+`statement_timeout`. So they are a DSN's only: the
+[plan](plans/duk-screen.md#risks-and-open-questions)'s open question 1, decided
+2026-11-30. A month-end is the case a screen usually wants.
+
+## `panel` — bulk point-in-time reads, with a lineage block
+
+The reads the factor model is computed from ([ADR 0025](adr/0025-bulk-point-in-time-panel-reads.md),
+fafnir 3.18.0, migration 0053): every security over a range of dates, as an Arrow
+table, with a block saying what was read. Each is a library function and a `duk
+panel NAME` command:
+
+| `NAME` | Library read | One row per | Point-in-time rule |
+|---|---|---|---|
+| `prices` | `panel_prices(start_date, end_date, security_ids=None)` | security and bar | Total return from the previous bar's adjusted close; market cap as `fn_daily_market_cap` has it that day |
+| `statements` | `panel_statements(items, start_date, end_date, security_ids=None)` | version and line item | Every version whose knowledge interval overlaps the range; one known only later is absent |
+| `universe` | `panel_universe(start_date, end_date, security_ids=None)` | security with a bar in the range | Lifecycle facts are dated events; today's attributes are named `*_current` |
+| `classification` | `panel_classification(map_version=None, security_ids=None)` | SIC interval | ADR 0028's intervals, `carried_back` marked |
+| `rates` | `panel_rates(start_date, end_date)` | NYSE session | The bill rate published before the session (ADR 0027) |
+| `filings` | `panel_filings(start_date, end_date, security_ids=None)` | landed EDGAR header and security | Every header filed on or before `end_date`, those before `start_date` included (fafnir 3.20.0, [ADR 0030](adr/0030-estimation-universe-attributes-point-in-time.md)) |
+| `attribute-snapshots` | `panel_attribute_snapshots(start_date, end_date, security_ids=None)` | security and recorded change | The state in force on `start_date` (dated `start_date`) and each change recorded after it; nothing before the first snapshot (ADR 0030) |
+| `bars` | `panel_bars(start_date, end_date, security_ids=None)` | security and bar | Adjusted open, high, low and close under today's factors; the previous bar as `prices` finds it ([below](#bars--adjusted-open-high-low-and-close); fafnir 3.23.0, [ADR 0041](adr/0041-panel-bars-bulk-ohlc-read.md)) |
+| `calendar` | `panel_calendar(start_date, end_date, exchange="NYSE")` | day the venue's calendar marks | `duk tc`'s rows; the calendar has no history, so its state is a digest ([below](#calendar-and-treasury-rates--the-calendar-and-the-curve-with-a-lineage-block); fafnir#396) |
+| `treasury-rates` | `panel_treasury_rates(start_date, end_date, as_of=None)` | observation date and tenor | `duk yc -S db`'s rows; with `as_of`, each value at its latest vintage published on or before it ([below](#calendar-and-treasury-rates--the-calendar-and-the-curve-with-a-lineage-block); fafnir#396) |
+| `dq-flags` | `panel_dq_flags(start_date, end_date, security_ids=None, min_severity="error")` | data-quality flag on a bar | Open and resolved flags with `detected_at` and `resolved_at`: the reader applies "open as of t" itself ([below](#dq-flags--data-quality-flags-on-bars); fafnir#395, [ADR 0042](adr/0042-forecast-data-quality.md) §1) |
+
+```bash
+duk panel prices -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel statements --items revenue,shares_outstanding,share_factor \
+    -s 1999-01-01 -e 2024-12-31 -o panels/
+duk panel universe -s 2024-01-01 -e 2024-12-31 -o panels/ --json   # prints the lineage
+duk panel filings -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel attribute-snapshots -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel bars -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel calendar -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel treasury-rates -s 2024-01-01 -e 2024-12-31 --as-of 2024-12-31 -o panels/
+```
+
+`filings` is fu's contract (its ADR 0003, M4b amendment): columns `security_id`,
+`cik` (ten digits), `filing_date`, `form_type` as EDGAR's index writes it, in that
+order, ordered by security, date and form. A CIK shared by several securities (two
+share classes) gives a row for each. It is what fafnir has landed, not every filing:
+one header per CIK and quarter, preferring the 10-K and 10-Q family, 20-F, 40-F and
+6-K (ADR 0028, amended by ADR 0030). fu reads a security's SEC filer status from the
+forms; fafnir interprets none. `attribute-snapshots` has the columns
+`security_id`, `snapshot_date`, `exchange_code`, `vendor_category`,
+`trading_currency`, `is_etf`, `is_fund`: the layout fu's
+`scripts/measure_estu_attributes.py --snapshot` reads. Both are refused over the API
+past the row limit; name `--security-ids` there, or read over a database connection.
+
+`universe`, `filings` and `attribute-snapshots` find their securities first (those
+with a bar in the range, or the ones named), then read their view a batch of ids per
+statement: 100 for `universe`, 500 for the other two (fafnir 3.42.1,
+[fafnir#428](https://github.com/rtrimble13/fafnir/issues/428)). Asked as "securities
+with a bar in the range" in one statement, the planner built
+`mart.v_security_universe` for every security fafnir holds on every read: 18 minutes
+for each month of fu's industry census, and over 30 seconds for five named
+securities. The rows, their order and the lineage block are what they were. The
+universe view's plan turns bad above about 200 ids, so its batch is the smaller one;
+a statement stays inside the readers' statement timeouts.
+
+Each writes `NAME.parquet` and, beside it, `NAME.lineage.json`; `statements` also
+writes `statements.splits.parquet`, and `treasury-rates` writes
+`treasury-rates.tenors.parquet`. `--security-ids 2,5` narrows a read; without it
+a read covers every security it applies to. In Python:
+
+```python
+from duk.datasource import db
+
+table, lineage = db.panel_prices(dsn=dsn, start_date="2024-01-01", end_date="2024-12-31")
+frame = table.to_pandas()             # security_id, trade_date, close_adj, total_return, ...
+lineage["sources"][0]                 # {"relation": "core.daily_price", "max_ingestion_run_id": ...}
+
+answer = db.panel_statements(dsn=dsn, items=["shares_outstanding"],
+                             start_date="2020-01-01", end_date="2024-12-31")
+answer.extras["splits"]               # security_id, ex_date, split_ratio (new per old)
+```
+
+A read returns a `Panel`, which unpacks as `(table, lineage)`; `extras` holds a read's
+supporting tables. Numbers are float64, because the consumer is a statistical model;
+the exact decimals portfolio accounting reads (`--exact`) are untouched.
+
+**`prices`.** `close_raw` is as traded; `close_adj` and `price_factor` are split and
+dividend adjusted under today's factors; `volume` is raw shares, `volume_factor` its
+adjustment. `total_return` is `close_adj / close_adj of the previous bar - 1`: a split,
+a cash dividend or a spin factor between the two bars is in the ratio of their
+factors, so the return is total, and a later action, which multiplies both closes by
+the same factor, never moves it. The previous bar is the security's last one before
+the row, even across a gap: `prev_trade_date` names it and `sessions_spanned` counts
+the NYSE sessions the return covers (1 for consecutive sessions), so the caller
+decides what a return over a gap is worth. A security's first bar has no return, nor
+does one whose previous bar is more than 400 days earlier. No delisting return is
+computed: a dead security's last row is its last bar. `currency`,
+`shares_outstanding`, `share_factor`, `market_cap`, `mcap_fiscal_date` and
+`mcap_known_from` are [`mc`'s](#mc-and-ph---mcap--daily-market-cap), None on a day
+with no count in force. A long range is read a calendar year a call.
+
+**`statements`.** One row per version and item: `statement`, `item`, `item_class`
+(`flow`, `stock`, `share_count`; `share_factor` for SF1's share factor, item
+`share_factor`), the period, `value`, `version_no`, `known_from`, `known_to`
+(half-open), `knowledge_source` and `reported_currency`. A `None` value is kept: a
+later version that blanks an item must replace the earlier value in an as-of join,
+not leave it standing. A vendor correction's replaced rows are not returned. Share
+counts are in the share terms of `known_from` (ADR 0019): multiply by the
+`split_ratio` of each split in `extras["splits"]` with `known_from < ex_date <= D`
+for day D's terms. An item that is not a column of `ref.statement_line_item` (or
+`share_factor`) is refused.
+
+**`universe`.** `first_trade_date`, `last_trade_date`, `delisted_date`,
+`delist_reason`, `delist_event_date`, `acquirer_security_id` are events with dates,
+the caller's to read as of a date. `share_class_role` is `own`, `secondary` (another
+class of the issuer holds the statements: `statements_security_id`) or `none`. Every
+other column (`symbol_current`, `exchange_code_current`, `asset_type_current`,
+`vendor_category_current`, …) is today's, and never history.
+
+**The lineage block** is the same shape for every read, the one
+[`doc/schemas/factor-manifest.schema.json`](schemas/factor-manifest.schema.json)'s
+`lineage_block` validates and `fu` copies into its run manifest:
+
+```json
+{
+  "read": "panel_prices",
+  "relations": ["mart.fn_total_return_panel", "mart.v_daily_price_lineage", "..."],
+  "sources": [
+    {"relation": "core.daily_price", "max_ingestion_run_id": 9812,
+     "latest_loaded_at": "2026-12-02T03:41:07+00:00", "rows": 1335600},
+    {"relation": "core.corporate_action", "max_ingestion_run_id": 9807,
+     "latest_loaded_at": "2026-12-02T03:12:55+00:00", "rows": 931204}
+  ],
+  "read_at": "2026-12-03T14:00:02+00:00",
+  "fafnir_version": "3.18.0",
+  "args": {"start_date": "2024-01-01", "end_date": "2024-12-31", "security_ids": null}
+}
+```
+
+For the rows a read returns (`core.daily_price` for prices, each statement table for
+statements), `max_ingestion_run_id` and `latest_loaded_at` are the highest among
+those rows. For a table the read depends on as a whole (the corporate actions behind
+every adjusted close, the statements behind the market cap) they are the table's,
+from `mart.v_panel_input_state`, which answers from indexes (migration 0063: about
+9 s a call on the host before it, each call scanning the statement tables whole).
+The block identifies the state of the inputs; it does not preserve it.
+
+**Where to run it.** Over a database connection on the host. The reads are served
+over the HTTP API too, for a small pull, but a request estimated at more than 250,000
+rows is refused there (*would return about N rows … Read it over a database connection
+on the host*), never answered with part of a table. `scripts/time_panel_reads.py`
+times one year of prices, bars and the key statement items on the host, for the
+sizing report.
+
+### `bars` — adjusted open, high, low and close
+
+What range-based volatility estimators (Parkinson, Garman–Klass, Rogers–Satchell,
+Yang–Zhang) and HAR on range-based realized variance read
+([ADR 0041](adr/0041-panel-bars-bulk-ohlc-read.md), fafnir 3.23.0, migration 0056,
+`mart.fn_bars_panel`). One row per security and bar, float64:
+
+| Column | What |
+|---|---|
+| `security_id`, `trade_date` | the bar |
+| `open_adj`, `high_adj`, `low_adj`, `close_adj` | the raw price × the bar's cumulative price factor: the factor `mart.v_daily_price_adjusted` (`ph --adj`) applies, today's |
+| `close_raw`, `price_factor` | the close as traded, and the factor |
+| `volume` | raw shares, as `prices` returns it |
+| `prev_trade_date`, `prev_close_adj` | the security's previous bar, however far back, and its adjusted close under today's factors: Yang–Zhang's overnight term is `open_adj / prev_close_adj`. None for a first bar |
+| `sessions_spanned` | NYSE sessions from the previous bar to this one: 1 for consecutive sessions |
+| `ohlc_degenerate` | true where the raw open, high, low and close are all equal |
+
+**The same previous bar as `prices`.** The previous bar is found by `prices`' query,
+so `close_adj`, `prev_trade_date` and `sessions_spanned` equal `panel_prices`' on
+every bar, and `close_adj / prev_close_adj - 1` is its `total_return`. For a
+security's first bar in a calendar year's read, the previous bar is looked for no
+further back than 400 days before that read's first day; none there is None.
+
+**`ohlc_degenerate` is a flag, not a refusal.** A mutual fund's NAV bar has open =
+high = low = close, and a range estimator on it returns zero volatility; but a thinly
+traded stock can print one trade a day, so the read does not decide what the flag
+means. The reader refuses a range estimator for a fund whose bars have no range, from
+the flag and the fund attributes `universe` returns. Nothing is returned as a zero
+range in place of that refusal. The flag is computed exactly: each adjusted price is
+the unrounded product of the raw price and the same positive factor.
+
+**Levels move; ratios do not.** The adjusted prices are under today's factors, so a
+split or dividend loaded later restates every earlier level. Within a bar, open, high,
+low and close are multiplied by the same factor, so `high_adj / low_adj` and
+`close_adj / open_adj` are the raw ratios; across two bars, a later action multiplies
+both by the same further factor, so `open_adj / prev_close_adj` does not move, and an
+action between the two is in the ratio of their factors (the overnight return is
+total). A model that needs a price level (a price threshold, a dollar range) must not
+take it from this read.
+
+```bash
+duk panel bars -s 2024-01-01 -e 2024-12-31 --security-ids 2,5 -o panels/
+```
+
+```python
+import numpy as np
+from duk.datasource import panels
+
+table, lineage = panels.panel_bars(dsn=dsn, start_date="2024-01-01",
+                                   end_date="2024-12-31")
+bars = table.to_pandas()
+ranged = bars[~bars.ohlc_degenerate]
+parkinson = np.log(ranged.high_adj / ranged.low_adj) ** 2 / (4 * np.log(2))
+overnight = np.log(bars.open_adj / bars.prev_close_adj)   # NaN for a first bar
+```
+
+The lineage block names `mart.fn_bars_panel`, the two price views,
+`ref.trading_calendar` and `mart.v_panel_input_state`; its sources are the bars'
+highest ingestion run and latest load with their count, and the state of
+`core.adjustment_factor` and `core.corporate_action`. Over the HTTP API it is refused
+past 250,000 rows, estimated as for `prices` (6,000 securities when none are named);
+it is not an MCP tool, like the other panel reads.
+
+### `calendar` and `treasury-rates` — the calendar and the curve, with a lineage block
+
+The rows of `calendar_days` (`duk tc`) and `treasury_rates` (`duk yc -S db`) as
+panels, each with the lineage block a run manifest records (fafnir#396, for norn's
+manifests: [forecast-manifest.schema.json](schemas/forecast-manifest.schema.json)'s
+`lineage_block`, the same shape as the factor manifest's). `calendar_days` and
+`treasury_rates` keep their shape: these are reads beside them, not changes to them.
+
+**`calendar`** has the columns `date`, `is_open` and `session_note`, for
+`--exchange` (default NYSE) between the two dates. A day with no row inside the
+calendar's span is a closed day; outside it, unknown. `ref.trading_calendar` is
+seeded and corrected by migrations, never by an ingestion run, so its source has no
+run and no load time: `max_ingestion_run_id` and `latest_loaded_at` are null. Its
+state is stated instead, for the whole venue, not the range read: `rows`,
+`open_days`, `closed_days`, `first_date`, `last_date` and `content_sha256`, a
+SHA-256 over every row in date order as `date|is_open|session_note` lines. Two reads
+with the same digest read the same calendar; a closure added anywhere moves it.
+
+**`treasury-rates`** has the columns `date` (the observation date), `tenor`,
+`tenor_months`, `series_code`, `value` (percent per annum, float64), `vintage_date`
+and `vintage_source`. With `as_of` (`--as-of`) it reads the curve as it was known
+then (`mart.fn_treasury_rate_as_of`): no vintage after `as_of` is returned. Without
+it, the latest vintage of everything (`mart.v_treasury_rate`), which a point-in-time
+reader must not use; the block's first relation says which was read, and its `args`
+carry `as_of`. `extras["tenors"]` is what the warehouse holds per tenor
+(`observations`, counting every vintage, `first_obs_date`, `last_obs_date`). The
+sources are the stored observations' state, as the `rates` panel reports it.
+
+```python
+from duk.datasource import panels
+
+table, lineage = panels.panel_treasury_rates(dsn=dsn, start_date="2024-11-25",
+                                             end_date="2024-12-31", as_of="2024-12-31")
+calendar, lineage = panels.panel_calendar(dsn=dsn, start_date="2024-01-01",
+                                          end_date="2024-12-31")
+lineage["sources"][0]["content_sha256"]
+```
+
+### `dq-flags` — data-quality flags on bars
+
+What norn's input rule reads ([ADR 0042](adr/0042-forecast-data-quality.md) §1,
+fafnir#395, migration 0066, `mart.fn_dq_flags_panel`): a forecast whose origin or fit
+window holds a bar with an error-level flag **open at the origin** is marked
+`input_dq`, and its lineage lists the flags. One row per flag:
+
+| Column | What |
+|---|---|
+| `flag_id` | `ops.data_quality_flag`'s id |
+| `security_id`, `trade_date` | the bar the flag names |
+| `check_name`, `severity` | which check, and `info`, `warn` or `error` |
+| `detected_at`, `resolved_at` | UTC; `resolved_at` is None while the flag is open |
+
+**Resolved flags are returned.** A reader at origin `t` takes the flags open then,
+with no look-ahead: `detected_at <= t` and (`resolved_at` is None or `> t`). A flag
+resolved after `t` was open at `t`; one detected after `t` was not yet known. A
+backfill sees today's queue: flags from before the DQ checks existed cannot be
+reconstructed (ADR 0042 §1).
+
+**On a bar** means about `core.daily_price`, naming a security, with a key that names
+a date: `gap`, `outlier`, the `price_*` quarantines and `dorq_*`. `stale`,
+`sparse_coverage`, the vendor checks and cohort rows (no security) are not on a bar
+and are not read. A `price_*` flag repeats once per re-detection, so one bar can carry
+several rows of one check, each its own `flag_id`. `min_severity` keeps that severity
+and above (default `error`). No `detail`, key or closure note is returned: the read
+goes through `mart.v_dq_flag_bar`, which carries none of them.
+
+```bash
+duk panel dq-flags -s 2024-01-01 -e 2024-12-31 -o panels/
+duk panel dq-flags -s 2024-01-01 -e 2024-12-31 --min-severity warn --security-ids 2,5 --json
+```
+
+```python
+import pandas as pd
+from duk.datasource import panels
+
+table, lineage = panels.panel_dq_flags(dsn=dsn, start_date="2024-01-01",
+                                       end_date="2024-12-31")
+flags = table.to_pandas()
+t = pd.Timestamp("2024-06-28 21:00", tz="UTC")
+open_at_t = flags[(flags.detected_at <= t)
+                  & (flags.resolved_at.isna() | (flags.resolved_at > t))]
+```
+
+The lineage block names `mart.fn_dq_flags_panel` and `mart.v_dq_flag_bar`; its source
+is the queue as the answer saw it: the rows returned, the highest `flag_id` among them
+(`max_flag_id`) and the latest detection or resolution among them
+(`latest_loaded_at`). Over the HTTP API an answer over 250,000 rows is refused; it is
+not an MCP tool.
+
+## `factor` — the factor API
+
+What `fafnir factor load` stored from `fu`'s runs (roadmap milestone M7; ADRs
+[0024](adr/0024-factor-storage-postgres-and-parquet.md) and
+[0026](adr/0026-factor-outputs-load-from-run-artifacts.md)): the registry, the
+security-level panels from the factor store, and the small results from the
+`factor` schema's `mart` views. fafnir 3.21.0, migration 0055.
+
+| Command | Library read | Returns |
+|---|---|---|
+| `duk factor models` | `factor_models(model=None)` | one row per model version and factor, in position order: status, configuration hash, role, first fully observed date |
+| `duk factor exposures SYMBOL… -s -e` / `--date D` | `factor_exposures(security_ids, start_date, end_date \| date, raw=False)` | per security and session: each style's final exposure, its transformed exposure, whether it was imputed; `in_estu`, `covered`, industry; `--raw` the descriptors |
+| `duk factor returns [--factor F] -s -e` | `factor_returns(start_date, end_date, factors=None, cumulative=False)` | factor returns with standard errors and t-statistics; `--cumulative` adds the compounded return |
+| `duk factor specific SYMBOL… [--symbols-file F] -s -e [--delisted-only]` | `factor_specific(security_ids, start_date, end_date, delisted_only=False)` | specific returns, specific risk (daily) and whether it is structural; `--delisted-only` the imputed delisting returns alone |
+| `duk factor covariance --date D` | `factor_covariance(date, correlation=False)` | the matrix in force on `D`, labelled; `--correlation` |
+| `duk factor indices [--factor F] -s -e` | `factor_indices(start_date, end_date, factors=None)` | pure-factor index levels and returns |
+| `duk factor runs [--since D]` | `factor_runs(model=None, since=None)` | each run's type, dates, status, fu version, commit and configuration hash |
+| `duk factor diagnostics --date D` / `--run R` | `factor_diagnostics(date \| run_id, breached_only=False)` | stored diagnostics and their breaches |
+
+```bash
+duk factor models
+duk factor exposures --date 2026-11-30 -o exposures.csv     # the cross-section
+duk factor exposures AAPL MSFT -s 2026-11-02 -e 2026-11-30 --json
+duk factor exposures sid:2 --date 2026-11-30 --raw           # raw descriptors
+duk factor returns --factor momentum,value -s 2026-01-02 -e 2026-11-30 --cumulative
+duk factor specific AAPL -s 2026-11-02 -e 2026-11-30
+duk factor specific --symbols-file ids.txt -s 2026-11-02 -e 2026-11-30 --json  # a portfolio
+duk factor covariance --date 2026-11-30 --correlation
+duk factor indices --factor momentum -s 2026-01-02 -e 2026-11-30 --csv
+duk factor runs --since 2026-11-01
+duk factor diagnostics --date 2026-11-30 --breached
+duk factor returns --model us_equity_v1@1 -s 2026-11-02 -e 2026-11-30
+```
+
+**Which model.** `--model NAME@VERSION` names one version. `--model NAME` is that
+model's production version; with no `--model`, the production version of the one
+model that has one. A name or version that is not registered is refused with the
+nearest names (*unknown version us_equity_v1@2 (nearest: us_equity_v1@1)*), and a
+read of a version that is not production says so in its first note.
+
+**The provenance block.** Every read answers with one beside its rows: the model
+version (name, version, status, `config_hash`), whether it is the production
+version, the dates read (`start_date`/`end_date`, or `as_of` for the covariance),
+the run ids the rows came from, `notes`, and a line saying the numbers are
+estimates. `--json` prints one object, `{"provenance": …, "rows": […]}`. CSV prints
+the rows on stdout and the provenance on stderr as `#` lines; `-o FILE.csv` writes
+`FILE.provenance.json` beside the file. A table is headed by it.
+
+**`specific`'s block is also a lineage block** (fafnir#396), so a run manifest can
+record it as it does a panel read's: `relations` names the views read, and
+`sources` has one entry per fu run the rows came from: relation `factor.run`, its
+`run_id`, `latest_loaded_at` (its load), `fu_version`, `config_hash` and `files`,
+the store files opened with their registered SHA-256. `max_ingestion_run_id` is
+null, because a factor load records the fu run, not an ingestion run. `fu_run_id`
+names the run when the rows came from exactly one; with more, `run_ids` lists them
+and `fu_run_id` is absent. With `delisted_only` (`--delisted-only`) only the rows
+whose `return_imputed` is true are kept, and the block names only their runs.
+
+**What the notes say.** A factor whose first fully observed date is after the start
+of the range is named (*growth: first fully observed on 2001-03-30; on earlier dates
+its exposures are partly imputed*); factors whose date is not measured yet are listed
+together. A covariance asked for on a day with none is the latest before it, and the
+note says which day.
+
+**Three rules the reads keep:**
+
+- **Only current runs.** For each session the run `mart.v_factor_current_run` names
+  is the only one read, so a run superseded by a backfill of its dates never reaches
+  a reader, even where its file is still registered for other dates.
+- **The transformed exposure by the declared rule.** The model's
+  `config.artifact.transformed_rule` says, per style, whether the transformed
+  exposure is stored in its own column, equal to the final exposure, or recovered as
+  final x `restandardize_scale` + `restandardize_shift` from that run's diagnostics
+  for the date. An imputed value has none (null). A model that declares no rule (none
+  can load runs since contract version 1 was retired) has only its stored styles
+  served; the rest are null, and a note says why. The rule is never guessed from the
+  files.
+- **Missing is null.** fu writes a missing float as NaN; the reads serve null.
+
+**No `--exact`.** Every number is a floating-point estimate of a statistical model;
+there is no exact decimal form to print. The help of every command says so.
+
+**Where it runs.** The small results come from `mart`. The security-level reads
+(`exposures`, `specific`) open the factor store on the host that serves the read: the
+directory named by `FAFNIR_FACTOR_STORE`, else `[factor] store_dir` of that process's
+`~/.fafnirrc`. Over the HTTP API that is the API service's environment, never a
+client's argument, and a request estimated at more than 250,000 rows is refused as
+the bulk reads' are. The MCP read profile has `factor_models`, `factor_exposures`,
+`factor_returns` and `factor_covariance` ([agent.md](agent.md)).
+
+## `macro` — economic indicators
+
+The indicator reads of migration 0058 (EI-4) on the command line (EI-6, fafnir
+3.31.0, migration 0061; ADRs
+[0032](adr/0032-indicator-vintages-and-availability.md),
+[0033](adr/0033-indicator-panels-transforms-and-composites.md) and
+[0034](adr/0034-indicator-sources-precedence-and-licensing.md)). How to read them,
+with worked examples, is [indicators.md](indicators.md).
+
+| Command | Library read | Returns |
+|---|---|---|
+| `duk macro series [CODE…]` | `indicator_series(codes=None)` | the registry: title, units, frequency, source, panel and state now, coverage, licence and how it is served; with a CODE (or `--json`) every classification record, with its evidence, and every lifecycle record |
+| `duk macro panel NAME` | `panel_indicators(panel=NAME, …)` | a panel's members (`leading`, `coincident`, `lagging`, `none`; `--codes` adds series) as of a date or latest |
+| `duk macro obs CODE` | `panel_indicators(codes=[CODE], …)` | one series, the same way |
+| `duk macro vintages CODE… -s -e` | `panel_indicator_vintages(codes, …)` | every vintage of the observations: the revision history |
+| `duk macro calendar -s -e [--codes C]` | `indicator_calendar(start_date, end_date, codes=None)` | release dates in the range, each with its release, kind and the series it publishes |
+| `duk macro regime [--path realtime\|run] [--model M@V]` | `regime_probabilities(as_of\|latest, path, model=None, start_date, end_date)` | the business-cycle regime model's **filtered probability; not a forecast** (EI-14, fafnir ADR 0036): per as-of date, the probability of contraction and expansion for the last month the coincident composite had then; `run` is the last run known |
+
+```bash
+duk macro series
+duk macro panel leading --as-of 2024-03-15 --grid month_end --transform yoy \
+    -s 2022-01-01 -e 2024-02-29 --wide
+duk macro obs UNRATE --as-of 2024-03-15 --real-time dated --json
+duk macro vintages PAYEMS -s 2024-01-01 -e 2024-02-01 --latest --csv
+duk macro calendar -s 2024-01-01 -e 2024-03-31 --codes PAYEMS
+duk macro regime --as-of 2024-03-15 --path run --json
+duk macro panel coincident --as-of 2024-06-28 --for-series returns.csv --lag 1 --csv
+```
+
+**Say when.** `--as-of DATE` reads what was known before DATE's session (`strict`
+unless `--real-time dated`); `--latest` reads the revised history. With neither,
+the command reads latest and says so on stderr, and the lineage block's
+`requested` is `none (latest by default)` (the library and MCP refuse instead).
+
+**Value options.** `--grid native|session|month_end` (the last two need `-s` and
+`-e`, ending on or before an as-of date), `--transform level|diff|pct|log_diff|yoy`,
+`--wide` (one row per date, one column per series; the per-row flags stay in the
+block), and `--for-series FILE --lag N`: for each date in the file, the values on
+the NYSE session N sessions strictly before it, as known on that session, with
+that `session_date` ([indicators.md](indicators.md#from-the-command-line-duk-macro)).
+`duk macro panel composites` reads `EI_LEADING`, `EI_COINCIDENT` and `EI_LAGGING`,
+stored by fafnir (EI-13, [indicators.md](indicators.md#composites)).
+
+**Output.** `--json` prints `{"lineage": …, "rows": […]}` (and the series command
+`classification` and `lifecycle`), every value decimal text exactly as stored,
+never a float. CSV prints rows to stdout and the lineage block to stderr as `#`
+lines; `-o FILE.csv` writes `FILE.lineage.json` beside it. A table rounds to four
+places for display only. A series withheld under a `third_party` licence is named
+on stderr in every format ([licences](indicators.md#licences-who-is-served-what)).
+
+**Live from the vendor: `-S fred|bls|bea`.** These run the owner's `dismal` (the
+`[dismal]` path above) through `fafnir.sources`' clients, with the contract
+versions the loader checks, and store nothing: no warehouse connection is opened.
+stderr says *live vendor data through dismal: nothing stored in fafnir, no fafnir
+lineage* with dismal's version; the block has `stored: false`, `fafnir_lineage:
+null` and the document's contract, version and sha256. dismal's keys are its own
+(`FRED_API_KEY`, `BLS_API_KEY`, `BEA_API_KEY`).
+
+| | `fred` | `bls` | `bea` |
+|---|---|---|---|
+| `series CODE` | FRED's description | ✖ | ✖ |
+| `obs CODE` | every observation's current value (ALFRED's open periods) | current values, `-s`/`-e` required | current values, `-s`/`-e` and `--frequency M\|Q` required; CODE is `DATASET/TABLE/KEY` |
+| `vintages CODE` | ALFRED's real-time periods, as ALFRED dates them | ✖ keeps no vintages | ✖ keeps no vintages |
+| `calendar --release ID -s -e` | FRED's release calendar | ✖ | ✖ |
+
+`--as-of`, `panel`, `--real-time`, `--grid`, `--transform`, `--wide` and
+`--for-series` are the warehouse's and are refused live: fafnir's as-of rule needs
+the availability dates and the calendar it stores. A vendor value is its text (`value_text`) and
+the same digits as decimal text (`value`; BEA's thousands separators removed), null
+for a missing marker.
+
+**Over the HTTP API.** The five reads are served; a value read of more than 250,000
+rows is refused, as the bulk reads' are. A key issued with `--third-party` is served
+`third_party` series; any other is withheld them, by name. The MCP read profile has
+`macro_catalogue`, `macro_panel`, `macro_series`, `macro_calendar` and
+`macro_regime` ([agent.md](agent.md#economic-indicators)).
+
+**The regime read** (`duk macro regime`) reads runs, not vintages: as of T it
+serves the runs with `as_of <= T` (a run as of D read only what was available
+before D, so it is known on D). There is no real-time mode. Its lineage block says
+`probability: "filtered probability; not a forecast"`, the model version and hash,
+and the path; nothing in it projects the fitted transition probabilities forward
+([indicators.md](indicators.md#regime-probabilities)).
+
 ## Reading dead issuers
 
 The warehouse keeps every security that stopped trading. Since #71 that includes
@@ -710,15 +1396,152 @@ first two also `screen(...)`); the pure compute
 modules (`duk.indicators`, `duk.return_utils`, `duk.rates_utils`, `duk.stats`)
 operate on those frames unchanged.
 
+The bulk reads (`panel_prices`, `panel_statements`, `panel_universe`,
+`panel_classification`, `panel_rates`, `panel_filings`,
+`panel_attribute_snapshots`, `panel_bars`) are in
+[`panel`](#panel--bulk-point-in-time-reads-with-a-lineage-block).
+
+Any of the read modules may be imported first: `from duk.datasource import panels`
+(what fu's data layer does), `duk.datasource.factors` or `duk.datasource.db`. Before
+3.22.2, importing `panels` first raised `ImportError` (a circular import through
+`db` and `factors`), so fu could not read the warehouse with fafnir 3.21.0 to 3.22.1;
+`test/duk/test_import_order.py` holds every read module to importing on its own.
+
 `duk.datasource.db.statements()` and `.factor_row()` are the reads behind `fs` and
 `fa`, returning plain dicts with the warehouse's exact decimals; the MCP tools call
 them too.
+
+`duk.datasource.db.treasury_rates()` is the read behind `yc` in db mode: the stored
+curve as long rows (`date`, `tenor`, `value` as the exact decimal, `vintage_date`,
+`vintage_source`), with `tenors` listing what the warehouse holds for each tenor and
+`as_of=` for the curve as known on a date. `duk.datasource.db.rates(start_date=,
+end_date=)` is the risk-free read for `fu` (fafnir ADR 0025): one row per NYSE session
+with the 3-month bill rate published before it (`rate_pct`, `rate_obs_date`,
+`vintage_date`), `rate_carried`, `days` and `rf_return`, and a `lineage` block naming
+the relations read, the stored observations' highest ingestion run and latest load,
+the time of the read and the fafnir that served it:
+
+```python
+from duk.datasource import db
+
+answer = db.rates(dsn=dsn, start_date="2024-01-02", end_date="2024-12-31")
+answer["rows"][5]["rf_return"]        # Decimal: the session's simple return
+answer["lineage"]["sources"]          # [{"relation": ..., "max_ingestion_run_id": ...}]
+```
+
+A session with no rate published before it has `None` for the rate and the return,
+never zero. Both reads are served over the HTTP API too.
+
+`duk.datasource.db.classification()` is the industry read for `fu` (fafnir ADR 0025,
+0028): each security's SIC intervals from SEC EDGAR filing headers (`security_id`,
+`scheme`, `code`, `valid_from`, `valid_to`, `knowledge_source`, `source_ref`), the
+whole history, or with `as_of=` the one interval in force on that date per security.
+An as-of answer leaves `valid_to` out, because when an interval ends is known only
+after the date. `security_ids=` narrows it; `map_version=` adds `ff49_code`,
+`ff49_name` and `model_industry` from a loaded map version (None for a code the
+version does not map) and is refused when the version is not loaded. A
+`carried_back` interval is the stretch before a security's first matched filing,
+known only from a later one: say whether you use it. The `lineage` block names the
+relations read, the history's size, highest ingestion run and latest load, and the
+map version's provenance and file hash:
+
+```python
+answer = db.classification(dsn=dsn, as_of="2005-06-30", map_version="ff49-v1")
+answer["rows"][0]["model_industry"]   # None where the map does not cover the code
+answer["lineage"]["map"]["source_sha256"]
+```
+
+It is served over the HTTP API too. Its table form, for the bulk reads, is
+`panel_classification` ([below](#panel--bulk-point-in-time-reads-with-a-lineage-block)).
 
 The company summary follows the same split. `duk.datasource.db.resolve_company()`
 and `.company_summary()` do the I/O and return plain dicts; `duk.company_summary`
 is pure functions over those dicts (`build_summary`, `render_text`, `render_flat`,
 `render_candidates`) with no SQL and no click, so the whole report can be built and
 asserted without a database. `build_summary`'s output is the `--json` contract.
+
+## Without a tunnel: the HTTP API
+
+Where SSH is not available (a hosted or sandboxed agent, a CI job, a machine with
+no account on the host), `duk` reads the warehouse over HTTPS with an API key.
+The host runs `fafnir-api`
+([install_hetzner.md §14](install_hetzner.md#14-the-http-api-optional));
+[ADR 0021](adr/0021-http-api-and-api-keys.md) is the design.
+
+```toml
+# ~/.dukrc   (chmod 600 -- the key is a secret)
+[api]
+fafnir_url = "https://fafnir.example.com"
+fafnir_key = "ffn_3f9c0a1b22d4_..."
+```
+
+or, with nothing on disk:
+
+```bash
+export FAFNIR_API_URL=https://fafnir.example.com
+export FAFNIR_API_KEY=ffn_3f9c0a1b22d4_...
+duk ph AAPL --adj -n 5
+```
+
+A starting file is [`etc/api/dukrc.example`](../etc/api/dukrc.example). The key is
+issued on the host (`fafnir api key create <name>`,
+[operations.md](operations.md#api-keys)) and shown once.
+
+**Nothing about the commands changes.** `-S db` is still the warehouse; every
+command, flag and identifier form in this document works, and prints what it
+prints over a DSN, `--exact` decimals included. The host runs the same read
+`duk` would have run locally and sends back its result with types intact, so the
+two cannot disagree; the test suite runs each read and a set of commands both
+ways and compares them. `-S fmp` and `-S sharadar` are unaffected: they never
+touched the warehouse.
+
+**Which one is used** when both are configured: the environment beats the file,
+and at each level a DSN beats an API address.
+
+| Order | Setting | Reaches the warehouse by |
+|---|---|---|
+| 1 | `FAFNIR_DSN` | database connection |
+| 2 | `FAFNIR_API_URL` | HTTP API |
+| 3 | `[database].dsn` | database connection |
+| 4 | `[api].fafnir_url` | HTTP API |
+
+So `FAFNIR_API_URL=... duk ...` reads through the API on a machine whose file
+names a DSN, and a file with both reads through the DSN.
+
+**What to expect that differs:**
+
+- A read is one HTTPS request, a few tens of milliseconds over a database
+  connection on the same machine. A command makes one to four.
+- No `psycopg` is needed on the reader, and no tunnel service.
+- `duk` will not send the key over plain `http://` except to a loopback address,
+  and never puts it in a URL.
+- The key is all-or-nothing over what `duk -S db` reads, as a role that can write
+  nothing. There is no per-key scope.
+- If the host's fafnir is older than this `duk`, a command it does not have yet
+  says so: *the host's fafnir is older than this duk*.
+- The MCP server (`fafnir-mcp`) still needs a DSN; it does not read through the
+  API.
+
+The failures, each one line:
+
+| `duk` says | Meaning |
+|---|---|
+| *no fafnir API key configured* | An address is set and no key: `FAFNIR_API_KEY` or `[api].fafnir_key` |
+| *refused the key: unknown key* / *was revoked* / *has expired* | Ask for a new one |
+| *cannot reach the fafnir API at …* | Name, network or firewall; `curl https://…/v1/health` |
+| *is rate-limiting this key; retry in Ns* | Over the per-key rate (600 a minute by default) |
+| *HTTP 504 … time limit* | The read ran past the API role's statement timeout |
+
+**Without `duk`.** The API is `duk`'s own and its JSON is typed
+(`{"$dec": "189.8400"}`; `duk.datasource.wire` documents the tags), but it is
+plain HTTPS:
+
+```bash
+curl -s https://fafnir.example.com/v1/reads -H "Authorization: Bearer $FAFNIR_API_KEY"
+curl -s https://fafnir.example.com/v1/reads/exact_bars \
+     -H "Authorization: Bearer $FAFNIR_API_KEY" -H 'Content-Type: application/json' \
+     -d '{"args": {"symbol": "AAPL", "limit": 2}}'
+```
 
 ## From Claude Code on a laptop
 

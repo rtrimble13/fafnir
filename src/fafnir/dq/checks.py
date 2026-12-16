@@ -14,6 +14,12 @@ corrupting research data.
                 staleness, coverage, impossible or suspicious values, the TTM's
                 quarterly series and the knowledge-interval chains. The loader
                 writes the rest (restatements, corrections, estimated dates).
+  * indicators -- the economic indicator vintages (ADR 0035 §4): releases missed,
+                stale series, values outside their bounds, rebased histories,
+                broken vintage chains and outlying revisions. The loader writes
+                indicator_rejected and indicator_metadata_drift, and
+                `indicators composite rebuild --verify` writes
+                indicator_composite_mismatch.
 
 These are deliberately set-based SQL so they scale across the universe.
 
@@ -38,6 +44,9 @@ partial index (ix_dq_flag_open_condition, ix_dq_flag_accepted_condition).
 """
 
 from __future__ import annotations
+
+import datetime as _dt
+from typing import Optional
 
 from fafnir.db.connection import Database
 from fafnir.logging_config import get_logger
@@ -64,6 +73,24 @@ DEFAULT_OUTLIER_THRESHOLD = 0.5  # 50% close-to-close move flags for review
 # knob for queue size -- moving it down hides broken securities, and moving it up
 # starts flagging thin ones per session again.
 GAP_MIN_SESSION_DENSITY = 0.80
+
+# Density at which a security already known to be sparse is checked per session
+# again: a band above GAP_MIN_SESSION_DENSITY, so a long thin history does not flip
+# on one bar.
+#
+# Density is bars over sessions across the security's whole window, so a sparse
+# security that now trades daily climbs by a hair each night. Without a band it
+# crosses 0.80 on one ordinary bar and every missing session of its thin years is
+# flagged at once: Enveric (sid 10989) went from 6,303 bars over 7,879 sessions
+# (0.79997) to 6,304 over 7,880 (0.80000) on 2026-12-14 and wrote 1,576 gap flags
+# for 1997-2017, a history whose sparse_coverage flag was accepted on 2026-09-10.
+# "Known to be sparse" is an open or accepted sparse_coverage flag, which is the
+# state the check itself records. A security with neither crosses at 0.80 exactly
+# as before, so a dense security is never hidden by the band. The cost is the
+# other direction: a known-sparse history with a long thin era (Enveric needs about
+# 2,600 more daily bars to reach 0.85) keeps one flag instead of per-session flags
+# for its recent missing days. Those are still what sparse_coverage reports.
+GAP_SPARSE_EXIT_DENSITY = 0.85
 
 # Sessions a security's window must span before its density means anything.
 #
@@ -192,12 +219,216 @@ def freshness_cutoff_params(exchange_code: str) -> tuple:
     )
 
 
+# A security's own delivery lag (#285): how many sessions late its vendor delivers
+# its bars, measured from the bars themselves.
+#
+# Some thin Sharadar ETFs (SFP, under 500 shares a day) get their bars days late: on
+# 2026-11-25 the 26 flagged stale that night had their bars for 11-02..11-20 loaded a
+# median of 5 days, p90 11, max 15 after the trade date. A late bar is not a missing
+# one, but the two fixed thresholds read it as one: `stale` once a security is
+# STALE_MIN_SESSIONS_BEHIND sessions behind, `gap` once a later bar exists. The bar
+# lands a few nights on, `dq recheck` closes the flag, and the next late bar opens
+# it again -- 26 of 26 new stale flags and 7 of 11 new gaps that night were on
+# securities whose same check had been closed twice or more. A queue of them hides
+# the feed that really stopped.
+#
+# So each security's allowance is its own measured lag. A bar's lag is the open
+# sessions between its trade date and the day (UTC) it was loaded: 0 or 1 for a bar
+# delivered that night. Over the security's last DELIVERY_LAG_BARS such bars from the
+# last DELIVERY_LAG_WINDOW_DAYS, the lag's 90th percentile, less the one session of
+# a bar delivered on time, is its allowance, at most DELIVERY_LAG_MAX_ALLOWANCE
+# sessions. Only delivery counts: a bar loaded more than DELIVERY_LAG_HORIZON
+# sessions late was a backfill or a correction, not latency, and a day that loaded
+# more than DELIVERY_LAG_BULK_BARS of the security's window was a history load (a
+# mint, a re-pull). A security with fewer than DELIVERY_LAG_MIN_BARS such bars, or
+# a 90th percentile below 2 sessions, has no allowance, and the checks are as
+# before.
+DELIVERY_LAG_WINDOW_DAYS = 90
+DELIVERY_LAG_BARS = 20
+DELIVERY_LAG_MIN_BARS = 5
+DELIVERY_LAG_HORIZON = 20
+DELIVERY_LAG_BULK_BARS = 5
+DELIVERY_LAG_MAX_ALLOWANCE = 8
+
+# The most open sessions behind a security may be before `stale` calls it so,
+# whatever its delivery lag: a feed that really stopped is caught within two weeks.
+STALE_MAX_SESSIONS_BEHIND = 10
+
+# The newest open session holding a bar, as FRESHNESS_CUTOFF_CTES' market_latest
+# finds it. Binds the exchange.
+LATEST_SESSION_SQL = """
+    SELECT max(p.trade_date)
+      FROM core.daily_price p
+      JOIN ref.trading_calendar c
+        ON c.trade_date = p.trade_date
+       AND c.exchange_code = %s AND c.is_open"""
+
+#: The reference day for a query that already holds FRESHNESS_CUTOFF_CTES: its
+#: market_latest, not a second scan of core.daily_price.
+MARKET_LATEST = "SELECT d FROM market_latest"
+
+
+def delivery_lag_ctes(reference: str = LATEST_SESSION_SQL) -> str:
+    """Each security's delivery lag allowance, as CTEs to follow a WITH, shared
+    verbatim by check_freshness, check_gaps and their negations in ``dq recheck``.
+    ``reference`` is the day the lag is judged to: :data:`LATEST_SESSION_SQL` by
+    default, :data:`MARKET_LATEST` after FRESHNESS_CUTOFF_CTES. Binds
+    :func:`delivery_lag_params`.
+
+    ``lag_days`` numbers every calendar day of the window by the open sessions up
+    to it, so the sessions between two days (a weekend load included) are a
+    difference. ``delivery_lag`` holds ``allowance`` for the securities that have
+    one."""
+    return f"""
+lag_ref AS (
+    SELECT ({reference}) AS d
+),
+lag_days AS (""" + _DELIVERY_LAG_BODY
+
+
+_DELIVERY_LAG_BODY = """
+    SELECT g.d::date AS d, count(c.trade_date) OVER (ORDER BY g.d) AS n
+      FROM generate_series(
+               (SELECT d FROM lag_ref) - %s::int,
+               (SELECT d FROM lag_ref) + %s::int,
+               interval '1 day') AS g(d)
+      LEFT JOIN ref.trading_calendar c
+        ON c.exchange_code = %s AND c.is_open AND c.trade_date = g.d::date
+),
+lag_bars AS (
+    SELECT p.security_id, p.trade_date,
+           (p.loaded_at AT TIME ZONE 'UTC')::date AS loaded_d,
+           count(*) OVER (PARTITION BY p.security_id,
+                                       (p.loaded_at AT TIME ZONE 'UTC')::date) AS same_day
+      FROM core.daily_price p
+     WHERE p.trade_date > (SELECT d FROM lag_ref) - %s::int
+),
+lag_sessions AS (
+    SELECT b.security_id, ld.n - td.n AS lag,
+           row_number() OVER (PARTITION BY b.security_id
+                              ORDER BY b.trade_date DESC) AS k
+      FROM lag_bars b
+      JOIN lag_days td ON td.d = b.trade_date
+      JOIN lag_days ld ON ld.d = b.loaded_d
+     WHERE b.same_day <= %s
+       AND ld.n - td.n BETWEEN 0 AND %s
+),
+delivery_lag AS (
+    SELECT security_id,
+           percentile_disc(0.9) WITHIN GROUP (ORDER BY lag) AS lag_p90,
+           LEAST(percentile_disc(0.9) WITHIN GROUP (ORDER BY lag) - 1, %s) AS allowance
+      FROM lag_sessions
+     WHERE k <= %s
+     GROUP BY security_id
+    HAVING count(*) >= %s
+       AND percentile_disc(0.9) WITHIN GROUP (ORDER BY lag) >= 2
+)
+"""
+
+
+def delivery_lag_params(exchange_code: str, *, own_reference: bool = True) -> tuple:
+    """The values :func:`delivery_lag_ctes` binds, in placeholder order:
+    ``own_reference`` for its default reference day, which binds the exchange."""
+    return (*((exchange_code,) if own_reference else ()),) + (
+        DELIVERY_LAG_WINDOW_DAYS,
+        DELIVERY_LAG_WINDOW_DAYS,
+        exchange_code,
+        DELIVERY_LAG_WINDOW_DAYS,
+        DELIVERY_LAG_BULK_BARS,
+        DELIVERY_LAG_HORIZON,
+        DELIVERY_LAG_MAX_ALLOWANCE,
+        DELIVERY_LAG_BARS,
+        DELIVERY_LAG_MIN_BARS,
+    )
+
+
+def sessions_between_sql(earlier: str, later: str) -> str:
+    """SQL for the open sessions after day ``earlier`` up to day ``later``, from
+    :func:`delivery_lag_ctes`' ``lag_days``; NULL for a day outside its window."""
+    return (
+        f"((SELECT n FROM lag_days WHERE d = ({later}))"
+        f" - (SELECT n FROM lag_days WHERE d = ({earlier})))"
+    )
+
+
+def stale_past_lag_sql(last_date: str, nav: str) -> str:
+    """SQL true when a security already behind the fixed threshold (its last bar on
+    ``last_date``; ``nav`` says it is NAV-priced) is behind its delivery lag too:
+    :func:`stale_sessions_required` plus the allowance in ``delivery_lag`` (aliased
+    ``dl``), at most :data:`STALE_MAX_SESSIONS_BEHIND`. True for a security with no
+    allowance. Binds :data:`STALE_PAST_LAG_PARAMS`."""
+    behind = sessions_between_sql(last_date, "SELECT d FROM lag_ref")
+    return (
+        f"(dl.allowance IS NULL OR COALESCE({behind}, %s) >= LEAST("
+        f"CASE WHEN {nav} THEN %s ELSE %s END + dl.allowance, %s))"
+    )
+
+
+#: What :func:`stale_past_lag_sql` binds: a behind count for a day outside the
+#: window (far enough), the two classes' thresholds, and the ceiling.
+STALE_PAST_LAG_PARAMS = (
+    1_000_000,
+    stale_sessions_required(True),
+    stale_sessions_required(False),
+    STALE_MAX_SESSIONS_BEHIND,
+)
+
+
+def gap_awaited_sql(session: str) -> str:
+    """SQL true when a missing ``session`` is within its security's delivery lag
+    (``delivery_lag`` aliased ``dl``): its bar is still expected, so it is no gap
+    yet. False for a security with no allowance. Binds nothing."""
+    since = sessions_between_sql(session, "SELECT d FROM lag_ref")
+    return f"COALESCE(dl.allowance IS NOT NULL AND {since} <= dl.allowance, FALSE)"
+
+
+def gap_exit_density(min_density: float, exit_density: Optional[float] = None) -> float:
+    """The density at which a known-sparse security leaves the sparse path:
+    ``exit_density`` as given, else :data:`GAP_SPARSE_EXIT_DENSITY`, never below
+    ``min_density``. An exit below the entry would let a known-sparse security
+    leave the sparse path before a new one joins it, so that is refused."""
+    if exit_density is None:
+        return max(GAP_SPARSE_EXIT_DENSITY, min_density)
+    if exit_density < min_density:
+        raise ValueError(
+            f"exit_density {exit_density} is below min_density {min_density}: "
+            "a known-sparse security would leave the sparse path before a new one "
+            "joins it"
+        )
+    return exit_density
+
+
+def known_sparse_sql(security_id: str) -> str:
+    """SQL true when the security ``security_id`` names is already known to be
+    sparse: it holds an open or an accepted ``sparse_coverage`` flag. Binds
+    nothing. Shared by :func:`check_gaps` and its recheck negations, so the band of
+    :data:`GAP_SPARSE_EXIT_DENSITY` cannot be read two ways."""
+    return (
+        "EXISTS (SELECT 1 FROM ops.data_quality_flag sc"
+        " WHERE sc.check_name = 'sparse_coverage'"
+        f" AND sc.security_id = {security_id}"
+        " AND (sc.resolved_at IS NULL OR sc.accepted_at IS NOT NULL))"
+    )
+
+
+def sparse_sql(sessions: str, density: str, known_sparse: str) -> str:
+    """SQL true when a window of ``sessions`` at ``density`` is sparse: long enough
+    for density to mean anything, and under :data:`GAP_MIN_SESSION_DENSITY`, or
+    under :data:`GAP_SPARSE_EXIT_DENSITY` for a security ``known_sparse`` already.
+    Binds, in order: min_sessions, min_density, exit_density."""
+    return (
+        f"({sessions} >= %s AND ({density} < %s"
+        f" OR ({known_sparse} AND {density} < %s)))"
+    )
+
+
 def check_gaps(
     db: Database,
     exchange_code: str = "NASDAQ",
     limit_securities: int = 0,
     min_density: float = GAP_MIN_SESSION_DENSITY,
     min_sessions: int = GAP_MIN_SESSIONS_FOR_DENSITY,
+    exit_density: Optional[float] = None,
 ) -> int:
     """Flag trading days (per the calendar) missing from core.daily_price.
 
@@ -207,15 +438,19 @@ def check_gaps(
     :data:`GAP_MIN_SESSION_DENSITY`. A security below that line gets a single
     ``sparse_coverage`` flag instead of one flag per session it did not trade.
     A window shorter than ``min_sessions`` is too short for density to mean
-    anything, so those securities stay on the per-session path.
+    anything, so those securities stay on the per-session path. A session within
+    its security's delivery lag is not a gap yet: its bar is still expected
+    (:func:`delivery_lag_ctes`, #285).
 
     Returns the number of new flags written, of both kinds -- a condition already
     open in the queue is not flagged again.
     """
+    exit_density = gap_exit_density(min_density, exit_density)
     limit_clause = f"LIMIT {int(limit_securities)}" if limit_securities else ""
     row = db.fetchone(
         f"""
-        WITH bounds AS (
+        WITH {delivery_lag_ctes()},
+        bounds AS (
             SELECT security_id, min(trade_date) AS dmin, max(trade_date) AS dmax,
                    count(*) AS bars
             FROM core.daily_price GROUP BY security_id {limit_clause}
@@ -229,34 +464,47 @@ def check_gaps(
              AND c.trade_date BETWEEN b.dmin AND b.dmax
             GROUP BY 1, 2, 3, 4
         ),
+        measured AS (
+            SELECT *, bars::numeric / nullif(sessions, 0) AS density,
+                   {known_sparse_sql("coverage.security_id")} AS known_sparse
+            FROM coverage
+        ),
         classified AS (
-            SELECT *, bars::numeric / nullif(sessions, 0) AS density FROM coverage
+            SELECT *, {sparse_sql("sessions", "density", "known_sparse")} AS is_sparse
+            FROM measured
         ),
         dense AS (
-            SELECT * FROM classified
-             WHERE sessions < %s OR density >= %s
+            SELECT * FROM classified WHERE NOT is_sparse
         ),
         sparse AS (
-            SELECT * FROM classified
-             WHERE sessions >= %s AND density < %s
+            SELECT * FROM classified WHERE is_sparse
         ),
         detected AS (
             SELECT d.security_id,
-                   jsonb_build_object('trade_date', c.trade_date::text) AS record_key
+                   jsonb_build_object('trade_date', c.trade_date::text) AS record_key,
+                   dl.allowance
             FROM dense d
             JOIN ref.trading_calendar c
               ON c.exchange_code = %s AND c.is_open
              AND c.trade_date BETWEEN d.dmin AND d.dmax
             LEFT JOIN core.daily_price p
               ON p.security_id = d.security_id AND p.trade_date = c.trade_date
+            LEFT JOIN delivery_lag dl ON dl.security_id = d.security_id
             WHERE p.security_id IS NULL
+              -- a session within the security's delivery lag: its bar is still
+              -- expected (#285)
+              AND NOT {gap_awaited_sql("c.trade_date")}
         ),
         written AS (
             INSERT INTO ops.data_quality_flag
                 (security_id, table_name, record_key, check_name, severity,
                  detail, detected_at)
             SELECT d.security_id, 'core.daily_price', d.record_key, 'gap', 'warn',
-                   jsonb_build_object('exchange', %s::text), now()
+                   jsonb_build_object('exchange', %s::text)
+                   || CASE WHEN d.allowance IS NULL THEN '{{}}'::jsonb
+                           ELSE jsonb_build_object('delivery_lag_sessions', d.allowance)
+                      END,
+                   now()
             FROM detected d
             WHERE NOT EXISTS (
                 SELECT 1 FROM ops.data_quality_flag f
@@ -314,11 +562,11 @@ def check_gaps(
                (SELECT count(*) FROM written_sparse) AS sparse_flagged
         """,
         (
+            *delivery_lag_params(exchange_code),
             exchange_code,
             min_sessions,
             min_density,
-            min_sessions,
-            min_density,
+            exit_density,
             exchange_code,
             exchange_code,
             exchange_code,
@@ -420,24 +668,38 @@ def check_freshness(db: Database, exchange_code: str = "NASDAQ") -> int:
     sessions, counting the market's latest. Securities priced at a NAV struck after
     the equity close -- :data:`NAV_LAGGING_ASSET_TYPES`, or ``is_fund`` -- get
     :data:`NAV_LAG_TRADING_DAYS` more. The reference dates are
-    :data:`FRESHNESS_CUTOFF_CTES`, which ``dq recheck`` negates.
+    :data:`FRESHNESS_CUTOFF_CTES`, which ``dq recheck`` negates. A security whose
+    vendor delivers its bars late has its measured delivery lag on top
+    (:func:`delivery_lag_ctes`, #285), at most :data:`STALE_MAX_SESSIONS_BEHIND`
+    sessions in all, and the flag's detail carries it (``delivery_lag_sessions``).
+
+    A security no vendor feeds (``feed_frozen_on`` set, ADR 0020) is skipped: it
+    trades, but nothing is expected to reach it, so there is no feed to measure.
     """
     row = db.fetchone(
         f"""
-        WITH {FRESHNESS_CUTOFF_CTES},
-        detected AS (
-            SELECT s.security_id, max(p.trade_date) AS last_date, ml.d AS market_date
+        WITH {FRESHNESS_CUTOFF_CTES}, {delivery_lag_ctes(MARKET_LATEST)},
+        behind AS (
+            SELECT s.security_id, max(p.trade_date) AS last_date, ml.d AS market_date,
+                   ({NAV_PRICED_PREDICATE}) AS nav
             FROM core.security s
             JOIN core.daily_price p ON p.security_id = s.security_id
             CROSS JOIN market_latest ml
             CROSS JOIN cutoff co
-            WHERE s.is_actively_trading
+            WHERE s.is_actively_trading AND s.feed_frozen_on IS NULL
             GROUP BY s.security_id, s.asset_type, s.is_fund,
                      ml.d, co.listed_d, co.nav_d
             HAVING max(p.trade_date) < CASE
                        WHEN {NAV_PRICED_PREDICATE} THEN co.nav_d
                        ELSE co.listed_d
                    END
+        ),
+        -- And behind its own delivery lag too, where it has one (#285).
+        detected AS (
+            SELECT b.security_id, b.last_date, b.market_date, dl.allowance
+              FROM behind b
+              LEFT JOIN delivery_lag dl ON dl.security_id = b.security_id
+             WHERE {stale_past_lag_sql("b.last_date", "b.nav")}
         ),
         written AS (
             INSERT INTO ops.data_quality_flag
@@ -446,7 +708,10 @@ def check_freshness(db: Database, exchange_code: str = "NASDAQ") -> int:
             SELECT d.security_id, 'core.daily_price',
                    jsonb_build_object('last_date', d.last_date::text),
                    'stale', 'warn',
-                   jsonb_build_object('market_date', d.market_date::text),
+                   jsonb_build_object('market_date', d.market_date::text)
+                   || CASE WHEN d.allowance IS NULL THEN '{{}}'::jsonb
+                           ELSE jsonb_build_object('delivery_lag_sessions', d.allowance)
+                      END,
                    now()
             FROM detected d
             WHERE NOT EXISTS (
@@ -468,7 +733,13 @@ def check_freshness(db: Database, exchange_code: str = "NASDAQ") -> int:
         SELECT (SELECT count(*) FROM detected) AS detected,
                (SELECT count(*) FROM written)  AS flagged
         """,
-        (*freshness_cutoff_params(exchange_code), list(NAV_LAGGING_ASSET_TYPES)),
+        (
+            *freshness_cutoff_params(exchange_code),
+            *delivery_lag_params(exchange_code, own_reference=False),
+            list(NAV_LAGGING_ASSET_TYPES),
+            list(NAV_LAGGING_ASSET_TYPES),
+            *STALE_PAST_LAG_PARAMS,
+        ),
     )
     logger.info(
         "freshness check: %d stale securities, %d newly flagged",
@@ -1595,11 +1866,1419 @@ RETIRED_KEYS = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Treasury rates (core.economic_observation; ADR 0027, migration 0050)
+#
+# Three conditions of the stored series, each a query over the latest vintage of
+# every observation. Their flags carry no security_id: the series is in the
+# record_key. All three are functions of the data as it stands, so `dq recheck`
+# closes a flag its query no longer selects (a late observation arrived, a value
+# was revised).
+# ---------------------------------------------------------------------------
+#: Percent per annum. A Treasury rate outside this band is worth a look: the lowest
+#: constant-maturity yields on record are slightly negative, the highest about 17.
+RATE_RANGE = (-1.0, 25.0)
+#: A one-day change this large, in percentage points, is worth a look.
+RATE_MAX_DAILY_CHANGE = 1.5
+#: A series whose latest observation is more than this many sessions old is stale.
+RATE_STALE_SESSIONS = 5
+#: A stretch of missing sessions longer than this is the source not publishing the
+#: series (a tenor not issued for some years), not a missed day.
+RATE_GAP_LONG_SESSIONS = 5
+#: The bond market closes on these days and the stock market does not, so a
+#: session with no rate on one of them is expected (SIFMA's holiday schedule). One
+#: entry per holiday, each a SQL condition on the date ``{d}``; the rate checks
+#: take their union (:data:`RATE_BOND_HOLIDAY_SQL`). Other closures (a day of
+#: mourning, a storm) are flagged and accepted by hand.
+RATE_BOND_HOLIDAYS: dict[str, str] = {
+    # The third Monday of January. The bond market closed for it from the first
+    # federal observance; the NYSE traded through it until 1998
+    # (``seed.MLK_DAY_FIRST_CLOSED``), so 1990-97 are sessions with no rate (#318).
+    # From 1998 the day is no session and the condition selects nothing more.
+    "mlk_day": (
+        "(extract(month FROM {d}) = 1 AND extract(isodow FROM {d}) = 1"
+        " AND extract(day FROM {d}) BETWEEN 15 AND 21)"
+    ),
+    # The second Monday of October.
+    "columbus_day": (
+        "(extract(month FROM {d}) = 10 AND extract(isodow FROM {d}) = 1"
+        " AND extract(day FROM {d}) BETWEEN 8 AND 14)"
+    ),
+    # 11 November, observed on the Friday before or the Monday after when it falls
+    # on a weekend.
+    "veterans_day": (
+        "((extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 11)"
+        " OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 10"
+        " AND extract(isodow FROM {d}) = 5)"
+        " OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 12"
+        " AND extract(isodow FROM {d}) = 1))"
+    ),
+}
+#: The union of :data:`RATE_BOND_HOLIDAYS`: true on a bond-market holiday. A
+#: ``str.format`` template on ``d``, the date expression to test.
+RATE_BOND_HOLIDAY_SQL = "(" + "\n     OR ".join(RATE_BOND_HOLIDAYS.values()) + ")"
+#: The venue whose sessions the rate checks count by.
+RATE_CALENDAR = "NYSE"
+
+_RATE_LATEST = """
+        SELECT DISTINCT ON (o.series_id, o.obs_date)
+               o.series_id, s.series_code, o.obs_date, o.value
+          FROM core.economic_observation o
+          JOIN core.economic_series s USING (series_id)
+         ORDER BY o.series_id, o.obs_date, o.vintage_date DESC
+"""
+_RATE_SESSIONS = f"""
+        SELECT trade_date,
+               row_number() OVER (ORDER BY trade_date DESC) AS sessions_ago
+          FROM ref.trading_calendar
+         WHERE exchange_code = '{RATE_CALENDAR}' AND is_open
+           AND trade_date <= CURRENT_DATE
+           AND NOT {RATE_BOND_HOLIDAY_SQL.format(d="trade_date")}
+"""
+
+
+def rate_tables_exist(db: Database) -> bool:
+    """Whether the economic series tables exist (migration 0050)."""
+    return bool(
+        db.fetchval(
+            "SELECT to_regclass('core.economic_observation') IS NOT NULL "
+            "AND to_regclass('core.economic_series') IS NOT NULL"
+        )
+    )
+
+
+def detect_rate_gap() -> str:
+    """A stretch of sessions inside a series' span with no observation for it:
+    one flag per stretch, keyed by its first and last session.
+
+    ``warn`` for a stretch of up to ``RATE_GAP_LONG_SESSIONS`` sessions (a missed
+    day: the source skipped it, or a closure nobody predicted); ``info`` for a
+    longer one, which is the source not publishing the series at all for a while
+    (a tenor the Treasury stopped issuing) and no fault of a load. The
+    bond-market holidays that are stock-market sessions
+    (:data:`RATE_BOND_HOLIDAYS`) are expected and are not part of any stretch.
+    Only sessions before the series' latest observation are judged: after it,
+    the series is late or stale, which ``rate_stale`` reports. Sessions before
+    the calendar's first day are not known and not judged.
+    """
+    return f"""
+        WITH latest AS ({_RATE_LATEST}),
+        span AS (
+            SELECT series_id, series_code, min(obs_date) AS first_d,
+                   max(obs_date) AS last_d
+              FROM latest GROUP BY series_id, series_code
+        ),
+        sessions AS (
+            SELECT trade_date,
+                   row_number() OVER (ORDER BY trade_date) AS n
+              FROM ref.trading_calendar
+             WHERE exchange_code = '{RATE_CALENDAR}' AND is_open
+               AND NOT {RATE_BOND_HOLIDAY_SQL.format(d="trade_date")}
+        ),
+        missing AS (
+            SELECT sp.series_code, c.trade_date, c.n,
+                   c.n - row_number() OVER (PARTITION BY sp.series_id
+                                            ORDER BY c.trade_date) AS stretch
+              FROM span sp
+              JOIN sessions c
+                ON c.trade_date > sp.first_d AND c.trade_date < sp.last_d
+             WHERE NOT EXISTS (SELECT 1 FROM latest l
+                                WHERE l.series_id = sp.series_id
+                                  AND l.obs_date = c.trade_date)
+        ),
+        stretches AS (
+            SELECT series_code, min(trade_date) AS from_d, max(trade_date) AS to_d,
+                   count(*) AS sessions
+              FROM missing GROUP BY series_code, stretch
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.economic_observation' AS table_name,
+               jsonb_build_object('series_code', g.series_code,
+                                  'from', g.from_d::text,
+                                  'to', g.to_d::text) AS record_key,
+               CASE WHEN g.sessions > {RATE_GAP_LONG_SESSIONS}
+                    THEN 'info' ELSE 'warn' END AS severity,
+               jsonb_build_object('sessions', g.sessions) AS detail
+          FROM stretches g
+        """
+
+
+def detect_rate_out_of_range() -> str:
+    """A rate outside ``RATE_RANGE``, or one that moved more than
+    ``RATE_MAX_DAILY_CHANGE`` points from the series' previous observation
+    (``warn``). Judged on the latest vintage of each observation."""
+    low, high = RATE_RANGE
+    return f"""
+        WITH latest AS ({_RATE_LATEST}),
+        moved AS (
+            SELECT series_code, obs_date, value,
+                   lag(value) OVER (PARTITION BY series_id ORDER BY obs_date)
+                       AS prev_value
+              FROM latest
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.economic_observation' AS table_name,
+               jsonb_build_object('series_code', m.series_code,
+                                  'obs_date', m.obs_date::text) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object(
+                   'value', m.value, 'prev_value', m.prev_value,
+                   'reason', CASE WHEN m.value < {low} OR m.value > {high}
+                                  THEN 'range' ELSE 'change' END) AS detail
+          FROM moved m
+         WHERE m.value < {low} OR m.value > {high}
+            OR abs(m.value - m.prev_value) > {RATE_MAX_DAILY_CHANGE}
+        """
+
+
+def detect_rate_stale() -> str:
+    """A series whose latest observation is more than ``RATE_STALE_SESSIONS``
+    sessions old (``error``): the loader has stopped reaching it, and for the
+    risk-free series the return is being carried.
+
+    A series that holds nothing is not judged: it has not been loaded yet, which
+    is a step not taken (``fafnir ingest rates --backfill``), not a series gone
+    quiet. The failed run the loader leaves is that condition's record. A
+    bond-market holiday (:data:`RATE_BOND_HOLIDAYS`) is not counted as a session
+    behind: the source had nothing to publish for it.
+    """
+    return f"""
+        WITH sessions AS ({_RATE_SESSIONS}),
+        last AS (
+            SELECT s.series_code, max(o.obs_date) AS last_d
+              FROM core.economic_series s
+              JOIN core.economic_observation o USING (series_id)
+             GROUP BY s.series_code
+        ),
+        behind AS (
+            SELECT l.series_code, l.last_d,
+                   (SELECT count(*) FROM sessions c
+                     WHERE c.trade_date > l.last_d) AS sessions_behind
+              FROM last l
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.economic_observation' AS table_name,
+               jsonb_build_object('series_code', b.series_code) AS record_key,
+               'error' AS severity,
+               jsonb_build_object('last_obs_date', b.last_d::text,
+                                  'sessions_behind', b.sessions_behind) AS detail
+          FROM behind b
+         WHERE b.sessions_behind > {RATE_STALE_SESSIONS}
+        """
+
+
+def check_rate_gap(db: Database) -> int:
+    """:func:`detect_rate_gap`, written once per open condition."""
+    return _write_flags(
+        db, "rate_gap", detect_rate_gap(), what="sessions without a rate"
+    )
+
+
+def check_rate_out_of_range(db: Database) -> int:
+    """:func:`detect_rate_out_of_range`, written once per open condition."""
+    return _write_flags(
+        db,
+        "rate_out_of_range",
+        detect_rate_out_of_range(),
+        what="rates outside the band or the daily move",
+    )
+
+
+def check_rate_stale(db: Database) -> int:
+    """:func:`detect_rate_stale`, written once per open condition."""
+    return _write_flags(
+        db, "rate_stale", detect_rate_stale(), what="series no longer advancing"
+    )
+
+
+#: The rate checks with the query that detects each, for ``dq recheck``.
+RATE_DETECTORS = {
+    "rate_gap": detect_rate_gap,
+    "rate_out_of_range": detect_rate_out_of_range,
+    "rate_stale": detect_rate_stale,
+}
+
+#: The rate checks, in the order ``run_all`` runs them: its last keys.
+RATE_CHECKS = {
+    "rate_gap": check_rate_gap,
+    "rate_out_of_range": check_rate_out_of_range,
+    "rate_stale": check_rate_stale,
+}
+
+
+# ---------------------------------------------------------------------------
+# Economic indicators (core.indicator_vintage; ADR 0035 §4, migration 0057)
+#
+# The checks ADR 0035 §4 gives fafnir's SQL framework, scoped to the indicator
+# tables alone: none reads core.economic_series or core.economic_observation, and
+# no rate check reads an indicator table (test_dq_indicators.py holds both).
+# Their flags carry no security_id; the series is in the record_key, by its code.
+#
+# Six are queries over the registry, the calendar and the vintages as they stand,
+# so `dq recheck` closes a flag its query no longer selects. Two more are written
+# by the loader (EI-3), which is the only code that sees what they describe:
+# ``indicator_rejected`` (a value the source sent that was never stored) and
+# ``indicator_metadata_drift`` (the source's description against the registry's).
+# They are listed in INDICATOR_LOADER_CHECKS and are not re-detected here.
+# ``indicator_composite_mismatch`` (EI-13, #347) is written by
+# ``fafnir indicators composite rebuild --verify``, which is the only code that
+# recomputes a composite from its inputs: it is listed in INDICATOR_COMPOSITE_CHECKS
+# and, like the loader's, is not re-detected here, nor closed by `dq recheck` (a
+# fresh rebuild that matches is the evidence; the operator resolves the flag).
+# ``indicator_mirror_disagreement`` waits for a series marked for the cross-check,
+# which the inventory has no field for yet (ADR 0034 §3): it is not registered, so
+# it cannot report a clean result it did not compute.
+#
+# Two of them depend on the date they are judged on. It is a parameter, the US
+# Eastern date by default (the night runs at 22:30 Eastern, ADR 0035 §3), never the
+# database server's CURRENT_DATE.
+# ---------------------------------------------------------------------------
+#: The flags the loader writes (``fafnir ingest indicators``, EI-3), not ``dq run``.
+INDICATOR_LOADER_CHECKS = ("indicator_rejected", "indicator_metadata_drift")
+#: The flag ``fafnir indicators composite rebuild --verify`` writes (EI-13), not
+#: ``dq run``: a stored composite value its inputs no longer reproduce.
+INDICATOR_COMPOSITE_CHECKS = ("indicator_composite_mismatch",)
+#: Fewer revisions than this and a series has no revision history to judge one by.
+INDICATOR_REVISION_MIN_HISTORY = 20
+#: A revision more than this many robust standard deviations (1.4826 x the median
+#: absolute deviation) from the series' median revision is an outlier.
+INDICATOR_REVISION_OUTLIER_SCALES = 10
+#: A vintage that revises at least this many observations at once restates the
+#: series (an annual, benchmark or comprehensive revision, a new base year or a
+#: re-estimated history), and its revisions are not ordinary ones. The calendar's
+#: ``annual`` and ``benchmark`` marks were to say so (ADR 0035 §4), but FRED does
+#: not supply them and no reviewed file does yet: on the core load (2026-12-15)
+#: every one of its 15,905 dates was unmarked, and the check judged each
+#: observation of a restatement as an ordinary revision (177,297 flags, 98% of
+#: them in vintages that revised a dozen observations or more). An ordinary vintage
+#: revises one to six (PAYEMS, INDPRO, GDPC1, ICSA, PI: the 90th percentile is 1 to
+#: 6, the 95th 22 to 1,639). The same twelve as INDICATOR_REBASE_MIN_OBSERVATIONS:
+#: a rebasing is the uniform case of a restatement, and that check judges it.
+INDICATOR_REVISION_RESTATEMENT = 12
+#: A vintage that restates at least this many observations ...
+INDICATOR_REBASE_MIN_OBSERVATIONS = 12
+#: ... and at least this share of those the series held just before it ...
+INDICATOR_REBASE_MIN_SHARE = 0.9
+#: ... each by nearly the same ratio (the 10th and 90th percentile ratios within
+#: this share of the median) ...
+INDICATOR_REBASE_RATIO_SPREAD = 0.005
+#: ... that is not 1 (the median at least this far from it) is a rebasing.
+INDICATOR_REBASE_MIN_CHANGE = 0.005
+#: How many of a series' latest first releases (ALFRED's first vintage of an
+#: observation) its usual publication lag is measured over.
+INDICATOR_FIRST_RELEASES = 24
+#: Where the indicator checks' flags point when they name no one vintage.
+_INDICATOR_TABLE = "core.indicator_vintage"
+
+
+def indicator_today() -> _dt.date:
+    """The date the indicator checks judge on by default: today in US Eastern
+    time, the zone the night runs in (ADR 0035 §3)."""
+    from zoneinfo import ZoneInfo
+
+    return _dt.datetime.now(ZoneInfo("America/New_York")).date()
+
+
+def indicator_tables_exist(db: Database) -> bool:
+    """Whether the indicator registry, calendar and vintages exist (migration 0057)."""
+    return bool(
+        db.fetchval(
+            "SELECT to_regclass('core.indicator_vintage') IS NOT NULL "
+            "AND to_regclass('core.indicator_release_date') IS NOT NULL"
+        )
+    )
+
+
+def _indicator_state_on(day: str, alias: str = "s") -> str:
+    """The lifecycle state of series ``alias`` on ``day`` (SQL), NULL before its
+    first record: ADR 0031's reading, as the loader's targets use it."""
+    return f"""(SELECT l.state FROM core.indicator_lifecycle l
+                 WHERE l.indicator_id = {alias}.indicator_id
+                   AND l.effective_from <= {day}
+                 ORDER BY l.effective_from DESC LIMIT 1)"""
+
+
+def _next_period_end(period_end: str, frequency: str) -> str:
+    """The end of the period after the one ending ``period_end`` (SQL), by the
+    registry's frequency: the next day, week, month or quarter."""
+    return f"""(CASE {frequency}
+        WHEN 'D' THEN {period_end} + 1
+        WHEN 'W' THEN {period_end} + 7
+        WHEN 'M' THEN (date_trunc('month', {period_end}) + interval '2 month'
+                       - interval '1 day')::date
+        WHEN 'Q' THEN (date_trunc('quarter', {period_end}) + interval '6 month'
+                       - interval '1 day')::date
+     END)"""
+
+
+#: The latest vintage of every observation of a fetched series.
+_INDICATOR_LATEST = """
+        SELECT DISTINCT ON (v.indicator_id, v.obs_date)
+               v.indicator_id, v.obs_date, v.period_end, v.realtime_start, v.value
+          FROM core.indicator_vintage v
+         WHERE v.vintage_source <> 'derived'
+         ORDER BY v.indicator_id, v.obs_date, v.realtime_start DESC
+"""
+
+#: Every revision of a fetched series: a vintage with a value whose observation
+#: held a value in the vintage before it, on the series' scale (log where every
+#: value it holds is positive, else the difference), with whether it came out on a
+#: release date the calendar marks annual or benchmark, how many observations its
+#: vintage revised (``breadth``), and the smallest revision the two values' stated
+#: precision can show (``quantum``, on the same scale: one unit in the last decimal
+#: of the coarser of the two, relative to the smaller value on the log scale).
+_INDICATOR_REVISIONS = """
+        WITH chained AS (
+            SELECT v.indicator_id, v.obs_date, v.realtime_start, v.release_date_id,
+                   v.value,
+                   lag(v.value) OVER (PARTITION BY v.indicator_id, v.obs_date
+                                      ORDER BY v.realtime_start) AS prev_value,
+                   lag(v.realtime_start) OVER (PARTITION BY v.indicator_id, v.obs_date
+                                               ORDER BY v.realtime_start)
+                       AS prev_start
+              FROM core.indicator_vintage v
+             WHERE v.vintage_source <> 'derived'
+        ),
+        scale AS (
+            SELECT indicator_id,
+                   CASE WHEN min(value) > 0 THEN 'log' ELSE 'diff' END AS scale
+              FROM core.indicator_vintage
+             WHERE vintage_source <> 'derived' AND value IS NOT NULL
+             GROUP BY indicator_id
+        )
+        SELECT c.indicator_id, s.code, c.obs_date, c.realtime_start, c.value,
+               c.prev_value, sc.scale,
+               CASE WHEN sc.scale = 'log' THEN ln(c.value / c.prev_value)
+                    ELSE c.value - c.prev_value END AS revision,
+               count(*) OVER (PARTITION BY c.indicator_id, c.realtime_start)
+                   AS breadth,
+               power(10::numeric, -least(scale(c.value), scale(c.prev_value)))
+                   / CASE WHEN sc.scale = 'log'
+                          THEN least(abs(c.value), abs(c.prev_value)) ELSE 1 END
+                   AS quantum,
+               EXISTS (
+                   SELECT 1 FROM core.indicator_release_date d
+                    WHERE d.kind IN ('annual', 'benchmark')
+                      AND (d.release_date_id = c.release_date_id
+                           OR (d.release_id = s.release_id
+                               AND d.release_date = c.realtime_start))
+               ) AS on_annual
+          FROM chained c
+          JOIN core.indicator_series s USING (indicator_id)
+          JOIN scale sc USING (indicator_id)
+         WHERE c.value IS NOT NULL AND c.prev_value IS NOT NULL
+"""
+
+
+def indicator_expected_releases(judged: bool = True) -> str:
+    """The release dates the calendar expected a fetched series to publish on, and
+    whether each brought it a vintage (``brought``). Takes the date judged on.
+
+    The series' release lags are read from its own history: from a period's end
+    to its first ALFRED vintage, over its latest ``INDICATOR_FIRST_RELEASES``
+    first releases, the shortest (``lag_min``) and the spread to the longest
+    (``lag_spread``); both 0 with none.
+
+    A release date D of the series' release is expected for it when D is the first
+    of the release's dates on or after the end of the period the series was due to
+    publish next (the period after the latest it held before D) plus ``lag_min``.
+    So a monthly series in a daily or weekly release (a monthly average the H.15 or
+    H.8 publishes) is expected on one release date a month, not on every one; and
+    once a period is missed, the dates after the first are not expected again for
+    it. D brought a vintage when the series holds one current from D and before
+    the later of the release's next date and D plus ``lag_spread``: a release that
+    publishes the series a few days later than its fastest on record is still on
+    time (ALFRED dates a late load's vintage by its release, so a load a night
+    late counts too).
+
+    D is judged from the night after D plus ``lag_spread`` (before that the
+    series may still come), and only on or after the series' first load (fafnir's
+    loads are what this judges; a backfill's history is ALFRED's), for a fetched
+    series active on D whose registry names a release. With ``judged`` False,
+    every date before the date judged on is listed, its spread not yet run (the
+    nightly report lists the night's releases this way).
+    """
+    wait = "coalesce(u.lag_spread, 0)" if judged else "0"
+    return f"""
+        WITH p AS (SELECT %s::date AS today),
+        loaded AS (
+            SELECT indicator_id,
+                   (min(loaded_at) AT TIME ZONE 'America/New_York')::date
+                       AS first_load
+              FROM core.indicator_vintage
+             WHERE vintage_source <> 'derived'
+             GROUP BY indicator_id
+        ),
+        first_release AS (
+            SELECT DISTINCT ON (indicator_id, obs_date)
+                   indicator_id, obs_date, realtime_start - period_end AS lag_days,
+                   vintage_source
+              FROM core.indicator_vintage
+             WHERE vintage_source <> 'derived'
+             ORDER BY indicator_id, obs_date, realtime_start
+        ),
+        usual_lag AS (
+            SELECT indicator_id, min(lag_days) AS lag_min,
+                   max(lag_days) - min(lag_days) AS lag_spread
+              FROM (SELECT indicator_id, lag_days,
+                           row_number() OVER (PARTITION BY indicator_id
+                                              ORDER BY obs_date DESC) AS n
+                      FROM first_release
+                     WHERE vintage_source = 'alfred') f
+             WHERE n <= {INDICATOR_FIRST_RELEASES}
+             GROUP BY indicator_id
+        ),
+        candidates AS (
+            SELECT s.indicator_id, s.code, s.frequency, s.release_id,
+                   r.source_release_id, d.release_date,
+                   coalesce(u.lag_min, 0) AS lag_min,
+                   coalesce(u.lag_spread, 0) AS lag_spread,
+                   (SELECT max(v.period_end) FROM core.indicator_vintage v
+                     WHERE v.indicator_id = s.indicator_id
+                       AND v.vintage_source <> 'derived'
+                       AND v.realtime_start < d.release_date) AS held_end
+              FROM core.indicator_series s
+              JOIN loaded lo USING (indicator_id)
+              JOIN core.indicator_release r ON r.release_id = s.release_id
+              JOIN core.indicator_release_date d ON d.release_id = s.release_id
+              LEFT JOIN usual_lag u USING (indicator_id)
+              CROSS JOIN p
+             WHERE s.source <> 'derived'
+               AND d.release_date + {wait} < p.today
+               AND d.release_date >= lo.first_load
+               AND {_indicator_state_on("d.release_date")} = 'active'
+        ),
+        due AS (
+            SELECT c.*,
+                   {_next_period_end("c.held_end", "c.frequency")} + c.lag_min
+                       AS expected_from
+              FROM candidates c
+             WHERE c.held_end IS NOT NULL
+        ),
+        expected AS (
+            SELECT u.*,
+                   (SELECT min(d2.release_date) FROM core.indicator_release_date d2
+                     WHERE d2.release_id = u.release_id
+                       AND d2.release_date > u.release_date) AS next_date
+              FROM due u
+             WHERE u.release_date >= u.expected_from
+               AND NOT EXISTS (
+                    SELECT 1 FROM core.indicator_release_date d3
+                     WHERE d3.release_id = u.release_id
+                       AND d3.release_date >= u.expected_from
+                       AND d3.release_date < u.release_date)
+        )
+        SELECT e.indicator_id, e.code, e.source_release_id, e.release_date,
+               e.held_end, e.expected_from, e.next_date, e.lag_min, e.lag_spread,
+               EXISTS (
+                SELECT 1 FROM core.indicator_vintage v
+                 WHERE v.indicator_id = e.indicator_id
+                   AND v.vintage_source <> 'derived'
+                   AND v.realtime_start >= e.release_date
+                   AND (e.next_date IS NULL OR v.realtime_start < e.next_date
+                        OR v.realtime_start <= e.release_date + e.lag_spread))
+                   AS brought
+          FROM expected e
+        """
+
+
+def detect_indicator_release_missed() -> str:
+    """A release the calendar expected for a series that has brought it no new
+    vintage by the next night (``warn``): :func:`indicator_expected_releases`
+    without ``brought``. One flag per missed period, keyed by its release date.
+    Takes the date judged on; a series whose release lags vary is judged that
+    many nights later (``lag_spread``)."""
+    return f"""
+        WITH e AS ({indicator_expected_releases()})
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_build_object('series_code', e.code,
+                                  'release_date', e.release_date::text) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object(
+                   'release', e.source_release_id,
+                   'held_period_end', e.held_end::text,
+                   'expected_from', e.expected_from::text,
+                   'next_release_date', e.next_date::text,
+                   'lag_min', e.lag_min,
+                   'lag_spread', e.lag_spread,
+                   'latest_realtime_start',
+                   (SELECT max(v.realtime_start)::text FROM core.indicator_vintage v
+                     WHERE v.indicator_id = e.indicator_id
+                       AND v.vintage_source <> 'derived')) AS detail
+          FROM e
+         WHERE NOT e.brought
+        """
+
+
+def detect_indicator_stale() -> str:
+    """A fetched series active on the date judged whose next observation is
+    overdue (``warn``): its latest observation with a value ended a period ago,
+    plus its lag rule, before that date. The lag rule is its longest first-release
+    lag on record plus a week (ADR 0032 §2), so a series is stale only once it is
+    later than it has ever been. Takes the date judged on.
+
+    A series with no lag rule (a derived one: its availability is its inputs') is
+    not judged, nor one that holds nothing yet (a load not run, which its run
+    record says). Keyed by the latest observation, so a series that advances and
+    falls behind again is a new condition.
+    """
+    return f"""
+        WITH p AS (SELECT %s::date AS today),
+        latest AS ({_INDICATOR_LATEST}),
+        last AS (
+            SELECT indicator_id, max(obs_date) AS last_obs,
+                   max(period_end) AS last_end
+              FROM latest WHERE value IS NOT NULL
+             GROUP BY indicator_id
+        ),
+        due AS (
+            SELECT s.code, s.frequency, s.lag_rule_days, l.last_obs, l.last_end,
+                   {_next_period_end("l.last_end", "s.frequency")}
+                       + s.lag_rule_days AS due_on,
+                   p.today
+              FROM core.indicator_series s
+              JOIN last l USING (indicator_id)
+              CROSS JOIN p
+             WHERE s.source <> 'derived' AND s.lag_rule_days IS NOT NULL
+               AND {_indicator_state_on("p.today")} = 'active'
+        )
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_build_object('series_code', d.code,
+                                  'last_obs_date', d.last_obs::text) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('last_period_end', d.last_end::text,
+                                  'frequency', d.frequency,
+                                  'lag_rule_days', d.lag_rule_days,
+                                  'due_on', d.due_on::text,
+                                  'days_overdue', d.today - d.due_on) AS detail
+          FROM due d
+         WHERE d.today > d.due_on
+        """
+
+
+def detect_indicator_out_of_range() -> str:
+    """A vintage whose value is outside its series' hard bounds (``error``):
+    ``bound_low`` and ``bound_high`` in the registry, both allowed values. Every
+    vintage is judged, not only the latest: an as-of read serves the old ones. A
+    series without bounds, and a withdrawn value (NULL), are not judged."""
+    return f"""
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'series_code', s.code,
+                   'obs_date', v.obs_date::text,
+                   'realtime_start', v.realtime_start::text,
+                   'derivation_version', v.derivation_version)) AS record_key,
+               'error' AS severity,
+               jsonb_build_object('value', v.value_text,
+                                  'bound_low', s.bound_low::text,
+                                  'bound_high', s.bound_high::text,
+                                  'vintage_id', v.vintage_id) AS detail
+          FROM core.indicator_vintage v
+          JOIN core.indicator_series s USING (indicator_id)
+         WHERE s.bound_low IS NOT NULL AND v.value IS NOT NULL
+           AND (v.value < s.bound_low OR v.value > s.bound_high)
+        """
+
+
+def detect_indicator_rebased() -> str:
+    """A vintage that restates a fetched series' history by one constant ratio
+    (``warn``): a new base year, or new units. The reviewer confirms it.
+
+    At least ``INDICATOR_REBASE_MIN_OBSERVATIONS`` observations, and at least
+    ``INDICATOR_REBASE_MIN_SHARE`` of those holding a value just before the
+    vintage, are revised by it; the 10th and 90th percentiles of their ratios (the
+    new value to the one before) lie within ``INDICATOR_REBASE_RATIO_SPREAD`` of
+    the median, relative to it; and the median is at least
+    ``INDICATOR_REBASE_MIN_CHANGE`` away from 1. An ordinary revision touches a
+    few observations, or moves them by different ratios; a comprehensive one
+    that scales them all alike is what this is for.
+    """
+    return f"""
+        WITH revisions AS ({_INDICATOR_REVISIONS}),
+        ratios AS (
+            SELECT indicator_id, code, realtime_start, value / prev_value AS ratio
+              FROM revisions WHERE prev_value <> 0
+        ),
+        by_vintage AS (
+            SELECT indicator_id, code, realtime_start, count(*) AS restated,
+                   percentile_disc(0.5) WITHIN GROUP (ORDER BY ratio) AS median,
+                   percentile_disc(0.1) WITHIN GROUP (ORDER BY ratio) AS p10,
+                   percentile_disc(0.9) WITHIN GROUP (ORDER BY ratio) AS p90
+              FROM ratios
+             GROUP BY indicator_id, code, realtime_start
+            HAVING count(*) >= {INDICATOR_REBASE_MIN_OBSERVATIONS}
+        ),
+        held AS (
+            SELECT b.*,
+                   (SELECT count(*) FROM (
+                        SELECT DISTINCT ON (v.obs_date) v.value
+                          FROM core.indicator_vintage v
+                         WHERE v.indicator_id = b.indicator_id
+                           AND v.vintage_source <> 'derived'
+                           AND v.realtime_start < b.realtime_start
+                         ORDER BY v.obs_date, v.realtime_start DESC) h
+                     WHERE h.value IS NOT NULL) AS held
+              FROM by_vintage b
+             WHERE b.median <> 0
+        )
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_build_object('series_code', h.code,
+                                  'realtime_start', h.realtime_start::text)
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('ratio', h.median::text,
+                                  'ratio_p10', h.p10::text,
+                                  'ratio_p90', h.p90::text,
+                                  'restated', h.restated,
+                                  'held', h.held) AS detail
+          FROM held h
+         WHERE h.restated >= {INDICATOR_REBASE_MIN_SHARE} * h.held
+           AND (h.p90 - h.p10) <= {INDICATOR_REBASE_RATIO_SPREAD} * abs(h.median)
+           AND abs(h.median - 1) >= {INDICATOR_REBASE_MIN_CHANGE}
+        """
+
+
+def detect_indicator_vintage_chain() -> str:
+    """A vintage dated as known before its period ended, or out of order with the
+    vintages of its observation (``error``). ``reason`` says which:
+
+    * ``available_before_period_end``: its ``available_on`` is before its
+      ``period_end``, so an as-of read would serve a value before the period it
+      describes was over;
+    * ``out_of_order``: ordered by ``realtime_start``, its ``available_on`` is not
+      after the previous vintage's, so an as-of read (the vintage with the latest
+      ``available_on`` before the date, ADR 0032 §4) would pick the wrong one, or
+      could not choose.
+
+    A derived row is ordered among its own derivation version's.
+
+    A series the inventory declares ``published_within_period`` (a survey whose
+    month closes before it ends: UMCSENT, the Philadelphia Fed's) may be known
+    before its period ends, but never before the observation's own date: such a
+    vintage is ``available_before_period_end`` only if it precedes ``obs_date``
+    (ADR 0035, amendments of 2026-12-09 and 2026-12-15 (surveys)). The check is not loosened
+    for any other series.
+    """
+    return f"""
+        WITH chained AS (
+            SELECT v.*, s.code, s.published_within_period,
+                   lag(v.available_on) OVER w AS prev_available_on,
+                   lag(v.realtime_start) OVER w AS prev_realtime_start
+              FROM core.indicator_vintage v
+              JOIN core.indicator_series s USING (indicator_id)
+            WINDOW w AS (PARTITION BY v.indicator_id, v.obs_date, v.derivation_version
+                         ORDER BY v.realtime_start)
+        ),
+        broken AS (
+            SELECT c.*, 'available_before_period_end' AS reason
+              FROM chained c
+             WHERE c.available_on < CASE WHEN c.published_within_period
+                                         THEN c.obs_date ELSE c.period_end END
+            UNION ALL
+            SELECT c.*, 'out_of_order' AS reason
+              FROM chained c WHERE c.available_on <= c.prev_available_on
+        )
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'series_code', b.code,
+                   'obs_date', b.obs_date::text,
+                   'realtime_start', b.realtime_start::text,
+                   'derivation_version', b.derivation_version,
+                   'reason', b.reason)) AS record_key,
+               'error' AS severity,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'available_on', b.available_on::text,
+                   'period_end', b.period_end::text,
+                   'previous_realtime_start', b.prev_realtime_start::text,
+                   'previous_available_on', b.prev_available_on::text,
+                   'vintage_source', b.vintage_source,
+                   'vintage_id', b.vintage_id)) AS detail
+          FROM broken b
+        """
+
+
+def detect_indicator_revision_outlier() -> str:
+    """A revision far outside its series' own revision history (``warn``): more
+    than ``INDICATOR_REVISION_OUTLIER_SCALES`` robust standard deviations (1.4826
+    x the median absolute deviation) from the median revision, on the series'
+    scale (the log change where every value it holds is positive, else the
+    difference).
+
+    Only ordinary revisions are judged, and only they make the history. Two kinds
+    are not ordinary (ADR 0035 §4, amended 2026-12-15):
+
+    * a vintage that came out on a release date the calendar marks ``annual`` or
+      ``benchmark``: such a revision is expected to be large;
+    * a vintage that revised at least ``INDICATOR_REVISION_RESTATEMENT``
+      observations at once: a restatement, which the calendar's marks were to
+      name and do not (FRED does not supply them). ``indicator_rebased`` judges
+      the uniform case.
+
+    The scale is never finer than the values can show: a revision must also be
+    more than ``INDICATOR_REVISION_OUTLIER_SCALES`` units in the last decimal the
+    two values state (``quantum``). NFCI was published to two decimals until 2020
+    and to five since: its five-decimal revisions set a MAD of 0.00033, against
+    which every two-decimal revision (0.01 at least) scored about 20 scales.
+
+    A series with fewer than ``INDICATOR_REVISION_MIN_HISTORY`` ordinary
+    revisions, or whose revisions do not vary (a MAD of 0), is not judged: NFCI
+    re-estimates its whole history every week, so it has hardly any.
+    """
+    k = INDICATOR_REVISION_OUTLIER_SCALES
+    return f"""
+        WITH revisions AS ({_INDICATOR_REVISIONS}),
+        ordinary AS (
+            SELECT * FROM revisions
+             WHERE NOT on_annual AND breadth < {INDICATOR_REVISION_RESTATEMENT}
+        ),
+        centre AS (
+            SELECT indicator_id, count(*) AS n,
+                   percentile_disc(0.5) WITHIN GROUP (ORDER BY revision) AS median
+              FROM ordinary GROUP BY indicator_id
+        ),
+        spread AS (
+            SELECT o.indicator_id, c.n, c.median,
+                   percentile_disc(0.5) WITHIN GROUP
+                       (ORDER BY abs(o.revision - c.median)) AS mad
+              FROM ordinary o JOIN centre c USING (indicator_id)
+             GROUP BY o.indicator_id, c.n, c.median
+        )
+        SELECT NULL::bigint AS security_id,
+               '{_INDICATOR_TABLE}' AS table_name,
+               jsonb_build_object('series_code', o.code,
+                                  'obs_date', o.obs_date::text,
+                                  'realtime_start', o.realtime_start::text)
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object(
+                   'value', o.value::text,
+                   'previous_value', o.prev_value::text,
+                   'scale', o.scale,
+                   'revision', round(o.revision, 12)::text,
+                   'median', round(sp.median, 12)::text,
+                   'mad', round(sp.mad, 12)::text,
+                   'quantum', round(o.quantum, 12)::text,
+                   'revisions', sp.n,
+                   'vintage_breadth', o.breadth,
+                   'robust_scales',
+                   round(abs(o.revision - sp.median) / (1.4826 * sp.mad), 2)::text)
+                   AS detail
+          FROM ordinary o
+          JOIN spread sp USING (indicator_id)
+         WHERE sp.n > {INDICATOR_REVISION_MIN_HISTORY} AND sp.mad > 0
+           AND abs(o.revision - sp.median) > {k} * 1.4826 * sp.mad
+           AND abs(o.revision - sp.median) > {k} * o.quantum
+        """
+
+
+def check_indicator_release_missed(
+    db: Database, today: Optional[_dt.date] = None
+) -> int:
+    """:func:`detect_indicator_release_missed`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_release_missed",
+        detect_indicator_release_missed(),
+        (today or indicator_today(),),
+        what="expected releases with no new vintage",
+    )
+
+
+def check_indicator_stale(db: Database, today: Optional[_dt.date] = None) -> int:
+    """:func:`detect_indicator_stale`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_stale",
+        detect_indicator_stale(),
+        (today or indicator_today(),),
+        what="series past their cadence and lag rule",
+    )
+
+
+def check_indicator_out_of_range(db: Database, today: Optional[_dt.date] = None) -> int:
+    """:func:`detect_indicator_out_of_range`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_out_of_range",
+        detect_indicator_out_of_range(),
+        what="vintages outside their series' bounds",
+    )
+
+
+def check_indicator_rebased(db: Database, today: Optional[_dt.date] = None) -> int:
+    """:func:`detect_indicator_rebased`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_rebased",
+        detect_indicator_rebased(),
+        what="vintages restating a history by one ratio",
+    )
+
+
+def check_indicator_vintage_chain(
+    db: Database, today: Optional[_dt.date] = None
+) -> int:
+    """:func:`detect_indicator_vintage_chain`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_vintage_chain",
+        detect_indicator_vintage_chain(),
+        what="vintages known too early or out of order",
+    )
+
+
+def check_indicator_revision_outlier(
+    db: Database, today: Optional[_dt.date] = None
+) -> int:
+    """:func:`detect_indicator_revision_outlier`, written once per open condition."""
+    return _write_flags(
+        db,
+        "indicator_revision_outlier",
+        detect_indicator_revision_outlier(),
+        what="revisions far outside their series' history",
+    )
+
+
+#: The indicator checks with the query that detects each, for ``dq recheck``; the
+#: two that take the date judged on are in INDICATOR_DATED.
+INDICATOR_DETECTORS = {
+    "indicator_release_missed": detect_indicator_release_missed,
+    "indicator_stale": detect_indicator_stale,
+    "indicator_out_of_range": detect_indicator_out_of_range,
+    "indicator_rebased": detect_indicator_rebased,
+    "indicator_vintage_chain": detect_indicator_vintage_chain,
+    "indicator_revision_outlier": detect_indicator_revision_outlier,
+}
+#: The indicator detectors whose query takes the date judged on as its parameter.
+INDICATOR_DATED = frozenset({"indicator_release_missed", "indicator_stale"})
+
+#: The indicator checks, in the order ``run_all`` runs them: its last keys.
+INDICATOR_CHECKS = {
+    "indicator_release_missed": check_indicator_release_missed,
+    "indicator_stale": check_indicator_stale,
+    "indicator_out_of_range": check_indicator_out_of_range,
+    "indicator_rebased": check_indicator_rebased,
+    "indicator_vintage_chain": check_indicator_vintage_chain,
+    "indicator_revision_outlier": check_indicator_revision_outlier,
+}
+
+
+# ---------------------------------------------------------------------------
+# Regime runs (core.regime_*; ADR 0036 §5, migration 0065)
+#
+# ``regime_input_mismatch`` and ``regime_probability_invalid`` are written by
+# ``fafnir regime load`` (fafnir.regime.load), which refuses the run: they are in
+# REGIME_LOADER_CHECKS and are not re-detected here. ``regime_run_missing`` is a
+# query: a model version the nightly step runs (one with a daily run) whose input
+# composite gained a vintage that no daily or backfill run has used since. A
+# vintage available on D is first read by a run as of D + 1 (``available_on < as_of``),
+# so the condition is judged from D + 2 on, a night's grace. The loader closes the
+# flag when a run after it loads; ``dq recheck`` closes it by the same query.
+# ---------------------------------------------------------------------------
+#: The flags ``fafnir regime load`` writes, not ``dq run``.
+REGIME_LOADER_CHECKS = ("regime_input_mismatch", "regime_probability_invalid")
+
+
+def regime_tables_exist(db: Database) -> bool:
+    """Whether the regime tables exist (migration 0065)."""
+    return bool(db.fetchval("SELECT to_regclass('core.regime_run') IS NOT NULL"))
+
+
+def detect_regime_run_missing() -> str:
+    """A composite vintage no run of its model has used (``warn``), keyed by the
+    model (``name@version``) and the vintage's ``available_on``. Takes the date
+    judged on as its parameter."""
+    return """
+        WITH models AS (
+            SELECT m.model_id, m.name || '@' || m.version AS model, m.input_code,
+                   (m.document #>> '{input,derivation_version}')::int
+                       AS derivation_version
+              FROM core.regime_model m
+             WHERE EXISTS (SELECT 1 FROM core.regime_run r
+                            WHERE r.model_id = m.model_id AND r.run_type = 'daily')
+        ),
+        latest AS (
+            SELECT mo.*,
+                   (SELECT max(v.available_on)
+                      FROM core.indicator_vintage v
+                      JOIN core.indicator_series s ON s.indicator_id = v.indicator_id
+                     WHERE s.code = mo.input_code
+                       AND v.derivation_version = mo.derivation_version)
+                       AS available_on,
+                   (SELECT max(r.as_of) FROM core.regime_run r
+                     WHERE r.model_id = mo.model_id
+                       AND r.run_type IN ('daily', 'backfill')) AS last_as_of
+              FROM models mo
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.regime_run' AS table_name,
+               jsonb_build_object('model', l.model,
+                                  'available_on', l.available_on) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('input_code', l.input_code,
+                                  'derivation_version', l.derivation_version,
+                                  'last_run_as_of', l.last_as_of) AS detail
+          FROM latest l
+         WHERE l.available_on IS NOT NULL
+           AND l.available_on < %s::date - 1
+           AND (l.last_as_of IS NULL OR l.last_as_of <= l.available_on)
+        """
+
+
+def check_regime_run_missing(db: Database, today: Optional[_dt.date] = None) -> int:
+    """:func:`detect_regime_run_missing`, written once per open condition."""
+    return _write_flags(
+        db,
+        "regime_run_missing",
+        detect_regime_run_missing(),
+        (today or indicator_today(),),
+        what="composite vintages no regime run has used",
+    )
+
+
+#: The regime check with the query that detects it, for ``dq recheck``.
+REGIME_DETECTORS = {"regime_run_missing": detect_regime_run_missing}
+#: The regime checks, in the order ``run_all`` runs them: its last keys.
+REGIME_CHECKS = {"regime_run_missing": check_regime_run_missing}
+
+
+# ---------------------------------------------------------------------------
+# Classification history (core.security_classification_history; ADR 0028,
+# migration 0052)
+#
+# Six conditions of the history as it stands, each a query, so `dq recheck` closes
+# a flag its query no longer selects. Overlapping intervals are not a check: the
+# table's deferred constraint trigger refuses them at commit.
+# ---------------------------------------------------------------------------
+#: Below this share of the coverage universe classified today, coverage is low.
+CLASSIFICATION_COVERAGE_MIN = 0.90
+#: A code that changes and changes back within this many days is a likely header
+#: error (four quarters).
+CLASSIFICATION_FLIP_DAYS = 366
+#: A live security whose latest landed header is older than this many days is
+#: stale (six quarters).
+CLASSIFICATION_STALE_DAYS = 549
+
+#: The coverage universe of the classification checks: securities trading today
+#: whose Sharadar key has statements (a `fundamentals` row), as the factor model's
+#: coverage universe is defined (fu ADR 0003).
+_CLASSIFICATION_UNIVERSE = """
+        SELECT s.security_id
+          FROM core.security s
+         WHERE s.is_actively_trading
+           AND EXISTS (
+                SELECT 1 FROM core.security_vendor_xref x
+                  JOIN core.vendor_security v
+                    ON v.vendor = x.vendor AND v.vendor_key = x.vendor_key
+                 WHERE x.security_id = s.security_id AND x.vendor = 'sharadar'
+                   AND x.valid_to IS NULL AND v.vendor_table = 'fundamentals')
+"""
+_CLASSIFICATION_TODAY = """
+        SELECT h.security_id, h.code, h.valid_from, h.knowledge_source
+          FROM core.security_classification_history h
+         WHERE h.scheme = 'sic' AND h.valid_from <= CURRENT_DATE
+           AND (h.valid_to IS NULL OR h.valid_to >= CURRENT_DATE)
+"""
+
+
+def classification_tables_exist(db: Database) -> bool:
+    """Whether the classification tables exist (migration 0052)."""
+    return bool(
+        db.fetchval(
+            "SELECT to_regclass('core.security_classification_history') IS NOT NULL "
+            "AND to_regclass('ref.industry_map') IS NOT NULL"
+        )
+    )
+
+
+def detect_classification_missing() -> str:
+    """A security in the coverage universe with no interval covering today
+    (``info``): no CIK, no header landed for its CIK, or a CIK whose every header
+    gave no code. The count of these flags is the coverage statistic."""
+    return f"""
+        WITH universe AS ({_CLASSIFICATION_UNIVERSE}),
+        today AS ({_CLASSIFICATION_TODAY})
+        SELECT u.security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('scheme', 'sic') AS record_key,
+               'info' AS severity,
+               '{{}}'::jsonb AS detail
+          FROM universe u
+         WHERE NOT EXISTS (SELECT 1 FROM today t WHERE t.security_id = u.security_id)
+        """
+
+
+def detect_classification_coverage_low() -> str:
+    """The share of the coverage universe with an interval covering today is
+    below ``CLASSIFICATION_COVERAGE_MIN`` (``warn``, one flag, no security). Not
+    judged while the history is empty: that is a backfill not run yet."""
+    return f"""
+        WITH universe AS ({_CLASSIFICATION_UNIVERSE}),
+        today AS ({_CLASSIFICATION_TODAY}),
+        counts AS (
+            SELECT count(*) AS securities,
+                   count(*) FILTER (WHERE EXISTS (
+                        SELECT 1 FROM today t
+                         WHERE t.security_id = u.security_id)) AS classified
+              FROM universe u
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('scheme', 'sic', 'universe', 'active_with_statements')
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('securities', c.securities,
+                                  'classified', c.classified,
+                                  'minimum', {CLASSIFICATION_COVERAGE_MIN}) AS detail
+          FROM counts c
+         WHERE c.securities > 0
+           AND EXISTS (SELECT 1 FROM core.security_classification_history)
+           AND c.classified < c.securities * {CLASSIFICATION_COVERAGE_MIN}
+        """
+
+
+def detect_classification_unmapped() -> str:
+    """A code in the history that the latest published or grouped map version
+    does not map (``warn``, one flag per version and code, no security). Not
+    judged while no such version is loaded: a draft map is not a reference."""
+    return """
+        WITH current_map AS (
+            SELECT map_version FROM ref.industry_map_version
+             WHERE provenance IN ('published', 'grouped')
+             ORDER BY loaded_at DESC, map_version DESC
+             LIMIT 1
+        ),
+        codes AS (
+            SELECT h.code, count(DISTINCT h.security_id) AS securities
+              FROM core.security_classification_history h
+             WHERE h.scheme = 'sic'
+             GROUP BY h.code
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('map_version', m.map_version, 'code', c.code)
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('securities', c.securities) AS detail
+          FROM codes c CROSS JOIN current_map m
+         WHERE NOT EXISTS (SELECT 1 FROM ref.industry_map im
+                            WHERE im.map_version = m.map_version
+                              AND im.scheme = 'sic' AND im.code = c.code)
+        """
+
+
+def detect_classification_flip() -> str:
+    """A security whose code changes and changes back within
+    ``CLASSIFICATION_FLIP_DAYS`` (``warn``): A, then B, then A again. Usually a
+    header error; sometimes a real reassignment undone. A person decides."""
+    return f"""
+        WITH filed AS (
+            SELECT security_id, code, valid_from, source_ref,
+                   lead(code) OVER w AS next_code,
+                   lead(valid_from) OVER w AS next_from,
+                   lag(code) OVER w AS prev_code
+              FROM core.security_classification_history
+             WHERE scheme = 'sic' AND knowledge_source = 'filed'
+            WINDOW w AS (PARTITION BY security_id ORDER BY valid_from)
+        )
+        SELECT f.security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('scheme', 'sic', 'valid_from', f.valid_from::text)
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('code', f.code, 'around', f.prev_code,
+                                  'until', f.next_from::text,
+                                  'filing', f.source_ref) AS detail
+          FROM filed f
+         WHERE f.prev_code IS NOT NULL AND f.prev_code = f.next_code
+           AND f.next_from - f.valid_from <= {CLASSIFICATION_FLIP_DAYS}
+        """
+
+
+def detect_classification_stale() -> str:
+    """A security trading today with a CIK and landed headers, none filed in the
+    last ``CLASSIFICATION_STALE_DAYS`` (``warn``): the nightly is not reaching it,
+    or the company has stopped filing. A CIK never read is
+    ``classification_missing``'s, not this."""
+    return f"""
+        WITH cik AS (
+            SELECT s.security_id,
+                   lpad(ltrim(btrim(coalesce(
+                        (SELECT v.cik FROM core.security_vendor_xref x
+                           JOIN core.vendor_security v
+                             ON v.vendor = x.vendor AND v.vendor_key = x.vendor_key
+                          WHERE x.security_id = s.security_id
+                            AND x.vendor = 'sharadar'
+                            AND btrim(v.cik) ~ '^[0-9]{{1,10}}$'
+                          ORDER BY (x.valid_to IS NULL) DESC, x.valid_from DESC
+                          LIMIT 1),
+                        CASE WHEN btrim(s.cik) ~ '^[0-9]{{1,10}}$' THEN s.cik END)),
+                        '0'), 10, '0') AS cik
+              FROM core.security s
+             WHERE s.is_actively_trading
+        ),
+        last AS (
+            SELECT c.security_id, c.cik, max(h.filing_date) AS last_filed
+              FROM cik c
+              JOIN landing.edgar_filing_header h ON h.cik = c.cik
+             WHERE c.cik <> '0000000000'
+             GROUP BY c.security_id, c.cik
+        )
+        SELECT l.security_id,
+               'landing.edgar_filing_header' AS table_name,
+               jsonb_build_object('cik', l.cik) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('last_filed', l.last_filed::text) AS detail
+          FROM last l
+         WHERE l.last_filed < CURRENT_DATE - {CLASSIFICATION_STALE_DAYS}
+        """
+
+
+def detect_classification_disagrees() -> str:
+    """A security whose SIC code in force today, from a filing, differs from
+    the code on its Sharadar row today (``info``). Disagreement is expected
+    sometimes (the vendor's code is its own reading, or newer or older than the
+    last header); many at once says something changed in one source."""
+    return f"""
+        WITH today AS ({_CLASSIFICATION_TODAY}),
+        vendor AS (
+            SELECT DISTINCT ON (x.security_id)
+                   x.security_id, lpad(btrim(v.sic_code), 4, '0') AS sic_code
+              FROM core.security_vendor_xref x
+              JOIN core.vendor_security v
+                ON v.vendor = x.vendor AND v.vendor_key = x.vendor_key
+             WHERE x.vendor = 'sharadar' AND x.valid_to IS NULL
+               AND btrim(v.sic_code) ~ '^[0-9]{{1,4}}$'
+             ORDER BY x.security_id, v.vendor_table
+        )
+        SELECT t.security_id,
+               'core.security_classification_history' AS table_name,
+               jsonb_build_object('scheme', 'sic', 'edgar', t.code,
+                                  'sharadar', v.sic_code) AS record_key,
+               'info' AS severity,
+               jsonb_build_object('valid_from', t.valid_from::text) AS detail
+          FROM today t
+          JOIN vendor v USING (security_id)
+         WHERE t.knowledge_source = 'filed' AND t.code <> v.sic_code
+        """
+
+
+def check_classification_missing(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_missing",
+        detect_classification_missing(),
+        what="securities without a classification today",
+    )
+
+
+def check_classification_coverage_low(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_coverage_low",
+        detect_classification_coverage_low(),
+        what="coverage below the minimum",
+    )
+
+
+def check_classification_unmapped(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_unmapped",
+        detect_classification_unmapped(),
+        what="codes the current map does not map",
+    )
+
+
+def check_classification_flip(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_flip",
+        detect_classification_flip(),
+        what="codes changed and changed back",
+    )
+
+
+def check_classification_stale(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_stale",
+        detect_classification_stale(),
+        what="securities with no recent header",
+    )
+
+
+def check_classification_disagrees(db: Database) -> int:
+    return _write_flags(
+        db,
+        "classification_disagrees",
+        detect_classification_disagrees(),
+        what="codes that differ from Sharadar's",
+    )
+
+
+#: The classification checks with the query that detects each, for ``dq recheck``.
+CLASSIFICATION_DETECTORS = {
+    "classification_missing": detect_classification_missing,
+    "classification_coverage_low": detect_classification_coverage_low,
+    "classification_unmapped": detect_classification_unmapped,
+    "classification_flip": detect_classification_flip,
+    "classification_stale": detect_classification_stale,
+    "classification_disagrees": detect_classification_disagrees,
+}
+
+#: The classification checks, in the order ``run_all`` runs them: its last keys.
+CLASSIFICATION_CHECKS = {
+    "classification_missing": check_classification_missing,
+    "classification_coverage_low": check_classification_coverage_low,
+    "classification_unmapped": check_classification_unmapped,
+    "classification_flip": check_classification_flip,
+    "classification_stale": check_classification_stale,
+    "classification_disagrees": check_classification_disagrees,
+}
+
+
+# ---------------------------------------------------------------------------
+# The attribute snapshot (ADR 0030, migration 0054)
+# ---------------------------------------------------------------------------
+#: A snapshot that has not succeeded for longer than this many calendar days is
+#: flagged: the nightly runs Monday to Friday, so a long weekend is four days.
+ATTRIBUTE_SNAPSHOT_STALE_DAYS = 4
+
+
+def attribute_snapshot_exists(db: Database) -> bool:
+    """Whether the snapshot table exists (migration 0054)."""
+    return bool(
+        db.fetchval(
+            "SELECT to_regclass('core.security_attribute_snapshot') IS NOT NULL"
+        )
+    )
+
+
+def detect_attribute_snapshot_stale() -> str:
+    """The snapshot has begun and has not succeeded for more than
+    ``ATTRIBUTE_SNAPSHOT_STALE_DAYS`` days (``warn``). A change made while it does
+    not run is recorded when it next runs, dated that day: the history has a hole
+    where the change could have been, which nothing can fill later. A warehouse
+    where the snapshot has never recorded a row is not judged: the step has not
+    been started (``fafnir ingest attribute-snapshot``), which its absence from the
+    nightly's output says."""
+    return f"""
+        WITH last AS (
+            SELECT max(started_at) AS last_success
+              FROM ops.ingestion_run
+             WHERE source = 'fafnir' AND endpoint = 'attribute-snapshot'
+               AND status = 'success'
+        ),
+        began AS (
+            SELECT min(snapshot_date) AS first_snapshot,
+                   max(snapshot_date) AS last_change
+              FROM core.security_attribute_snapshot
+        )
+        SELECT NULL::bigint AS security_id,
+               'core.security_attribute_snapshot' AS table_name,
+               jsonb_build_object('step', 'attribute-snapshot') AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('last_success', l.last_success::text,
+                                  'first_snapshot', b.first_snapshot::text,
+                                  'last_change', b.last_change::text) AS detail
+          FROM last l, began b
+         WHERE b.first_snapshot IS NOT NULL
+           AND (l.last_success IS NULL
+                OR l.last_success < now() - interval '{ATTRIBUTE_SNAPSHOT_STALE_DAYS} days')
+        """
+
+
+def check_attribute_snapshot_stale(db: Database) -> int:
+    return _write_flags(
+        db,
+        "attribute_snapshot_stale",
+        detect_attribute_snapshot_stale(),
+        what="a snapshot that has stopped",
+    )
+
+
+#: The attribute snapshot's check with its query, for ``dq recheck``.
+ATTRIBUTE_DETECTORS = {
+    "attribute_snapshot_stale": detect_attribute_snapshot_stale,
+}
+
+#: The attribute snapshot's checks, in the order ``run_all`` runs them: after the
+#: classification checks, before the factor checks.
+ATTRIBUTE_CHECKS = {
+    "attribute_snapshot_stale": check_attribute_snapshot_stale,
+}
+
+
+# ---------------------------------------------------------------------------
+# Factor data (the factor schema and store; ADR 0029 §5, milestone M6)
+#
+# The nine checks are written once, in fafnir.factor.checks (seven over a run's
+# outputs) and fafnir.ingest.factors (the store against its register, and the
+# production models' gaps). The loader runs the run-level seven on staged data
+# before it promotes anything; here they run on what is stored. They read Parquet
+# files as well as tables, so they are not queries `dq recheck` can re-run: a
+# condition that no longer holds is closed by `dq resolve` once the corrected run
+# is loaded (the playbooks say how).
+# ---------------------------------------------------------------------------
+#: The factor checks, in the order ``run_all`` reports them: its last keys.
+FACTOR_CHECKS = (
+    "factor_coverage",
+    "factor_estu_size",
+    "factor_standardization",
+    "factor_industry_constraint",
+    "factor_index_consistency",
+    "factor_return_outlier",
+    "factor_imputation_rate",
+    "factor_store_register",
+    "factor_run_gap",
+)
+
+
+def factor_tables_exist(db: Database) -> bool:
+    """Whether the factor schema exists (migration 0049)."""
+    return bool(db.fetchval("SELECT to_regclass('factor.run') IS NOT NULL"))
+
+
+def run_factor_checks(db: Database, store_dir: Optional[str] = None) -> dict:
+    """Every factor check on stored data, written as flags once per open
+    condition; the number of new flags per check. Without ``store_dir`` the checks
+    that read the store's files judge the tables alone, and
+    ``factor_store_register`` does not run."""
+    from fafnir.db import repository as repo
+    from fafnir.factor.store import Store
+    from fafnir.ingest.factors import stored_conditions
+
+    store = Store(store_dir) if store_dir else None
+    found = stored_conditions(db, store)
+    out = {}
+    for check in FACTOR_CHECKS:
+        mine = [c.as_dict() for c in found if c.check == check]
+        out[check] = repo.write_factor_flags(db, mine)
+        logger.info(
+            "%s check: %d condition(s), %d newly flagged", check, len(mine), out[check]
+        )
+    return out
+
+
 def run_all(
     db: Database,
     exchange_code: str = "NASDAQ",
     outlier_threshold: float = DEFAULT_OUTLIER_THRESHOLD,
     include_fundamentals: bool = True,
+    include_rates: bool = True,
+    include_classification: bool = True,
+    include_attributes: bool = True,
+    include_factors: bool = True,
+    factor_store_dir: Optional[str] = None,
+    include_indicators: bool = True,
+    include_regime: bool = True,
+    today: Optional[_dt.date] = None,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -1614,6 +3293,16 @@ def run_all(
     mid-migration), and then nothing runs against them. The SQL fundamentals checks
     the statements cutover retired keep their keys, at 0, for one release
     (:data:`RETIRED_KEYS`).
+    The Treasury rate checks' keys follow, on the same terms (``include_rates``,
+    the tables of migration 0050), the classification checks' after them
+    (``include_classification``, migration 0052), the attribute snapshot's after
+    those (``include_attributes``, migration 0054), and the factor checks' come last
+    (``include_factors``, migration 0049; ``factor_store_dir`` is the store the
+    checks that read files use). The indicator checks' keys follow them
+    (``include_indicators``, migration 0057, ADR 0035 §4; ``today`` is the date
+    they judge on, US Eastern today by default), and the regime check's is the last
+    (``include_regime``, migration 0065, ADR 0036 §5; it needs the indicator tables
+    too, and judges on the same date).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -1629,4 +3318,31 @@ def run_all(
         out[key] = 0
     for key, check in FUNDAMENTALS_CHECKS.items():
         out[key] = check(db) if run else 0
+    # The rate checks' keys come last (0050). 0 without ``include_rates`` or the
+    # tables, and then nothing runs against them.
+    run_rates = include_rates and rate_tables_exist(db)
+    for key, check in RATE_CHECKS.items():
+        out[key] = check(db) if run_rates else 0
+    # The classification checks' keys come after them (0052), on the same terms.
+    run_cls = include_classification and classification_tables_exist(db)
+    for key, check in CLASSIFICATION_CHECKS.items():
+        out[key] = check(db) if run_cls else 0
+    # The attribute snapshot's key comes after them (0054), on the same terms.
+    run_attr = include_attributes and attribute_snapshot_exists(db)
+    for key, check in ATTRIBUTE_CHECKS.items():
+        out[key] = check(db) if run_attr else 0
+    # The factor checks' keys come last (0049), on the same terms.
+    run_factors = include_factors and factor_tables_exist(db)
+    factor = run_factor_checks(db, factor_store_dir) if run_factors else {}
+    for key in FACTOR_CHECKS:
+        out[key] = factor.get(key, 0)
+    # The indicator checks' keys come after them (0057), on the same terms.
+    run_ind = include_indicators and indicator_tables_exist(db)
+    day = (today or indicator_today()) if run_ind else None
+    for key, check in INDICATOR_CHECKS.items():
+        out[key] = check(db, day) if run_ind else 0
+    # The regime check's key comes last (0065), on the same terms.
+    run_regime = include_regime and run_ind and regime_tables_exist(db)
+    for key, check in REGIME_CHECKS.items():
+        out[key] = check(db, day) if run_regime else 0
     return out

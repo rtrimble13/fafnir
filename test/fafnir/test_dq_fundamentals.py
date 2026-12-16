@@ -132,7 +132,22 @@ def test_run_all_keeps_its_keys_with_the_fundamentals_checks_retired(db):
     sid = _security(db, "ZZRETIRED")
     _put(db, "income", sid, D(2010, 3, 31), label="2010-Q1", known_from=D(2010, 4, 2))
     out = checks.run_all(db)
-    assert list(out) == OLD_KEYS + list(checks.RETIRED_KEYS)
+    # The retired fundamentals keys (0 for one release, DR-0914) follow the five,
+    # then the Treasury rate checks' keys (0050), the classification checks'
+    # (0052), the attribute snapshot's (0054), the factor checks' (0049, M6), the
+    # indicator checks' (0057, EI-5), and the regime check's comes last (0065,
+    # EI-14).
+    assert list(out) == (
+        OLD_KEYS
+        + list(checks.RETIRED_KEYS)
+        + list(checks.RATE_CHECKS)
+        + list(checks.CLASSIFICATION_CHECKS)
+        + list(checks.ATTRIBUTE_CHECKS)
+        + list(checks.FACTOR_CHECKS)
+        + list(checks.INDICATOR_CHECKS)
+        + list(checks.REGIME_CHECKS)
+    )
+    assert all(isinstance(v, int) for v in out.values())
     assert len(checks.RETIRED_KEYS) == 14
     assert checks.FUNDAMENTALS_CHECKS == {}
     assert all(out[k] == 0 for k in checks.RETIRED_KEYS)

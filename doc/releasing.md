@@ -1,8 +1,14 @@
 # Releasing and upgrading
 
 Fafnir is versioned `vX.Y.Z` and deployed by pulling a git checkout. Nothing is
-published to PyPI, so a release is two things: a number that says what is running,
-and a tag that names the commit it came from.
+published to PyPI, so a release is three things: a number that says what is running,
+a tag that names the commit it came from, and a GitHub release whose notes say what
+the operator runs after the pull.
+
+**Every version that reaches main is a release**
+([ADR 0022](adr/0022-every-version-on-main-is-a-release.md), as in
+rtrimble13/alpha-tango and dorq). A pull request that changes what the host runs
+raises the version, and merging it publishes the release. Nobody tags by hand.
 
 ## Before anything merges: the docs gate
 
@@ -21,34 +27,75 @@ The gate reports; it does not block. It is deliberately not a required status
 check in branch protection (Sharadar plan v2), so a red `docs-gate` is a prompt to
 add the docs or the label, and the reviewer decides.
 
-## Cutting a release
+## How a release happens
 
 ```bash
-make version                      # what is here now
-make release BUMP=minor DRY_RUN=1 # what would happen
-make release BUMP=minor           # do it
+make version                      # this branch, main, and the last release
+make bump BUMP=minor DRY_RUN=1    # what would happen
+make bump BUMP=minor              # set this branch's version; then commit it
 ```
 
-`scripts/release.sh` is the whole mechanism; the make targets just call it. It takes
-`patch`, `minor`, `major`, or an explicit `X.Y.Z`:
+1. **In the pull request**, `scripts/release.sh` (`make bump`) sets the version
+   the merge will release. It takes `patch`, `minor`, `major` or an explicit
+   `X.Y.Z`, counted from the version on `main`. Running it again on the same branch
+   gives the same number:
 
-| Command | 0.1.0 becomes |
-|---|---|
-| `scripts/release.sh patch` | 0.1.1 |
-| `scripts/release.sh minor` | 0.2.0 |
-| `scripts/release.sh major` | 1.0.0 |
-| `scripts/release.sh 1.4.2` | 1.4.2 |
+   | Command | 3.2.0 on main becomes |
+   |---|---|
+   | `scripts/release.sh patch` | 3.2.1 |
+   | `scripts/release.sh minor` | 3.3.0 |
+   | `scripts/release.sh major` | 4.0.0 |
+   | `scripts/release.sh 3.4.0` | 3.4.0 |
 
-It rewrites the one line that carries the number, checks every version in the
-repository still agrees, commits `Release vX.Y.Z`, and tags that commit. Then it
-stops and prints the push command rather than pushing: a pushed tag is awkward to
-take back, because a checkout that already has it will not pick up a moved one. Add
-`--push` when you want it to finish the job.
+   It rewrites the one line that carries the number. It checks the line against the
+   gate below (`scripts/check_version.py --base origin/main`) and checks that every
+   version in the repository still agrees. If either check fails, it puts the file
+   back. It refuses to run on `main`, and it does not commit: commit
+   `src/fafnir/__init__.py` with the change that needs it.
+2. **The `version` workflow** checks every pull request
+   (`.github/workflows/version.yml`, `scripts/check_version.py`):
+   - The version is `X.Y.Z` and never goes down.
+   - A change to what the host runs raises it above the base branch's: `src/`,
+     `sql/`, `scripts/`, `etc/` or `pyproject.toml`, less the repository's own
+     tooling (`scripts/check_*.py`, `scripts/release.sh`) and `etc/fafnirrc` and
+     `etc/crontab.example`, which are documentation. A pull request that changes
+     only docs, tests or CI keeps the version, and its merge releases nothing.
+   - A pull request that adds a migration raises the minor version at least (below).
+3. **The merge publishes it.** On each push to `main`, `.github/workflows/release.yml`
+   reads `__version__`. If GitHub has no release of it, the workflow installs the
+   commit as the host does. It checks that the source, the distribution metadata
+   and all four CLIs say the number, then creates the tag `vX.Y.Z` at that commit
+   and the GitHub release. The notes open with the deploy steps this release needs:
+   `pip install -e` when `pyproject.toml` changed, and `fafnir db migrate` with the
+   migrations by name. GitHub's list of the merged pull requests follows. A push
+   that leaves the version as released finds nothing to do, in seconds. A run that
+   failed can be run again from the Actions tab (`release`, "Run workflow", on
+   `main`).
 
-Nothing is half-done if it refuses. It stops before touching anything when the
-working tree is dirty, when you are not on `main`, when the tag already exists, or
-when the new version does not come after the current one — and if the consistency
-check fails after the rewrite, it puts the file back.
+Never move or delete a pushed tag: a checkout that already has it will not pick up
+a moved one. Fix forward with the next version.
+
+**A migration is not a patch.** Each migration is an operator step after the pull
+([Deploying it](#deploying-it)), so the number has to say one is there. A pull
+request that adds one and raises only the patch number fails the gate, and
+`release.sh patch` refuses it; `minor` is the usual answer ([Choosing the
+number](#choosing-the-number)). A migration that only fixes (an index, a
+constraint) and adds nothing a reader sees can say so with a line
+`-- release: patch` in its `.up.sql`. When every migration a pull request adds says
+so, a patch passes. That line replaces `release.sh --allow-patch`. v3.1.1, v3.1.2
+and v3.1.8 each shipped a migration as a patch before the script checked.
+
+**Two pull requests can claim the same numbers.** Each is checked against `main`
+as it was when its CI ran, so two that each take the next migration and the next
+version both pass, and the second to merge leaves `main` with a duplicate. That
+happened on 2026-12-06: #382 (`0056_panel_bars`) merged and was released as
+3.23.0, then #379 (`0056_indicators`, also 3.23.0) merged after it and was never
+released. The runner applied both files and recorded one, so the other read as
+drift ever after. Discovery now refuses a duplicated migration number
+(`fafnir.db.migrate.discover_migrations`), and 3.24.0 moved the unreleased file to
+0057, with an entry in `RENUMBERED` so a database that recorded it as 0056
+converges. Claim the numbers when you merge: rebase on `main` just before merging,
+and renumber the one no release carries.
 
 ## Deploying it
 
@@ -94,6 +141,76 @@ flagged `price_restatement_conflict` instead of stored (doc/ingestion.md), and t
 delisting sweep lands its payload. `fafnir source vendor-gaps` has a section in the
 nightly report.
 
+## Which dorq
+
+fafnir runs a dorq binary (`[dq] dorq_path`) and reads its output, so its code is
+written against a dorq release. `DORQ_MIN_VERSION` in `src/fafnir/dq/dorq.py` is
+the oldest it runs: every run reads `dorq --version` first and refuses an older
+binary before it exports a row, and `fafnir status` marks one (`TOO OLD`).
+[doc/dorq.md](dorq.md#install) installs a release at or above it, and
+`test/fafnir/test_dorq_version.py` fails when the two disagree.
+
+The minimum moves in the pull request that first reads a newer dorq's output, in
+lockstep with that dorq release (dorq's CONTRIBUTING.md, "Callers move in
+lockstep"): raise `DORQ_MIN_VERSION`, move the `version=` in doc/dorq.md's install
+steps, and add an upgrade note here, since the operator installs the new dorq
+before pulling the fafnir release that needs it.
+
+dorq reports `X.Y.Z` only from its tagged release. A build of anything else (a
+branch, or its main past a release) reports `X.Y.Z-dev`, and so does every flag it
+writes
+(`detail.dorq.version`). fafnir runs such a build when `X.Y.Z` meets the minimum,
+with a warning in the log and `a development build, not a release` in `fafnir
+status`. An audit cycle or a shadow night that names a `-dev` version did not run a
+published dorq; the efficacy plan's measurements run releases.
+
+## Deploying fu
+
+The nightly factor step runs `fu`, a separate release (rtrimble13/fu). It lives
+beside fafnir in the same shape: a checkout of the released tag at `/opt/fu`,
+owned by `fafnir`, with its own virtual environment and an editable install, so
+`fu` reads the commit it records in every manifest from the checkout (fu's
+`code_version`; a checkout with uncommitted changes is refused, and so is one git
+calls of dubious ownership, which is why `fafnir` owns it).
+
+```bash
+# once
+sudo install -d -o fafnir -g fafnir /opt/fu
+sudo -u fafnir -H git clone https://github.com/rtrimble13/fu /opt/fu
+sudo -u fafnir -H python3 -m venv /opt/fu/.venv
+
+# each release
+sudo -u fafnir -H git -C /opt/fu fetch --tags
+sudo -u fafnir -H git -C /opt/fu checkout vX.Y.Z
+sudo -u fafnir -H /opt/fu/.venv/bin/pip install -e /opt/fu
+sudo -u fafnir -H /opt/fu/.venv/bin/fu --version
+```
+
+`duk` is not a dependency fu installs: fu reads the warehouse through the duk of
+the fafnir installed in its environment, so the same `pip install -e` also takes
+`/opt/fafnir` (`/opt/fu/.venv/bin/pip install -e /opt/fafnir`) whenever fafnir is
+upgraded. fu checks the fafnir version it needs when it starts a read.
+
+**Then check that the deployed fu computes the production version.** A fu release
+that changes any output is a new model version (ADR 0026 §5), and the nightly
+refuses to compute when the two differ, so check before the night does:
+
+```bash
+sudo -u fafnir -H /opt/fu/.venv/bin/fu --format json registry export \
+    --sic-map <fu_sic_map> --industry-map <fu_industry_map> [--config <fu_config>] \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["model"], d["config_hash"])'
+sudo -u fafnir -H /opt/fafnir/.venv/bin/duk factor models --json \
+    | python3 -c 'import json,sys; p=json.load(sys.stdin)["provenance"]; print(p)'
+sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir factor nightly --dry-run
+```
+
+The model and hash `fu registry export` prints must be the production version's
+(`duk factor models` names it and its `config_hash`). If they differ, the release
+computes a different model: keep the previous fu tag for the nightly until the new
+version is published, backfilled and promoted ([operations.md](operations.md#a-new-model-version)).
+A fu release that changes no output (a fix to a command, a faster read) keeps the
+hash, and deploying it is the whole step.
+
 ## Which number to trust
 
 `fafnir --version` reads the source constant, so it is right the moment the pull
@@ -117,7 +234,7 @@ the two is how a version comparison silently stops working.
 
 One place: `__version__` in `src/fafnir/__init__.py`.
 
-`fafnir_mcp` and `duk` re-export it, and `pyproject.toml` reads it through
+`fafnir_mcp`, `fafnir_api` and `duk` re-export it, and `pyproject.toml` reads it through
 `[tool.setuptools.dynamic]`, so the distribution metadata cannot drift from the
 source. `test/fafnir/test_version.py` asserts each of those links, including that
 no second `__version__` literal has appeared anywhere in `src/`.
@@ -132,9 +249,12 @@ rather than derived from the git tag.
 
 - **Every push:** `test/fafnir/test_version.py` runs in the normal suite, so a
   reintroduced literal or a broken pyproject link fails a pull request.
-- **Every `v*` tag:** `.github/workflows/version.yml` installs the tagged commit
-  and refuses the tag if the code does not say what the tag says, or if any of the
-  three CLIs disagrees. That is what catches a tag pushed by hand.
+- **Every pull request:** the `version` workflow (`scripts/check_version.py`)
+  holds the version to the rules in [How a release happens](#how-a-release-happens).
+- **Every push to main:** the `release` workflow publishes a version that has no
+  release yet. First it installs the commit and refuses if the code, the metadata
+  or any of the four CLIs disagrees with the number. A tag already there (pushed by
+  hand) on another commit stops it too.
 
 ## Choosing the number
 

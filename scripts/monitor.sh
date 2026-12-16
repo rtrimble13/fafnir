@@ -31,7 +31,7 @@ JOURNAL_SINCE="${FAFNIR_JOURNAL_SINCE:-2 days ago}"
 SHARADAR_WARN_GB="${FAFNIR_SHARADAR_WARN_GB:-8}"
 QUIET="no"
 
-ALL_SECTIONS=(status dq disk timers journal backups runs bandwidth sharadar slow)
+ALL_SECTIONS=(status dq disk timers journal backups runs bandwidth sharadar factors slow)
 
 usage() {
     cat <<'USAGE'
@@ -54,6 +54,10 @@ Sections (default: all, in this order):
              Sharadar mode only, when last weeknight's night did not succeed;
              in either mode when bulk_dir passes FAFNIR_SHARADAR_WARN_GB (8) or
              holds what a killed run left (.*.part, .sharadar-sort-*).
+  factors    `fafnir factor status` -- each production model's latest session
+             against the last loaded price session, breached diagnostics of its
+             latest run, open factor flags, the last nightly factor step, and
+             the store's disk (ADR 0029 §4). Warns on each "!!" line.
   slow       Top queries by total time from pg_stat_statements.
 
 Options:
@@ -374,6 +378,25 @@ SQL
     if [[ "${stale}" == "t" ]]; then
         warn "No successful Sharadar night (prices:nightly) since the last weeknight -- check fafnir-daily and its runs."
     fi
+}
+
+# ------------------------------------------------------------- factors ----
+# ADR 0029 §4: the last nightly factor step failed; a production model's latest
+# session is behind the last loaded price session; an open error-severity factor
+# flag or a breached diagnostic; the store's filesystem filling. `fafnir factor
+# status` decides each and prints it as a "!!" line; this only reports them.
+sec_factors() {
+    head_ "Factor platform"
+    local out
+    if ! out=$(fafnir factor status --disk-warn-pct "${DISK_WARN_PCT}" 2>&1); then
+        warn "fafnir factor status failed: ${out}"
+        return
+    fi
+    say "${out}"
+    local line
+    while IFS= read -r line; do
+        [[ "${line}" == '!! '* ]] && warn "factors: ${line#!! }"
+    done <<<"${out}"
 }
 
 # ------------------------------------------------------------------ slow ----

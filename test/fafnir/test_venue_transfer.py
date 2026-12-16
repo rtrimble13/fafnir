@@ -504,3 +504,113 @@ def test_delist_stamps_a_declined_delisting_and_resolves_its_flag(db, run_cli):
 
     again = run_cli("delist", sid, "--date", "2026-10-05", "-m", "x", "--yes")
     assert again.exit_code != 0 and "already delisted" in again.output
+
+
+# ---------------------------------------------------------------------------
+# #390: a fed security, and an older issuer's period on the ticker
+# ---------------------------------------------------------------------------
+
+
+def _fed_by_sharadar(db, sid, symbol="ET", key="900701"):
+    db.execute(
+        "INSERT INTO core.vendor_security (vendor, vendor_table, vendor_key, ticker, "
+        "name, category, exchange, is_delisted, first_price_date, last_price_date) "
+        "VALUES ('sharadar', 'stocks', %s, %s, %s, 'Domestic Common Stock', 'TXSE', "
+        "FALSE, %s, %s)",
+        (key, symbol, ET_NAME, dt.date(2000, 1, 3), TODAY),
+    )
+    repo.insert_vendor_link(
+        db,
+        security_id=sid,
+        vendor="sharadar",
+        vendor_key=key,
+        valid_from=dt.date(2000, 1, 3),
+        match_method="manual",
+        confidence=None,
+        evidence={},
+        created_by="tester",
+        is_feed=True,
+    )
+
+
+def _stored(db, sid, days, *, volume=5_100_000, source="sharadar"):
+    repo.upsert_daily_prices(
+        db,
+        [
+            {
+                "security_id": sid,
+                "trade_date": dt.date.fromisoformat(d),
+                "open": 20,
+                "high": 21,
+                "low": 19,
+                "close": 20.7,
+                "volume": volume,
+            }
+            for d in days
+        ],
+        source=source,
+    )
+
+
+def test_a_fed_security_moves_on_its_feeds_stored_bars(db, run_cli):
+    """USAC (#390): Sharadar feeds it and FMP is backup-only, so FMP serves nothing
+    after the move. The feed's stored bars show it trading on; FMP is not asked."""
+    sid = _stamped_et(db)
+    _fed_by_sharadar(db, sid)
+    _stored(db, sid, ("2026-10-06", "2026-10-07", "2026-10-08", "2026-10-09"))
+    run_cli.vendor.bars.clear()
+
+    dry = _transfer(run_cli, sid, "--dry-run")
+    assert dry.exit_code == 0, dry.output
+    assert "Vendor bars after 2026-10-05: 4, 2026-10-06..2026-10-09" in dry.output
+    assert "sharadar 900701's stored bars (the feed)" in dry.output
+    assert "Prices: sharadar feeds it" in dry.output
+
+    result = _transfer(run_cli, sid, "--yes")
+    assert result.exit_code == 0, result.output
+    assert _security(db, sid)["exchange_code"] == "TXSE"
+    params = db.fetchone(
+        "SELECT params FROM ops.ingestion_run WHERE endpoint = 'security-venue-transfer'"
+    )["params"]
+    assert params["vendor_bars_source"] == "sharadar 900701's stored bars (the feed)"
+
+
+def test_a_fed_security_with_no_traded_bar_after_the_move_is_refused(db, run_cli):
+    """Zero-volume fills are not trades, and FMP's bars do not count for a row
+    another vendor feeds."""
+    sid = _stamped_et(db)
+    _fed_by_sharadar(db, sid)
+    _stored(db, sid, ("2026-10-06", "2026-10-07"), volume=0)
+    assert run_cli.vendor.bars["ET"]  # FMP would have answered
+
+    result = _transfer(run_cli, sid, "--yes")
+
+    assert result.exit_code != 0
+    out = " ".join(result.output.split())
+    assert "no bar for ET after 2026-10-05 (sharadar 900701's stored bars" in out
+    assert _security(db, sid)["delisted_date"] == MOVED
+
+
+def test_an_older_issuers_period_on_the_ticker_does_not_block_the_move(db, run_cli):
+    """OILT (#390): the ticker's 2011-2015 issuer, minted from Sharadar, holds a
+    period that starts after FMP's 1900-01-01 placeholder."""
+    sid = _stamped_et(db)
+    older = repo.upsert_security(
+        db,
+        primary_symbol="ET9",
+        company_name="ET earlier issuer",
+        exchange_code="NYSE",
+        is_actively_trading=False,
+    )
+    db.execute(
+        "INSERT INTO core.symbol_xref (security_id, symbol, valid_from, valid_to, "
+        "is_primary, source) VALUES (%s, 'ET', %s, %s, TRUE, 'sharadar')",
+        (older, dt.date(2011, 7, 14), dt.date(2015, 2, 12)),
+    )
+
+    result = _transfer(run_cli, sid, "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert _xref(db, sid) == [
+        {"symbol": "ET", "valid_from": dt.date(1900, 1, 1), "valid_to": None}
+    ]

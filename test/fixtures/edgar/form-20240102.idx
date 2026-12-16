@@ -1,0 +1,18 @@
+Description:           Daily Index of EDGAR Dissemination Feed by Form Type
+Last Data Received:    Jan  2, 2024
+Comments:              webmaster@sec.gov
+Anonymous FTP:         ftp://ftp.sec.gov/edgar/
+ 
+ 
+ 
+ 
+Form Type   Company Name                                                  CIK
+      Date Filed  File Name
+---------------------------------------------------------------------------------------------------------------------------------------------
+10-K        Medicale Corp.                                                1827855     20240102    edgar/data/1827855/0001683168-24-000004.txt         
+10-K        SIFCO INDUSTRIES INC                                          90168       20240102    edgar/data/90168/0000090168-23-000083.txt           
+10-K        Timberline Resources Corp                                     1288750     20240102    edgar/data/1288750/0001654954-24-000069.txt         
+8-K         1 800 FLOWERS COM INC                                         1084869     20240102    edgar/data/1084869/0001437749-24-000106.txt         
+4           180 DEGREE CAPITAL CORP. /NY/                                 893739      20240102    edgar/data/893739/0001289134-24-000002.txt          
+4           180 DEGREE CAPITAL CORP. /NY/                                 893739      20240102    edgar/data/893739/0001296720-24-000002.txt          
+SC 13G      Astria Therapeutics, Inc.                                     1454789     20240102    edgar/data/1454789/0001104659-24-000340.txt         
