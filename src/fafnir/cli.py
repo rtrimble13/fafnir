@@ -10235,6 +10235,128 @@ def _dq_filter_options(func):
     return func
 
 
+@dq.command("shadow-prune")
+@click.option(
+    "--domain",
+    type=click.Choice(["bars", "statements", "all"]),
+    default="all",
+    show_default=True,
+    help="Which shadow directory: bars (dorq_shadow_dir) or statements "
+    "(<dorq_shadow_dir>/statements).",
+)
+@click.option(
+    "--keep-recent",
+    type=click.IntRange(min=0),
+    default=14,
+    show_default=True,
+    help="Keep the newest N nights of each domain whatever else holds.",
+)
+@click.option(
+    "--keep",
+    "keep_days",
+    multiple=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Also keep this night (one compared by hand, say). Repeatable.",
+)
+@click.option(
+    "--before",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Only delete nights dated before this one.",
+)
+@click.option(
+    "--delete",
+    "do_delete",
+    is_flag=True,
+    help="Delete the files the plan marks. Without it, nothing is removed.",
+)
+@click.option("--yes", is_flag=True, help="With --delete: do not ask first.")
+@click.option("--json", "as_json", is_flag=True, help="The plan as JSON.")
+@click.pass_context
+def dq_shadow_prune(
+    ctx, domain, keep_recent, keep_days, before, do_delete, yes, as_json
+):
+    """Delete the dorq shadow nights the audit does not need (#331).
+
+    \b
+      fafnir dq shadow-prune                            # the plan; deletes nothing
+      fafnir dq shadow-prune --domain statements --before 2026-11-27
+      fafnir dq shadow-prune --domain statements --before 2026-11-27 --delete
+
+    Keeps, per domain: the night of every audit cycle (ops.dq_audit_cycle,
+    withdrawn ones too) and the night before it, which `dq compare` counts new
+    flags against; the newest --keep-recent nights; every --keep night; and, with
+    --before, every night on or after it. Only <YYYY-MM-DD>.jsonl files are nights:
+    labels, .tmp and .gz files are listed and left alone. A deleted night cannot
+    be compared or sampled again, so read the plan before --delete. See
+    doc/dorq.md, "Pruning the shadow directory".
+    """
+    import json
+    from pathlib import Path
+
+    from fafnir.dq import shadow_files as sf
+
+    cfg = ctx.obj["config"]
+    domains = sf.DOMAINS if domain == "all" else (domain,)
+    keep = [d.date() for d in keep_days]
+    with Database(cfg.dsn) as database:
+        plans = [
+            sf.plan(
+                database,
+                cfg.dorq_shadow_dir,
+                name,
+                keep_recent=keep_recent,
+                keep=keep,
+                before=before.date() if before else None,
+            )
+            for name in domains
+        ]
+    if as_json:
+        click.echo(json.dumps([p.as_dict() for p in plans], indent=2))
+    else:
+        for p in plans:
+            click.echo(
+                f"{p.domain}: {p.directory}: {len(p.nights)} file(s), "
+                f"{sf.human_bytes(p.total_bytes)}; delete {len(p.to_delete)}, "
+                f"freeing {sf.human_bytes(p.freed_bytes)}"
+            )
+            for n in p.kept:
+                name = n.night.isoformat() if n.night else Path(n.path).name
+                click.echo(
+                    f"  keep    {name:<12} {sf.human_bytes(n.bytes):>9}  "
+                    f"{'; '.join(n.keep)}"
+                )
+            for n in p.to_delete:
+                click.echo(
+                    f"  delete  {n.night.isoformat():<12} "
+                    f"{sf.human_bytes(n.bytes):>9}"
+                )
+            for m in p.missing:
+                click.echo(
+                    f"  note: cycle {m['cycle_id']}'s night {m['night']} is not on "
+                    f"disk ({m['shadow_file']})."
+                )
+    count = sum(len(p.to_delete) for p in plans)
+    if not do_delete:
+        if not as_json:
+            click.echo("Plan only: nothing deleted. Re-run with --delete to remove.")
+        return
+    if count == 0:
+        click.echo("Nothing to delete.", err=as_json)
+        return
+    if not yes:
+        click.confirm(
+            f"Delete {count} shadow night(s), "
+            f"{sf.human_bytes(sum(p.freed_bytes for p in plans))}? This cannot be "
+            "undone.",
+            abort=True,
+            err=as_json,
+        )
+    freed = sf.delete(plans)
+    click.echo(f"Deleted {count} night(s), freed {sf.human_bytes(freed)}.", err=as_json)
+
+
 @dq.command("list")
 @click.option(
     "--detail",

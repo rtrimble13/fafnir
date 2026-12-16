@@ -91,7 +91,10 @@ incremental and idempotent — a missed day is caught up on the next run.
    statements: their whole history, as of the night's session, into
    `<dorq_shadow_dir>/statements/<as-of>.jsonl` while `dorq_statements_shadow`
    holds (doc/dorq.md, *Statements*). That is a second dorq row a night, endpoint
-   `dq-statements-shadow`, with its own watermark. Its params carry:
+   `dq-statements-shadow`, with its own watermark. Nothing removes a shadow night;
+   `fafnir dq shadow-prune` plans which ones no audit cycle needs, and is an
+   operator's `--delete` (doc/dorq.md, *Pruning the shadow directory*). Its params
+   carry:
    - `reports`;
    - `bytes_out`, dorq's output;
    - `dorq_max_rss_mb`, dorq's peak memory.
