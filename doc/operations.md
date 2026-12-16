@@ -2976,10 +2976,13 @@ sudo -u fafnir $F classification map load Siccodes49.txt --version ff49-v1
 ```
 
 The parser is strict: every industry 1 to 49 once, ranges inside 0000-9999 and
-upward, no SIC code in two industries. It was written to the format the plan
-describes and has **not** been run against the published file: if the dry run
-refuses a line, report the line rather than editing the file. The file's sha256 is
-stored with the version, and a version never changes; a new file is a new version.
+upward, no SIC code in two industries. It loaded the published file unchanged on
+2026-12-11 (`ff49-v1`, 5,054 codes, sha256 `5d0c29b0…c24827f`; the file is kept in
+`/var/lib/fafnir/ref/`). If a later file's dry run refuses a line, report the line
+rather than editing the file. The file's sha256 is stored with the version, and a
+version never changes; a new file is a new version. `fu` reads its own copy of the
+same file, checked by the same sha256 (fu ADR 0004), and keeps it in its repository's
+`maps/`.
 `fu` loads its grouping (about 30 model industries) later as a `grouped` version
 from CSV (`--format csv`).
 

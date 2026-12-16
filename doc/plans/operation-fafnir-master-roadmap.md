@@ -1,10 +1,12 @@
 # Operation Fafnir: master roadmap for the factor expansion
 
-- Status (2026-12-11): **decisions approved 2026-12-02; every milestone before the
-  backfill is built.** fafnir is at 3.34.0 and `fu` at 0.12.0. Treasury rates and the
-  classification history are loaded, and the industry map `ff49-v1` is loaded. The
-  M0b review is the next gate. Then `fu` goes on the host, `us_equity_v1` is
-  registered, and the one-year pilot runs (M9). The status of each milestone is in
+- Status (2026-12-16): **decisions approved 2026-12-02; every milestone before the
+  backfill is built.** fafnir is at 3.49.0 and `fu` at 0.18.0 (0.14.0 on the host,
+  since 2026-12-13). Treasury rates and the classification history are loaded, and
+  the industry map `ff49-v1` is loaded. `fu`'s census passed the M0b coverage gate on
+  2026-12-16. The M0b sign-off is the next gate, with the owner's approval of `fu`'s
+  industry neighbour order. Then `us_equity_v1` is registered and the one-year pilot
+  runs (M9). The status of each milestone is in
   the table below and in each repository's roadmap.
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
@@ -86,11 +88,11 @@ skills one at a time and does not fit a Python package.
 
 ## Milestones
 
-| ID | Milestone | Repository | Depends on | R-IDs | Status (2026-12-11) |
+| ID | Milestone | Repository | Depends on | R-IDs | Status (2026-12-16) |
 |---|---|---|---|---|---|
-| P1 | Host readiness: rescale to 4 vCPU / 8 GB; restart the HTTP API service; FRED API key; outbound access to `api.stlouisfed.org` and `www.sec.gov`; `dismal` installed; grow the backup volume to about 120 GB within a year | operator | — | R11 | mostly done (restart of the API service, backup volume open) |
+| P1 | Host readiness: rescale to 4 vCPU / 8 GB; restart the HTTP API service; FRED API key; outbound access to `api.stlouisfed.org` and `www.sec.gov`; `dismal` installed; grow the backup volume to about 120 GB within a year | operator | — | R11 | done (backup volume 158 GB, data volume 157 GB; the API service restarted after each release) |
 | M0a | Treasury rates in fafnir: tables, `fafnir ingest rates`, `duk yc -S db`, DQ, docs | fafnir | P1 | R1, R6, R10 | built 3.14.0; loaded, nightly |
-| M0b | Point-in-time classification history from SEC EDGAR: tables, `fafnir ingest classification`, the SIC-to-industry map, an as-of read, DQ, docs; reviewed before any backfill | fafnir | P1 | R1, R2, R6, R10 | loaded; review in progress |
+| M0b | Point-in-time classification history from SEC EDGAR: tables, `fafnir ingest classification`, the SIC-to-industry map, an as-of read, DQ, docs; reviewed before any backfill | fafnir | P1 | R1, R2, R6, R10 | loaded; coverage gate passed 2026-12-16; sign-off open |
 | M1 | `fu` scaffold: package, CI, release automation, docs skeleton, build and install scripts, agent instructions | fu | — | R5, R13, R14 | built, fu 0.1.0 |
 | M2 | Factor schema foundations: the `factor` schema, the Parquet store's layout and register, roles and grants, the manifest schema; development first | fafnir | — | R2, R3, R4, R6, R9 | built 3.13.0 |
 | M3 | Bulk point-in-time panel reads in `duk`, each with a lineage block | fafnir | M0a, M0b | R5, R6, R7 | built 3.18.0 |
@@ -100,7 +102,7 @@ skills one at a time and does not fit a Python package.
 | M6 | Loader and store: `fafnir factor load`, store management, factor DQ checks | fafnir | M2, M5 (the artifact contract) | R2, R3, R4, R6, R11, R12 | built 3.19.0 |
 | M7 | The `duk` factor read API and its usage docs | fafnir | M6 | R7, R10 | built 3.21.0 |
 | M8 | Diagnostics in two layers and the analysis library (attribution, risk decomposition, candidate evaluation) in `fu`; diagnostic summaries loaded to fafnir | fu, fafnir | M5, M6 | R8 | built (fu 0.5.0; fafnir 3.19.0) |
-| M9 | Backfill: a one-year pilot, a review, an independent audit of the estimation code, then the full history from 1999 | all | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started (waits for the M0b sign-off) |
+| M9 | Backfill: a one-year pilot, a review, an independent audit of the estimation code, then the full history from 1999 | all | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started (waits for the M0b sign-off and the industry map) |
 | M10 | Daily automation (`fafnir-factors` unit), alerting, runbooks; the `fafnir-factors` operations skill in fafnir; the add-factor and retire-factor skills in `fu` | fafnir, fu | M9 | R9, R11, R15 | built (fafnir 3.22.0, fu 0.8.0); not installed |
 | M11 | alpha-tango's `factor-analysis` domain: six analysis skills, released through its automation | alpha-tango | M7, M8 | R15 | built and released (alpha-tango, 2026-12-04 and 05: the six skills at 0.1.0, three at 0.2.0); the first run on real data waits for M9 |
 | M12 | Documentation complete, the data dictionary gate, the traceability matrix, handover; Phase 4 validation | all | all | R10, R13 | not started |
