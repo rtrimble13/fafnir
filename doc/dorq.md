@@ -70,6 +70,7 @@ dorq_work_dir = ""         # a run's working files; empty: dorq-work beside the 
 dorq_lookback_sessions = 260              # bars per security on a nightly run
 dorq_threads = 0           # 0: one per core; the output does not depend on it
 dorq_backfill_max = 500    # most securities a night's backfill judges (see Window)
+dorq_market = "SPY"        # the market reference (--market); empty sends none
 dorq_statements = false    # dorq on the statements too: see Statements
 ```
 
@@ -137,14 +138,51 @@ fafnir dq run --engine dorq --no-shadow   # into the queue (after cutover)
 
 1. **Export.** The bars stream from `COPY core.daily_price ... ORDER BY
    security_id, trade_date` straight into dorq's stdin. They are raw bars, as
-   ADR 0001 stores them. Beside them go three files:
+   ADR 0001 stores them. Beside them go four files:
    - `ref.trading_calendar` for the venue (`--exchange`, NASDAQ by default);
    - `core.corporate_action`, splits and dividends as stored. That includes
      dividends of zero, which the feed sends for funds and stocks alike and the
      schema allows. dorq reports each as `dorq_dividend_implausible` (DQ705) at
      warn: the feed lost the amount, or the event paid no cash;
-   - the security master's `asset_type`, exchange and `nav_priced`, by the same
-     rule `stale` uses.
+   - the security master (`--meta`), every field fafnir passes:
+
+     | Field | From |
+     |---|---|
+     | `security_id` | the series |
+     | `asset_type` | `core.security.asset_type`; dorq's profiles match on it |
+     | `nav_priced` | the rule `stale` uses (`NAV_PRICED_PREDICATE`) |
+     | `exchange` | `core.security.exchange_code` |
+     | `peer_group` | a fund's family, from DE-25 (#274): see below. Empty for an operating company, and for a fund with no family |
+
+     **`peer_group`** is the sponsor's brand a fund's name starts with
+     (`fund_family`): "ProShares UltraPro QQQ" is `proshares`, "First Trust Dow
+     Jones Internet Index Fund" `first trust`, "Technology Select Sector SPDR Fund"
+     `spdr`. No vendor field holds the sponsor (`core.security` carries the
+     vendor's name, Sharadar's TICKERS has no sponsor column), so it is derived:
+     the name is `core.security.company_name`, or the linked vendor's name when that
+     is empty; a fund is `asset_type` etf or fund, or `is_etf` or `is_fund`; a
+     brand of several words is in `FAMILY_BRANDS`, one named inside the name in
+     `FAMILY_INSIDE`, and a first word that names no sponsor ("Ultra", "S&P",
+     "The") gives none (`FAMILY_NOT_A_BRAND`). A family has at least three members
+     in the whole security master, so a backfill pass over one security names the
+     same family as the night. dorq reads it for DQ601: siblings moving by the
+     same split ratio on the same day are each other's evidence of a split, and a
+     cohort all of one family is a family splitting together, reported once. On
+     2026-11-19, 13 ProShares ETFs split with no split row on file, and dorq,
+     without it, reported 12 bad prints and one DQ203.
+
+     **`tick_size` is not passed.** fafnir holds no tick for a security, and dorq's
+     own, from the date and price (the $0.01 grid above $1, $0.0001 below), is the
+     one a column would repeat;
+   - **the market reference** (`--market`, DE-25): every raw bar of `[dq]
+     dorq_market`, `SPY` by default (SPDR's S&P 500 ETF: listed since 1993, never
+     split, so its raw closes are a level series; its quarterly ex-dates drop it by
+     about 0.3%, inside an ordinary day). dorq judges each move net of beta times
+     the market's, so a crash day's fall is the market's, not every series' own,
+     and reports the market's own extreme days as DQ602 (info, so not written by
+     the bars run). The ticker resolves as the loaders resolve one. With no
+     security holding it the run warns and goes without; empty sends none.
+     `leverage` waits for dorq DE-32 (dorq#51), which reads it.
 
    dorq expects raw bars with the actions beside them. That is what lets it tell a
    split that is right from one that is misdated, inverted, missing from the bars
@@ -986,16 +1024,16 @@ dorq-eval --labels labels.jsonl --results night.jsonl   # a statements night, as
 dorq fits its priors to the labels. It scores the moves it fits on exactly as
 `dorq check` would (dorq's doc/calibration.md), so give it the context `dq run`
 gives `dorq check`: the venue calendar, the corporate actions and the security
-metadata. Without `--actions`, the splits on file cannot explain the jumps they
+metadata and the market. Without `--actions`, the splits on file cannot explain the jumps they
 cause, and the price model would be fitted on different evidence from what
-production judges with. The second step below writes the three files with
+production judges with. The second step below writes the four files with
 `dq run`'s own code, so they match what the nightly sends:
 
 ```bash
 psql -c "\copy (SELECT security_id, trade_date, open, high, low, close, volume
                FROM core.daily_price ORDER BY security_id, trade_date)
          TO 'bars.csv' CSV HEADER"
-/opt/fafnir/.venv/bin/python - <<'EOF'   # calendar.csv, actions.csv, meta.csv
+/opt/fafnir/.venv/bin/python - <<'EOF'   # calendar.csv, actions.csv, meta.csv, market.csv
 from pathlib import Path
 from fafnir.config import FafnirConfig
 from fafnir.db.connection import Database
@@ -1007,7 +1045,7 @@ EOF
 dorq calibrate bars.csv --labels labels.jsonl --restore before.csv \
      --config /etc/fafnir/dorq.toml \
      --calendar-file calendar.csv --calendar-exchange NASDAQ \
-     --actions actions.csv --meta meta.csv \
+     --actions actions.csv --meta meta.csv --market market.csv \
      --holdout 0.3 --out /etc/fafnir/dorq-calibration.toml
 # then, in /etc/fafnir/dorq.toml:
 #   include = ["/opt/dorq/share/dorq/priors/fafnir.toml", "dorq-calibration.toml"]

@@ -48,7 +48,7 @@ data = sys.stdin.buffer.read()
 (here / "args.txt").write_text("\\n".join(sys.argv[1:]))
 with (here / "calls.txt").open("a") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\\n")
-for name in ("--calendar-file", "--actions", "--meta"):
+for name in ("--calendar-file", "--actions", "--meta", "--market"):
     if name in sys.argv:
         src = pathlib.Path(sys.argv[sys.argv.index(name) + 1])
         (here / (name.strip("-") + ".csv")).write_bytes(src.read_bytes())
@@ -119,6 +119,46 @@ def test_settings_default_to_an_isolated_run(tmp_path):
     assert cfg.dq_engine == "sql"
     assert cfg.dorq_shadow is True
     assert cfg.dorq_lookback_sessions == 260
+    assert s.market == "SPY"
+
+
+@pytest.mark.parametrize(
+    "name, family",
+    [
+        ("ProShares UltraPro QQQ", "proshares"),
+        ("ProShares UltraShort Bloomberg Crude Oil", "proshares"),
+        ("Direxion Daily Semiconductor Bull 3X Shares", "direxion"),
+        ("iShares Core S&P 500 ETF", "ishares"),
+        ("First Trust Dow Jones Internet Index Fund", "first trust"),
+        ("Global X Uranium ETF", "global x"),
+        ("Cohen & Steers Infrastructure Fund, Inc", "cohen & steers"),
+        ("Technology Select Sector SPDR Fund", "spdr"),
+        ("SPDR S&P 500 ETF Trust", "spdr"),
+        ("The Gabelli Equity Trust Inc.", "gabelli"),
+        ("The Select Sector SPDR Trust", "spdr"),
+        ("Gabelli Utility Trust", "gabelli"),
+        ("Ultra Short Duration Fund", None),
+        ("First Seacoast Bancorp", None),
+        ("2x Bitcoin Strategy ETF", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_a_funds_family_is_the_brand_its_name_starts_with(name, family):
+    assert dorq.fund_family(name) == family
+
+
+def test_a_family_needs_three_members():
+    rows = [
+        {"security_id": 1, "name": "ProShares Ultra QQQ", "is_fund_like": True},
+        {"security_id": 2, "name": "ProShares Short QQQ", "is_fund_like": True},
+        {"security_id": 3, "name": "ProShares Ultra Gold", "is_fund_like": True},
+        {"security_id": 4, "name": "Roundhill Magnificent Seven", "is_fund_like": True},
+        {"security_id": 5, "name": "Roundhill Ball Metaverse", "is_fund_like": True},
+        # An operating company is in no family, whatever its name.
+        {"security_id": 6, "name": "ProShares Holdings Inc", "is_fund_like": False},
+    ]
+    assert dorq.fund_families(rows) == {1: "proshares", 2: "proshares", 3: "proshares"}
 
 
 def test_settings_from_the_dq_section(tmp_path, monkeypatch):
@@ -373,13 +413,93 @@ def test_export_writes_calendar_actions_and_nav_metadata(db, fake_dorq):
         int(b.split(",")[0]) for b in bars[1:]
     )
     meta = (here / "meta.csv").read_text().splitlines()
-    assert meta[0] == "security_id,asset_type,nav_priced,exchange"
-    assert f"{eq},equity,false,NASDAQ" in meta
-    assert f"{fund},equity,true,NASDAQ" in meta
+    assert meta[0] == "security_id,asset_type,nav_priced,exchange,peer_group"
+    assert f"{eq},equity,false,NASDAQ," in meta
+    assert f"{fund},equity,true,NASDAQ," in meta
+    # No security holds SPY here: the run goes without a market.
+    assert "--market" not in args
     actions = (here / "actions.csv").read_text().splitlines()
     assert actions[1].startswith(f"{eq},{days[10].isoformat()},split,2")
     calendar = (here / "calendar-file.csv").read_text().splitlines()
     assert calendar[0] == "exchange_code,trade_date,is_open"
+
+
+def _fund(db, symbol, name, asset_type="etf"):
+    sid = _mk(db, symbol, asset_type=asset_type)
+    db.execute(
+        "UPDATE core.security SET company_name = %s, is_etf = %s"
+        " WHERE security_id = %s",
+        (name, asset_type == "etf", sid),
+    )
+    return sid
+
+
+@pytest.mark.integration
+def test_export_passes_a_funds_family_as_its_peer_group(db, fake_dorq):
+    """DE-25 (#274): on 2026-11-19 13 ProShares ETFs split with no split row, and
+    dorq judged each alone. Their family is ``peer_group``, counted over the whole
+    security master, so a backfill pass of one names it too."""
+    days = _sessions(db)
+    family = [_fund(db, f"DQPS{i}", f"ProShares Ultra Thing {i}") for i in range(3)]
+    lone = _fund(db, "DQRH", "Roundhill Something ETF")
+    eq = _mk(db, "DQPSEQ")
+    for i, sid in enumerate([*family, lone, eq]):
+        _walk(db, sid, days[:30], seed=i + 1)
+    settings = dorq.DorqSettings(path=str(fake_dorq))
+    dorq.run_dorq(db, settings, "NASDAQ", dorq.Window(as_of=days[29]))
+    meta = (fake_dorq.parent / "meta.csv").read_text().splitlines()
+    for sid in family:
+        assert f"{sid},etf,false,NASDAQ,proshares" in meta
+    assert f"{lone},etf,false,NASDAQ," in meta
+    assert f"{eq},equity,false,NASDAQ," in meta
+
+    dorq.run_dorq(
+        db, settings, "NASDAQ", dorq.Window(as_of=days[29]), security_ids=[family[0]]
+    )
+    meta = (fake_dorq.parent / "meta.csv").read_text().splitlines()
+    assert meta[1:] == [f"{family[0]},etf,false,NASDAQ,proshares"]
+
+
+@pytest.mark.integration
+def test_export_passes_the_market_reference(db, fake_dorq, monkeypatch, caplog):
+    """DE-25: SPY's raw bars go to dorq as --market, so it judges moves net of the
+    market; ``[dq] dorq_market`` names another, or none."""
+    import dataclasses
+
+    days = _sessions(db)
+    spy = _fund(db, "SPY", "SPDR S&P 500 ETF Trust")
+    eq = _mk(db, "DQMKEQ")
+    _walk(db, spy, days[:30], start=400.0)
+    _walk(db, eq, days[:30], seed=2)
+    settings = dorq.DorqSettings(path=str(fake_dorq))
+    dorq.run_dorq(
+        db, settings, "NASDAQ", dorq.Window(as_of=days[29]), security_ids=[eq]
+    )
+    here = fake_dorq.parent
+    args = (here / "args.txt").read_text().splitlines()
+    assert "--market" in args
+    market = (here / "market.csv").read_text().splitlines()
+    assert market[0] == "security_id,trade_date,open,high,low,close,volume"
+    assert len(market) == 31 and {m.split(",")[0] for m in market[1:]} == {str(spy)}
+
+    dorq.run_dorq(
+        db,
+        dataclasses.replace(settings, market=""),
+        "NASDAQ",
+        dorq.Window(as_of=days[29]),
+    )
+    assert "--market" not in (here / "args.txt").read_text().splitlines()
+
+    monkeypatch.setattr(dorq.logger, "propagate", True)
+    with caplog.at_level("WARNING"):
+        dorq.run_dorq(
+            db,
+            dataclasses.replace(settings, market="NOSUCH"),
+            "NASDAQ",
+            dorq.Window(as_of=days[29]),
+        )
+    assert "NOSUCH" in caplog.text
+    assert "--market" not in (here / "args.txt").read_text().splitlines()
 
 
 @pytest.mark.integration
@@ -743,6 +863,29 @@ def test_real_dorq_finds_a_bad_print_and_is_deterministic(db, tmp_path):
     assert [r["check_name"] for r in hits] == ["dorq_bad_print"]
     assert dorq.ingest(db, a.records)["dorq_bad_print"] >= 1
     assert dorq.ingest(db, a.records) == {}
+
+
+@real_dorq
+@pytest.mark.integration
+def test_real_dorq_reports_a_family_split_as_one_cohort(db):
+    """DE-25: a family's split with no split row, as ProShares' 13 ETFs of
+    2026-11-19, is one DQ601 family cohort once fafnir passes ``peer_group``."""
+    days = _sessions(db)
+    family = [_fund(db, f"RDPS{i}", f"ProShares Ultra Thing {i}") for i in range(5)]
+    split_day = days[200]
+    for i, sid in enumerate(family):
+        rows_bad = {d: 0.5 for d in days if d >= split_day}
+        _walk(db, sid, days[:260], start=60.0 + 3 * i, seed=i + 11, bad=rows_bad)
+    settings = dorq.DorqSettings(path=REAL_DORQ, threads=1, market="")
+    out = dorq.run_dorq(db, settings, "NASDAQ", dorq.full_window(db, "NASDAQ"))
+    cohorts = [
+        r
+        for r in out.records
+        if r["check_name"] == "dorq_cohort_move"
+        and r["record_key"]["trade_date"] == split_day.isoformat()
+    ]
+    assert len(cohorts) == 1, [r["check_name"] for r in out.records]
+    assert "proshares" in json.dumps(cohorts[0]["detail"])
 
 
 @real_dorq
