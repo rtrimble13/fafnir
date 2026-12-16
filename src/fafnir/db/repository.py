@@ -1486,6 +1486,54 @@ def compare_securities(db: Database, *, survivor_id: int, victim_id: int) -> Mer
     )
 
 
+#: The ``ops.ingestion_run`` endpoint (source ``operator``) of the record a merge
+#: that moves bars leaves (:func:`record_bars_merged`).
+MERGE_BARS_ENDPOINT = "security-merge-bars"
+
+
+def record_bars_merged(
+    db: Database,
+    *,
+    survivor_id: int,
+    victim_id: int,
+    bars: int,
+    first_date: Optional[date],
+) -> int:
+    """Record that a merge moved ``bars`` of ``victim_id``'s bars, from
+    ``first_date``, onto ``survivor_id``: an ``ops.ingestion_run`` row (source
+    ``operator``, endpoint :data:`MERGE_BARS_ENDPOINT`), written in the merge's own
+    transaction, so it stands or falls with it.
+
+    The moved bars keep their ``loaded_at`` and ``ingestion_run_id``, which say when
+    and by which load they were fetched. That leaves the merge itself undated, and
+    dorq's nightly history pass (:func:`fafnir.dq.dorq.rewritten`) reads this row to
+    judge the survivor's history again. Returns the run's id."""
+    return int(
+        db.fetchval(
+            """
+            INSERT INTO ops.ingestion_run
+                (source, endpoint, params, window_from, rows_inserted, status,
+                 started_at, finished_at)
+            VALUES ('operator', %s, %s::jsonb, %s, %s, 'success', now(), now())
+            RETURNING ingestion_run_id
+            """,
+            (
+                MERGE_BARS_ENDPOINT,
+                json.dumps(
+                    {
+                        "survivor_id": survivor_id,
+                        "victim_id": victim_id,
+                        "bars": bars,
+                        "first_date": first_date.isoformat() if first_date else None,
+                    }
+                ),
+                first_date,
+                bars,
+            ),
+        )
+    )
+
+
 class MergeReport(NamedTuple):
     """What a completed merge actually moved."""
 
@@ -1554,6 +1602,18 @@ def merge_security(
     # rows hold keeps the survivor's copy, and the guard has already established
     # the two copies say the same thing.
     only = "" if victim_dates is None else "AND trade_date = ANY(%s)"
+    dates_arg = () if victim_dates is None else (list(victim_dates),)
+    # The first session the survivor gains, for the record below.
+    first_moved = db.fetchval(
+        f"""
+        SELECT min(v.trade_date) FROM core.daily_price v
+         WHERE v.security_id = %s {only.replace("trade_date", "v.trade_date")}
+           AND NOT EXISTS (SELECT 1 FROM core.daily_price s
+                            WHERE s.security_id = %s
+                              AND s.trade_date = v.trade_date)
+        """,
+        (victim_id,) + dates_arg + (survivor_id,),
+    )
     bars_moved = db.execute(
         f"""
         INSERT INTO core.daily_price
@@ -1564,10 +1624,17 @@ def merge_security(
           FROM core.daily_price WHERE security_id = %s {only}
         ON CONFLICT (security_id, trade_date) DO NOTHING
         """,
-        (survivor_id, victim_id)
-        + (() if victim_dates is None else (list(victim_dates),)),
+        (survivor_id, victim_id) + dates_arg,
     )
     db.execute("DELETE FROM core.daily_price WHERE security_id = %s", (victim_id,))
+    if bars_moved:
+        record_bars_merged(
+            db,
+            survivor_id=survivor_id,
+            victim_id=victim_id,
+            bars=bars_moved,
+            first_date=first_moved,
+        )
 
     actions_dropped = 0
     if actions_before is not None:

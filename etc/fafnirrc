@@ -161,8 +161,10 @@ default_output_type = "csv"
 # dorq_lookback_sessions = 260
 # dorq_threads = 0
 # A nightly run also judges the whole history of securities whose history before
-# its window is new (minted since the last run) or was rewritten by an operator
-# command. Above this many it skips that pass with a warning; use --full.
+# its window is new (minted since the last run) or was rewritten: an operator
+# command, a vendor correction, a merge, or a bar loaded again (loaded_at).
+# Above this many it judges this many, deliberate rewrites first, warns and
+# records the rest (params.backfill.left_out); use --full for them.
 # dorq_backfill_max = 500
 # dorq on the statements (doc/dorq.md#statements): with an engine that includes
 # dorq, `dq run` also judges the three statement tables' whole history, after the

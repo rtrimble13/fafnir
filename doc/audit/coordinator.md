@@ -34,7 +34,14 @@ The night must be **ordinary**:
 - its run's backfill pass took few securities (`params.backfill.securities` on the
   bars run; tens, not the 54 of 2026-12-01). A night after a repair day (a `vendor
   correct`, `vendor mint-*`, bulk `prices`/`actions` overrides) puts that day's
-  messiest histories in the frame and says little about an ordinary night;
+  messiest histories in the frame and says little about an ordinary night. From
+  fafnir 3.51.0 (DE-24) the pass also takes the securities whose older bars the
+  vendor revised that night (`params.backfill.reasons.loaded`), which every night
+  has. Read the repair-day test on `params.backfill.deliberate`, the securities
+  rewritten by an operator, a correction or a merge, or minted; a large `loaded`
+  count alone is the vendor's ordinary revision (73,392 bars on night 12-11, which
+  stayed ordinary). Whether such a night is ordinary is the operator's to rule on
+  the first cycle that meets one;
 - its run succeeded, recorded `fafnir_version`, and was not `--full`;
 - **the night's load finished.** `fafnir-dq` and the dorq shadow run on their own
   timers, so they judge a partial warehouse when `fafnir-daily` fails mid-load (night
@@ -63,6 +70,8 @@ The night must be **ordinary**:
 SELECT ingestion_run_id, endpoint, status, started_at,
        params->>'since' AS since, params->>'full' AS full,
        params->'backfill'->>'securities' AS backfilled,
+       params->'backfill'->>'deliberate' AS deliberate,
+       params->'backfill'->'reasons' AS reasons,
        params->>'dorq_version' AS dorq, params->>'fafnir_version' AS fafnir
   FROM ops.ingestion_run
  WHERE source = 'dorq' AND started_at > now() - interval '2 days'
