@@ -1186,12 +1186,49 @@ class PendingStatus:
         }
 
 
-def pending_status(dsn: str, *, today: Optional[date] = None) -> PendingStatus:
-    """The open pending targets, the resolved ones, and how many of the open ones
-    a rescoring run (``norn score --rescore-pending``) would now resolve."""
+def resolvable_targets(
+    dsn: str, *, today: Optional[date] = None, rows: Optional[list[dict]] = None
+) -> tuple[Optional[list[dict]], list[str], str]:
+    """The open pending targets whose delisting return ``duk factor specific`` now
+    serves: a ``return_imputed`` row with a return, dated after the target's
+    ``delisting_date`` (the last bar), as norn's scoring reads it (norn
+    ``universe.pending_inputs``). Returns them, the fu runs read, and a note; None
+    in place of the list when the read could not be made, never an empty list."""
     from duk.datasource.base import DataSourceError
     from duk.datasource.factors import factor_specific
 
+    if rows is None or today is None:
+        with Database(dsn) as db:
+            rows = repo.forecast_pending_targets(db) if rows is None else rows
+            today = today or db.fetchval("SELECT current_date")
+    if not rows:
+        return [], [], ""
+    start = min(r["delisting_date"] for r in rows) + timedelta(days=1)
+    try:
+        table, block = factor_specific(
+            dsn=dsn,
+            security_ids=sorted({r["security_id"] for r in rows}),
+            start_date=start,
+            end_date=max(today, start),
+            delisted_only=True,
+        )
+    except DataSourceError as exc:
+        return None, [], f"resolvable not known: {exc}"
+    imputed: dict[int, list[date]] = {}
+    for r in table.select(["security_id", "date", "total_return"]).to_pylist():
+        if r["total_return"] is not None:
+            imputed.setdefault(int(r["security_id"]), []).append(r["date"])
+    found = [
+        r
+        for r in rows
+        if any(d > r["delisting_date"] for d in imputed.get(r["security_id"], ()))
+    ]
+    return found, list(block.get("run_ids", [])), ""
+
+
+def pending_status(dsn: str, *, today: Optional[date] = None) -> PendingStatus:
+    """The open pending targets, the resolved ones, and how many of the open ones
+    a rescoring run (``norn score --rescore-pending``) would now resolve."""
     with Database(dsn) as db:
         rows = repo.forecast_pending_targets(db)
         resolved = repo.forecast_pending_resolved_count(db)
@@ -1208,28 +1245,12 @@ def pending_status(dsn: str, *, today: Optional[date] = None) -> PendingStatus:
     )
     if not rows:
         return status
-    start = min(r["delisting_date"] for r in rows) + timedelta(days=1)
-    try:
-        table, block = factor_specific(
-            dsn=dsn,
-            security_ids=sorted({r["security_id"] for r in rows}),
-            start_date=start,
-            end_date=max(today, start),
-            delisted_only=True,
-        )
-    except DataSourceError as exc:
-        status.note = f"resolvable not known: {exc}"
+    found, runs, note = resolvable_targets(dsn, today=today, rows=rows)
+    if found is None:
+        status.note = note
         return status
-    imputed: dict[int, list[date]] = {}
-    for r in table.select(["security_id", "date", "total_return"]).to_pylist():
-        if r["total_return"] is not None:
-            imputed.setdefault(int(r["security_id"]), []).append(r["date"])
-    status.resolvable = sum(
-        1
-        for r in rows
-        if any(d > r["delisting_date"] for d in imputed.get(r["security_id"], ()))
-    )
-    status.fu_run_ids = list(block.get("run_ids", []))
+    status.resolvable = len(found)
+    status.fu_run_ids = runs
     return status
 
 

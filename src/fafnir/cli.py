@@ -8515,6 +8515,7 @@ def _dq_run_bars(
             exchange_code=exchange,
             outlier_threshold=outlier_threshold,
             factor_store_dir=cfg.factor_store_dir,
+            forecast_store_dir=cfg.forecast_store_dir,
         )
         # Durable before dorq runs: a dorq failure must not cost the SQL flags.
         database.commit()

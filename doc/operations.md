@@ -3938,6 +3938,25 @@ a manifest; one fafnir never loaded is the operator's, whatever its age. The
 forecast nightly (VM-A12) will run this; until then it is safe to run by hand, and
 a dry look first is plain `verify`.
 
+### The stored forecast checks
+
+`fafnir dq run` runs nine checks on what readers get after promotion (ADR 0042
+§3-§4, VM-A10): `forecast_bounds`, `forecast_coverage`,
+`forecast_ewma_floor_boundary`, `forecast_store_register`, `forecast_run_gap`,
+`forecast_pending_resolvable`, `forecast_pending_age`, and the two interim checks
+for dorq's measured gaps, `forecast_stale_run` and `forecast_missing_session`, each
+tagged with the dorq issue that retires it. They flag and never block; the queue
+rows, their keys and their playbooks are in the data dictionary and the `fafnir-dba`
+skill's `dq-playbooks.md`. They judge the designated rows of every model version,
+whichever runs they come from, so a boundary between two runs is judged too (the
+loader sees one run). They read the store at `[forecast] store_dir`; the pending
+check reads fu's delisting returns through `duk factor specific`, and says so when it
+cannot (nothing is flagged on a guess). The forecast nightly (VM-A12) will run them
+scoped to its runs' origins (`dq.checks.run_forecast_checks(..., run_ids=...)`),
+because `fafnir-dq` has run by then. `dq recheck` closes `forecast_run_gap`,
+`forecast_pending_age` and `forecast_pending_resolvable`; the rest read files and
+close by `dq resolve` once the corrected run is loaded.
+
 ### `fafnir forecast promote` and `purge`
 
 Operator commands, each with `--dry-run` first and then `--yes`:

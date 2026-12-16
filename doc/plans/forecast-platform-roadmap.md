@@ -105,7 +105,7 @@ platform's R1–R16:
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the small tables open |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | A8.1 built (3.60.0) |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
-| VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | not started |
+| VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | in progress: the stored checks and the interim checks built (3.62.0, A10.1) |
 | VM-A11 | Backfill, fafnir side: pilot (G3), audit (G4), full history (G5) | VM-A8, VM-A9, VM-A10, VP1, G2 | RV1, RV2, RV3, RV16 | 0040, 0043 | not started |
 | VM-A12 | Daily automation, fafnir side: unit, script, summary, monitor, report, runbooks, skill | VM-A11's pilot | RV9, RV12 | 0043 | not started |
 | VM-A14 | Phase A handover, fafnir side: docs gate, data dictionary, traceability (G6) | all of the above | RV8, RV11 | — | not started |
@@ -1251,7 +1251,7 @@ access but `duk`; released, and the API restarted (issue
 
 ## VM-A10 — Output data quality
 
-**Status:** not started. **Scope.** The stored SQL checks, the two interim checks,
+**Status:** in progress: A10.1's checks built (3.62.0, #366); the dorq profile and issues (A10.2) next. **Scope.** The stored SQL checks, the two interim checks,
 the dorq forecast profile in its own namespace, and the five dorq issues filed.
 **Decision:** [ADR 0042](../adr/0042-forecast-data-quality.md). **RV-IDs:** RV15.
 **Depends on:** VM-A7.
@@ -1762,9 +1762,9 @@ Labels: `op-forecasts`, `milestone:VM-A9`, `owner:operator`. RV5. Implements: AD
 **A10.1 — The stored forecast checks and the two interim checks** ([#366](https://github.com/rtrimble13/fafnir/issues/366))
 Labels: `op-forecasts`, `milestone:VM-A10`. RV15. Implements: ADR 0042. Blocked
 by: A7.1.
-- [ ] `forecast_bounds`, `forecast_coverage`, `forecast_ewma_floor_boundary`, `forecast_store_register`, `forecast_run_gap`, `forecast_pending_resolvable`, `forecast_pending_age` as `detect_*`/`check_*` pairs, with catalogue rows and playbooks; runnable scoped to a night's runs and whole.
-- [ ] `forecast_stale_run` and `forecast_missing_session` with `retire_on` naming dorq issues D1 and D2.
-- [ ] Each trips on its fixture and passes on the clean fixture.
+- [x] `forecast_bounds`, `forecast_coverage`, `forecast_ewma_floor_boundary`, `forecast_store_register`, `forecast_run_gap`, `forecast_pending_resolvable`, `forecast_pending_age` as `detect_*`/`check_*` pairs, with catalogue rows and playbooks; runnable scoped to a night's runs and whole.
+- [x] `forecast_stale_run` and `forecast_missing_session` with `retire_on` naming dorq issues D1 and D2 (by title; their URLs once A10.2 files them).
+- [x] Each trips on its fixture and passes on the clean fixture.
 
 **A10.2 — The dorq forecast profile step and its namespace; file the five dorq issues** ([#367](https://github.com/rtrimble13/fafnir/issues/367))
 Labels: `op-forecasts`, `milestone:VM-A10`. RV15, RV14. Implements: ADR 0042.

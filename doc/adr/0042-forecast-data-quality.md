@@ -5,6 +5,12 @@
   (migration 0066): `duk panel dq-flags` / `panels.panel_dq_flags`, every flag on a
   bar in a range, open or since resolved, with `detected_at` and `resolved_at`, so
   norn applies "open at the origin" itself.
+- Status note (2026-12-16, #366): **§3's and §4's checks built** in fafnir 3.62.0
+  (`fafnir.forecast.stored`, `fafnir.dq.checks`), with `forecast_pending_resolvable`
+  and `forecast_pending_age` beside them. `forecast_stale_run` does not count a
+  GARCH-family value equal to its fit's ω (α = β = 0 holds ω while the shock term is
+  zero), which norn's golden run shows. The interim checks' `retire_on` names dorq
+  issues D1 and D2 by their draft titles until A10.2 files them.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q4 and Q4b)

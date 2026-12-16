@@ -65,6 +65,8 @@ and they are not interchangeable:
 | `rate_rejected` | `ingest rates` | `add_dq_flag_once` | the next load that reads that date, while FRED still sends the value | yes | no |
 | `factor_coverage`, `factor_estu_size`, `factor_standardization`, `factor_industry_constraint`, `factor_index_consistency`, `factor_return_outlier`, `factor_imputation_rate` | nightly `dq run` (a model's stored series, for the models whose runs loaded in the last 7 days); `factor load` (a loaded run's warnings) | `repo.write_factor_flags` (the open/accepted guards) | the next `dq run` within the 7 days, if the condition still holds | yes | **no**: they read Parquet files, not a query; close with `dq resolve` once the corrected run is loaded |
 | `factor_store_register`, `factor_run_gap` | nightly `dq run` | `repo.write_factor_flags` | every `dq run` while the condition holds | yes | no: `fafnir factor verify` is the re-check |
+| `forecast_bounds`, `forecast_coverage`, `forecast_ewma_floor_boundary`, `forecast_store_register`, `forecast_stale_run`, `forecast_missing_session` | nightly `dq run` (whole); the forecast nightly (its runs' origins, VM-A12) | `repo.write_forecast_flags` | every run while the condition holds | yes | **no**: they read Parquet files; close with `dq resolve` once the corrected run is loaded (`forecast verify` for the register) |
+| `forecast_run_gap`, `forecast_pending_age`, `forecast_pending_resolvable` | as above | `dq.checks` (`repo.write_forecast_flags` for the last) | every run while the condition holds | yes | yes |
 | `dividend_no_prior_close`, `dividend_exceeds_price`, `dividend_split_basis_suspect`, `adjustment_factor_extreme`, `adjustment_failed` | `adjust` | `add_dq_flag_once` | the next `adjust` of that security | yes | `dividend_no_prior_close` only |
 | `price_scale_collapse` | price loader | `add_dq_flag_once` | a re-read of that bar | yes | no |
 | `price_restatement_conflict` | nightly price load (not `--from`) | `add_dq_flag_once` | a nightly re-read of that date while the vendor still restates it beyond the guard. An explicit `ingest prices --from` re-fetch of the date **resolves it itself** | yes | no |
@@ -2164,6 +2166,31 @@ A session between the production model's first and last current session that no
 run covers: a missed night (the nightly computes from the last promoted session, so
 the next night normally fills it) or a range a purge or a manual delete took. Check
 `fafnir factor runs` around the date before anything else.
+
+## The `forecast_*` family — norn's forecasts as stored (VM-A10)
+
+Checks on what readers get after promotion: every model version's designated rows
+(ADR 0040 §4), across run boundaries, the store, and the pending register (ADR 0042
+§3-§4). They flag and never block. `fafnir dq run` runs them whole; the forecast
+nightly runs them scoped to its runs' origins. A flag over a series is one per check,
+model version (`name.version`), series and origin, with how many securities broke it
+and the first five in `detail.examples`; `security_id` is NULL on those. The pending
+ones name the target's security.
+
+The loader's structural checks (`forecast_finite`, `forecast_ewma_floor`, …) never
+become flags: an error refuses the load (exit 4).
+
+| Check | Severity | Closes by |
+|---|---|---|
+| `forecast_bounds` | `warn` | judgement: a real extreme (a distressed name at 300%) is `dq accept` with the evidence; a value out of scale is a run to recompute, then `dq resolve` |
+| `forecast_coverage` | `warn` | compare `detail.refused` and `fallbacks` with the night's summary: a real change of universe is `dq accept`; a broken input read is a run to recompute |
+| `forecast_ewma_floor_boundary` | `warn` | the previous origin's designated row is the suspect as much as this one: read both runs (`fafnir forecast runs`); a backfill designated over a live run's neighbour is the usual cause |
+| `forecast_store_register` | `error` | `fafnir forecast verify` (with `--repair` for an unfinished rename or staging left over), then `dq resolve` once it is clean |
+| `forecast_run_gap` | `warn` | load the missing origins (`norn backfill`, then `fafnir forecast load`); `dq recheck` closes it |
+| `forecast_pending_resolvable` | `warn` | run `norn score --rescore-pending` and load it; `dq recheck` closes it once the target is resolved |
+| `forecast_pending_age` | `info` | fu's delisting return is late: ask in fu; `dq recheck` closes it once a rescoring run resolves the target |
+| `forecast_stale_run` (interim) | `warn` | a series that did not update: read the inputs at those origins (a stale price is norn's own fallback, `stale_input`); retired when dorq ships issue D1 |
+| `forecast_missing_session` (interim) | `warn` | a security norn did not write while it traded: read the run's refusals for it; retired when dorq ships issue D2 |
 
 ## The `dorq_*` statements family — dorq's judgement of a statement
 
