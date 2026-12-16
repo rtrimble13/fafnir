@@ -35,7 +35,7 @@ The night must be **ordinary**:
   bars run; tens, not the 54 of 2026-12-01). A night after a repair day (a `vendor
   correct`, `vendor mint-*`, bulk `prices`/`actions` overrides) puts that day's
   messiest histories in the frame and says little about an ordinary night. From
-  fafnir 3.50.0 (DE-24) the pass also takes the securities whose older bars the
+  fafnir 3.51.0 (DE-24) the pass also takes the securities whose older bars the
   vendor revised that night (`params.backfill.reasons.loaded`), which every night
   has. Read the repair-day test on `params.backfill.deliberate`, the securities
   rewritten by an operator, a correction or a merge, or minted; a large `loaded`
