@@ -1,10 +1,14 @@
 # Factor platform: fafnir's roadmap
 
-- Status (2026-12-11): **built through M10's fafnir side; the backfill (M9) waits
-  for the M0b review.** Every milestone before M9 is built and released (3.13.0 to
+- Status (2026-12-16): **built through M10's fafnir side; the backfill (M9) waits
+  for the M0b sign-off.** Every milestone before M9 is built and released (3.13.0 to
   3.23.0). Treasury rates and the classification history are loaded and kept
-  current nightly. The industry map `ff49-v1` is loaded. The `factor` schema holds
-  no model and no run yet. Each milestone ends with a reviewed pull request and an
+  current nightly. The industry map `ff49-v1` is loaded (2026-12-11). `fu`'s
+  industry census (fu 0.14.0, on the host since 2026-12-13) passed the M0b coverage
+  gate on 2026-12-16: 335 of 335 month-ends from 1999, lowest 99.88%. Left for M0b:
+  nightly sessions 4 and 5 (2026-12-17 and 12-18) and the owner's sign-off. The
+  `factor` schema holds no model and no run yet. Each milestone ends with a
+  reviewed pull request and an
   update to the status column here.
 - Project: Operation Fafnir, the factor expansion. The whole project, across four
   repositories, is in the [master roadmap](operation-fafnir-master-roadmap.md).
@@ -80,16 +84,16 @@ The project's requirements, cited by ID in every milestone:
 
 | ID | Milestone | Depends on | R-IDs | Status |
 |---|---|---|---|---|
-| P1 | Host readiness (operator) | — | R11 | mostly done: 4 vCPU / 7.6 GiB, FRED and EDGAR reached from the host; the API/MCP service lags the installed release (restart); backup volume and root-disk headroom open |
+| P1 | Host readiness (operator) | — | R11 | done: 4 vCPU / 7.6 GiB; FRED and EDGAR reached from the host; backup volume 158 GB and data volume 157 GB (`/var/lib/fafnir` on `/mnt/fafnir-data` since 2026-12-11), root disk 47% used; the API service restarted after each release |
 | M0a | Treasury rates in fafnir | P1 | R1, R6, R10 | built 3.14.0; loaded, nightly (FRED through `dismal`) |
-| M0b | Point-in-time classification history | P1 | R1, R2, R6, R10 | built 3.17.0 (fixes to 3.33.1); backfill complete 2026-12-11; map `ff49-v1` loaded; review in progress |
+| M0b | Point-in-time classification history | P1 | R1, R2, R6, R10 | built 3.17.0 (fixes to 3.33.1); backfill complete 2026-12-11; map `ff49-v1` loaded; coverage gate passed 2026-12-16 (`fu industries census`, lowest 99.88%); 3 of 5 nightly sessions; sign-off open |
 | M2 | Factor schema foundations | — | R2, R3, R4, R6, R9 | built 3.13.0 (0049); applied; no model registered |
 | M3 | Bulk point-in-time panel reads | M0a, M0b | R5, R6, R7 | built 3.18.0 (`panel_bars` 3.23.0) |
 | M4b | The estimation universe's attributes (fafnir's half) | M0b, M3 | R1, R2, R6, R7, R11 | built 3.20.0 |
 | M6 | Loader, store and DQ checks | M2; the artifact contract from `fu` M5 | R2, R3, R4, R6, R11, R12 | built 3.19.0; not run on the host |
 | M7 | The duk factor API | M6 | R7, R10 | built 3.21.0; not run on the host |
 | M8 | Diagnostics storage (fafnir's part) | M6; `fu` M8 | R8 | built with M6 (`factor.diagnostic`, 3.19.0) |
-| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started: waits for the M0b sign-off, `fu` on the host and the store |
+| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started: waits for the M0b sign-off and the owner's approval of `fu`'s industry neighbour order (the industry map); `fu` is on the host (0.14.0, since 2026-12-13) |
 | M10 | Daily automation and the operations skill | M9 | R11, R15 | fafnir's side built 3.22.0; timer not installed |
 | M12 | Documentation and handover (fafnir's part) | all | R10, R13 | not started |
 
@@ -123,6 +127,9 @@ reports the installed version; `dismal fred data DTB3` returns rows on the host;
 ---
 
 ## M0a — Treasury rates in fafnir
+
+**Status: loaded and kept current nightly** (the table's M0a row). The 2026-12-02
+paragraph below is the build record.
 
 **Status (2026-12-02): built in v3.14.0, not yet loaded.** Migration 0050, the
 client, the loader, `duk yc -S db`, the `rates` read, the MCP tool, the three DQ
@@ -274,6 +281,14 @@ from the warehouse); `ingestion.md`; `operations.md` (first load, a missing key)
 
 ## M0b — Point-in-time classification history
 
+**Status (2026-12-16): the coverage gate passed.** `fu industries census` (fu 0.14.0,
+commit 67cea7a, model `us_equity_v1@1`) ran on the host from 2026-12-14 19:12 to
+2026-12-16 13:28 UTC: 335 month-ends, 1999-01 to 2026-11, none below 95% of the
+estimation universe's market cap classified, lowest 99.88% (2014-08-29), carried
+back at most 0.12%. It read French's file by the same sha256 as `ff49-v1`. Left:
+nightly sessions 4 and 5 on the company index (2026-12-17 and 12-18; 12-12, 12-15
+and 12-16 succeeded, runs 2018, 2050 and 2080) and the owner's sign-off.
+
 **Status (2026-12-11): loaded; the review is in progress.** The backfill read 1993 Q1
 to 2026 Q3 (run 1999, 2026-12-11). EDGAR's quarterly indexes for 2012 Q2 to Q4 are
 empty, and those quarters were read from the daily indexes (#402, run 2001). From
@@ -300,8 +315,9 @@ As built, where it departs from the plan below (each recorded in
   the SIC ranges are not typed in from memory. `ref.industry_map_version` records
   each version's file, sha256 and provenance (`published`, `grouped`, `draft`);
   `fafnir classification map load` reads French's `Siccodes49` file (or a CSV for
-  `fu`'s grouping). Loading the published file is an operator step before M9, and
-  the parser has not yet met it.
+  `fu`'s grouping). Loading the published file was an operator step before M9; it
+  was loaded on 2026-12-11 (`ff49-v1`, 5,054 codes, sha256 5d0c29b0…c24827f), and
+  the parser read it unchanged.
 - **No overlap is a deferred constraint trigger**, not an exclusion constraint
   (`btree_gist`; the warehouse runs no extension).
 - **`fn_classification_as_of` does not return `valid_to`.** The interval's end is
@@ -619,6 +635,10 @@ published model.
 
 ## M3 — Bulk point-in-time panel reads
 
+**Status (2026-12-16): read on the host by `fu`'s census** (2026-12-14 to 16, about
+7.6 minutes a month in all, at fafnir 3.42.1 with #429 and migrations 0063 to 0067).
+The exit-criteria timings with `scripts/time_panel_reads.py` are still open.
+
 **Status (2026-12-03): built in v3.18.0, not yet measured on the host.** Migration
 0053, `duk.datasource.panels` and `duk panel`. The factor is read per row through
 `mart.v_daily_price_adjusted`, not joined by range (migration 0020's rule on its
@@ -897,7 +917,8 @@ runbooks in operations.md, releasing.md's "Deploying fu", and the
 were built. The exit criteria (ten unattended sessions; an injected failure on a
 development host recovered by an agent following the skill) need the host and a
 production model, so they wait for M9. fu's side (the add-factor and retire-factor
-runbooks and skills) is not built.
+runbooks and skills) is built in fu 0.8.0. The `fafnir-factors` unit is not
+installed on the host (2026-12-16).
 
 **Deliverables.**
 

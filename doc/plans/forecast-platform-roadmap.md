@@ -1,8 +1,10 @@
 # Forecast platform: fafnir's roadmap
 
-- Status: **planning, awaiting G1; not started.** The decisions were approved at
-  G0 on 2026-12-06. Each milestone is built only after G1, ends with a reviewed
-  pull request, and updates the status column here.
+- Status (2026-12-16): **in build.** The decisions were approved at G0 on
+  2026-12-06; G1 passed on 2026-12-06 and G2 on 2026-12-07
+  ([master roadmap](operation-fafnir-forecasts-master-roadmap.md)). VM-A2, VM-A3 and
+  VM-A7 are built; see the milestone table. Each milestone ends with a reviewed pull
+  request and updates the status column here.
 - Project: Operation Fafnir — Forecasts. The whole project, across six
   repositories, is in the [master roadmap](operation-fafnir-forecasts-master-roadmap.md);
   its [Names](operation-fafnir-forecasts-master-roadmap.md#names) are binding here.
@@ -97,9 +99,9 @@ platform's R1–R16:
 
 | ID | Milestone (fafnir's part) | Depends on | RV-IDs | ADRs | Status |
 |---|---|---|---|---|---|
-| VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | not started |
-| VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); the host's migration (A2.3) open |
-| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); the host's timing and migrations (A3.2) open |
+| VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | in part (2026-12-16): backup volume 158 GB and data volume 157 GB (VP1.1, #354); `/opt/norn` and the `norn_app` role exist, no `norn` account yet (VP1.2, #355) |
+| VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); migration 0059 applied on the host 2026-12-09 (A2.3) |
+| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); migrations 0056 and 0066 applied on the host (2026-12-09, 12-14); the host's timing (A3.2) open |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the small tables open |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
@@ -129,7 +131,9 @@ free number when their pull requests open. Nothing merged is renumbered.
 
 ## VP1 — Host readiness
 
-**Status:** not started. **Scope.** Operator actions on the warehouse host that
+**Status (2026-12-16):** in part. The backup volume is 158 GB and the data volume
+157 GB (VP1.1, #354); `/opt/norn` and the `norn_app` database role exist, the `norn`
+account does not (VP1.2, #355). **Scope.** Operator actions on the warehouse host that
 VM-A11 assumes. None is code here. **Decisions:** [ADR 0038](../adr/0038-forecast-storage.md) (store on the data
 volume), [ADR 0043](../adr/0043-forecast-pipeline-operations.md) (capacity, units). **RV-IDs:** RV16. **Depends on:** nothing;
 the volumes must be grown before G5.
@@ -160,8 +164,8 @@ version.
 **Status:** the schema, grants and views built in fafnir 3.27.0 (migration 0059,
 A2.1); the contract (version 1) and `fafnir forecast registry sync` in 3.28.0
 (A2.2), with the expected derived horizons, VaR and ES in
-`doc/schemas/examples/forecast-horizons.example.json`. Open: the host's migration
-(A2.3). **Scope.** The `forecast` schema's tables, roles and
+`doc/schemas/examples/forecast-horizons.example.json`. Migration 0059 was applied
+on the host on 2026-12-09 17:28 (A2.3). **Scope.** The `forecast` schema's tables, roles and
 grants; the `mart.v_forecast_*` views; the store's layout and configuration; the
 manifest and registry JSON schemas (contract version 1); `fafnir forecast
 registry sync`. On a development database first. No data. **Decisions:** [ADR 0037](../adr/0037-forecast-platform.md)
@@ -673,8 +677,9 @@ fixed document equals a committed value (the cross-repository test's anchor).
 
 ## VM-A3 — panel_bars
 
-**Status:** built in fafnir 3.23.0 (migration 0056, A3.1); the host's migration
-and timing are A3.2. Measured locally on the factor platform's synthetic year (4
+**Status:** built in fafnir 3.23.0 (migration 0056, A3.1). The host's migration
+was applied on 2026-12-09 17:28; its timing on the host (A3.2) is still open.
+Measured locally on the factor platform's synthetic year (4
 cores; 5,300 securities, 1.34M bars a year in a 2.66M-bar table, 148k factor rows):
 one year of `panel_bars` for every security in 15–16 s, beside `panel_prices`'
 39–42 s on the same data. **Scope.** A bulk point-in-time read of adjusted OHLC
