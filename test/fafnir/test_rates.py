@@ -590,6 +590,60 @@ def test_a_missing_session_is_one_flag_per_stretch_and_a_bond_holiday_is_none(db
     assert result.stale == 1 and result.open_flags == 2
 
 
+#: MLK Day 1997 and the sessions around it. The NYSE traded on the 20th (seed.py's
+#: MLK_DAY_FIRST_CLOSED is 1998; migration 0041); the bond market did not.
+MLK_1997 = ["1997-01-16", "1997-01-17", "1997-01-20", "1997-01-21", "1997-01-22"]
+
+
+@pytest.fixture
+def mlk_1997_sessions(db):
+    """The NYSE sessions of MLK_1997 in a calendar that otherwise starts in 2023.
+    ``ref`` outlives a test, so the rows this adds are taken out after it."""
+    added = db.fetchall(
+        "INSERT INTO ref.trading_calendar (exchange_code, trade_date, is_open) "
+        "SELECT 'NYSE', d::date, true FROM unnest(%s::text[]) AS d "
+        "ON CONFLICT (exchange_code, trade_date) DO NOTHING RETURNING trade_date",
+        (MLK_1997,),
+    )
+    yield
+    db.execute(
+        "DELETE FROM ref.trading_calendar WHERE exchange_code = 'NYSE' "
+        "AND trade_date = ANY(%s)",
+        ([r["trade_date"] for r in added],),
+    )
+
+
+def test_mlk_day_before_1998_is_a_bond_holiday_and_no_gap(db, mlk_1997_sessions):
+    """#318: FRED has no rate for MLK Day 1990-97, when the NYSE was open."""
+    _observe(
+        db,
+        "DGS10",
+        [(d, "6.4") for d in MLK_1997 if d != "1997-01-20"],
+    )
+    assert checks.check_rate_gap(db) == 0
+    # The day is still a gap when it is not MLK Day: drop the Tuesday as well.
+    db.execute("DELETE FROM core.economic_observation WHERE obs_date = '1997-01-21'")
+    assert checks.check_rate_gap(db) == 1
+    (flag,) = _flags(db, "rate_gap")
+    assert flag["record_key"] == {
+        "series_code": "DGS10",
+        "from": "1997-01-21",
+        "to": "1997-01-21",
+    }
+
+
+def test_every_bond_holiday_is_in_both_the_gap_and_the_stale_session_count():
+    """rate_gap and rate_stale count the same sessions: NYSE days that are no
+    bond-market holiday (#318)."""
+    assert set(checks.RATE_BOND_HOLIDAYS) == {
+        "mlk_day",
+        "columbus_day",
+        "veterans_day",
+    }
+    for detect in (checks.detect_rate_gap, checks.detect_rate_stale):
+        assert checks.RATE_BOND_HOLIDAY_SQL.format(d="trade_date") in detect()
+
+
 def test_a_rate_outside_the_band_or_a_jump_is_flagged_once(db):
     _observe(
         db,

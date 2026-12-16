@@ -1907,8 +1907,8 @@ fafnir dq run                                 # rate_gap, rate_out_of_range, rat
 
 Expect some `rate_gap` flags from the history: an `info` flag for each stretch of
 years the source did not publish a tenor, and a `warn` for each day the bond market
-closed and the stock market did not, other than Columbus Day and Veterans Day
-(which the check knows). Accept those with the reason
+closed and the stock market did not, other than Columbus Day, Veterans Day and
+MLK Day 1990–97 (which the check knows: `checks.RATE_BOND_HOLIDAYS`). Accept those with the reason
 ([playbook](../.claude/skills/fafnir-dba/references/dq-playbooks.md#rate_gap--sessions-with-no-rate)).
 
 ### Every night
