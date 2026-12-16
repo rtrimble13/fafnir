@@ -749,6 +749,43 @@ Count them against dorq, but do not repair anything for them:
 The cutover waits for the release that fixes both, and its 20 shadow sessions
 start after it. The fafnir-dba skill's playbooks say how to work each one.
 
+### Pruning the shadow directory
+
+Nothing removes a shadow night: one file a night for bars, one under `statements/`,
+and on the host the statements nights up to 2026-11-25 are about 660 MB each (#331).
+They are the audit's evidence, so they are not simply deleted. `dq shadow-prune`
+says which nights nothing needs and, only with `--delete`, removes them:
+
+```bash
+fafnir dq shadow-prune                                      # the plan; deletes nothing
+fafnir dq shadow-prune --domain statements --before 2026-11-27
+fafnir dq shadow-prune --domain statements --before 2026-11-27 --delete
+fafnir dq shadow-prune --json
+```
+
+Per domain it keeps:
+
+- **every audit cycle's night** (`ops.dq_audit_cycle`, withdrawn cycles too), matched
+  by the file the cycle names or else by its night, so a cycle can be compared,
+  pooled and sampled again;
+- **the night before each of those**, because `dq compare` counts a night's new
+  flags against the newest file dated before it;
+- **the newest nights**, 14 by default (`--keep-recent`): the morning report and
+  `dq compare` read the newest, and the next cycle will draw a recent one;
+- every **`--keep`** night (one compared by hand, say), and with **`--before`**
+  every night on or after that date.
+
+Only files named `<YYYY-MM-DD>.jsonl` are nights. `labels.jsonl`, a `.tmp` a run
+left and a `.gz` are listed as `not a night` and never deleted. The plan names a
+cycle whose night is no longer on disk. The indicators' directory is not covered.
+
+A deleted night cannot be compared or sampled again, so read the plan first, and run
+it as the user that owns the files. When shadow ends for a domain, run it with
+`--keep-recent 0`, check the kept list, delete, and record the kept nights in
+`doc/plans/dorq-efficacy.md` (#331's closeout). Until then, removing the old large
+statements nights no cycle used is optional: since 2026-12-11 the directory is on
+the data volume.
+
 ## Labels
 
 ```bash
