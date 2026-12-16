@@ -52,6 +52,8 @@ from fafnir.forecast import checks as fchecks
 from fafnir.forecast.artifact import (
     KEY_COLUMNS,
     MODEL_DATASETS,
+    OTHER_COLUMNS,
+    SMALL_DATASETS,
     Artifact,
     ArtifactInvalid,
     open_artifact,
@@ -129,6 +131,8 @@ class LoadResult:
     superseded: list[str] = field(default_factory=list)
     published: int = 0
     ingestion_run_id: Optional[int] = None
+    purpose: Optional[str] = None
+    scoring: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
@@ -148,6 +152,8 @@ class LoadResult:
             "superseded": self.superseded,
             "published": self.published,
             "ingestion_run_id": self.ingestion_run_id,
+            "purpose": self.purpose,
+            "scoring": self.scoring,
         }
 
 
@@ -163,6 +169,13 @@ class _Context:
     series: list[str]
     ewma_series: list[str]
     ewma_lambda: Optional[float]
+    #: Series codes a small table may name, with their ids: the model's, or for
+    #: the realized set the registered realized series.
+    series_ids: dict[str, int] = field(default_factory=dict)
+    #: ``(level, entity_code) -> entity_id`` for the codes the small tables name.
+    entities: dict[tuple[str, str], int] = field(default_factory=dict)
+    #: The small tables, read once (a few thousand rows a run).
+    small: dict[str, Any] = field(default_factory=dict)
 
 
 def _distinct(path: Path, column: str) -> set:
@@ -195,7 +208,14 @@ def _validate_registry(db: Database, art: Artifact) -> _Context:
                         f"{out.path}: column {name!r} is not a registered realized "
                         "series (norn registry export, fafnir forecast registry sync)"
                     )
-        ctx = _Context(None, None, [], [], None)
+        ctx = _Context(
+            None,
+            None,
+            [],
+            [],
+            None,
+            series_ids={c: r["series_id"] for c, r in known.items()},
+        )
     else:
         label = art.label
         row = repo.forecast_model_by_label(db, model["name"], model["version"])
@@ -233,18 +253,125 @@ def _validate_registry(db: Database, art: Artifact) -> _Context:
             codes,
             [s["code"] for s in series if s["method"] == "ewma"],
             fchecks.ewma_lambda(row["config"]),
+            series_ids={s["code"]: s["series_id"] for s in series},
         )
+        _validate_scored_runs(db, art)
 
     securities: set[int] = set()
     for out in art.outputs:
-        securities |= _distinct(out.abspath, "security_id")
+        if "security_id" in out.column_names:
+            securities |= _distinct(out.abspath, "security_id")
     unknown = sorted(securities - repo.existing_security_ids(db, sorted(securities)))
     if unknown:
         raise ArtifactInvalid(
             f"{len(unknown)} security_id(s) that are not in core.security, "
             f"first {unknown[0]}"
         )
+    _validate_small_tables(db, art, ctx)
     return ctx
+
+
+def _validate_scored_runs(db: Database, art: Artifact) -> None:
+    """Each run a score run names (``norn_run``) is loaded, from the manifest it
+    names, and is a run of the score run's model; its provenance is the one it
+    was scored as, unless the loaded run is mixed (contract 1's amendment of
+    2026-12-16; norn invariant 6)."""
+    named = [i for i in art.manifest["inputs"] if i.get("read") == "norn_run"]
+    loaded = repo.forecast_scored_runs(db, [r["run_id"] for r in named])
+    model = art.manifest["model"]
+    mine = (model["name"], model["version"], model["config_hash"])
+    for r in named:
+        where = f"inputs: norn_run {r['run_id']}"
+        row = loaded.get(r["run_id"])
+        if row is None:
+            raise ArtifactInvalid(
+                f"{where} is not loaded: load the runs a score run scored before it"
+            )
+        if row["artifact_sha256"] != r["manifest_sha256"]:
+            raise ArtifactInvalid(
+                f"{where}: manifest sha256 {r['manifest_sha256']} is not the loaded "
+                f"run's {row['artifact_sha256']}"
+            )
+        theirs = (r["model"]["name"], r["model"]["version"], r["model"]["config_hash"])
+        if theirs != (row["name"], row["version"], row["config_hash"]):
+            raise ArtifactInvalid(
+                f"{where}: model {theirs[0]}@{theirs[1]} ({theirs[2][:12]}) is not "
+                f"the loaded run's {row['name']}@{row['version']}"
+            )
+        if theirs != mine:
+            raise ArtifactInvalid(
+                f"{where}: a run of {theirs[0]}@{theirs[1]}, not of this run's model "
+                f"{mine[0]}@{mine[1]}"
+            )
+        if row["provenance"] != "mixed" and row["provenance"] != r["provenance"]:
+            raise ArtifactInvalid(
+                f"{where}: scored as {r['provenance']}, but the run is stored "
+                f"{row['provenance']}"
+            )
+
+
+#: The levels a small table's row may name an entity of, and those it may not yet.
+ENTITY_LEVELS = ("security", "aggregate", "asset_class")
+
+
+def _validate_small_tables(db: Database, art: Artifact, ctx: _Context) -> None:
+    """Read the small tables once; every series code they name is one of the
+    model's (or a registered realized series), and every entity code an
+    aggregate, asset class or security fafnir holds. A factor-level row waits on
+    Phase B (VM-B1)."""
+    import pyarrow.parquet as pq
+
+    for o in art.outputs:
+        if o.dataset in SMALL_DATASETS:
+            ctx.small[o.dataset] = pq.read_table(o.abspath)
+    whose = ctx.label or "the realized set"
+    wanted: dict[str, set[str]] = {}
+    for dataset in ("aggregate_target", "accuracy", "diagnostic"):
+        table = ctx.small.get(dataset)
+        if table is None:
+            continue
+        if "series_code" in table.column_names:
+            codes = {c for c in table.column("series_code").to_pylist() if c}
+            unknown = sorted(codes - set(ctx.series_ids))
+            if unknown:
+                raise ArtifactInvalid(
+                    f"{dataset}.parquet: series {unknown[0]!r} is not one of "
+                    f"{whose}'s"
+                )
+        levels = table.column("level").to_pylist()
+        entities = table.column("entity_code").to_pylist()
+        allowed = (
+            ("aggregate", "asset_class")
+            if dataset == "aggregate_target"
+            else (ENTITY_LEVELS)
+        )
+        for level, code in zip(levels, entities):
+            if level is not None and level not in allowed:
+                raise ArtifactInvalid(
+                    f"{dataset}.parquet: level {level!r} is not one this fafnir "
+                    f"loads ({', '.join(allowed)}); factor-level rows wait on VM-B1"
+                )
+            if code is None:
+                continue
+            if level is None:
+                raise ArtifactInvalid(
+                    f"{dataset}.parquet: entity {code!r} names no level"
+                )
+            wanted.setdefault(level, set()).add(code)
+    ctx.entities = repo.forecast_entity_ids(db, wanted)
+    missing = sorted(
+        (lvl, c)
+        for lvl, codes in wanted.items()
+        for c in codes
+        if (lvl, c) not in ctx.entities
+    )
+    if missing:
+        level, code = missing[0]
+        raise ArtifactInvalid(
+            f"{len(missing)} entity code(s) fafnir does not hold, first {level} "
+            f"{code!r} (an aggregate or asset class comes from norn registry export "
+            "and fafnir forecast registry sync)"
+        )
 
 
 def _validate_series_columns(art: Artifact, codes: set[str], label: str) -> None:
@@ -294,7 +421,7 @@ def run_checks(
     import pandas as pd
     import pyarrow.parquet as pq
 
-    primary = "security_realized" if ctx.model_id is None else "security_state"
+    primary = _primary(art, ctx)
     tally = fchecks.Tally()
     out: list[fchecks.Condition] = []
 
@@ -354,12 +481,114 @@ def run_checks(
         )
         tally.add(o.dataset, _frame(table), primary=primary)
 
+    pending_keys = []
+    for o in art.files("security_target"):
+        table = pq.read_table(o.abspath)
+        out += fchecks.check_finite(
+            table, path=o.path, key_columns=KEY_COLUMNS[o.dataset]
+        )
+        frame = _frame(table)
+        out += fchecks.check_targets(frame, path=o.path)
+        out += _check_unique(frame, o.dataset, o.path)
+        tally.add(o.dataset, frame, primary=primary)
+        on = frame["pending"].fillna(False).astype(bool)
+        pending_keys.append(frame.loc[on, list(PENDING_KEY)])
+
+    for dataset, table in sorted(ctx.small.items()):
+        path = f"{dataset}.parquet"
+        out += fchecks.check_finite(table, path=path, key_columns=KEY_COLUMNS[dataset])
+        frame = _frame(table)
+        out += _check_unique(frame, dataset, path)
+        if dataset == "aggregate_target":
+            out += fchecks.check_targets(frame, path=path)
+            tally.add(dataset, frame, primary=primary)
+        elif dataset == "accuracy":
+            out += fchecks.check_accuracy(frame, path=path)
+    if pending_keys or "pending_target" in ctx.small:
+        targets = (
+            pd.concat(pending_keys)
+            if pending_keys
+            else pd.DataFrame(columns=list(PENDING_KEY))
+        )
+        register = (
+            _frame(ctx.small["pending_target"])
+            if "pending_target" in ctx.small
+            else pd.DataFrame(columns=list(PENDING_KEY))
+        )
+        out += fchecks.check_pending_register(
+            targets, register, path="pending_target.parquet"
+        )
+
     out += fchecks.check_manifest_rows(art.manifest, tally, primary=primary)
     return out, tally
 
 
+#: A security target's key, and the pending register's.
+PENDING_KEY = ("security_id", "origin_date", "horizon_sessions")
+
+#: The key a scoring output's rows are unique on (norn's datasets.py), the
+#: register's and the tables' keys.
+UNIQUE_KEY = {
+    "security_target": PENDING_KEY,
+    "pending_target": PENDING_KEY,
+    "aggregate_target": ("level", "entity_code", "origin_date", "horizon_sessions"),
+    "accuracy": (
+        "series_code",
+        "horizon_sessions",
+        "level",
+        "entity_code",
+        "slice",
+        "origin_month",
+        "measure",
+        "provenance",
+    ),
+    "diagnostic": (
+        "series_code",
+        "origin_date",
+        "scope",
+        "name",
+        "level",
+        "entity_code",
+    ),
+}
+
+
+def _primary(art: Artifact, ctx: _Context) -> Optional[str]:
+    """The dataset whose rows per origin the manifest's universe counts: the
+    state (a model's compute run), the realized set, or a score run's targets. A
+    model's score run has none."""
+    if art.purpose is not None:
+        return None if ctx.model_id is not None else "security_target"
+    return "security_realized" if ctx.model_id is None else "security_state"
+
+
+def _check_unique(frame, dataset: str, path: str) -> list[fchecks.Condition]:
+    """Rows unique on the dataset's key, nulls equal: a table's natural key, and
+    a duplicate would make the load's replacement ambiguous."""
+    key = list(UNIQUE_KEY.get(dataset, ()))
+    if not key:
+        return []
+    dup = frame[frame.duplicated(subset=key, keep=False)]
+    if not len(dup):
+        return []
+    return [
+        fchecks.Condition(
+            (
+                "forecast_accuracy"
+                if dataset in ("accuracy", "diagnostic")
+                else "forecast_targets"
+            ),
+            "error",
+            {"path": path, "rule": f"rows are unique on {', '.join(key)}"},
+            {"rows": len(dup), "examples": fchecks._examples(dup, key)},
+        )
+    ]
+
+
 def _not_checked(art: Artifact, ctx: _Context) -> dict:
     notes = dict(fchecks.NOT_CHECKED)
+    if art.purpose is not None:
+        notes.update(fchecks.NOT_CHECKED_SCORE)
     if ctx.model_id is not None and ctx.ewma_series and ctx.ewma_lambda is None:
         notes["forecast_ewma_floor"] = (
             f"model {ctx.label}'s configuration names no single ewma_lambda"
@@ -429,8 +658,12 @@ def _provenance(db, art: Artifact, promoted_at: datetime):
 # Promotion
 # ---------------------------------------------------------------------------
 def _store_files(art: Artifact, ctx: _Context) -> list[tuple[Any, str]]:
+    """The security-level files and their store paths; a small table is loaded
+    into its table, not stored."""
     out = []
     for o in art.outputs:
+        if o.dataset in SMALL_DATASETS:
+            continue
         if o.dataset in MODEL_DATASETS:
             out.append((o, model_path(o.dataset, ctx.model_id, o.year, o.basename)))
         else:
@@ -497,17 +730,181 @@ def _promote(
         }
         for o, rel in files
     ]
-    promoted = repo.promote_forecast_run(
-        db,
-        run=run,
-        model_id=ctx.model_id,
-        origins=per_origin,
-        partitions=partitions,
-    )
+    if art.purpose is not None:
+        promoted = repo.promote_forecast_score_run(
+            db,
+            run=run,
+            model_id=ctx.model_id,
+            purpose=art.purpose,
+            partitions=partitions,
+            **_score_rows(db, art, ctx),
+        )
+    else:
+        promoted = repo.promote_forecast_run(
+            db,
+            run=run,
+            model_id=ctx.model_id,
+            origins=per_origin,
+            partitions=partitions,
+            diagnostics=_diagnostic_rows(ctx),
+        )
     promoted["provenance"] = run["provenance"]
     promoted["per_origin"] = per_origin
     promoted["downgraded"] = downgraded
     return promoted
+
+
+def _rows(table, columns: tuple[str, ...]) -> list[dict]:
+    present = [c for c in columns if c in table.column_names]
+    rows = table.select(present).to_pylist()
+    for r in rows:
+        for c in columns:
+            r.setdefault(c, None)
+    return rows
+
+
+def _resolved(db, art: Artifact) -> list[tuple]:
+    """The registered pending keys this run's targets score: a non-pending
+    security target of a key the register holds open (ADR 0040 §8). Only the
+    securities with an open key are read from the files."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    files = art.files("security_target")
+    if not files:
+        return []
+    securities: set[int] = set()
+    lo, hi = min(o.date_from for o in files), max(o.date_to for o in files)
+    for o in files:
+        securities |= _distinct(o.abspath, "security_id")
+    open_keys = repo.forecast_open_pending(db, sorted(securities), lo, hi)
+    if not open_keys:
+        return []
+    wanted = pa.array(sorted({k[0] for k in open_keys}), pa.int64())
+    out = []
+    for o in files:
+        table = pq.read_table(o.abspath, columns=list(PENDING_KEY) + ["pending"])
+        table = table.filter(
+            pc.and_(
+                pc.is_in(table.column("security_id"), value_set=wanted),
+                pc.invert(table.column("pending")),
+            )
+        )
+        for r in table.select(list(PENDING_KEY)).to_pylist():
+            key = (r["security_id"], r["origin_date"], r["horizon_sessions"])
+            if key in open_keys:
+                out.append(key)
+    return sorted(out)
+
+
+def _score_rows(db, art: Artifact, ctx: _Context) -> dict:
+    """A score run's small tables as the rows
+    :func:`fafnir.db.repository.promote_forecast_score_run` takes, codes turned
+    into ids, and the pending keys its targets resolve."""
+    small = ctx.small
+
+    def entity(level, code):
+        return None if code is None else ctx.entities[(level, code)]
+
+    def series(code):
+        return None if code is None else ctx.series_ids[code]
+
+    pending = [
+        (
+            r["security_id"],
+            r["origin_date"],
+            r["horizon_sessions"],
+            r["delisting_date"],
+            r["reason"],
+        )
+        for r in (
+            _rows(small["pending_target"], KEY_COLUMNS["pending_target"])
+            if "pending_target" in small
+            else []
+        )
+    ]
+    aggregates = [
+        (
+            r["level"],
+            entity(r["level"], r["entity_code"]),
+            r["origin_date"],
+            r["horizon_sessions"],
+            r["matured_on"],
+            r["realized_log_return"],
+            r["realized_variance"],
+            r["pending"],
+            r["pending_reason"],
+            r["n_members"],
+            r["n_members_pending"],
+        )
+        for r in (
+            _rows(
+                small["aggregate_target"],
+                KEY_COLUMNS["aggregate_target"] + OTHER_COLUMNS["aggregate_target"],
+            )
+            if "aggregate_target" in small
+            else []
+        )
+    ]
+    accuracy = [
+        (
+            series(r["series_code"]),
+            r["horizon_sessions"],
+            r["level"],
+            entity(r["level"], r["entity_code"]),
+            r["slice"],
+            r["origin_month"],
+            r["measure"],
+            r["provenance"],
+            r["value"],
+            r["n"],
+            r["n_pending"],
+            r["n_refused"],
+            r["n_flagged_input"],
+            r["complete_through"],
+        )
+        for r in (
+            _rows(
+                small["accuracy"], KEY_COLUMNS["accuracy"] + OTHER_COLUMNS["accuracy"]
+            )
+            if "accuracy" in small
+            else []
+        )
+    ]
+    return {
+        "pending": pending,
+        "resolved": _resolved(db, art),
+        "aggregate_targets": aggregates,
+        "accuracy": accuracy,
+        "diagnostics": _diagnostic_rows(ctx),
+    }
+
+
+def _diagnostic_rows(ctx: _Context) -> list[tuple]:
+    """A run's diagnostics as ``forecast.diagnostic`` rows (series_id, origin_date,
+    scope, name, level, entity_id, value, threshold, breached)."""
+    if "diagnostic" not in ctx.small:
+        return []
+    columns = KEY_COLUMNS["diagnostic"] + OTHER_COLUMNS["diagnostic"]
+    return [
+        (
+            None if r["series_code"] is None else ctx.series_ids[r["series_code"]],
+            r["origin_date"],
+            r["scope"],
+            r["name"],
+            r["level"],
+            (
+                None
+                if r["entity_code"] is None
+                else ctx.entities[(r["level"], r["entity_code"])]
+            ),
+            r["value"],
+            r["threshold"],
+            r["breached"],
+        )
+        for r in _rows(ctx.small["diagnostic"], columns)
+    ]
 
 
 def _origin_counts(per_origin: list[tuple[date, str]]) -> dict:
@@ -541,6 +938,35 @@ def _downgrade_note(downgraded: list[date]) -> str:
     )
 
 
+def _score_message(art: Artifact, result: LoadResult) -> str:
+    sc = result.scoring
+    acc = sc["accuracy"]
+    parts = [
+        f"loaded {art.purpose} run {art.run_id} ({result.model}, {art.run_type}): "
+        "a score run is designated for no origin"
+    ]
+    if art.model is None:
+        parts.append(
+            f"{result.published} target file(s) published; "
+            f"{sc['pending_registered']} pending target(s) registered, "
+            f"{sc['pending_resolved']} resolved"
+        )
+        if sc["aggregate_target"]:
+            parts.append(f"{sc['aggregate_target']} aggregate target(s) stored")
+        if sc["retired"]:
+            parts.append(f"{len(sc['retired'])} earlier target file(s) retired")
+    else:
+        parts.append(
+            f"accuracy {acc['inserted']} new, {acc['replaced']} replaced"
+            + (f", {acc['kept']} kept (computed later)" if acc["kept"] else "")
+        )
+    if sc["diagnostic"]:
+        parts.append(f"{sc['diagnostic']} diagnostic(s), {sc['breached']} breached")
+    if result.superseded:
+        parts.append(f"superseded {', '.join(result.superseded)}")
+    return "; ".join(parts)
+
+
 def load_artifact(
     dsn: str,
     store: Store,
@@ -564,6 +990,7 @@ def load_artifact(
         run_id=art.run_id,
         model=art.label or "realized",
         run_type=art.run_type,
+        purpose=art.purpose,
     )
 
     with Database(dsn) as db:
@@ -658,6 +1085,19 @@ def load_artifact(
                     "replaced": promoted["replaced"],
                 }
                 result.superseded = promoted["superseded"]
+                if art.purpose is not None:
+                    result.scoring = {
+                        k: promoted["counts"][k]
+                        for k in (
+                            "pending_registered",
+                            "pending_resolved",
+                            "aggregate_target",
+                            "accuracy",
+                            "diagnostic",
+                            "breached",
+                        )
+                    }
+                    result.scoring["retired"] = promoted["retired"]
                 for o, rel in files:
                     if store.publish(art.run_id, rel, o.sha256) == "published":
                         result.published += 1
@@ -686,6 +1126,9 @@ def load_artifact(
             return result
         db.commit()
     result.status, result.exit_code = "loaded", EXIT_OK
+    if art.purpose is not None:
+        result.message = _score_message(art, result)
+        return result
     designated = result.counts.get("designated", 0)
     result.message = (
         f"loaded run {art.run_id} ({result.model}, {art.run_type}): "
@@ -704,6 +1147,90 @@ def load_artifact(
         + _downgrade_note(result.downgraded)
     )
     return result
+
+
+# ---------------------------------------------------------------------------
+# The pending register (ADR 0040 §8)
+# ---------------------------------------------------------------------------
+@dataclass
+class PendingStatus:
+    """The pending register as ``fafnir forecast status`` reports it.
+
+    ``resolvable`` counts the open pending targets whose delisting return ``duk
+    factor specific`` now serves: a ``return_imputed`` row with a return, dated
+    after the target's ``delisting_date`` (the last bar), as norn's scoring reads
+    it (norn ``universe.pending_inputs``). None when the read could not be made
+    (no production factor model, no factor store), with the reason in ``note``:
+    never a zero in place of a count.
+    """
+
+    pending: int
+    resolved: int
+    resolvable: Optional[int]
+    by_reason: dict
+    oldest_delisting: Optional[date]
+    fu_run_ids: list[str] = field(default_factory=list)
+    note: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "pending": self.pending,
+            "resolved": self.resolved,
+            "resolvable": self.resolvable,
+            "by_reason": self.by_reason,
+            "oldest_delisting": (
+                None if self.oldest_delisting is None else str(self.oldest_delisting)
+            ),
+            "fu_run_ids": self.fu_run_ids,
+            "note": self.note,
+        }
+
+
+def pending_status(dsn: str, *, today: Optional[date] = None) -> PendingStatus:
+    """The open pending targets, the resolved ones, and how many of the open ones
+    a rescoring run (``norn score --rescore-pending``) would now resolve."""
+    from duk.datasource.base import DataSourceError
+    from duk.datasource.factors import factor_specific
+
+    with Database(dsn) as db:
+        rows = repo.forecast_pending_targets(db)
+        resolved = repo.forecast_pending_resolved_count(db)
+        today = today or db.fetchval("SELECT current_date")
+    by_reason: dict[str, int] = {}
+    for r in rows:
+        by_reason[r["reason"]] = by_reason.get(r["reason"], 0) + 1
+    status = PendingStatus(
+        pending=len(rows),
+        resolved=resolved,
+        resolvable=0 if not rows else None,
+        by_reason=dict(sorted(by_reason.items())),
+        oldest_delisting=min((r["delisting_date"] for r in rows), default=None),
+    )
+    if not rows:
+        return status
+    start = min(r["delisting_date"] for r in rows) + timedelta(days=1)
+    try:
+        table, block = factor_specific(
+            dsn=dsn,
+            security_ids=sorted({r["security_id"] for r in rows}),
+            start_date=start,
+            end_date=max(today, start),
+            delisted_only=True,
+        )
+    except DataSourceError as exc:
+        status.note = f"resolvable not known: {exc}"
+        return status
+    imputed: dict[int, list[date]] = {}
+    for r in table.select(["security_id", "date", "total_return"]).to_pylist():
+        if r["total_return"] is not None:
+            imputed.setdefault(int(r["security_id"]), []).append(r["date"])
+    status.resolvable = sum(
+        1
+        for r in rows
+        if any(d > r["delisting_date"] for d in imputed.get(r["security_id"], ()))
+    )
+    status.fu_run_ids = list(block.get("run_ids", []))
+    return status
 
 
 # ---------------------------------------------------------------------------

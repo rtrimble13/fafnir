@@ -49,6 +49,8 @@ CHECKS = (
     "forecast_term_structure",
     "forecast_covariance_psd",
     "forecast_ewma_floor",
+    "forecast_targets",
+    "forecast_accuracy",
 )
 
 #: A stored variance column of a security_state file: ``<series>__var_h<N>``.
@@ -78,9 +80,25 @@ NOT_CHECKED = {
     ),
     "small tables": (
         "the CMA bands and the covariance check run once the small tables load "
-        "(the security-level files load now)"
+        "(the security-level files, targets, accuracy and diagnostics load now)"
     ),
 }
+
+#: What a score run's checks leave unverified, beside NOT_CHECKED.
+NOT_CHECKED_SCORE = {
+    "forecast_manifest_rows (score)": (
+        "a model's score run holds no security-level file, so its counts.universe "
+        "is stored as norn states it; its targets run's universe is checked"
+    ),
+    "forecast_accuracy": (
+        "an accuracy value against the targets and forecasts it summarizes: "
+        "recomputing it is norn's (norn run reproduce)"
+    ),
+}
+
+#: The accuracy rows' provenance: live and backfilled are never pooled (ADR 0040
+#: §6); ``any`` is a read's, stated as such.
+ACCURACY_PROVENANCE = ("live", "backfilled", "any")
 
 
 @dataclass(frozen=True)
@@ -596,14 +614,33 @@ class Tally:
     nonconverged: int = 0
     fallback: dict = field(default_factory=dict)
     refits_outside_run: int = 0
+    pending: dict = field(default_factory=dict)
 
-    def add(self, dataset: str, frame, *, primary: str, series: Iterable[str] = ()):
+    def add(
+        self,
+        dataset: str,
+        frame,
+        *,
+        primary: Optional[str],
+        series: Iterable[str] = (),
+    ):
         import pandas as pd
 
         if dataset == primary:
-            for d, n in frame.groupby("origin_date").size().items():
+            # A target file has a row per horizon: its universe is the securities.
+            by = frame.groupby("origin_date")
+            sizes = (
+                by["security_id"].nunique()
+                if dataset == "security_target"
+                else by.size()
+            )
+            for d, n in sizes.items():
                 day = pd.Timestamp(d).date()
                 self.per_origin[day] = self.per_origin.get(day, 0) + int(n)
+        if dataset in ("security_target", "aggregate_target"):
+            on = frame["pending"].fillna(False).astype(bool)
+            for reason, n in frame.loc[on, "pending_reason"].value_counts().items():
+                self.pending[reason] = self.pending.get(reason, 0) + int(n)
         if "input_dq" in frame.columns:
             self.input_dq_rows += int(
                 frame["input_dq"].fillna(False).astype(bool).sum()
@@ -632,23 +669,28 @@ class Tally:
             "fallback": dict(sorted(self.fallback.items())),
             "origins_with_rows": len(sizes),
             "refits_outside_run": self.refits_outside_run,
+            "pending": dict(sorted(self.pending.items())),
         }
 
 
 def check_manifest_rows(
-    manifest: dict, tally: Tally, *, primary: str
+    manifest: dict, tally: Tally, *, primary: Optional[str]
 ) -> list[Condition]:
     """The manifest's counts against the files: every origin has rows in the
     primary dataset; the universe's min and max, ``input_dq_rows``, ``fits``,
     ``nonconverged`` and ``fallback`` by reason are what the files hold. (Each
-    file's own row count is held to the manifest when the artifact is opened.)"""
+    file's own row count is held to the manifest when the artifact is opened.)
+
+    A score run's ``pending`` by reason is its targets' pending rows. A model's
+    score run (``primary`` None) holds no security-level file: its origins and
+    universe are not checked here."""
     out = []
     claimed = manifest["counts"]
     seen = tally.as_counts()
     missing = sorted(
         d
         for d in manifest["origins"]["dates"]
-        if date.fromisoformat(d) not in tally.per_origin
+        if primary is not None and date.fromisoformat(d) not in tally.per_origin
     )
     if missing:
         out.append(
@@ -671,9 +713,133 @@ def check_manifest_rows(
                 )
             )
 
-    compare("universe", claimed["universe"], seen["universe"])
+    if primary is not None:
+        compare("universe", claimed["universe"], seen["universe"])
+    if manifest.get("purpose") is not None:
+        compare("pending", dict(sorted(claimed["pending"].items())), seen["pending"])
     compare("input_dq_rows", claimed["input_dq_rows"], seen["input_dq_rows"])
     compare("fits", claimed["fits"], seen["fits"])
     compare("nonconverged", claimed["nonconverged"], seen["nonconverged"])
     compare("fallback", dict(sorted(claimed["fallback"].items())), seen["fallback"])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# forecast_targets
+# ---------------------------------------------------------------------------
+def check_targets(frame, *, path: str) -> list[Condition]:
+    """A realized target (security or aggregate, ADR 0040 §7 and §8): it matures
+    after its origin; it is pending exactly when it has no value, and then it has
+    its reason; its variance is not negative; an aggregate's pending members are
+    among its members. A pending target read as a zero would be silently wrong."""
+    import pandas as pd
+
+    out = []
+    pending = frame["pending"].astype(bool)
+    rules = {
+        "matured_on is after origin_date": frame["matured_on"] > frame["origin_date"],
+        "pending exactly when realized_log_return is null": (
+            pending == frame["realized_log_return"].isna()
+        ),
+        "pending exactly when realized_variance is null": (
+            pending == frame["realized_variance"].isna()
+        ),
+        "pending exactly when pending_reason is set": (
+            pending == frame["pending_reason"].notna()
+        ),
+        "realized_variance is not negative": ~(frame["realized_variance"] < 0),
+    }
+    if "n_members" in frame.columns:
+        members = frame["n_members"]
+        held = frame["n_members_pending"]
+        rules["n_members_pending is within n_members"] = ~(
+            (held < 0) | (members < 0) | (held > members)
+        )
+        rules["an aggregate with a pending member is pending"] = ~(
+            (held.fillna(0) > 0) & ~pending
+        )
+        rules["member counts are an aggregate's"] = (frame["level"] == "aggregate") | (
+            members.isna() & held.isna()
+        )
+    key = [c for c in ("level", "entity_code", "security_id") if c in frame.columns] + [
+        "origin_date",
+        "horizon_sessions",
+    ]
+    for rule, ok in rules.items():
+        bad = frame[~pd.Series(ok, index=frame.index).fillna(False).astype(bool)]
+        if len(bad):
+            out.append(
+                _error(
+                    "forecast_targets",
+                    {"path": path, "rule": rule},
+                    rows=len(bad),
+                    examples=_examples(bad, key),
+                )
+            )
+    return out
+
+
+def check_pending_register(targets, pending, *, path: str) -> list[Condition]:
+    """The run's pending register is its pending security targets, key for key:
+    a pending target the register misses would never be rescored, and a register
+    row with no pending target would wait forever. ``targets`` and ``pending`` are
+    frames of (security_id, origin_date, horizon_sessions)."""
+    key = ["security_id", "origin_date", "horizon_sessions"]
+    want = set(map(tuple, targets[key].itertuples(index=False, name=None)))
+    have = set(map(tuple, pending[key].itertuples(index=False, name=None)))
+    out = []
+    for rule, rows in (
+        ("a pending security target is not in pending_target", sorted(want - have)),
+        ("a pending_target row is not a pending security target", sorted(have - want)),
+    ):
+        if rows:
+            out.append(
+                _error(
+                    "forecast_targets",
+                    {"path": path, "rule": rule},
+                    rows=len(rows),
+                    examples=[
+                        {k: _plain(v) for k, v in zip(key, r)} for r in rows[:EXAMPLES]
+                    ],
+                )
+            )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# forecast_accuracy
+# ---------------------------------------------------------------------------
+def check_accuracy(frame, *, path: str) -> list[Condition]:
+    """An accuracy row as ``forecast.accuracy`` holds it (norn ADR 0007): its month
+    is a month's first day, its provenance live, backfilled or any, its horizon
+    positive, its counts not negative and its flagged rows among its rows. (A null
+    value is a statistic norn could not compute, stated with its counts.)"""
+    import pandas as pd
+
+    month = pd.to_datetime(frame["origin_month"])
+    rules = {
+        "origin_month is the first of a month": month.dt.day == 1,
+        "provenance is live, backfilled or any": frame["provenance"].isin(
+            ACCURACY_PROVENANCE
+        ),
+        "counts are not negative": (
+            (frame["n"] >= 0) & (frame["n_pending"] >= 0) & (frame["n_refused"] >= 0)
+        ),
+        "n_flagged_input is within n": (frame["n_flagged_input"] >= 0)
+        & (frame["n_flagged_input"] <= frame["n"]),
+        "horizon_sessions is positive": frame["horizon_sessions"] > 0,
+    }
+    key = ["series_code", "horizon_sessions", "slice", "origin_month", "measure"]
+    out = []
+    for rule, ok in rules.items():
+        bad = frame[~ok.fillna(False).astype(bool)]
+        if len(bad):
+            out.append(
+                _error(
+                    "forecast_accuracy",
+                    {"path": path, "rule": rule},
+                    rows=len(bad),
+                    examples=_examples(bad, key),
+                )
+            )
     return out

@@ -3143,7 +3143,7 @@ Promoted runs of norn. Grain: run_id. Every stored forecast value carries a run_
 | `arch_version` | TEXT | The pinned arch version the fits used. |
 | `config_hash` | TEXT CHECK NULL | The model configuration hash the run was computed under; equals `forecast.model_def.config_hash` of model_id. NULL exactly when model_id is. |
 | `inputs` | JSONB | The lineage block of every bulk read the run made (ADR 0025), and the duk factor specific reads that supplied delisting returns, with the fu run each came from. |
-| `manifest` | JSONB | The run's manifest.json as loaded (doc/schemas/forecast-manifest.schema.json). |
+| `manifest` | JSONB | The run's manifest.json as loaded (doc/schemas/forecast-manifest.schema.json). A score run's `purpose` (`manifest->>'purpose'`, `score` or `rescore_pending`) is here: such a run is designated for no origin (operations.md, "Score runs"). |
 | `artifact_sha256` | TEXT CHECK | sha256 of the manifest file. |
 | `row_counts` | JSONB | Rows loaded per output, and the refusals, fallbacks and pending targets by reason, as the loader counted them. |
 | `status` | TEXT CHECK | promoted: loaded. superseded: designated for no origin any more (a later run took each), or its model version's files were purged. |

@@ -12338,7 +12338,8 @@ def forecast_load(ctx, artifact, dry_run, as_json):
 @click.pass_context
 def forecast_runs(ctx, model, since, provenance, limit, as_json):
     """The loaded runs, newest first: model, type, origins, provenance, status,
-    and how many origins each is designated for."""
+    and how many origins each is designated for. A score run's type carries its
+    purpose (backfill/score, daily/rescore_pending): it is designated for none."""
     import json
 
     from fafnir.db import repository as repo
@@ -12373,7 +12374,7 @@ def forecast_runs(ctx, model, since, provenance, limit, as_json):
             [
                 r["run_id"],
                 f"{r['model']}@{r['version']}" if r["model"] else "(realized)",
-                r["run_type"],
+                r["run_type"] + (f"/{r['purpose']}" if r["purpose"] else ""),
                 str(r["date_from"]),
                 str(r["date_to"]),
                 r["provenance"]
@@ -12391,6 +12392,46 @@ def forecast_runs(ctx, model, since, provenance, limit, as_json):
             "* norn claimed live; the loader stored the origins it promoted after "
             "their next open as backfilled (ADR 0040 §3)."
         )
+
+
+@forecast.command("status")
+@click.option("--json", "as_json", is_flag=True, help="The status as JSON.")
+@click.pass_context
+def forecast_status(ctx, as_json):
+    """The forecast platform's state for the operator: the pending register.
+
+    \b
+      fafnir forecast status
+      fafnir forecast status --json
+
+    pending is the security targets waiting on fu's imputed delisting return
+    (forecast.pending_target, ADR 0040 §8); resolvable, those whose return duk
+    factor specific now serves, which a rescoring run (norn score
+    --rescore-pending) would score. A line that starts with !! is a problem. The
+    production models' latest origins, the last night, breaches and the store's
+    disk join this command with the nightly step (VM-A12).
+    """
+    import json
+
+    from fafnir.ingest import forecasts as loader
+
+    status = loader.pending_status(ctx.obj["config"].dsn)
+    if as_json:
+        click.echo(json.dumps({"pending": status.as_dict()}, indent=2))
+        return
+    resolvable = "unknown" if status.resolvable is None else str(status.resolvable)
+    click.echo(
+        f"pending targets: {status.pending} open"
+        + (f" (oldest delisting {status.oldest_delisting})" if status.pending else "")
+        + f", {status.resolved} resolved; resolvable now: {resolvable}"
+    )
+    if status.resolvable:
+        click.echo(
+            f"!! {status.resolvable} pending target(s) can be scored: run norn score "
+            "--rescore-pending and load its runs"
+        )
+    if status.note:
+        click.echo(f"!! {status.note}")
 
 
 @forecast.command("verify")

@@ -11593,35 +11593,8 @@ def forecast_run(db: Database, run_id: str) -> Optional[dict]:
     )
 
 
-def promote_forecast_run(
-    db: Database,
-    *,
-    run: dict,
-    model_id: Optional[int],
-    origins: Sequence[tuple[date, str]],
-    partitions: Sequence[dict],
-) -> dict:
-    """Step 4 of a forecast load (ADR 0039 §3), inside the caller's transaction,
-    which holds the load's advisory lock.
-
-    Records the run with the provenance the loader assigned (``run["provenance"]``,
-    from ``run["loaded_at"]``, the promotion time), registers its files, and
-    designates it origin by origin by ADR 0040 §4, ``origins`` being each origin
-    with the run's provenance there:
-
-    - an origin no run holds yet: this run (``first``);
-    - an origin whose designated row is live: this run only if its row is live too
-      (``later_live``: a re-run the same night); a backfilled row leaves it;
-    - an origin whose designated row is backfilled: this run (``live_over_backfill``
-      or ``later_backfill``: the latest-promoted backfill is current).
-
-    A research run is designated nowhere. A file is current while its run is
-    designated for an origin it holds (for parameters, an origin on or after the
-    file's first refit, which they may serve). Every run this one displaced, and
-    this run itself, is superseded once it is designated for no origin; a research
-    run never is. Returns the counts, the reasons and the superseded runs. The
-    caller commits, and renames the files only after the commit (ADR 0024 §3).
-    """
+def _insert_forecast_run(db: Database, run: dict, model_id: Optional[int]) -> None:
+    """The run's ``forecast.run`` row, as a load promotes it."""
     db.execute(
         """
         INSERT INTO forecast.run
@@ -11655,8 +11628,13 @@ def promote_forecast_run(
             run["ingestion_run_id"],
         ),
     )
-    run_id = run["run_id"]
-    loaded_at = run["loaded_at"]
+
+
+def _insert_forecast_partitions(
+    db: Database, run_id: str, partitions: Sequence[dict]
+) -> None:
+    """The run's files in ``forecast.partition``, not current until the promotion
+    says which are."""
     db.executemany(
         """
         INSERT INTO forecast.partition
@@ -11680,6 +11658,64 @@ def promote_forecast_run(
             for p in partitions
         ],
     )
+
+
+def _insert_forecast_diagnostics(
+    db: Database, run_id: str, model_id: Optional[int], diagnostics: Sequence[tuple]
+) -> int:
+    """A run's diagnostic rows, (series_id, origin_date, scope, name, level,
+    entity_id, value, threshold, breached) each; returns how many breached."""
+    if not diagnostics:
+        return 0
+    db.executemany(
+        """
+        INSERT INTO forecast.diagnostic
+               (run_id, model_id, series_id, origin_date, scope, name, level,
+                entity_id, value, threshold, breached)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        [(run_id, model_id, *d) for d in diagnostics],
+    )
+    return sum(1 for d in diagnostics if d[-1])
+
+
+def promote_forecast_run(
+    db: Database,
+    *,
+    run: dict,
+    model_id: Optional[int],
+    origins: Sequence[tuple[date, str]],
+    partitions: Sequence[dict],
+    diagnostics: Sequence[tuple] = (),
+) -> dict:
+    """Step 4 of a forecast load (ADR 0039 §3), inside the caller's transaction,
+    which holds the load's advisory lock.
+
+    Records the run with the provenance the loader assigned (``run["provenance"]``,
+    from ``run["loaded_at"]``, the promotion time), registers its files, and
+    designates it origin by origin by ADR 0040 §4, ``origins`` being each origin
+    with the run's provenance there:
+
+    - an origin no run holds yet: this run (``first``);
+    - an origin whose designated row is live: this run only if its row is live too
+      (``later_live``: a re-run the same night); a backfilled row leaves it;
+    - an origin whose designated row is backfilled: this run (``live_over_backfill``
+      or ``later_backfill``: the latest-promoted backfill is current).
+
+    A research run is designated nowhere. A file is current while its run is
+    designated for an origin it holds (for parameters, an origin on or after the
+    file's first refit, which they may serve). Every run this one displaced, and
+    this run itself, is superseded once it is designated for no origin; a research
+    run never is. Returns the counts, the reasons and the superseded runs. The
+    caller commits, and renames the files only after the commit (ADR 0024 §3).
+    ``diagnostics`` are the run's own (:func:`promote_forecast_score_run` states
+    their columns).
+    """
+    _insert_forecast_run(db, run, model_id)
+    _insert_forecast_partitions(db, run["run_id"], partitions)
+    run_id = run["run_id"]
+    loaded_at = run["loaded_at"]
+    _insert_forecast_diagnostics(db, run_id, model_id, diagnostics)
 
     reasons: dict[str, int] = {}
     kept: list[date] = []
@@ -11785,6 +11821,349 @@ def promote_forecast_run(
     }
 
 
+def forecast_scored_runs(db: Database, run_ids: Sequence[str]) -> dict[str, dict]:
+    """The loaded runs a score run names (its ``norn_run`` inputs), by run id: the
+    manifest's checksum, the model (name, version, hash) and the provenance."""
+    if not run_ids:
+        return {}
+    return {
+        r["run_id"]: r
+        for r in db.fetchall(
+            """
+            SELECT r.run_id::text AS run_id, r.artifact_sha256, r.provenance,
+                   r.config_hash, r.status, m.name, m.version
+              FROM forecast.run r
+              LEFT JOIN forecast.model_def m ON m.model_id = r.model_id
+             WHERE r.run_id::text = ANY(%s)
+            """,
+            (list(run_ids),),
+        )
+    }
+
+
+def forecast_entity_ids(
+    db: Database, wanted: dict[str, set[str]]
+) -> dict[tuple[str, str], int]:
+    """``(level, code) -> entity_id`` for the codes named: an aggregate's
+    ``aggregate_def`` id, an asset class's ``asset_class_def`` id, and a security's
+    own id (its code is the id written out) where ``core.security`` holds it. A code
+    the registry does not hold is absent."""
+    out: dict[tuple[str, str], int] = {}
+    tables = {
+        "aggregate": ("aggregate_def", "aggregate_id"),
+        "asset_class": ("asset_class_def", "asset_class_id"),
+    }
+    for level, codes in sorted(wanted.items()):
+        if not codes:
+            continue
+        if level in tables:
+            table, key = tables[level]
+            for r in db.fetchall(
+                f"SELECT code, {key} AS id FROM forecast.{table} "
+                "WHERE code = ANY(%s)",
+                (sorted(codes),),
+            ):
+                out[(level, r["code"])] = int(r["id"])
+        elif level == "security":
+            ids = {c: int(c) for c in codes if c.isdigit()}
+            for sid in existing_security_ids(db, sorted(set(ids.values()))):
+                out[(level, str(sid))] = sid
+    return out
+
+
+def forecast_open_pending(
+    db: Database, security_ids: Sequence[int], date_from: date, date_to: date
+) -> set[tuple[int, date, int]]:
+    """The unresolved ``forecast.pending_target`` keys (security, origin, horizon)
+    of ``security_ids`` with origins in the range, locked for the promotion that
+    may resolve them."""
+    if not security_ids:
+        return set()
+    return {
+        (r["security_id"], r["origin_date"], r["horizon_sessions"])
+        for r in db.fetchall(
+            """
+            SELECT security_id, origin_date, horizon_sessions
+              FROM forecast.pending_target
+             WHERE resolved_run_id IS NULL AND security_id = ANY(%s)
+               AND origin_date BETWEEN %s AND %s
+               FOR UPDATE
+            """,
+            (list(security_ids), date_from, date_to),
+        )
+    }
+
+
+def promote_forecast_score_run(
+    db: Database,
+    *,
+    run: dict,
+    model_id: Optional[int],
+    purpose: str,
+    partitions: Sequence[dict],
+    pending: Sequence[tuple],
+    resolved: Sequence[tuple],
+    aggregate_targets: Sequence[tuple],
+    accuracy: Sequence[tuple],
+    diagnostics: Sequence[tuple],
+) -> dict:
+    """Step 4 of a score run's load (``purpose`` score or rescore_pending; fafnir
+    ADR 0039's amendment of 2026-12-16, ADR 0040 §8), inside the caller's
+    transaction, which holds the load's advisory lock.
+
+    A score run is designated for no origin and supersedes no compute run: its
+    rows are another kind of output. It records the run and:
+
+    - its ``security_target`` files, current at once (a reader keeps the
+      latest-loaded row per key). A ``score`` run's file retires an earlier score
+      run's file of the same year whose origins it covers; a ``rescore_pending``
+      run retires nothing. A targets run left with no current file is superseded,
+      so retention may remove its files.
+    - ``pending``: (security_id, origin_date, horizon_sessions, delisting_date,
+      reason) rows into the register; a key already registered keeps its row.
+    - ``resolved``: the registered keys this run's targets score, (security_id,
+      origin_date, horizon_sessions), marked resolved by it at the promotion time.
+    - ``aggregate_targets``: (level, entity_id, origin_date, horizon_sessions,
+      matured_on, realized_log_return, realized_variance, pending, pending_reason,
+      n_members, n_members_pending) rows, replacing by key.
+    - ``accuracy``: (series_id, horizon_sessions, level, entity_id, slice,
+      origin_month, measure, provenance, value, n, n_pending, n_refused,
+      n_flagged_input, complete_through) rows of ``model_id``, current values: a row
+      replaces the stored one of its natural key unless that one was computed later
+      (``computed_at``, the run's ``finished_at``), so a late load of an older run
+      never undoes a recomputation.
+    - ``diagnostics``: (series_id, origin_date, scope, name, level, entity_id,
+      value, threshold, breached) rows of this run.
+    """
+    _insert_forecast_run(db, run, model_id)
+    run_id = run["run_id"]
+    loaded_at = run["loaded_at"]
+    _insert_forecast_partitions(db, run_id, partitions)
+    db.execute(
+        "UPDATE forecast.partition SET is_current = true WHERE run_id = %s",
+        (run_id,),
+    )
+    retired: list[str] = []
+    superseded: list[str] = []
+    if purpose == "score" and partitions:
+        retired = [
+            r["path"]
+            for r in db.fetchall(
+                """
+                UPDATE forecast.partition old SET is_current = false
+                  FROM forecast.partition new
+                 WHERE new.run_id = %s AND new.dataset = 'security_target'
+                   AND old.dataset = 'security_target' AND old.run_id <> new.run_id
+                   AND old.is_current AND old.removed_at IS NULL
+                   AND old.year = new.year
+                   AND old.date_from >= new.date_from AND old.date_to <= new.date_to
+                RETURNING old.path
+                """,
+                (run_id,),
+            )
+        ]
+        superseded = [
+            r["run_id"]
+            for r in db.fetchall(
+                """
+                UPDATE forecast.run r SET status = 'superseded', superseded_at = %s
+                 WHERE r.status = 'promoted' AND r.model_id IS NULL
+                   AND r.run_id <> %s
+                   AND r.manifest ? 'purpose'
+                   AND EXISTS (SELECT 1 FROM forecast.partition p
+                                WHERE p.run_id = r.run_id
+                                  AND p.dataset = 'security_target')
+                   AND NOT EXISTS (SELECT 1 FROM forecast.partition p
+                                    WHERE p.run_id = r.run_id AND p.is_current)
+                RETURNING r.run_id::text AS run_id
+                """,
+                (loaded_at, run_id),
+            )
+        ]
+
+    registered = 0
+    if pending:
+        db.execute(
+            "CREATE TEMP TABLE _fp (security_id bigint, origin_date date, "
+            "horizon_sessions integer, delisting_date date, reason text) "
+            "ON COMMIT DROP"
+        )
+        _copy_rows(
+            db,
+            "_fp",
+            (
+                "security_id",
+                "origin_date",
+                "horizon_sessions",
+                "delisting_date",
+                "reason",
+            ),
+            pending,
+        )
+        registered = len(
+            db.fetchall(
+                """
+                INSERT INTO forecast.pending_target
+                       (security_id, origin_date, horizon_sessions, delisting_date,
+                        reason, run_id)
+                SELECT security_id, origin_date, horizon_sessions, delisting_date,
+                       reason, %s FROM _fp
+                ON CONFLICT (security_id, origin_date, horizon_sessions) DO NOTHING
+                RETURNING security_id
+                """,
+                (run_id,),
+            )
+        )
+    n_resolved = 0
+    if resolved:
+        db.execute(
+            "CREATE TEMP TABLE _fr (security_id bigint, origin_date date, "
+            "horizon_sessions integer) ON COMMIT DROP"
+        )
+        _copy_rows(
+            db, "_fr", ("security_id", "origin_date", "horizon_sessions"), resolved
+        )
+        n_resolved = len(
+            db.fetchall(
+                """
+                UPDATE forecast.pending_target p
+                   SET resolved_run_id = %s, resolved_at = %s
+                  FROM _fr
+                 WHERE p.security_id = _fr.security_id
+                   AND p.origin_date = _fr.origin_date
+                   AND p.horizon_sessions = _fr.horizon_sessions
+                   AND p.resolved_run_id IS NULL
+                RETURNING p.security_id
+                """,
+                (run_id, loaded_at),
+            )
+        )
+
+    aggregate_columns = (
+        "level",
+        "entity_id",
+        "origin_date",
+        "horizon_sessions",
+        "matured_on",
+        "realized_log_return",
+        "realized_variance",
+        "pending",
+        "pending_reason",
+        "n_members",
+        "n_members_pending",
+    )
+    if aggregate_targets:
+        db.execute(
+            "CREATE TEMP TABLE _fa (level text, entity_id bigint, origin_date date, "
+            "horizon_sessions integer, matured_on date, realized_log_return float8, "
+            "realized_variance float8, pending boolean, pending_reason text, "
+            "n_members integer, n_members_pending integer) ON COMMIT DROP"
+        )
+        _copy_rows(db, "_fa", aggregate_columns, aggregate_targets)
+        cols = ", ".join(aggregate_columns)
+        updates = ", ".join(
+            f"{c} = EXCLUDED.{c}" for c in aggregate_columns[4:] + ("run_id",)
+        )
+        db.execute(
+            f"""
+            INSERT INTO forecast.aggregate_target ({cols}, run_id)
+            SELECT {cols}, %s FROM _fa
+            ON CONFLICT (level, entity_id, origin_date, horizon_sessions)
+            DO UPDATE SET {updates}
+            """,
+            (run_id,),
+        )
+
+    accuracy_columns = (
+        "series_id",
+        "horizon_sessions",
+        "level",
+        "entity_id",
+        "slice",
+        "origin_month",
+        "measure",
+        "provenance",
+        "value",
+        "n",
+        "n_pending",
+        "n_refused",
+        "n_flagged_input",
+        "complete_through",
+    )
+    written = {"inserted": 0, "replaced": 0, "kept": 0}
+    if accuracy:
+        db.execute(
+            "CREATE TEMP TABLE _fx (series_id bigint, horizon_sessions integer, "
+            "level text, entity_id bigint, slice text, origin_month date, "
+            "measure text, provenance text, value float8, n integer, "
+            "n_pending integer, n_refused integer, n_flagged_input integer, "
+            "complete_through date) ON COMMIT DROP"
+        )
+        _copy_rows(db, "_fx", accuracy_columns, accuracy)
+        cols = ", ".join(accuracy_columns)
+        updates = ", ".join(
+            f"{c} = EXCLUDED.{c}"
+            for c in accuracy_columns[8:] + ("run_id", "computed_at")
+        )
+        rows = db.fetchall(
+            f"""
+            INSERT INTO forecast.accuracy (model_id, {cols}, run_id, computed_at)
+            SELECT %s, {cols}, %s, %s FROM _fx
+            ON CONFLICT ON CONSTRAINT ux_accuracy DO UPDATE SET {updates}
+             WHERE forecast.accuracy.computed_at <= EXCLUDED.computed_at
+            RETURNING (xmax = 0) AS inserted
+            """,
+            (model_id, run_id, run["finished_at"]),
+        )
+        written["inserted"] = sum(1 for r in rows if r["inserted"])
+        written["replaced"] = len(rows) - written["inserted"]
+        written["kept"] = len(accuracy) - len(rows)
+
+    breached = _insert_forecast_diagnostics(db, run_id, model_id, diagnostics)
+
+    return {
+        "counts": {
+            "partition": len(partitions),
+            "designated": 0,
+            "kept_live": 0,
+            "pending_registered": registered,
+            "pending_resolved": n_resolved,
+            "aggregate_target": len(aggregate_targets),
+            "accuracy": written,
+            "diagnostic": len(diagnostics),
+            "breached": breached,
+        },
+        "retired": sorted(retired),
+        "reasons": {},
+        "kept_live": [],
+        "replaced": [],
+        "superseded": sorted(superseded),
+    }
+
+
+def forecast_pending_targets(db: Database) -> list[dict]:
+    """The pending register: every unresolved row, oldest delisting first, and the
+    count of resolved ones."""
+    return db.fetchall("""
+        SELECT security_id, origin_date, horizon_sessions, delisting_date, reason,
+               run_id::text AS run_id
+          FROM forecast.pending_target
+         WHERE resolved_run_id IS NULL
+         ORDER BY delisting_date, security_id, origin_date, horizon_sessions
+        """)
+
+
+def forecast_pending_resolved_count(db: Database) -> int:
+    """Pending targets a rescoring run has scored."""
+    return int(
+        db.fetchval(
+            "SELECT count(*) FROM forecast.pending_target "
+            "WHERE resolved_run_id IS NOT NULL"
+        )
+        or 0
+    )
+
+
 def forecast_runs(
     db: Database,
     *,
@@ -11811,7 +12190,7 @@ def forecast_runs(
         SELECT r.run_id::text AS run_id, m.name AS model, m.version, r.run_type,
                r.claimed_provenance, r.provenance, r.date_from, r.date_to,
                r.status, r.norn_version, r.loaded_at, r.superseded_at,
-               r.row_counts, r.ingestion_run_id,
+               r.row_counts, r.ingestion_run_id, r.manifest->>'purpose' AS purpose,
                (SELECT count(*) FROM forecast.designated_run d
                  WHERE d.run_id = r.run_id) AS designated_origins
           FROM forecast.run r
