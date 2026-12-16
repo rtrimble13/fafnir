@@ -112,8 +112,9 @@ The regression guard (`fn_risk_free`, `duk yc` and the rate checks unchanged) is
 therefore not only a guard on views: items 5 and 6 must be scoped before any
 non-Treasury row can exist in these tables.
 
-Open issue **#318** is a fourth instance of the calendar problem: `rate_gap` flags MLK
-Day 1990–97, a bond-market holiday the NYSE traded. DOCUMENTED.
+Issue **#318** was a fourth instance of the calendar problem: `rate_gap` flagged MLK
+Day 1990–97, a bond-market holiday the NYSE traded. FIXED in 3.49.1: MLK Day is in
+`checks.RATE_BOND_HOLIDAYS`, which `rate_gap` and `rate_stale` both set aside.
 
 ### `duk` (DOCUMENTED)
 

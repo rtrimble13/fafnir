@@ -211,6 +211,9 @@ These are not CI tests. They are evidence for the gates.
   - the real-time versus revised comparison on the core panel;
   - a series added, reclassified and retired end to end.
 
+  Each is run as [the Phase 3 validation](../indicators/validation.md) says, and its
+  evidence is posted on [#351](https://github.com/rtrimble13/fafnir/issues/351).
+
 ## What is not tested, and why
 
 - **FRED's live behaviour** (vintage limits per request, period clipping) is measured
