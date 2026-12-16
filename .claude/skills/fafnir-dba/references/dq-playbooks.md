@@ -2189,8 +2189,8 @@ become flags: an error refuses the load (exit 4).
 | `forecast_run_gap` | `warn` | load the missing origins (`norn backfill`, then `fafnir forecast load`); `dq recheck` closes it |
 | `forecast_pending_resolvable` | `warn` | run `norn score --rescore-pending` and load it; `dq recheck` closes it once the target is resolved |
 | `forecast_pending_age` | `info` | fu's delisting return is late: ask in fu; `dq recheck` closes it once a rescoring run resolves the target |
-| `forecast_stale_run` (interim) | `warn` | a series that did not update: read the inputs at those origins (a stale price is norn's own fallback, `stale_input`); retired when dorq ships issue D1 |
-| `forecast_missing_session` (interim) | `warn` | a security norn did not write while it traded: read the run's refusals for it; retired when dorq ships issue D2 |
+| `forecast_stale_run` (interim) | `warn` | a series that did not update: read the inputs at those origins (a stale price is norn's own fallback, `stale_input`); retired when dorq ships issue D1 ([dorq#71](https://github.com/rtrimble13/dorq/issues/71)) |
+| `forecast_missing_session` (interim) | `warn` | a security norn did not write while it traded: read the run's refusals for it; retired when dorq ships issue D2 ([dorq#72](https://github.com/rtrimble13/dorq/issues/72)) |
 
 ## The `dorq_*` statements family — dorq's judgement of a statement
 

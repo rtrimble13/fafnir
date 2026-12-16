@@ -10,7 +10,13 @@
   and `forecast_pending_age` beside them. `forecast_stale_run` does not count a
   GARCH-family value equal to its fit's ω (α = β = 0 holds ω while the shock term is
   zero), which norn's golden run shows. The interim checks' `retire_on` names dorq
-  issues D1 and D2 by their draft titles until A10.2 files them.
+  issues D1 and D2.
+- Status note (2026-12-16, #367): **§6's five issues filed** in rtrimble13/dorq:
+  D1 [#71](https://github.com/rtrimble13/dorq/issues/71), D2
+  [#72](https://github.com/rtrimble13/dorq/issues/72), D3
+  [#73](https://github.com/rtrimble13/dorq/issues/73), D4
+  [#74](https://github.com/rtrimble13/dorq/issues/74) (still so at dorq 0.19.0), D5
+  [#75](https://github.com/rtrimble13/dorq/issues/75).
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q4 and Q4b)

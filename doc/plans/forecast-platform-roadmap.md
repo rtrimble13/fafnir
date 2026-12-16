@@ -1763,7 +1763,7 @@ Labels: `op-forecasts`, `milestone:VM-A9`, `owner:operator`. RV5. Implements: AD
 Labels: `op-forecasts`, `milestone:VM-A10`. RV15. Implements: ADR 0042. Blocked
 by: A7.1.
 - [x] `forecast_bounds`, `forecast_coverage`, `forecast_ewma_floor_boundary`, `forecast_store_register`, `forecast_run_gap`, `forecast_pending_resolvable`, `forecast_pending_age` as `detect_*`/`check_*` pairs, with catalogue rows and playbooks; runnable scoped to a night's runs and whole.
-- [x] `forecast_stale_run` and `forecast_missing_session` with `retire_on` naming dorq issues D1 and D2 (by title; their URLs once A10.2 files them).
+- [x] `forecast_stale_run` and `forecast_missing_session` with `retire_on` naming dorq issues D1 ([dorq#71](https://github.com/rtrimble13/dorq/issues/71)) and D2 ([dorq#72](https://github.com/rtrimble13/dorq/issues/72)).
 - [x] Each trips on its fixture and passes on the clean fixture.
 
 **A10.2 — The dorq forecast profile step and its namespace; file the five dorq issues** ([#367](https://github.com/rtrimble13/fafnir/issues/367))
@@ -1773,7 +1773,7 @@ Blocked by: A7.1, A2.1.
 - [ ] The nightly's dorq pass exports daily volatility series as point series, runs `dorq check --format fafnir --exit-zero --config …`, writes `/mnt/fafnir-data/forecast-dq/<as-of>.jsonl` and `forecast_dorq_<check>` flags, and records `ops.ingestion_run` endpoint `forecast-dq`.
 - [ ] A test holds every efficacy and label selector (`fafnir.dq.labels`, `recheck_dorq`, `fafnir.dq.audit`, `compare`, `sample`) to drawing none of those flags or files.
 - [ ] A dorq failure is a warning in the summary and leaves the night's status unchanged.
-- [ ] Issues D1–D5 filed in `rtrimble13/dorq`; their URLs in ADR 0042 and in the interim checks' `retire_on`.
+- [x] Issues D1–D5 filed in `rtrimble13/dorq` ([#71](https://github.com/rtrimble13/dorq/issues/71)–[#75](https://github.com/rtrimble13/dorq/issues/75)); their URLs in ADR 0042 and in the interim checks' `retire_on`.
 
 **A10.3 — Install the dorq forecast profile on the host** ([#368](https://github.com/rtrimble13/fafnir/issues/368))
 Labels: `op-forecasts`, `milestone:VM-A10`, `owner:operator`. RV15. Implements:
@@ -1876,7 +1876,7 @@ Labels: `op-forecasts`, `milestone:VM-B5`. RV1, RV13. Blocked by: B1.1, B4.1.
 
 ### The dorq issues (to file in `rtrimble13/dorq`)
 
-Filed by A10.2. Labels in dorq: `op-forecasts` (created there if absent). Each
+Filed by A10.2 on 2026-12-16 as dorq [#71](https://github.com/rtrimble13/dorq/issues/71)–[#75](https://github.com/rtrimble13/dorq/issues/75) (D1–D5, in order), label `op-forecasts`. Each
 cites the S3 spike (memo Q4: dorq 0.18.0-dev at `fc8e382`, unchanged, 20 large
 caps' EWMA(0.94) volatility series, 2015–2024, about 49.5k values) and asks for
 no change to bar behaviour.

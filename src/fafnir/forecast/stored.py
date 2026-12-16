@@ -78,8 +78,8 @@ QUERY_CHECKS = ("forecast_run_gap", "forecast_pending_age")
 #: (ADR 0042 §4, §6). Each is removed in the pull request that reads the dorq
 #: release closing its issue.
 RETIRE_ON = {
-    "forecast_stale_run": "dorq issue D1: stale runs for point series",
-    "forecast_missing_session": "dorq issue D2: a complete coverage mode for computed series",
+    "forecast_stale_run": "https://github.com/rtrimble13/dorq/issues/71",
+    "forecast_missing_session": "https://github.com/rtrimble13/dorq/issues/72",
 }
 
 #: Annualized volatility bounds of S3's profile (ADR 0042 §5).

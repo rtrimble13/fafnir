@@ -142,7 +142,7 @@ def test_stale_run(clean, store, load, tmp_path):  # noqa: F811
     assert out["forecast_stale_run"] == 1
     (flag,) = _flags(clean, "forecast_stale_run")
     assert flag["record_key"]["origin"] == str(days[2])  # where the run reaches 3
-    assert flag["detail"]["retire_on"].startswith("dorq issue D1")
+    assert flag["detail"]["retire_on"].endswith("rtrimble13/dorq/issues/71")
 
 
 def test_missing_session(clean, store, load, tmp_path):  # noqa: F811
@@ -162,7 +162,7 @@ def test_missing_session(clean, store, load, tmp_path):  # noqa: F811
         (flag,) = _flags(clean, "forecast_missing_session")
         assert flag["record_key"] == {"model": "golden_vol.1", "origin": str(D)}
         assert flag["detail"]["examples"] == [{"security_id": SID}]
-        assert flag["detail"]["retire_on"].startswith("dorq issue D2")
+        assert flag["detail"]["retire_on"].endswith("rtrimble13/dorq/issues/72")
     finally:
         clean.execute("DELETE FROM core.daily_price WHERE security_id = %s", (SID,))
 
