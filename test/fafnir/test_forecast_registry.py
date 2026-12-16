@@ -271,6 +271,90 @@ def test_a_realized_set_run_has_no_model_and_only_its_own_files(manifest):
     assert not [e.message for e in validator.iter_errors(realized)]
 
 
+def _scored_run(manifest: dict) -> dict:
+    return {
+        "read": "norn_run",
+        "run_id": "6f1c2b9e-4d3a-5e8f-9a0b-1c2d3e4f5a6b",
+        "manifest_sha256": "a" * 64,
+        "model": {
+            "name": manifest["model"]["name"],
+            "version": manifest["model"]["version"],
+            "config_hash": manifest["model"]["config_hash"],
+        },
+        "provenance": "backfilled",
+    }
+
+
+def test_a_score_run_names_the_runs_it_scored(manifest):
+    """A score run's accuracy artifact names each run it scored as a ``norn_run`` input
+    (contract 1, amendment of 2026-12-16); a duk read keeps its lineage block."""
+    validator = _validator("forecast-manifest.schema.json")
+    scored = copy.deepcopy(manifest)
+    scored["inputs"] = [_scored_run(manifest), *manifest["inputs"]]
+    assert not [e.message for e in validator.iter_errors(scored)]
+
+
+def _accuracy_output(manifest: dict) -> dict:
+    return {
+        **manifest["outputs"][3],
+        "path": "accuracy.parquet",
+        "dataset": "accuracy",
+    }
+
+
+@pytest.mark.parametrize("purpose", ["score", "rescore_pending"])
+def test_a_score_run_states_its_purpose(manifest, purpose):
+    validator = _validator("forecast-manifest.schema.json")
+    scored = copy.deepcopy(manifest)
+    scored["purpose"] = purpose
+    scored["inputs"] = [_scored_run(manifest), *manifest["inputs"]]
+    scored["outputs"] = [_accuracy_output(manifest)]
+    assert not [e.message for e in validator.iter_errors(scored)]
+    # Its targets go to a realized-set run with the same purpose.
+    targets = copy.deepcopy(scored)
+    targets["model"] = None
+    path = f"security_target/year=2026/{manifest['run_id']}.parquet"
+    targets["outputs"] = [
+        {**manifest["outputs"][0], "path": path, "dataset": "security_target"}
+    ]
+    assert not [e.message for e in validator.iter_errors(targets)]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda m: m.update(purpose="compute"),
+        # A run with a purpose writes no forecasts.
+        lambda m: m.update(purpose="score"),
+    ],
+)
+def test_a_purpose_outside_the_contract_is_invalid(manifest, mutate):
+    validator = _validator("forecast-manifest.schema.json")
+    bad = copy.deepcopy(manifest)  # the example is a compute run: forecasts, no purpose
+    mutate(bad)
+    assert list(validator.iter_errors(bad))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda i: i.pop("manifest_sha256"),
+        lambda i: i.update(manifest_sha256="xyz"),
+        lambda i: i.update(run_id="not-a-uuid"),
+        lambda i: i.update(provenance="any"),
+        lambda i: i["model"].pop("config_hash"),
+        lambda i: i["model"].update(model_family="volatility"),
+    ],
+)
+def test_a_scored_run_input_outside_the_contract_is_invalid(manifest, mutate):
+    validator = _validator("forecast-manifest.schema.json")
+    bad = copy.deepcopy(manifest)
+    entry = _scored_run(manifest)
+    mutate(entry)
+    bad["inputs"] = [entry, *manifest["inputs"]]
+    assert list(validator.iter_errors(bad))
+
+
 @pytest.mark.parametrize(
     "mutate",
     [

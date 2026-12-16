@@ -29,6 +29,10 @@
       "enum": ["live", "backfilled"],
       "description": "The provenance norn claims: live for a daily run, backfilled otherwise. The loader decides it per origin by fafnir ADR 0040 section 3: a live claim that fails the rule is stored backfilled, and a backfilled claim is never upgraded."
     },
+    "purpose": {
+      "enum": ["score", "rescore_pending"],
+      "description": "Present only on a run norn score wrote (norn ADR 0007): score for the targets and accuracy of forecasts that matured, rescore_pending for a run that scores targets left pending once their delisting return is loaded (fafnir ADR 0040 section 8). Absent on a compute run. A run with a purpose writes only targets, the pending register, accuracy and diagnostics. Contract 1, amendment of 2026-12-16."
+    },
     "model": {
       "description": "The model version the run computed, or null for the realized set.",
       "oneOf": [
@@ -152,6 +156,15 @@
       "else": { "properties": { "provenance": { "const": "backfilled" } } }
     },
     {
+      "$comment": "A score run (purpose present) writes only targets, the pending register, accuracy and diagnostics (contract 1, amendment of 2026-12-16).",
+      "if": { "required": ["purpose"] },
+      "then": {
+        "properties": {
+          "outputs": { "items": { "properties": { "dataset": { "enum": ["security_target", "aggregate_target", "pending_target", "accuracy", "diagnostic"] } } } }
+        }
+      }
+    },
+    {
       "$comment": "The realized set (model null) writes only model-independent files; a model run writes none of them.",
       "if": { "properties": { "model": { "type": "null" } } },
       "then": {
@@ -189,7 +202,7 @@
       "additionalProperties": true,
       "required": ["read"],
       "properties": {
-        "read": { "type": "string", "minLength": 1, "description": "The read: panel_prices, panel_bars, panel_universe, panel_rates, calendar_days, factor_specific, norn_state ..." }
+        "read": { "type": "string", "minLength": 1, "description": "The read: panel_prices, panel_bars, panel_universe, panel_rates, calendar_days, factor_specific, norn_state, norn_run ..." }
       },
       "if": { "properties": { "read": { "const": "norn_state" } } },
       "then": {
@@ -201,7 +214,29 @@
           "run_id": { "type": "string", "format": "uuid" }
         }
       },
-      "else": { "$ref": "#/$defs/lineage_block" }
+      "else": {
+        "if": { "properties": { "read": { "const": "norn_run" } } },
+        "then": {
+          "description": "A run whose forecasts a score run scored (norn ADR 0007): its run id, the sha256 of its manifest.json, its model, and the provenance its forecasts were scored as (the manifest's claim, or fafnir's). Contract 1, amendment of 2026-12-16.",
+          "required": ["run_id", "manifest_sha256", "model", "provenance"],
+          "properties": {
+            "run_id": { "type": "string", "format": "uuid" },
+            "manifest_sha256": { "$ref": "#/$defs/sha256" },
+            "model": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "version", "config_hash"],
+              "properties": {
+                "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+                "version": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$" },
+                "config_hash": { "$ref": "#/$defs/sha256" }
+              }
+            },
+            "provenance": { "enum": ["live", "backfilled"] }
+          }
+        },
+        "else": { "$ref": "#/$defs/lineage_block" }
+      }
     },
     "lineage_block": {
       "type": "object",
