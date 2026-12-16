@@ -13,8 +13,8 @@ both before anything is staged (§3, step 1, the part that needs no registry):
   origins it claims, each of which is one of the run's;
 - a security-level file sits under its dataset, its ``year=`` and, for a model's
   dataset, ``model=<name>.<version>`` of the manifest's model, and is named
-  ``<run_id>.parquet``, so two runs' files can never collide in the store; every row
-  carries the run's id;
+  ``<run_id>.parquet``, so two runs' files can never collide in the store; a small
+  table is ``<dataset>.parquet`` at the top; every row carries the run's id;
 - nothing else is in the directory, so a file the manifest does not vouch for is
   never staged.
 
@@ -52,26 +52,43 @@ __all__ = [
 CONTRACT_VERSIONS = (1,)
 
 #: The security-level datasets this fafnir loads into the store (ADR 0038 §2).
-#: ``security_realized`` is the realized set's (model null); the other three are a
-#: model version's.
+#: ``security_realized`` and ``security_target`` are the realized set's (model
+#: null); the other three are a model version's.
 STORE_DATASETS = (
     "security_realized",
+    "security_target",
     "security_state",
     "security_monthend",
     "security_param",
 )
 MODEL_DATASETS = ("security_state", "security_monthend", "security_param")
 
+#: The scoring outputs norn score writes (VM-A8, fafnir#363): the security targets
+#: go to the store, the rest are small tables loaded into ``forecast.<dataset>``.
+TARGET_DATASETS = ("security_target", "aggregate_target", "pending_target")
+SMALL_DATASETS = ("aggregate_target", "pending_target", "accuracy", "diagnostic")
+#: What only a score run (a manifest with a ``purpose``) may write. ``diagnostic``
+#: is not here: a compute run may carry its own.
+SCORE_DATASETS = ("security_target", "aggregate_target", "pending_target", "accuracy")
+
+#: The datasets whose dates must each be one of the run's origins. A target, a
+#: pending target or an accuracy row is dated by the origin it scores, which an
+#: earlier run made (norn's datasets.py, ``origins=False``).
+ORIGIN_DATED = (
+    "security_realized",
+    "security_state",
+    "security_monthend",
+    "security_param",
+    "diagnostic",
+)
+#: The datasets whose date may be null: a whole-run diagnostic has no origin. A
+#: file with no dated row spans the run's origins, as norn writes it.
+NULLABLE_DATE = ("diagnostic",)
+
 #: Datasets the contract defines that this fafnir does not load yet: the small
-#: tables of the aggregate, asset-class and CMA levels, and the scoring outputs
-#: (targets, pending targets, accuracy, diagnostics: VM-A8). A manifest that lists
-#: one is refused whole (exit 3), never loaded in part.
+#: tables of the aggregate, asset-class and CMA levels. A manifest that lists one is
+#: refused whole (exit 3), never loaded in part.
 NOT_LOADED_YET = {
-    "security_target": "VM-A8 (fafnir#363)",
-    "aggregate_target": "VM-A8 (fafnir#363)",
-    "pending_target": "VM-A8 (fafnir#363)",
-    "accuracy": "VM-A8 (fafnir#363)",
-    "diagnostic": "VM-A8 (fafnir#363)",
     "param": "the small-table load of VM-A7",
     "aggregate_state": "the small-table load of VM-A7",
     "aggregate_forecast": "the small-table load of VM-A7",
@@ -84,9 +101,14 @@ NOT_LOADED_YET = {
 #: refit (the origin the fit was made at).
 DATE_COLUMN = {
     "security_realized": "origin_date",
+    "security_target": "origin_date",
     "security_state": "origin_date",
     "security_monthend": "origin_date",
     "security_param": "refit_date",
+    "aggregate_target": "origin_date",
+    "pending_target": "origin_date",
+    "accuracy": "origin_month",
+    "diagnostic": "origin_date",
 }
 
 #: The columns every row of a dataset must have, non-null. Every other column may
@@ -108,6 +130,75 @@ KEY_COLUMNS = {
         "training_end",
         "run_id",
     ),
+    "security_target": (
+        "security_id",
+        "origin_date",
+        "horizon_sessions",
+        "matured_on",
+        "pending",
+        "run_id",
+    ),
+    "aggregate_target": (
+        "level",
+        "entity_code",
+        "origin_date",
+        "horizon_sessions",
+        "matured_on",
+        "pending",
+        "run_id",
+    ),
+    "pending_target": (
+        "security_id",
+        "origin_date",
+        "horizon_sessions",
+        "delisting_date",
+        "reason",
+        "run_id",
+    ),
+    "accuracy": (
+        "series_code",
+        "horizon_sessions",
+        "level",
+        "slice",
+        "origin_month",
+        "measure",
+        "provenance",
+        "n",
+        "n_pending",
+        "n_refused",
+        "n_flagged_input",
+        "complete_through",
+        "run_id",
+    ),
+    "diagnostic": ("scope", "name", "breached", "run_id"),
+}
+
+#: The columns a dataset's rows may hold, beside its key columns, which the loader
+#: reads by name. A small table's columns are its ``forecast.<dataset>`` table's.
+OTHER_COLUMNS = {
+    "security_target": (
+        "realized_log_return",
+        "realized_variance",
+        "pending_reason",
+        "delisting_return_source",
+    ),
+    "aggregate_target": (
+        "realized_log_return",
+        "realized_variance",
+        "pending_reason",
+        "n_members",
+        "n_members_pending",
+    ),
+    "pending_target": (),
+    "accuracy": ("entity_code", "value"),
+    "diagnostic": (
+        "series_code",
+        "origin_date",
+        "level",
+        "entity_code",
+        "value",
+        "threshold",
+    ),
 }
 
 #: Parquet's dictionary encodings, refused in every column (ADR 0038 §4).
@@ -122,6 +213,7 @@ _MODEL_PATH = re.compile(
 _REALIZED_PATH = re.compile(
     r"^(?P<dataset>[a-z_]+)/year=(?P<year>[0-9]{4})/(?P<name>[^/]+)$"
 )
+_SMALL_PATH = re.compile(r"^(?P<dataset>[a-z_]+)\.parquet$")
 
 
 class ArtifactInvalid(ValueError):
@@ -151,7 +243,7 @@ class OutputFile:
     date_from: date
     date_to: date
     columns: tuple[tuple[str, str, str], ...]  # (name, Arrow type, encoding)
-    year: int
+    year: Optional[int]  # None for a small table
 
     @property
     def column_names(self) -> tuple[str, ...]:
@@ -182,6 +274,12 @@ class Artifact:
     @property
     def model(self) -> Optional[dict]:
         return self.manifest["model"]
+
+    @property
+    def purpose(self) -> Optional[str]:
+        """``score`` or ``rescore_pending`` for a run of norn score; None for a
+        compute run (contract 1's amendment of 2026-12-16)."""
+        return self.manifest.get("purpose")
 
     @property
     def label(self) -> Optional[str]:
@@ -271,12 +369,18 @@ def _encodings(path: Path, where: str) -> list[str]:
 
 
 def _read_file(
-    path: Path, dataset: str, run_id: str, where: str
+    path: Path,
+    dataset: str,
+    run_id: str,
+    where: str,
+    span: tuple[date, date],
 ) -> tuple[int, tuple[tuple[str, str, str], ...], date, date, set[date]]:
     """Rows, (name, type, encoding) columns, the date range and the dates of one
     file, read from the data itself: the footer's statistics are optional, and a
-    range the loader trusts has to be the data's. Every key column is present, and
-    every row is dated and carries the run's id."""
+    range the loader trusts has to be the data's. Every key column is present, no
+    column is one the dataset does not have, and every row carries the run's id and
+    is dated (a whole-run diagnostic excepted: a file with no dated row spans the
+    run's origins, ``span``)."""
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
@@ -290,12 +394,19 @@ def _read_file(
     missing = [c for c in KEY_COLUMNS[dataset] if c not in schema.names]
     if missing:
         raise ArtifactInvalid(f"{where}: no {missing[0]} column")
+    if dataset in OTHER_COLUMNS:
+        known = set(KEY_COLUMNS[dataset]) | set(OTHER_COLUMNS[dataset])
+        extra = [c for c in schema.names if c not in known]
+        if extra:
+            raise ArtifactInvalid(
+                f"{where}: column {extra[0]!r} is not one of {dataset}'s"
+            )
     if rows == 0:
         raise ArtifactInvalid(f"{where}: no rows")
     datecol = DATE_COLUMN[dataset]
     table = pq.read_table(path, columns=[datecol, "run_id"])
     dates = table.column(datecol)
-    if dates.null_count:
+    if dates.null_count and dataset not in NULLABLE_DATE:
         raise ArtifactInvalid(f"{where}: {dates.null_count} row(s) with no {datecol}")
     ids = pc.unique(table.column("run_id")).to_pylist()
     if ids != [run_id]:
@@ -303,15 +414,27 @@ def _read_file(
         raise ArtifactInvalid(
             f"{where}: rows carry run_id {other!r}, not the manifest's {run_id}"
         )
+    distinct = {d for d in pc.unique(dates).to_pylist() if d is not None}
+    if not distinct:
+        return rows, columns, span[0], span[1], distinct
     lo, hi = pc.min_max(dates).values()
-    distinct = set(pc.unique(dates).to_pylist())
     return rows, columns, lo.as_py(), hi.as_py(), distinct
 
 
-def _store_name(entry: dict, run_id: str, token: Optional[str], where: str) -> int:
+def _store_name(
+    entry: dict, run_id: str, token: Optional[str], where: str
+) -> Optional[int]:
     """The year of a file's path, which must be its dataset's layout under the
-    model's token (a model's dataset) and named after the run."""
+    model's token (a model's dataset) and named after the run; None for a small
+    table, which is ``<dataset>.parquet``."""
     rel, dataset = entry["path"], entry["dataset"]
+    if dataset in SMALL_DATASETS:
+        m = _SMALL_PATH.match(rel)
+        if m is None or m.group("dataset") != dataset:
+            raise ArtifactInvalid(f"{where}: a {dataset} table is {dataset}.parquet")
+        if entry["year"] is not None:
+            raise ArtifactInvalid(f"{where}: a small table has no year")
+        return None
     if dataset in MODEL_DATASETS:
         m = _MODEL_PATH.match(rel)
         if m is None or m.group("token") != token:
@@ -335,6 +458,39 @@ def _store_name(entry: dict, run_id: str, token: Optional[str], where: str) -> i
     if entry["year"] != year:
         raise ArtifactInvalid(f"{where}: year {entry['year']}, the path says {year}")
     return year
+
+
+def _check_purpose(manifest: dict, outputs: list[OutputFile]) -> None:
+    """A scoring output comes from norn score, whose manifest states its purpose;
+    a score run's model run names the runs it scored (contract 1's amendment of
+    2026-12-16). The schema already holds a run with a purpose to the scoring
+    datasets, and a model's run away from the target datasets."""
+    purpose = manifest.get("purpose")
+    scored = sorted({o.dataset for o in outputs if o.dataset in SCORE_DATASETS})
+    if purpose is None and scored:
+        raise ArtifactInvalid(
+            f"outputs: {scored[0]} is a scoring output, and the manifest states no "
+            "purpose; only norn score writes it, with purpose score or "
+            "rescore_pending"
+        )
+    if purpose is None:
+        return
+    if not outputs:
+        raise ArtifactInvalid("outputs: a score run with no output")
+    runs = [i for i in manifest["inputs"] if i.get("read") == "norn_run"]
+    if manifest["model"] is None and runs:
+        raise ArtifactInvalid(
+            "inputs: a score run's targets are model-independent and name no "
+            "norn_run; the model's accuracy run does"
+        )
+    if manifest["model"] is not None:
+        if any(o.dataset == "accuracy" for o in outputs) and not runs:
+            raise ArtifactInvalid(
+                "inputs: a score run's accuracy names the runs it scored (norn_run)"
+            )
+        ids = [r["run_id"] for r in runs]
+        if len(ids) != len(set(ids)):
+            raise ArtifactInvalid("inputs: a norn_run is named twice")
 
 
 def open_artifact(directory: Path | str) -> Artifact:
@@ -400,7 +556,9 @@ def open_artifact(directory: Path | str) -> Artifact:
         digest = sha256_file(candidate)
         if digest != entry["sha256"]:
             raise ArtifactInvalid(f"{where}: sha256 {digest} is not the manifest's")
-        rows, columns, lo, hi, distinct = _read_file(candidate, dataset, run_id, where)
+        rows, columns, lo, hi, distinct = _read_file(
+            candidate, dataset, run_id, where, (dates[0], dates[-1])
+        )
         if rows != entry["row_count"]:
             raise ArtifactInvalid(
                 f"{where}: {rows} rows, the manifest says {entry['row_count']}"
@@ -427,9 +585,9 @@ def open_artifact(directory: Path | str) -> Artifact:
                 f"{where}: dates {lo}..{hi}, the manifest says "
                 f"{claimed[0]}..{claimed[1]}"
             )
-        if lo.year != year or hi.year != year:
+        if year is not None and (lo.year != year or hi.year != year):
             raise ArtifactInvalid(f"{where}: dates {lo}..{hi} outside year={year}")
-        stray = sorted(distinct - origin_set)
+        stray = sorted(distinct - origin_set) if dataset in ORIGIN_DATED else []
         if stray:
             raise ArtifactInvalid(
                 f"{where}: {len(stray)} {DATE_COLUMN[dataset]}(s) that are not "
@@ -439,10 +597,11 @@ def open_artifact(directory: Path | str) -> Artifact:
             OutputFile(dataset, rel, candidate, digest, rows, lo, hi, columns, year)
         )
 
-    for dataset in STORE_DATASETS:
+    for dataset in STORE_DATASETS + SMALL_DATASETS:
         years = [o.year for o in outputs if o.dataset == dataset]
         if len(years) != len(set(years)):
             raise ArtifactInvalid(f"{dataset}: more than one file for a year")
+    _check_purpose(manifest, outputs)
 
     on_disk = {
         p.relative_to(root).as_posix()

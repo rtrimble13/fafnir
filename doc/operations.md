@@ -3513,7 +3513,10 @@ loader with its companions, [`fafnir forecast load`](#fafnir-forecast-load),
 first part, A7.1), which load the security-level files of a run; and the operator's
 version commands [`promote` and `purge`](#fafnir-forecast-promote-and-purge), retention
 ([`verify --prune-superseded`](#retention-verify---prune-superseded)) and the
-[backup mirror](#the-forecast-stores-backup-mirror) (A7.2).
+[backup mirror](#the-forecast-stores-backup-mirror) (A7.2); and the load of `norn
+score`'s runs, [score runs](#score-runs-targets-the-pending-register-accuracy-and-diagnostics),
+with the pending register's count in [`fafnir forecast status`](#fafnir-forecast-status)
+(VM-A8, A8.1).
 
 ### Applying migration 0059
 
@@ -3777,11 +3780,10 @@ shows) while its run is designated for an origin it holds.
 different manifest is refused: a run is immutable, and a different result is a
 different run.
 
-**Not loaded yet.** A manifest that lists a small table (`param`,
-`aggregate_state`, `aggregate_forecast`, `cma`, `asset_class_covariance`) or a scoring
-output (`security_target`, `aggregate_target`, `pending_target`, `accuracy`,
-`diagnostic`; VM-A8) is refused whole, exit 3, never loaded in part. norn writes none
-of them for its current models.
+**Not loaded yet.** A manifest that lists a small table of the aggregate,
+asset-class or CMA levels (`param`, `aggregate_state`, `aggregate_forecast`, `cma`,
+`cma_implied`, `asset_class_covariance`) is refused whole, exit 3, never loaded in
+part. The scoring outputs load: [score runs](#score-runs-targets-the-pending-register-accuracy-and-diagnostics).
 
 | Exit | Meaning |
 |---|---|
@@ -3806,12 +3808,77 @@ that broke it and the first three.
 | `forecast_term_structure` | Stored horizon variances non-decreasing in h (relative tolerance 1e-6, for float32); CMAs: `band_low ≤ exp_return_geo ≤ band_high`, `exp_return_arith ≥ exp_return_geo` |
 | `forecast_covariance_psd` | Each asset-class covariance's smallest eigenvalue ≥ −1e-12 × its trace, recomputed by the loader, never read from `psd_min_eig` |
 | `forecast_ewma_floor` | For each EWMA series (method `ewma`), σ²ₜ₊₁ ≥ λ σ²ₜ over consecutive origins of the run, λ the model configuration's `ewma_lambda` (relative tolerance 1e-9) |
+| `forecast_targets` | A security or aggregate target matures after its origin; it is pending exactly when its return and variance are null, and then it has its reason; its variance is not negative; an aggregate's pending members are among its members, and an aggregate with one is pending. The run's `pending_target` rows are its pending security targets, key for key. Rows are unique on their key. A score run's `counts.pending` by reason is its targets' pending rows |
+| `forecast_accuracy` | An accuracy row's `origin_month` is a month's first day, its provenance `live`, `backfilled` or `any`, its horizon positive, its counts not negative and `n_flagged_input ≤ n`. Accuracy and diagnostic rows are unique on their natural keys |
 
 The CMA and covariance checks are written and tested; they run on a load once the
 small tables load. Every load reports what is not checked (`not_checked` in
 `--json`): a stored horizon's consistency with the derived ones it borders waits
 for the derivation in `duk forecast` (VM-A9), and `counts.refused` and
 `counts.pending` cannot be seen in the files, so they are stored as norn states them.
+
+### Score runs: targets, the pending register, accuracy and diagnostics
+
+`norn score` writes two kinds of run, each loaded with `fafnir forecast load` like
+any other ([ADR 0039](adr/0039-forecast-outputs-load-from-run-artifacts.md) and its
+amendment of 2026-12-16, [ADR 0040 §7-§8](adr/0040-forecast-point-in-time-rules.md)):
+the targets, a realized-set run (model null) holding `security_target`,
+`pending_target` and, where norn scores them, `aggregate_target`; and per model a
+run of its `accuracy` and `diagnostic` rows. Their manifests state a `purpose`,
+`score` or `rescore_pending` (the rescoring after fu's delisting return arrives). A
+scoring output in a manifest with no purpose is refused, exit 3. Load the targets
+run and each model's run after the runs they scored:
+
+- **What step 1 adds.** Every run a model's score run names (`norn_run` inputs) is
+  loaded, from the manifest whose sha256 it names, is a run of the same model
+  (name, version, `config_hash`), and is stored with the provenance it was scored
+  as (a `mixed` run may be scored as either). Every series an accuracy or diagnostic
+  row names is one of the model's; every entity code is an aggregate or asset class
+  in the registry, or a security in `core.security`. A factor-level row waits on
+  Phase B. Any of these refuses the load, exit 3.
+- **Never designated.** A score run supersedes no compute run and is designated for
+  no origin: `fafnir forecast runs` shows its type as `backfill/score` or
+  `daily/rescore_pending` and `DESIGNATED` 0.
+- **Targets.** `security_target` files go to the store at
+  `security_target/year=YYYY/<run_id>.parquet`, current at once: a reader keeps the
+  latest-loaded row per key. A `score` run's file retires an earlier score run's
+  file of the same year whose origins it covers, and a targets run left with no
+  current file is superseded (retention removes its files); a `rescore_pending`
+  run retires nothing. `aggregate_target` rows replace the stored row of their key.
+- **The pending register.** Each `pending_target` row is registered in
+  `forecast.pending_target` (a key already there keeps the run that first wrote it
+  pending). A score run's security target that is no longer pending resolves its
+  key: `resolved_run_id` is the run, `resolved_at` its promotion time. Nothing is
+  ever scored without its delisting return, and nothing pending is dropped.
+- **Accuracy** rows are current values: each replaces the stored row of its
+  natural key (model, series, horizon, level, entity, slice, month, measure,
+  provenance) unless that one was computed later (`computed_at`, the manifest's
+  `finished_at`), so loading an older score run late never undoes a rescoring. The
+  load reports how many were new, replaced and kept.
+- **Diagnostics** are kept per run, with the threshold each was judged against and
+  `breached`, so a breach is data (`mart.v_forecast_diagnostic WHERE breached`;
+  `duk forecast diagnostics --breached` arrives with VM-A9).
+
+`--json` adds `purpose` and `scoring`: `pending_registered`, `pending_resolved`,
+`aggregate_target`, `accuracy` (`inserted`, `replaced`, `kept`), `diagnostic`,
+`breached` and the `retired` target files.
+
+### `fafnir forecast status`
+
+```bash
+fafnir forecast status
+fafnir forecast status --json
+```
+
+The pending register: open pending targets (and the oldest delisting among them),
+resolved ones, and **resolvable** ones, whose delisting return `duk factor specific`
+now serves (a `return_imputed` row with a return dated after the target's
+`delisting_date`, read from the production factor model). Resolvable targets are
+a `!!` line: run `norn score --rescore-pending` over their months and load its
+runs. When the factor read cannot be made (no production factor model, no factor
+store) resolvable is `unknown`, with the reason on a `!!` line, never zero. The
+production models' latest origins, the last night, breaches and the store's disk
+join this command with the nightly step (VM-A12).
 
 ### `fafnir forecast runs`
 
@@ -3822,8 +3889,8 @@ fafnir forecast runs --model realized             # the realized set
 fafnir forecast runs --provenance mixed --json
 ```
 
-Each run's model, type, origins, provenance as stored (`*`: norn claimed live),
-status and how many origins it is designated for. `forecast.run` holds the rest:
+Each run's model, type (with a score run's purpose), origins, provenance as stored
+(`*`: norn claimed live), status and how many origins it is designated for. `forecast.run` holds the rest:
 the manifest, the input lineage, the code versions and `row_counts` (rows per
 output, the counts the loader saw in the files, and norn's refusals and pending
 targets).

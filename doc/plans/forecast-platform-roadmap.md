@@ -101,7 +101,7 @@ platform's R1–R16:
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); the host's migration (A2.3) open |
 | VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); the host's timing and migrations (A3.2) open |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the small tables open |
-| VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | not started |
+| VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | A8.1 built (3.57.0) |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
 | VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | not started |
 | VM-A11 | Backfill, fafnir side: pilot (G3), audit (G4), full history (G5) | VM-A8, VM-A9, VM-A10, VP1, G2 | RV1, RV2, RV3, RV16 | 0040, 0043 | not started |
@@ -862,7 +862,8 @@ plan above, or says what the plan left open:
   refused whole (exit 3), as is a scoring output (`security_target`,
   `aggregate_target`, `pending_target`, `accuracy`, `diagnostic`; VM-A8). norn writes
   none of them for its current models, and there is no artifact of theirs to test
-  against. Loading them is the rest of A7.1, with VM-A8's for the scoring outputs.
+  against. Loading them is the rest of A7.1, with VM-A8's for the scoring outputs
+  (loaded since 3.57.0, [as built](#as-built-a81)).
 - **The CMA and covariance checks** are written and unit-tested; they run on a load
   once the small tables do.
 - **Imports from `fafnir.factor`:** `sha256_file` alone. The factor JSON Schema
@@ -977,7 +978,9 @@ check passes on them; `verify` reports a clean store and backup copy.
 
 ## VM-A8 — Scoring and diagnostics (fafnir's part)
 
-**Status:** not started. **Scope.** Storing what `norn score` and `norn
+**Status:** A8.1 built in fafnir 3.57.0 (#363; [as built](#as-built-a81)); the
+reader of the scored row and `duk forecast diagnostics --breached` are VM-A9's.
+**Scope.** Storing what `norn score` and `norn
 diagnose` produce: security targets in the store, aggregate targets, the pending
 register and its rescoring, accuracy, diagnostics. The scoring itself is
 norn's. **Decisions:** ADR 0039, ADR 0040. **RV-IDs:** RV3, RV6. **Depends on:**
@@ -1022,6 +1025,46 @@ appears in `duk forecast diagnostics --breached`.
 
 norn's fixture scoring run loads; its accuracy rows state `n_pending`; the
 pending fixture round trip passes in CI.
+
+### As built (A8.1)
+
+`fafnir.ingest.forecasts` and `repository.promote_forecast_score_run`, tested on
+norn's own score runs of the fixture run `golden_vol.1` (the first scoring, with 59
+targets of security 1006 pending, and the rescoring after fu's return for it; copied
+to `test/fixtures/forecast/`, whose README has the commands). Where it differs from
+the plan above, or says what the plan left open:
+
+- **Keyed off `purpose`.** A scoring output (`security_target`, `aggregate_target`,
+  `pending_target`, `accuracy`) in a manifest with no `purpose` is refused (exit
+  3). A score run is designated for no origin and supersedes no compute run.
+  `diagnostic` loads from any run, kept per run.
+- **The scored runs.** Each `norn_run` input must be loaded, from the manifest it
+  names, a run of the same model, and stored with the provenance it was scored as
+  (either, for a `mixed` run); else exit 3. A model's score run with accuracy and
+  no `norn_run` is refused.
+- **Target files.** Current at once; a `score` run's file retires an earlier score
+  run's file of the same year whose origins it covers, and a targets run left with
+  none current is superseded so retention can remove it. A `rescore_pending` run
+  retires nothing, as `forecast.partition.is_current`'s comment says.
+- **Resolution.** Any score run's non-pending security target resolves an open
+  register key, not only a `rescore_pending` run's: a later full scoring that
+  includes the return scores the target as well.
+- **Accuracy replacement** keeps the row computed later (`computed_at`, the
+  manifest's `finished_at`), so an older run loaded late never undoes a rescoring.
+- **Checks.** `forecast_targets` (pending exactly when there is no value, maturity
+  after the origin, the register equal to the pending targets, member counts, the
+  manifest's `counts.pending`) and `forecast_accuracy` (month, provenance, counts),
+  and uniqueness on every scoring table's key. A model's score run holds no
+  security-level file, so its `counts.universe` is stored as norn states it.
+- **`fafnir forecast status`** exists with the pending register's line only
+  (`pending`, `resolved`, `resolvable`, read through `duk factor specific`); the rest
+  of its lines come with the nightly step (VM-A12). `resolvable` is `unknown`, never
+  zero, when the factor read cannot be made.
+- **Not here.** The reader that returns the scored row, and `duk forecast
+  diagnostics --breached`, are VM-A9's (#364): the tests read the store and
+  `mart.v_forecast_diagnostic` as those reads will. norn writes no
+  `aggregate_target` yet (norn#35), so its load is tested on a table the tests add
+  to norn's run.
 
 ---
 
@@ -1684,11 +1727,11 @@ Blocked by: A7.1.
 **A8.1 — Targets, the pending register and its rescoring; accuracy and diagnostics** ([#363](https://github.com/rtrimble13/fafnir/issues/363))
 Labels: `op-forecasts`, `milestone:VM-A8`. RV3, RV6. Implements: ADR 0039, 0040.
 Blocked by: A7.1; norn's scoring fixture (VM-A8).
-- [ ] `security_target` files stored; pending rows registered in `forecast.pending_target`; `aggregate_target` replaced by key.
-- [ ] `fafnir forecast status` counts `pending_resolvable` from a fu specific fixture carrying `return_imputed`.
-- [ ] A `rescore_pending` run's load sets `resolved_run_id`, replaces the affected months' accuracy rows and the aggregate targets that held the member; the reader returns the scored row.
-- [ ] A fund's zero-after-last-bar target is never pending; a refused security is counted, not written.
-- [ ] A breaching diagnostic fixture appears in `duk forecast diagnostics --breached`.
+- [x] `security_target` files stored; pending rows registered in `forecast.pending_target`; `aggregate_target` replaced by key.
+- [x] `fafnir forecast status` counts `pending_resolvable` from a fu specific fixture carrying `return_imputed`.
+- [x] A `rescore_pending` run's load sets `resolved_run_id`, replaces the affected months' accuracy rows and the aggregate targets that held the member; the reader returns the scored row (the store read as the reader will; the reader is A9).
+- [x] A fund's zero-after-last-bar target is never pending; a refused security is counted, not written (norn's rule, norn#31; the loader holds `counts.pending` to the targets).
+- [ ] A breaching diagnostic fixture appears in `duk forecast diagnostics --breached` (stored and readable in `mart.v_forecast_diagnostic`; the command is A9's, #364).
 
 ### VM-A9 issues
 

@@ -68,11 +68,15 @@ def vouch(art: Path, rel: str, columns: Optional[list[dict]] = None) -> None:
     for out in manifest["outputs"]:
         if out["path"] == rel:
             table = pq.read_table(path)
-            dates = table.column(DATE_COLUMN[out["dataset"]])
-            lo, hi = pc.min_max(dates).values()
+            dates = table.column(DATE_COLUMN[out["dataset"]]).drop_null()
             out["sha256"] = sha256_file(path)
             out["row_count"] = table.num_rows
-            out["date_from"], out["date_to"] = str(lo.as_py()), str(hi.as_py())
+            if len(dates):
+                lo, hi = pc.min_max(dates).values()
+                out["date_from"], out["date_to"] = str(lo.as_py()), str(hi.as_py())
+            else:  # a whole-run diagnostic: the run's origins, as norn writes it
+                out["date_from"] = manifest["origins"]["date_from"]
+                out["date_to"] = manifest["origins"]["date_to"]
             if columns is not None:
                 out["columns"] = columns
     (art / "manifest.json").write_text(json.dumps(manifest, indent=1))
@@ -159,3 +163,76 @@ def variant(
 def origins(source: str = "golden_vol.1") -> list[dt.date]:
     manifest = json.loads((FIXTURES / source / "manifest.json").read_text())
     return [dt.date.fromisoformat(d) for d in manifest["origins"]["dates"]]
+
+
+#: norn score's runs of golden_vol.1 (test/fixtures/forecast/README.md): the targets
+#: (model null) and the model's accuracy, scored, and again after fu's delisting
+#: return for 1006 arrived (rescore_pending).
+SCORE_TARGETS = "score.targets"
+SCORE_ACCURACY = "score.golden_vol.1"
+RESCORE_TARGETS = "rescore.targets"
+RESCORE_ACCURACY = "rescore.golden_vol.1"
+
+
+def rerun(
+    where: Path,
+    source: str,
+    *,
+    run_id: Optional[str] = None,
+    mutate: Optional[Callable[[str, pa.Table], pa.Table]] = None,
+    manifest: Optional[Callable[[dict], None]] = None,
+) -> Path:
+    """A copy of a fixture artifact (a score run's, whose counts :func:`variant`
+    cannot recompute) as another run: every row and path carries ``run_id``, and
+    ``mutate(dataset, table)`` and ``manifest(doc)`` change what a test breaks or
+    adds. The files are rewritten with norn's encoding and vouched for; the
+    counts are the source's."""
+    src = FIXTURES / source
+    doc = json.loads((src / "manifest.json").read_text())
+    old = doc["run_id"]
+    run_id = run_id or str(uuid.uuid4())
+    art = where / run_id
+    if art.exists():
+        shutil.rmtree(art)
+    art.mkdir(parents=True)
+    outputs = []
+    for out in doc["outputs"]:
+        table = pq.read_table(src / out["path"])
+        idx = table.schema.get_field_index("run_id")
+        table = table.set_column(
+            idx, "run_id", pa.array([run_id] * table.num_rows, pa.string())
+        )
+        if mutate is not None:
+            table = mutate(out["dataset"], table)
+        rel = out["path"].replace(old, run_id)
+        entry = dict(out, path=rel)
+        entry["columns"] = write(table, art / rel)
+        outputs.append(entry)
+    doc.update(run_id=run_id, outputs=outputs)
+    if manifest is not None:
+        manifest(doc)
+    (art / "manifest.json").write_text(json.dumps(doc, indent=1))
+    for entry in doc["outputs"]:
+        vouch(art, entry["path"])
+    return art
+
+
+def add_output(art: Path, dataset: str, table: pa.Table) -> None:
+    """Write ``table`` as the run's small table ``dataset`` and list it."""
+    doc = json.loads((art / "manifest.json").read_text())
+    rel = f"{dataset}.parquet"
+    columns = write(table, art / rel)
+    doc["outputs"].append(
+        {
+            "path": rel,
+            "dataset": dataset,
+            "sha256": "0" * 64,
+            "row_count": 0,
+            "year": None,
+            "date_from": doc["origins"]["date_from"],
+            "date_to": doc["origins"]["date_to"],
+            "columns": columns,
+        }
+    )
+    (art / "manifest.json").write_text(json.dumps(doc, indent=1))
+    vouch(art, rel)
