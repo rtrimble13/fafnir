@@ -1951,7 +1951,8 @@ which it has no value. One flag per stretch (`record_key.from`, `to`;
 `detail.sessions`).
 
 - **One session** (`warn`): the bond market was closed and the stock market was
-  open. Columbus Day and Veterans Day are known to the check and never flagged;
+  open. Columbus Day, Veterans Day and MLK Day before 1998 (when the NYSE still
+  traded it) are known to the check (`checks.RATE_BOND_HOLIDAYS`) and never flagged;
   what reaches the queue is a closure no rule predicts. Confirm it was a bond-market
   closure (SIFMA's holiday schedule, or the same date missing across every series:
   `SELECT record_key->>'series_code' FROM ops.data_quality_flag WHERE check_name =
