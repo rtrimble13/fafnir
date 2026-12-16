@@ -172,33 +172,54 @@ fafnir dq run --engine dorq --no-shadow   # into the queue (after cutover)
    its history that night. dorq never saw those bars. So after the window, a
    nightly run judges the
    **whole history** of each security whose history before the window is new or
-   was rewritten since the previous night's run started:
-   - minted since (`core.security.first_seen_at`), with bars before the window;
-   - an operator override made or revoked since, on a date before the window:
-     `prices delete|shift|rescale`, `actions add|delete|redate`, and
-     `security split-history` (both sides of it).
+   was rewritten since the previous night's run started (`rewritten`, DE-24, #273):
+   - `new`: minted since (`core.security.first_seen_at`), with bars before the
+     window;
+   - `override`: an operator override made or revoked since, on a date before the
+     window: `prices delete|shift|rescale`, `actions add|delete|redate`, and
+     `security split-history` (both sides of it);
+   - `correction`: a `vendor correct` of a bar before the window, made or reverted
+     since (`ops.vendor_correction`). A revert puts the old row back with its old
+     `loaded_at`, so only that record dates it;
+   - `merge`: `security merge`, `merge-rename`, `dedupe` or a merge across vendors
+     that moved bars before the window onto the survivor since. The moved bars keep
+     their own `loaded_at` and `ingestion_run_id`, so the merge records itself in
+     `ops.ingestion_run` (source `operator`, endpoint `security-merge-bars`,
+     `params` `survivor_id`, `victim_id`, `bars`, `first_date`), in the merge's own
+     transaction;
+   - `loaded`: any bar before the window written since
+     (`core.daily_price.loaded_at`): the vendor revising its own history (the
+     Sharadar price load revises 8,000-12,000 older bars on an ordinary night), a
+     re-pull, `ingest sharadar-prices --gap-fill`, and the new rows of a `vendor
+     correct`.
+
+   On 2026-11-20 the `vendor correct` runs 1627-1630 rewrote 351 securities'
+   histories, and the next night's pass, which then read only new securities and
+   overrides, took 28 securities, none of them those 351. dorq never judged the
+   seams they left (126 securities joined at 1997-12-31, 9 of them at 10-50%).
+
+   The `loaded` rule reads `core.daily_price` by `loaded_at` before the window, which
+   has no index: one sequential scan of the older partitions a night, as the SQL
+   checks' own rescans make.
 
    It is the call `dq recheck` makes: those securities' bars, no `--since`. Of its
    reports it keeps those dated before the window (the window's own dates are the
    nightly run's), less cross-sectional rows (a cohort of a few new names means
    nothing) and stale-feed rows (the window judged staleness), and less any the
    night already holds. A re-run of the night measures "since" from the same
-   previous night, so it takes the same securities.
+   previous night, so it takes the same securities, and any rewritten since.
 
-   Above `dorq_backfill_max` securities (500 by default; the busiest night since
-   2026-09-15 minted 112) the pass is skipped with a warning: that many is a
-   universe rebuild, and wants `--full`. A failure in the pass fails the run, so
-   the watermark stays where it was and the next night takes the same securities.
+   It judges at most `dorq_backfill_max` securities (500 by default). Over it, the
+   deliberate rewrites (`new`, `override`, `correction`, `merge`) go first, then the
+   rest by how many older bars were written, most first. It warns, and records the
+   ones it left out (`params.backfill.left_out`). That many is a universe rebuild,
+   and wants `--full` for the rest. A failure in the pass fails the run, so the
+   watermark stays where it was and the next night takes the same securities.
 
-   Not caught: `security merge` (and `merge-rename`, `dedupe`), which moves one
-   security's bars onto another and leaves no dated record; and a history
-   re-pulled for a security that already had one. Run `--full` after either if it
-   matters.
-
-   The Sharadar backfill (#77) is both cases at once. `vendor mint-delisted` mints
-   thousands of dead issuers in one night, over the limit; `ingest sharadar-prices
-   --gap-fill` and `vendor correct` write bars behind the window of securities that
-   already had a history. Run `fafnir dq run --engine dorq --full` once after them.
+   The Sharadar backfill (#77) is over the limit: `vendor mint-delisted` mints
+   thousands of dead issuers in one night, and `ingest sharadar-prices --gap-fill`
+   writes bars behind the window of thousands that already had a history. Run
+   `fafnir dq run --engine dorq --full` once after them.
 
    Two things to know before a `--full` run in shadow mode (both met on the host on
    2026-10-22, #77):
@@ -292,7 +313,7 @@ where it was. `started_at` and `finished_at` are the real times. `params` holds:
 | `dorq_config_hash` | the hash on the run's reports (null when dorq reported nothing) |
 | `dropped` | the reports the filter left out, per check: `{"dorq_stale_feed": 1127, "dorq_cohort_gap": 1}` |
 | `since`, `shadow`, `full` | the window's `--since`, whether the run went to the shadow, and whether it was `--full` |
-| `backfill` | a nightly run's backfill: `securities` (how many), `security_ids`, `before` (the window's first date), `reports` (added). When skipped, `skipped` says why and `security_ids` is empty |
+| `backfill` | a nightly run's backfill: `securities` (how many were new or rewritten), `security_ids` (those it judged), `before` (the window's first date), `reports` (added), `reasons` (securities per reason: `new`, `override`, `correction`, `merge`, `loaded`; one security can have several), `deliberate` (securities with a reason other than `loaded`), and `left_out` (those over `dorq_backfill_max`, not judged). Runs before 3.51.0 have no `reasons`, and record a pass over the limit as `skipped` with `security_ids` empty |
 | `holding` | the SQL flags' state as the run found them, for `dq compare`: `since` (how far before the window it reaches) and `states` (`{dq_flag_id: holding\|traded_since\|inactive}` for every `outlier`/`gap`/`stale` flag open at the run's start that compare can fetch). Absent above 20,000 flags |
 
 **Runtime.** dorq checks while the bars stream in, so a run takes about as long as
@@ -629,8 +650,8 @@ dorq run is built to judge, read from the run's record (`params.since`,
 
 - the bars of the night's window, from the run's `since` less the slack (3 days),
   or a condition whose label reaches into it (a stale feed that began before it);
-- every bar of each security the run's backfill pass took (minted, or an override
-  before the window, since the previous night);
+- every bar of each security the run's backfill pass took (minted, or its history
+  before the window rewritten, since the previous night: `params.backfill.reasons`);
 - everything, when the run was `--full`, and on statements (every statements run
   reads the whole history).
 
