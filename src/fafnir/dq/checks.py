@@ -1878,19 +1878,37 @@ RATE_STALE_SESSIONS = 5
 #: series (a tenor not issued for some years), not a missed day.
 RATE_GAP_LONG_SESSIONS = 5
 #: The bond market closes on these days and the stock market does not, so a
-#: session with no rate on one of them is expected (SIFMA's holiday schedule):
-#: Columbus Day, the second Monday of October, and Veterans Day, 11 November
-#: (observed on the Friday before or the Monday after when it falls on a weekend).
-#: Other closures (a day of mourning, a storm) are flagged and accepted by hand.
-RATE_BOND_HOLIDAY_SQL = """(
-        (extract(month FROM {d}) = 10 AND extract(isodow FROM {d}) = 1
-         AND extract(day FROM {d}) BETWEEN 8 AND 14)
-     OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 11)
-     OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 10
-         AND extract(isodow FROM {d}) = 5)
-     OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 12
-         AND extract(isodow FROM {d}) = 1)
-    )"""
+#: session with no rate on one of them is expected (SIFMA's holiday schedule). One
+#: entry per holiday, each a SQL condition on the date ``{d}``; the rate checks
+#: take their union (:data:`RATE_BOND_HOLIDAY_SQL`). Other closures (a day of
+#: mourning, a storm) are flagged and accepted by hand.
+RATE_BOND_HOLIDAYS: dict[str, str] = {
+    # The third Monday of January. The bond market closed for it from the first
+    # federal observance; the NYSE traded through it until 1998
+    # (``seed.MLK_DAY_FIRST_CLOSED``), so 1990-97 are sessions with no rate (#318).
+    # From 1998 the day is no session and the condition selects nothing more.
+    "mlk_day": (
+        "(extract(month FROM {d}) = 1 AND extract(isodow FROM {d}) = 1"
+        " AND extract(day FROM {d}) BETWEEN 15 AND 21)"
+    ),
+    # The second Monday of October.
+    "columbus_day": (
+        "(extract(month FROM {d}) = 10 AND extract(isodow FROM {d}) = 1"
+        " AND extract(day FROM {d}) BETWEEN 8 AND 14)"
+    ),
+    # 11 November, observed on the Friday before or the Monday after when it falls
+    # on a weekend.
+    "veterans_day": (
+        "((extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 11)"
+        " OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 10"
+        " AND extract(isodow FROM {d}) = 5)"
+        " OR (extract(month FROM {d}) = 11 AND extract(day FROM {d}) = 12"
+        " AND extract(isodow FROM {d}) = 1))"
+    ),
+}
+#: The union of :data:`RATE_BOND_HOLIDAYS`: true on a bond-market holiday. A
+#: ``str.format`` template on ``d``, the date expression to test.
+RATE_BOND_HOLIDAY_SQL = "(" + "\n     OR ".join(RATE_BOND_HOLIDAYS.values()) + ")"
 #: The venue whose sessions the rate checks count by.
 RATE_CALENDAR = "NYSE"
 
@@ -1907,6 +1925,7 @@ _RATE_SESSIONS = f"""
           FROM ref.trading_calendar
          WHERE exchange_code = '{RATE_CALENDAR}' AND is_open
            AND trade_date <= CURRENT_DATE
+           AND NOT {RATE_BOND_HOLIDAY_SQL.format(d="trade_date")}
 """
 
 
@@ -1927,11 +1946,12 @@ def detect_rate_gap() -> str:
     ``warn`` for a stretch of up to ``RATE_GAP_LONG_SESSIONS`` sessions (a missed
     day: the source skipped it, or a closure nobody predicted); ``info`` for a
     longer one, which is the source not publishing the series at all for a while
-    (a tenor the Treasury stopped issuing) and no fault of a load. The two
-    bond-market holidays that are stock-market sessions are expected and are not
-    part of any stretch. Only sessions before the series' latest observation are
-    judged: after it, the series is late or stale, which ``rate_stale`` reports.
-    Sessions before the calendar's first day are not known and not judged.
+    (a tenor the Treasury stopped issuing) and no fault of a load. The
+    bond-market holidays that are stock-market sessions
+    (:data:`RATE_BOND_HOLIDAYS`) are expected and are not part of any stretch.
+    Only sessions before the series' latest observation are judged: after it,
+    the series is late or stale, which ``rate_stale`` reports. Sessions before
+    the calendar's first day are not known and not judged.
     """
     return f"""
         WITH latest AS ({_RATE_LATEST}),
@@ -2010,7 +2030,9 @@ def detect_rate_stale() -> str:
 
     A series that holds nothing is not judged: it has not been loaded yet, which
     is a step not taken (``fafnir ingest rates --backfill``), not a series gone
-    quiet. The failed run the loader leaves is that condition's record.
+    quiet. The failed run the loader leaves is that condition's record. A
+    bond-market holiday (:data:`RATE_BOND_HOLIDAYS`) is not counted as a session
+    behind: the source had nothing to publish for it.
     """
     return f"""
         WITH sessions AS ({_RATE_SESSIONS}),
