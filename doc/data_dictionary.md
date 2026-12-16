@@ -2427,7 +2427,8 @@ each condition so `detected_at` still says when the problem was first seen.
 
 `dorq_*` flags are dorq's (doc/dorq.md): `detail` is dorq's whole report, with
 `p_error`, the hypotheses and evidence, the suggested repair and `dorq.version` /
-`dorq.config_hash`. The cross-sectional ones (`dorq_cohort_gap`, `dorq_cohort_move`)
+`dorq.config_hash`. The cross-sectional ones (`dorq_cohort_gap`, `dorq_cohort_move`,
+`dorq_load_cohort`, keyed on the day its bars were loaded)
 have a NULL `security_id`. A `dorq_cohort_gap` that fafnir judged again without the
 securities that end the session before its date (not trading, or frozen) carries
 the restated figures in `detail.detail` and `detail.message`, fafnir's estimate of
