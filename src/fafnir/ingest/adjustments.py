@@ -333,7 +333,11 @@ def _same_ratio_pairs(actions: list[dict]) -> list[tuple[dict, dict]]:
         for b in splits[i + 1 :]:
             if (b["ex_date"] - a["ex_date"]).days > 3 * DUPLICATE_SPLIT_SESSIONS:
                 break
-            if _split_ratio(a) == _split_ratio(b):
+            # A share split and a spin factor are two rows of two events, even of
+            # one ratio and on one date (0070, #392).
+            if _split_ratio(a) == _split_ratio(b) and is_spin_factor(
+                a
+            ) == is_spin_factor(b):
                 pairs.append((a, b))
     return pairs
 

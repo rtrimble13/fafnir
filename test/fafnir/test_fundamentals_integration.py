@@ -378,24 +378,16 @@ def _warehouse(db, tmp_path):
             ],
             source="fmp" if sid == live else "sharadar",
         )
-    repo.upsert_corporate_action(
-        db,
-        security_id=live,
-        action_type="split",
-        ex_date=Y(2020, 8, 31),
-        split_numerator=4,
-        split_denominator=1,
+    # The two actions, and below the factors fafnir adjust derives from them, are
+    # written directly: this warehouse is built on a schema rolled back to before
+    # 0035, and today's loader and engine read core.corporate_action.split_kind
+    # (0048, and the key it is part of since 0070), which that schema lacks.
+    db.execute(
+        "INSERT INTO core.corporate_action (security_id, action_type, ex_date,"
+        " split_numerator, split_denominator, dividend_amount, source) VALUES"
+        " (%s, 'split', %s, 4, 1, NULL, 'fmp'), (%s, 'dividend', %s, NULL, NULL, 0.82, 'fmp')",
+        (live, Y(2020, 8, 31), live, Y(2020, 8, 28)),
     )
-    repo.upsert_corporate_action(
-        db,
-        security_id=live,
-        action_type="dividend",
-        ex_date=Y(2020, 8, 28),
-        dividend_amount=0.82,
-    )
-    # The factors fafnir adjust derives from these two actions, written directly:
-    # this warehouse is built on a schema rolled back to before 0035, and today's
-    # engine reads core.corporate_action.split_kind (0048), which that schema lacks.
     split, dividend = D("0.25"), (D("500.04") - D("0.82")) / D("500.04")
     repo.replace_adjustment_factors(
         db,

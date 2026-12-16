@@ -50,7 +50,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.symbol_change`](#coresymbol_change--applied-ticker-renames) | table | `symbol_change_id` | `ingest symbol-changes`, `ingest sharadar-universe` | 243 |
 | [`core.company_profile`](#corecompany_profile--long-form-description) | table | `security_id` | `ingest securities --enrich` | 20.6k |
 | [`core.daily_price`](#coredaily_price--raw-daily-ohlcv---primary-fact) | partitioned table | `(security_id, trade_date)` | price loaders, `prices shift\|rescale\|unadjust-fund` | ≈ 99M |
-| [`core.corporate_action`](#corecorporate_action--splits--cash-dividends) | table | `(security_id, action_type, ex_date)` | action loaders, `actions add\|redate` | 931k |
+| [`core.corporate_action`](#corecorporate_action--splits--cash-dividends) | table | `(security_id, action_type, ex_date, split_kind)` | action loaders, `actions add\|redate` | 931k |
 | [`core.adjustment_factor`](#coreadjustment_factor--derived-back-adjustment-factors) | table | `(security_id, effective_date)` | `fafnir adjust` | 894k |
 | [`core.vendor_security`](#corevendor_security--a-vendors-own-security-master-grain-vendor-vendor_table-vendor_key) | table | `(vendor, vendor_table, vendor_key)` | `ingest sharadar-master` | 61.2k |
 | [`core.security_vendor_xref`](#coresecurity_vendor_xref--fafnirs-security--a-vendors-key-over-time-grain-vendor-vendor_key-valid_from) | table | `(vendor, vendor_key, valid_from)` | `vendor link`, `vendor mint-delisted`, minting | 27.5k |
@@ -351,7 +351,7 @@ the table: the loader quarantines it as a `price_*` flag instead.
 1998-01-01 (ADR 0016; `mart.v_security_lifecycle.survivorship_complete_from`).
 
 ### `core.corporate_action` — splits & cash dividends
-**Grain:** `(security_id, action_type, ex_date)`. **Source:** Sharadar's ACTIONS for
+**Grain:** `(security_id, action_type, ex_date, split_kind)` (0070). **Source:** Sharadar's ACTIONS for
 the securities it feeds (`ingest sharadar-actions`); for what FMP still feeds, FMP
 `splits` / `dividends` (per security) or `splits-calendar` / `dividends-calendar`
 (market-wide), per `actions_mode`. **Cadence:** daily. Never holds an `ex_date` in the future — a
@@ -373,8 +373,12 @@ happened (ADR 0007).
 | `ingestion_run_id` | BIGINT → ops.ingestion_run | The run that last **changed** this row, not the last that read it — an unchanged re-load leaves both lineage columns alone, which is what makes `fafnir adjust --changed` a small set. NULL on an `operator` row. |
 | `loaded_at` | TIMESTAMPTZ | Last change, as above. |
 
-Unique on `(security_id, action_type, ex_date)`, so a security holds at most one split
-and one dividend per ex-date; also indexed on `(security_id, ex_date)`. On 2026-10-31:
+Unique on `(security_id, action_type, ex_date, split_kind)` (`ux_corporate_action_key`,
+0070, #392), so a security holds at most one dividend per ex-date and one share split
+and one spin factor: a reverse split and a spin-off on one date are two rows
+([operations.md](operations.md#a-reverse-split-and-a-spin-off-on-one-ex-date)). A
+loader writes its own row on the date, or the share split. Also indexed on
+`(security_id, ex_date)`. On 2026-10-31:
 912,080 dividends (815,947 `fmp`, 95,840 `sharadar`, 293 `operator`) and 18,580 splits
 (13,609 `fmp`, 4,927 `sharadar`, 44 `operator`).
 
@@ -2560,12 +2564,15 @@ and `fafnir security split-history`; undone by `fafnir override revoke`
 | `detail` | JSONB | `delete`: the row as it stood. `add`: the values written. A re-date pair names the other half (`redated_to_override` / `redated_from_override`). A bar shift or rescale carries `transform`: `kind` (`shift` / `rescale` / `set` / `unadjust`), its parameters (`days`, or `price_factor` and `volume_factor`; for `unadjust`, a fund's raw NAV rebuilt before its seam (#381), `seam`, `method`, `distributions` and `first_multiplier`), the other half (`to_override` / `from_override`, `to_date` / `from_date`), and `edit` -- the id of the edit's first override, shared by every override of one command. A key moved by `security split-history` carries `split` = `{source_security_id, destination_security_id, kind}`, where `kind` is `moved`, `duplicate` (the destination already held it identically), or `restored` (an earlier `prices delete`, now also materialised on the destination); `--undo` reads exactly these. |
 | `note` / `created_by` / `created_at` | TEXT / TEXT / TIMESTAMPTZ | The evidence and the owner. `note` may not be blank. |
 | `reason` | TEXT CHECK (0028) | Why: `data_error` (the row was wrong; the default, and every row before 0028), `out_of_scope` (the security does not belong -- its data was removed, not repaired), `cleanup` (bookkeeping). Set with `--reason` on every command above; changed after the fact with `fafnir override set-reason`, which appends `{from, to, note, by, at}` to `detail.reason_history`. Only `data_error` overrides are exported as labels. |
-| `revoked_at` / `revoked_by` / `revoked_note` | | Set by `override revoke`. Revoking a `delete` lifts the suppression only; revoking an `add` removes the operator's row. A bar shift or rescale is revoked whole: any of its overrides revokes every one of the `edit`, removes the operator bars and writes the vendor bars back from `detail.row`. A bar shift or rescale undone this way also puts back any corporate action a `--with-actions` shift re-dated. A key carrying a `split` marker is refused: revoking it alone would lift the suppression while the destination kept its copy, so a split is reversed whole by `security split-history --undo`. |
+| `revoked_at` / `revoked_by` / `revoked_note` | | Set by `override revoke`. Revoking a `delete` lifts the suppression only; revoking an `add` removes the operator's row it wrote. A bar shift or rescale is revoked whole: any of its overrides revokes every one of the `edit`, removes the operator bars and writes the vendor bars back from `detail.row`. A bar shift or rescale undone this way also puts back any corporate action a `--with-actions` shift re-dated. A key carrying a `split` marker is refused: revoking it alone would lift the suppression while the destination kept its copy, so a split is reversed whole by `security split-history --undo`. |
 
 At most one active override per `(security_id, target, action_type, key_date,
-operation)` (`ux_operator_override_active`): a `delete` and an `add` may share a key,
-which is how a wrong vendor row is replaced by a corrected one. Indexed on
-`security_id`.
+operation)`, and for an `add` per kind of row written (`detail.row.split_kind`,
+`shares` when absent; `ux_operator_override_active`, 0025 and 0070): a `delete` and
+an `add` may share a key, which is how a wrong vendor row is replaced by a corrected
+one, and so may two adds, a share split and a spin factor on one date (#392).
+Revoking one of those removes its own row (`detail.row.corporate_action_id`).
+Indexed on `security_id`.
 
 On 2026-10-31: 342,685 overrides.
 - **Bars:** 233,167 `delete`/`data_error`, 100,936 `add`/`data_error` (the shift and
@@ -2586,7 +2593,7 @@ mark-spins`, in the transaction that changes the row; a row added as a spin fact
 | `corporate_action_id`, `security_id`, `ex_date` | BIGINT, BIGINT, DATE | The row. No FK, as `operator_override`: a merge or an operator delete is not blocked, and the record stays. |
 | `split_numerator`, `split_denominator`, `source` | NUMERIC, NUMERIC, TEXT | The row's ratio and source when its kind changed. |
 | `old_kind`, `new_kind` | TEXT CHECK | `shares` / `spin_factor`; never equal. |
-| `basis` | TEXT CHECK | `operator`: by hand (`actions kind`). `operator_note`: `mark-spins`, the operator's add names a spin-off. `sharadar_spinoff`: `mark-spins`, an FMP split on the ex-date of a Sharadar ACTIONS `spinoff`/`spinoffdividend` of the security's key. |
+| `basis` | TEXT CHECK | `operator`: by hand (`actions kind`); final, so `mark-spins` never changes the row again (#384). `operator_note`: `mark-spins`, the operator's add names a spin-off. `sharadar_spinoff`: `mark-spins`, an FMP split with a ratio above 1 on the ex-date of a Sharadar ACTIONS `spinoff`/`spinoffdividend` of the security's key (before v3.50.0, any ratio). |
 | `evidence` | JSONB | `mark-spins`: `event` (the Sharadar event: date, action, contra ticker and name, value, key) and `noted` (the add override's id and note). |
 | `note`, `created_by`, `created_at` | TEXT, TEXT, TIMESTAMPTZ | Not blank. |
 
