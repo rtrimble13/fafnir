@@ -25,7 +25,7 @@ Config sections
     see :mod:`fafnir.ingest.daily_price`
 ``[dq]``
     engine, dorq_path, dorq_config, dorq_shadow, dorq_shadow_dir, dorq_work_dir,
-    dorq_lookback_sessions, dorq_threads, dorq_backfill_max -- see
+    dorq_lookback_sessions, dorq_threads, dorq_backfill_max, dorq_market -- see
     :mod:`fafnir.dq.dorq`; dorq_statements, dorq_statements_config,
     dorq_statements_shadow, dorq_statements_info -- see
     :mod:`fafnir.dq.dorq_statements`; dorq_indicators, dorq_indicators_config --
@@ -693,6 +693,14 @@ class FafnirConfig:
         this many, deliberate rewrites first, and records the rest as left out: that
         many is a universe rebuild, which wants ``--full``."""
         return max(0, int(self._get("dq", "dorq_backfill_max", 500)))
+
+    @property
+    def dorq_market(self) -> str:
+        """The ticker whose raw bars a bars run sends dorq as ``--market`` (DE-25):
+        ``SPY`` by default; empty sends none."""
+        from fafnir.dq.dorq import DEFAULT_MARKET
+
+        return str(self._get("dq", "dorq_market", DEFAULT_MARKET) or "").strip()
 
     # -- dq: dorq on the statements (dorq plan DR-0912; doc/dorq.md) --------
     @property
