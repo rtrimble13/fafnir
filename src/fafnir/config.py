@@ -689,8 +689,9 @@ class FafnirConfig:
     @property
     def dorq_backfill_max(self) -> int:
         """The most securities a nightly run judges the whole history of, for history
-        that is new or was rewritten before its window. Above it the pass is skipped
-        with a warning: that many is a universe rebuild, which wants ``--full``."""
+        that is new or was rewritten before its window. Above it the pass judges
+        this many, deliberate rewrites first, and records the rest as left out: that
+        many is a universe rebuild, which wants ``--full``."""
         return max(0, int(self._get("dq", "dorq_backfill_max", 500)))
 
     # -- dq: dorq on the statements (dorq plan DR-0912; doc/dorq.md) --------

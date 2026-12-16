@@ -8340,14 +8340,20 @@ def _dq_run_bars(
         if b and b["securities"]:
             n = b["securities"]
             whose = f"{n} {'security' if n == 1 else 'securities'}"
+            why = ", ".join(f"{k} {v}" for k, v in (b.get("reasons") or {}).items())
+            left = len(b.get("left_out") or ())
             click.echo(
                 f"  backfill: {whose} with history before {b['before']} new or"
-                " rewritten -- "
+                " rewritten"
+                + (f" ({why})" if why else "")
+                + " -- "
                 + (
-                    f"not judged, {b['skipped']}; use --full"
-                    if b.get("skipped")
-                    else f"{_plural(b['reports'], 'violation')}, included above"
+                    f"{len(b['security_ids'])} judged, {left} left out over "
+                    "dorq_backfill_max; use --full for the rest -- "
+                    if left
+                    else ""
                 )
+                + f"{_plural(b['reports'], 'violation')}, included above"
             )
 
 
