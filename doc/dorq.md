@@ -138,7 +138,26 @@ fafnir dq run --engine dorq --no-shadow   # into the queue (after cutover)
 
 1. **Export.** The bars stream from `COPY core.daily_price ... ORDER BY
    security_id, trade_date` straight into dorq's stdin. They are raw bars, as
-   ADR 0001 stores them. Beside them go four files:
+   ADR 0001 stores them. To dorq 0.19.0 and later each bar also carries its
+   provenance (DE-26, #275), in the column names dorq reads (dorq's
+   doc/context.md, "Bars: source and load date"):
+   - `source`, the writer that holds the bar (`fmp`, `tiingo`, `sharadar`,
+     `operator`). Where it changes, a step to another level is evidence of a
+     history stitched from two vendors, or an era of one inside the other's:
+     `dorq_history_segment` (DQ205) reports it at the seam, naming both, where
+     the step alone is under every outlier screen. The bars `vendor correct`
+     relabelled (2026-11-21, the 1997-12-31 seams) are such seams;
+   - `loaded_on`, the UTC date of `loaded_at`. UTC, not New York's: the nightly
+     load starts at 23:15 New York time, so its rows can straddle New York's
+     midnight, and never UTC's. Many securities with one pattern in the bars
+     loaded on one day is one load fault, `dorq_load_cohort` (DQ306): the late
+     fills written as zero-volume copies of the close before, behind the 35
+     `no_valid_bar` labels, are its pattern. It is cross-sectional, so `dq
+     recheck` and the backfill pass leave it alone, and it is one condition a
+     load day (its record key is the day), whatever members the nights name.
+
+   An older dorq is sent the bars without them, and reports as before. Beside
+   the bars go four files:
    - `ref.trading_calendar` for the venue (`--exchange`, NASDAQ by default);
    - `core.corporate_action`, splits and dividends as stored. That includes
      dividends of zero, which the feed sends for funds and stocks alike and the

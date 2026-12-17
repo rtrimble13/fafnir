@@ -1592,12 +1592,13 @@ by hand (`references/outlier-classification.md`, sections in brackets):
 | `dorq_unreported_split`, `dorq_cohort_move` | `actions add --split N:D` (§2d) | the repair, then `dq recheck` |
 | `dorq_scale_shift` | `prices rescale` over the era (§2i) | **Never** — see below |
 | `dorq_date_shift` | `prices shift` (§2i) | the repair, then `dq recheck` |
-| `dorq_history_segment` | `security split` (§2h) | the repair, then `dq recheck` |
+| `dorq_history_segment` | `security split` (§2h). At a change of vendor (the message names both; dorq 0.19, DE-26) it is one vendor's history at another level: `vendor correct` the era from the right one, not a split | the repair, then `dq recheck` |
 | `dorq_split_misdated` | `actions redate` (§2c) | the repair, then `dq recheck` |
 | `dorq_split_without_jump`, `dorq_split_double_applied` | an action or bar repair | **Never** — see below |
 | `dorq_split_ratio_mismatch`, `dorq_dividend_implausible` | correct the action on file | the repair, then `dq recheck` |
 | `dorq_bad_context_row` | correct or delete the action on file (`actions delete`, then `actions add`). A skipped split can also surface as `dorq_unreported_split`: fix the row first | the repair, then `dq recheck` |
 | `dorq_missing_run`, `dorq_cohort_gap` | `ingest prices --allow-secondary --symbols … --from … --to …` on an FMP-fed security; on a Sharadar-fed one, [the backfill](#re-fetching-a-bar-what-each-feed-allows) | the repair, then `dq recheck` |
+| `dorq_load_cohort` (DQ306, dorq 0.19) | one load fault across `detail.members`, in the bars loaded on the record key's day (`loaded_on`, UTC): with `codes` `carry`, sessions filled as zero-volume copies of the close before. Re-fetch the members' bars that load wrote, once ([per feed](#re-fetching-a-bar-what-each-feed-allows)), not member by member | the repair; `dq recheck` never closes it (cross-sectional), so resolve it by hand once the members' bars are right |
 | `dorq_frequency_gap` | a thin series dorq reads as weekly or monthly, missing whole periods: re-fetch them from the feeding vendor ([per feed](#re-fetching-a-bar-what-each-feed-allows)). If the vendor has no bar, the security did not trade | the repair, then `dq recheck`; **accept** a period with no trading |
 | `dorq_stale_feed` | as `stale`. fafnir leaves out stale-feed reports on securities not actively trading, by `stale`'s own rule, so every one here is on a security still trading | as `stale`. `dq recheck` closes it once the security stops trading |
 | `dorq_repeated_price` | as `stale` | as `stale` |
