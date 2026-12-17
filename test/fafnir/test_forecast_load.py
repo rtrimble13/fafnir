@@ -581,6 +581,7 @@ def invoke(fdb, migrated_dsn, store, tmp_path):
         forecast_store_dir=str(store.root),
         forecast_artifact_dir=str(tmp_path / "artifacts"),
         forecast_artifact_retention_days=30,
+        forecast_score_keep_days=270,
         forecast_nightly_min_bar_share=0.95,
         log_dir=str(tmp_path / "log"),
     )

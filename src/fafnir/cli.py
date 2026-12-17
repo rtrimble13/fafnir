@@ -12416,8 +12416,8 @@ def forecast_runs(ctx, model, since, provenance, limit, as_json):
 @click.option("--json", "as_json", is_flag=True, help="The summary as one JSON object.")
 @click.pass_context
 def forecast_nightly(ctx, dry_run, today, dq_sweep, as_json):
-    """The nightly forecast step: preflight, plan, norn compute, load, checks,
-    retention (ADR 0043).
+    """The nightly forecast step: preflight, plan, norn compute, load, norn score
+    and diagnose, checks, retention (ADR 0043).
 
     \b
       fafnir forecast nightly --dry-run    # what tonight would compute
@@ -12429,19 +12429,23 @@ def forecast_nightly(ctx, dry_run, today, dq_sweep, as_json):
     loader decides each origin's provenance, so a night caught up is backfilled
     and tonight's origin live. The deployed norn must export each production
     version's config_hash first. Every forecast directory must be off the root
-    filesystem. Writes <log_dir>/forecast-nightly.json (the latest) and a line of
-    forecast-nightly.jsonl. Scoring joins the night with #373's second part.
+    filesystem. Then norn score over the months whose targets can have matured
+    in the last 63 sessions, and over those of pending targets fu's delisting
+    return now resolves; each run loaded and each accuracy run diagnosed. Writes
+    <log_dir>/forecast-nightly.json (the latest) and a line of
+    forecast-nightly.jsonl.
 
     \b
     Exit status (ADR 0043 §5):
-      0  loaded; nothing to do; no production model yet
+      0  loaded; loaded with a diagnostic threshold breached (the loads kept);
+         nothing to do; no production model yet
       1  unexpected error; a gap longer than nightly_max_sessions, or a model or
          the realized set never backfilled (a backfill, by its runbook); no
-         session with a complete price load; a compute failed
+         session with a complete price load; a compute, score or diagnose failed
       2  misconfigured: a forecast directory on the root filesystem, no norn, no
          norn_dsn
-      3  the deployed norn computes another version than the production one, or
-         the loader refused a run
+      3  the deployed norn computes another version than the production one; the
+         loader refused a run; an artifact scoring reads is no longer kept
       4  a structural or output check failed (the loads that passed stand)
     """
     import json
@@ -12486,6 +12490,20 @@ def forecast_nightly(ctx, dry_run, today, dq_sweep, as_json):
                 f"Run      : {key} {r.get('run_id') or '-'} "
                 f"{load.get('status', 'not loaded')} {r.get('provenance') or ''}"
             )
+        score = summary.get("score") or {}
+        for purpose in ("score", "rescore_pending"):
+            part = score.get(purpose)
+            if not part:
+                continue
+            for what, r in (part.get("runs") or {}).items():
+                click.echo(
+                    f"{'Score' if purpose == 'score' else 'Rescore'}    : "
+                    f"{part['months'][0]}..{part['months'][1]} {what} "
+                    f"{r.get('run_id') or '-'} {r.get('status')}"
+                )
+        diagnose = summary.get("diagnose") or {}
+        if diagnose.get("ran"):
+            click.echo(f"Diagnose : {diagnose.get('breach_count', 0)} breach(es)")
         for alert in summary["alerts"]:
             click.echo(f"!! {alert}", err=True)
     ctx.exit(summary["exit_code"])
@@ -12670,6 +12688,7 @@ def forecast_verify(
             retention_days=days,
             artifact_dir=Path(cfg.forecast_artifact_dir),
             artifact_retention_days=days,
+            score_keep_days=cfg.forecast_score_keep_days,
         )
         database.commit()
         if backup_dir:

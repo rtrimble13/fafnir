@@ -406,6 +406,8 @@ def test_prune_superseded_deletes_artifacts_loaded_before_the_retention_period(
         now=_evening(FEB_12) + dt.timedelta(days=29),
     )
     assert [p for p in report.pruned if "artifact" in p] == []
+    # Past the 30 days, but norn score still reads it: its last origin, 2025-01-31,
+    # is within score_keep_days (ADR 0038 §5, amended 2026-12-17).
     report = loader.verify_store(
         fdb,
         store,
@@ -414,8 +416,65 @@ def test_prune_superseded_deletes_artifacts_loaded_before_the_retention_period(
         artifact_retention_days=30,
         now=_evening(FEB_12) + dt.timedelta(days=31),
     )
+    assert [p for p in report.pruned if "artifact" in p] == [] and later.exists()
+    report = loader.verify_store(
+        fdb,
+        store,
+        prune_superseded=True,
+        artifact_dir=artifacts,
+        artifact_retention_days=30,
+        score_keep_days=270,
+        now=_evening(dt.date(2025, 1, 31)) + dt.timedelta(days=271),
+    )
     assert [p["run_id"] for p in report.pruned if "artifact" in p] == [later.name]
     assert not later.exists() and unloaded.exists() and other.exists()
+
+
+def test_an_artifact_norn_score_may_still_read_is_kept(
+    fdb, load, store, tmp_path  # noqa: F811
+):
+    """A realized-set run is never read by norn score: the 30 days alone. A model
+    run is kept while its last origin is within score_keep_days, and while an open
+    pending target's rescoring needs its month or the refits before it."""
+    _sync(fdb)
+    artifacts = tmp_path / "artifacts"
+    model = F.variant(artifacts, run_type="backfill")
+    realized = F.variant(artifacts, source="realized")
+    assert load(model, now=_evening(FEB_12)).status == "loaded"
+    assert load(realized, now=_evening(FEB_12)).status == "loaded"
+
+    def prune(when, keep=270):
+        report = loader.verify_store(
+            fdb,
+            store,
+            deep=False,
+            prune_superseded=True,
+            artifact_dir=artifacts,
+            artifact_retention_days=30,
+            score_keep_days=keep,
+            now=when,
+        )
+        return [p["run_id"] for p in report.pruned if "artifact" in p]
+
+    assert prune(_evening(FEB_12) + dt.timedelta(days=31)) == [realized.name]
+    assert model.exists() and not realized.exists()
+
+    # A delisting in December 2024 whose return fu has not loaded: the month is
+    # rescored when it arrives, so the run stays past score_keep_days.
+    fdb.execute(
+        """
+        INSERT INTO forecast.pending_target
+               (security_id, origin_date, horizon_sessions, delisting_date, reason,
+                run_id)
+        VALUES (1006, '2024-12-02', 21, '2024-12-20', 'delisting_return_not_loaded',
+                %s)
+        """,
+        (model.name,),
+    )
+    late = _evening(dt.date(2025, 1, 31)) + dt.timedelta(days=400)
+    assert prune(late) == [] and model.exists()
+    fdb.execute("DELETE FROM forecast.pending_target")
+    assert prune(late) == [model.name] and not model.exists()
 
 
 # -- the backup mirror --------------------------------------------------------------
@@ -506,6 +565,7 @@ def invoke(fdb, migrated_dsn, store, tmp_path):  # noqa: F811
         forecast_store_dir=str(store.root),
         forecast_artifact_dir=str(tmp_path / "artifacts"),
         forecast_artifact_retention_days=30,
+        forecast_score_keep_days=270,
     )
 
     def run(command, *args):

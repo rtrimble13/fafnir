@@ -201,6 +201,7 @@ def _cfg(tmp_path, **over):
         norn_bin=str(norn),
         norn_dsn="dbname=x user=norn_app",
         norn_workers=2,
+        norn_diagnostics="",
         forecast_store_dir=str(tmp_path / "store"),
         forecast_artifact_dir=str(tmp_path / "artifacts"),
         forecast_norn_state_dir=str(tmp_path / "state"),
@@ -227,19 +228,24 @@ class _Norn:
         self.calls.append(args)
         self.tmpdirs.append(env.get("TMPDIR"))
         cmd = args[3]
-        target = "realized" if "--realized" in args else args[args.index("--model") + 1]
-        rc, doc = self.answers[(cmd, target)]
+        rc, doc = self.answers[(cmd, self._target(args))]
         doc = {"command": cmd, "norn_version": "0.31.0", **doc}
         return subprocess.CompletedProcess(args, rc, stdout=json.dumps(doc), stderr="")
 
+    @staticmethod
+    def _target(args) -> str:
+        if args[3] == "score":
+            return "rescore_pending" if "--rescore-pending" in args else "score"
+        if args[3] == "diagnose":
+            return args[4]
+        return "realized" if "--realized" in args else args[args.index("--model") + 1]
+
     def commands(self) -> list[tuple[str, str]]:
-        return [
-            (
-                a[3],
-                "realized" if "--realized" in a else a[a.index("--model") + 1],
-            )
-            for a in self.calls
-        ]
+        return [(a[3], self._target(a)) for a in self.calls]
+
+    def call(self, cmd: str, target: str) -> list[str]:
+        (args,) = [a for a in self.calls if (a[3], self._target(a)) == (cmd, target)]
+        return args
 
 
 def _export(model, config_hash=None):
@@ -318,10 +324,15 @@ def _stubs():
     return checks, retain, seen
 
 
+def _no_scoring(p):
+    return {"score": {"months": (D(2026, 10, 1), D(2027, 1, 1)), "runs": {}}}
+
+
 def _run(tmp_path, norn, stub, **kw):
     checks, retain, seen = _stubs()
     kw.setdefault("checks", checks)
     kw.setdefault("retain", retain)
+    kw.setdefault("score_inputs", _no_scoring)
     s = nightly.run(
         kw.pop("cfg", None) or _cfg(tmp_path),
         D(2027, 1, 29),
@@ -349,7 +360,8 @@ def test_a_clean_night_computes_loads_checks_and_prunes(tmp_path, ready):
     assert loads == ["/art/r-real", "/art/r-vol", "/art/r-ret"]
     assert seen["checks"] == (["r-real", "r-vol", "r-ret"], D(2027, 1, 29))
     assert seen["retain"] and s["alerts"] == []
-    assert s["score"]["ran"] is False and s["norn"]["version"] == "0.31.0"
+    assert s["score"] == {"ran": True, "as_of": D(2027, 1, 29)}  # nothing to read
+    assert s["norn"]["version"] == "0.31.0"
     assert s["plan"]["skipped"] == ["us_cma_v1"]
     assert s["runs"]["us_vol_v1@1"]["load"]["status"] == "loaded"
 
@@ -468,7 +480,6 @@ def test_a_dry_run_plans_and_runs_nothing(tmp_path, ready):
 @pytest.mark.parametrize(
     "status, code",
     [
-        ("nothing_to_do", 0),
         ("no_production_model", 0),
         ("gap_too_large", 1),
         ("not_backfilled", 1),
@@ -482,6 +493,200 @@ def test_a_night_that_is_not_ready_runs_nothing(tmp_path, ready, status, code):
     assert (s["status"], s["exit_code"]) == (status, code)
     assert norn.calls == [] and seen == {}
     assert bool(s["alerts"]) == bool(code)
+
+
+# -- scoring ---------------------------------------------------------------------------
+def _scored_answers(diagnose_ret=(0, {"run_id": "s-ret", "breaches": []})):
+    answers = dict(ANSWERS)
+    answers[("score", "score")] = (
+        0,
+        {
+            "as_of": "2027-01-29",
+            "targets": {"run_id": "s-t", "artifact": "/art/s-t"},
+            "models": [
+                {"model": "us_ret_v1@2", "run_id": "s-ret", "artifact": "/art/s-ret"},
+                {"model": "us_vol_v1@1", "run_id": "s-vol", "artifact": "/art/s-vol"},
+            ],
+            "not_matured": 12,
+            "purpose": "score",
+        },
+    )
+    answers[("diagnose", "/art/s-vol")] = (0, {"run_id": "s-vol", "breaches": []})
+    answers[("diagnose", "/art/s-ret")] = diagnose_ret
+    return answers
+
+
+def _runs(**provenance):
+    return [
+        {"run_id": r, "provenance": v, "date_from": None, "date_to": None}
+        for r, v in provenance.items()
+    ]
+
+
+def _inputs(cfg, *, missing=(), rescore=None):
+    runs = {
+        "us_vol_v1@1": _runs(**{"b-2026": "backfilled", "d-0128": "mixed"}),
+        "us_ret_v1@2": _runs(**{"b-ret": "backfilled", "d-ret": "live"}),
+    }
+    for r in ("b-2026", "d-0128", "b-ret", "d-ret"):
+        if r not in missing:
+            (Path(cfg.forecast_artifact_dir) / r).mkdir(parents=True, exist_ok=True)
+
+    def read(p):
+        return {
+            "score": {"months": (D(2026, 10, 1), D(2027, 1, 1)), "runs": runs},
+            "rescore_pending": rescore,
+        }
+
+    return read
+
+
+def test_a_night_scores_its_matured_months_loads_them_and_diagnoses(tmp_path, ready):
+    cfg = _cfg(tmp_path)
+    norn = _Norn(_scored_answers())
+    stub, loads = _loads()
+    s, seen = _run(tmp_path, norn, stub, cfg=cfg, score_inputs=_inputs(cfg))
+    assert (s["status"], s["exit_code"]) == ("loaded", 0), s["alerts"]
+    assert norn.commands()[-3:] == [
+        ("score", "score"),
+        ("diagnose", "/art/s-ret"),
+        ("diagnose", "/art/s-vol"),
+    ]
+    args = norn.call("score", "score")
+    opt = {}
+    for i in range(4, len(args) - 1):
+        if args[i].startswith("--") and args[i] != "--artifact":
+            opt[args[i]] = args[i + 1]
+    assert opt["--as-of"] == "2027-01-29" and opt["--run-type"] == "daily"
+    assert (opt["--from"], opt["--to"]) == ("2026-10", "2027-01")
+    assert opt["--out"] == cfg.forecast_artifact_dir
+    arts = [args[i + 1] for i, a in enumerate(args) if a == "--artifact"]
+    art = Path(cfg.forecast_artifact_dir)
+    assert arts == [str(art / r) for r in ("b-2026", "b-ret", "d-0128", "d-ret")]
+    # fafnir's provenance, a caught-up (mixed) run scored as backfilled.
+    assert json.loads(Path(opt["--provenance"]).read_text()) == {
+        "b-2026": "backfilled",
+        "b-ret": "backfilled",
+        "d-0128": "backfilled",
+        "d-ret": "live",
+    }
+    # The targets first, then each model's accuracy; the checks see them all.
+    assert loads[3:] == ["/art/s-t", "/art/s-ret", "/art/s-vol"]
+    assert seen["checks"][0][3:] == ["s-t", "s-ret", "s-vol"]
+    assert s["score"]["score"]["not_matured"] == 12
+    assert s["diagnose"]["breach_count"] == 0
+
+
+def test_a_breach_is_reported_and_every_load_kept(tmp_path, ready):
+    cfg = _cfg(tmp_path)
+    breach = {"series": "sec_vol_ewma", "name": "var_coverage_p", "value": 0.001}
+    answers = _scored_answers(
+        diagnose_ret=(5, {"error": {"run_id": "s-ret", "breaches": [breach]}})
+    )
+    stub, loads = _loads()
+    s, _ = _run(tmp_path, _Norn(answers), stub, cfg=cfg, score_inputs=_inputs(cfg))
+    assert (s["status"], s["exit_code"]) == ("loaded_with_breaches", 0)
+    assert s["diagnose"]["breach_count"] == 1 and len(loads) == 6
+    assert "1 diagnostic threshold(s) breached" in s["alerts"][0]
+
+
+def test_a_failed_diagnose_is_exit_1_and_keeps_the_loads(tmp_path, ready):
+    cfg = _cfg(tmp_path)
+    answers = _scored_answers(diagnose_ret=(1, {"error": {"message": "x"}}))
+    stub, loads = _loads()
+    s, _ = _run(tmp_path, _Norn(answers), stub, cfg=cfg, score_inputs=_inputs(cfg))
+    assert (s["status"], s["exit_code"]) == ("diagnose_failed", 1)
+    assert len(loads) == 6
+
+
+def test_a_pruned_artifact_stops_the_scoring_not_the_night(tmp_path, ready):
+    cfg = _cfg(tmp_path)
+    norn = _Norn(_scored_answers())
+    stub, loads = _loads()
+    s, seen = _run(
+        tmp_path, norn, stub, cfg=cfg, score_inputs=_inputs(cfg, missing={"b-ret"})
+    )
+    assert (s["status"], s["exit_code"]) == ("score_failed", 3)
+    assert ("score", "score") not in norn.commands()
+    assert loads == ["/art/r-real", "/art/r-vol", "/art/r-ret"]
+    assert "no longer in" in s["alerts"][0] and "b-ret" in s["alerts"][0]
+    assert seen["checks"][0] == ["r-real", "r-vol", "r-ret"]
+
+
+@pytest.mark.parametrize("rc, code", [(1, 1), (3, 3), (4, 4)])
+def test_a_failed_score_keeps_the_forecasts(tmp_path, ready, rc, code):
+    cfg = _cfg(tmp_path)
+    answers = dict(ANSWERS)
+    answers[("score", "score")] = (rc, {"error": {"message": "not whole"}})
+    stub, loads = _loads()
+    s, _ = _run(tmp_path, _Norn(answers), stub, cfg=cfg, score_inputs=_inputs(cfg))
+    assert (s["status"], s["exit_code"]) == ("score_failed", code)
+    assert loads == ["/art/r-real", "/art/r-vol", "/art/r-ret"]
+    assert "not whole" in s["alerts"][0]
+
+
+def test_resolved_pending_targets_are_rescored_and_loaded(tmp_path, ready):
+    cfg = _cfg(tmp_path)
+    answers = _scored_answers()
+    answers[("score", "rescore_pending")] = (
+        0,
+        {
+            "targets": {"run_id": "p-t", "artifact": "/art/p-t"},
+            "models": [{"model": "us_vol_v1@1", "artifact": "/art/p-vol"}],
+            "purpose": "rescore_pending",
+        },
+    )
+    answers[("diagnose", "/art/p-vol")] = (0, {"run_id": "p-vol", "breaches": []})
+    rescore = {
+        "months": (D(2026, 6, 1), D(2026, 6, 1)),
+        "targets": 2,
+        "runs": {"us_vol_v1@1": _runs(**{"b-2026": "backfilled"})},
+    }
+    norn = _Norn(answers)
+    stub, loads = _loads()
+    s, _ = _run(
+        tmp_path, norn, stub, cfg=cfg, score_inputs=_inputs(cfg, rescore=rescore)
+    )
+    assert (s["status"], s["exit_code"]) == ("loaded", 0), s["alerts"]
+    args = norn.call("score", "rescore_pending")
+    assert args[args.index("--from") + 1] == "2026-06"
+    assert [args[i + 1] for i, a in enumerate(args) if a == "--artifact"] == [
+        str(Path(cfg.forecast_artifact_dir) / "b-2026")
+    ]
+    assert loads[-2:] == ["/art/p-t", "/art/p-vol"]
+    assert ("diagnose", "/art/p-vol") in norn.commands()
+
+
+def test_a_pending_register_that_cannot_be_read_is_an_alert(tmp_path, ready):
+    cfg = _cfg(tmp_path)
+    note = {"note": "pending targets not rescored: no production factor model"}
+    stub, _ = _loads()
+    s, _ = _run(
+        tmp_path,
+        _Norn(_scored_answers()),
+        stub,
+        cfg=cfg,
+        score_inputs=_inputs(cfg, rescore=note),
+    )
+    assert (s["status"], s["exit_code"]) == ("loaded", 0)
+    assert s["alerts"] == [note["note"]]
+
+
+def test_a_night_with_nothing_to_compute_still_scores(tmp_path, ready):
+    cfg = _cfg(tmp_path)
+    plan = _plan(**{k: [] for k in ("realized", "us_vol_v1@1", "us_ret_v1@2")})
+    plan.status = "nothing_to_do"
+    ready["plan"] = plan
+    norn = _Norn(_scored_answers())
+    stub, loads = _loads()
+    s, _ = _run(tmp_path, norn, stub, cfg=cfg, score_inputs=_inputs(cfg))
+    assert (s["status"], s["exit_code"]) == ("loaded", 0)
+    assert [c for c, _ in norn.commands() if c == "compute"] == []
+    assert loads == ["/art/s-t", "/art/s-ret", "/art/s-vol"]
+    # With nothing to score either, the night is what the plan said.
+    stub, loads = _loads()
+    s, _ = _run(tmp_path, _Norn(ANSWERS), stub, cfg=cfg)
+    assert (s["status"], s["exit_code"]) == ("nothing_to_do", 0) and loads == []
 
 
 # -- the preflight ------------------------------------------------------------------------
@@ -586,6 +791,26 @@ def test_the_plan_reads_the_warehouse(production, tmp_path):
     cfg = _rc(tmp_path, nightly_models=["golden_vol"], nightly_max_sessions=3)
     with Database(production["dsn"]) as db:
         assert nightly.plan(db, cfg, D(2025, 2, 7)).status == "gap_too_large"
+
+
+@pytest.mark.integration
+def test_the_scoring_inputs_read_the_warehouse(production, tmp_path, monkeypatch):
+    from fafnir.db.connection import Database
+
+    monkeypatch.setenv("FAFNIR_DSN", production["dsn"])
+    cfg = _rc(tmp_path, nightly_models=["golden_vol"])
+    with Database(production["dsn"]) as db:
+        plan = nightly.plan(db, cfg, D(2025, 2, 7))
+    inputs = nightly._score_inputs(cfg)(plan)
+    # 63 sessions back from 2025-02-06 is 2024-11-04: November to February scored;
+    # the golden backfill holds every origin of them, and the refits before.
+    assert inputs["score"]["months"] == (D(2024, 11, 1), D(2025, 2, 1))
+    ((key, runs),) = inputs["score"]["runs"].items()
+    assert key == "golden_vol@1"
+    assert [(r["run_id"], r["provenance"]) for r in runs] == [
+        (F.MODEL_RUN, "backfilled")
+    ]
+    assert inputs["rescore_pending"] is None  # no open pending target
 
 
 @pytest.mark.integration

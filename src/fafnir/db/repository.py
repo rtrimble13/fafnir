@@ -12924,3 +12924,53 @@ def forecast_open_flag_counts(db: Database) -> list[dict]:
          GROUP BY check_name, severity
          ORDER BY check_name, severity
         """)
+
+
+def forecast_score_runs(
+    db: Database, model_id: int, date_from: date, date_to: date
+) -> list[dict]:
+    """The runs of the model version designated for an origin from ``date_from`` to
+    ``date_to``, with their stored provenance: what one night's ``norn score``
+    reads (the months scored, and the runs whose refits their first origins use)."""
+    return db.fetchall(
+        """
+        SELECT r.run_id::text AS run_id, r.provenance, r.date_from, r.date_to
+          FROM forecast.run r
+         WHERE r.run_id IN (
+                 SELECT d.run_id FROM forecast.designated_run d
+                  WHERE d.model_id = %s AND d.origin_date BETWEEN %s AND %s)
+         ORDER BY r.date_from, r.run_id
+        """,
+        (model_id, date_from, date_to),
+    )
+
+
+def forecast_runs_still_scored(
+    db: Database, run_ids: Sequence[str], since: date, lookback_days: int
+) -> set[str]:
+    """Of ``run_ids``, the forecast runs ``norn score`` may still read from their
+    artifacts (ADR 0038 §5, amended): a run of a model, not itself a score run,
+    whose last origin is on or after ``since``, or whose origins reach a month an
+    open pending target's rescoring scores (its origin's month, and the
+    ``lookback_days`` before it for the refits)."""
+    if not run_ids:
+        return set()
+    return {
+        r["run_id"]
+        for r in db.fetchall(
+            """
+            SELECT r.run_id::text AS run_id FROM forecast.run r
+             WHERE r.run_id::text = ANY(%(ids)s)
+               AND r.model_id IS NOT NULL
+               AND r.manifest->>'purpose' IS NULL
+               AND (r.date_to >= %(since)s
+                    OR EXISTS (
+                        SELECT 1 FROM forecast.pending_target p
+                         WHERE p.resolved_run_id IS NULL
+                           AND r.date_to >= p.origin_date - %(lookback)s
+                           AND r.date_from < (date_trunc('month', p.origin_date)
+                                              + interval '1 month')::date))
+            """,
+            {"ids": list(run_ids), "since": since, "lookback": lookback_days},
+        )
+    }
