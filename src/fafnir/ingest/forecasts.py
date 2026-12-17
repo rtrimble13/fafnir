@@ -1260,6 +1260,15 @@ def pending_status(dsn: str, *, today: Optional[date] = None) -> PendingStatus:
 #: Days a superseded run's security-level files, and a loaded run's artifact
 #: directory, are kept when the configuration does not say (ADR 0038 §5).
 SUPERSEDED_RETENTION_DAYS = 30
+#: Days after its last origin a model run's artifact is kept for ``norn score``,
+#: which reads forecasts from artifacts (ADR 0038 §5, amended): the 63 sessions of
+#: the longest horizon scored (about 91 days), the month scored whole (31), and the
+#: refits the month's first origins use under the fallback rule's three months of a
+#: fit's age (:data:`SCORE_LOOKBACK_DAYS`), with room for missed nights.
+SCORE_KEEP_DAYS = 270
+#: How far before the first origin of a month scored the runs holding its refits
+#: can lie: the fallback rule's three months (``fallback_max_age_months``) plus one.
+SCORE_LOOKBACK_DAYS = 124
 
 #: A run artifact directory's name: the run id (ADR 0039 §1).
 _RUN_DIR = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -1305,6 +1314,7 @@ def verify_store(
     retention_days: int = SUPERSEDED_RETENTION_DAYS,
     artifact_dir: Optional[Path] = None,
     artifact_retention_days: Optional[int] = None,
+    score_keep_days: int = SCORE_KEEP_DAYS,
     now: Optional[datetime] = None,
 ) -> VerifyReport:
     """``fafnir forecast verify``: every registered file still in the store is
@@ -1418,7 +1428,11 @@ def verify_store(
     ):
         report.pruned.extend(
             _prune_artifacts(
-                db, Path(artifact_dir), artifact_retention_days, _now(db, now)
+                db,
+                Path(artifact_dir),
+                artifact_retention_days,
+                _now(db, now),
+                score_keep_days=score_keep_days,
             )
         )
     return report
@@ -1451,11 +1465,21 @@ def _prune_superseded(
     ]
 
 
-def _prune_artifacts(db, artifact_dir: Path, days: int, now: datetime) -> list[dict]:
+def _prune_artifacts(
+    db,
+    artifact_dir: Path,
+    days: int,
+    now: datetime,
+    *,
+    score_keep_days: int = SCORE_KEEP_DAYS,
+) -> list[dict]:
     """Delete run artifact directories whose run was loaded more than ``days``
-    before ``now`` (ADR 0038 §5). Only a directory named for a run the database
-    holds, with a manifest, is a candidate: one fafnir never loaded is left for the
-    operator, whatever its age."""
+    before ``now`` (ADR 0038 §5) and that ``norn score`` will not read again (its
+    amendment of 2026-12-17): a model run whose last origin is within
+    ``score_keep_days`` of ``now``, or whose origins reach the months an open
+    pending target's rescoring scores, is kept. Only a directory named for a run the
+    database holds, with a manifest, is a candidate: one fafnir never loaded is left
+    for the operator, whatever its age."""
     if not artifact_dir.is_dir():
         return []
     candidates = [
@@ -1465,10 +1489,16 @@ def _prune_artifacts(db, artifact_dir: Path, days: int, now: datetime) -> list[d
     ]
     loaded = repo.forecast_runs_loaded_at(db, [p.name for p in candidates])
     cutoff = now - timedelta(days=days)
+    scored = repo.forecast_runs_still_scored(
+        db,
+        [p.name for p in candidates],
+        (now - timedelta(days=score_keep_days)).date(),
+        SCORE_LOOKBACK_DAYS,
+    )
     out = []
     for p in sorted(candidates):
         at = loaded.get(p.name)
-        if at is not None and at < cutoff:
+        if at is not None and at < cutoff and p.name not in scored:
             shutil.rmtree(p)
             out.append({"artifact": str(p), "run_id": p.name, "loaded_at": at})
     return out

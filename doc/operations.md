@@ -3586,6 +3586,7 @@ volume, owned by the service user, mode 0750 (issue VP1.2 of the [roadmap](plans
 | `norn_state_dir` | `var/fafnir/norn-state` | norn's run state between runs (its `--state-dir`). |
 | `norn_work_dir` | `var/fafnir/norn-work` | norn's scratch space while it computes, and its `TMPDIR`. |
 | `artifact_retention_days` | 30 | Days an artifact is kept after its load, and a superseded run's files after they were superseded. |
+| `score_keep_days` | 270 | Days after its last origin a model run's artifact is kept for `norn score`, whatever `artifact_retention_days` says (ADR 0038 §5, amended). |
 
 `fafnir config get forecast_store_dir` and `fafnir config get forecast_artifact_dir`
 print the first two for scripts. The nightly step's keys come with VM-A12.
@@ -3928,15 +3929,19 @@ ADR 0038 §5's rule, applied by `--prune-superseded`:
 | Files of the production version and the one before it | always (refused by `purge`) |
 | Files of older versions | until `fafnir forecast purge` |
 | Files of a superseded run | `artifact_retention_days` (30) after it was superseded |
-| Run artifact directories in `artifact_dir` | `artifact_retention_days` after the run's load |
+| Run artifact directories in `artifact_dir` | `artifact_retention_days` after the run's load, and a model run's while `norn score` may read it (below) |
 
 A superseded run's files go once `superseded_at` is more than
 `artifact_retention_days` old: their `forecast.partition` rows get `removed_at`
 (and stay, not current), the rows are committed, then the files are deleted. An
 artifact directory goes only if it is named for a run `forecast.run` holds and has
-a manifest; one fafnir never loaded is the operator's, whatever its age. The
-forecast nightly (VM-A12) will run this; until then it is safe to run by hand, and
-a dry look first is plain `verify`.
+a manifest; one fafnir never loaded is the operator's, whatever its age. `norn
+score` reads the forecasts it scores from the runs' artifacts, so a model run's
+directory also stays while its last origin is within `score_keep_days` (270) and
+while an open pending target's rescoring needs its month or the 124 days before it
+(ADR 0038 §5, amended 2026-12-17); a realized-set run and a score run keep the 30
+days only. The [nightly step](#the-nightly-forecast-step) runs this; it is safe to
+run by hand, and a dry look first is plain `verify`.
 
 ### The stored forecast checks
 
@@ -4076,8 +4081,7 @@ realized set and each production forecast model, and loads them (ADR 0043). It r
 `scripts/forecast_update.sh`, which runs `fafnir forecast nightly`; the unit fires
 at 23:10 ET with no jitter and is ordered after `fafnir-dq`, so the night's input
 flags are known when norn reads them. The decisions are in
-`src/fafnir/forecast/nightly.py`. Scoring and `norn diagnose` join the night with
-#373's second part; until then the summary says `"score": {"ran": false}`.
+`src/fafnir/forecast/nightly.py`.
 
 ### Settings
 
@@ -4093,6 +4097,7 @@ beside the store's:
 | `norn_diagnostics` | A diagnostics thresholds file for `norn score` and `norn diagnose`, if not norn's |
 | `nightly_max_sessions` | The most origins one night computes per model (10); a longer gap is a backfill |
 | `nightly_min_bar_share` | A session's price load counts as complete at this share of the median bar count of the five sessions before it (0.95), the factor step's rule |
+| `score_keep_days` | Days after its last origin a model run's artifact is kept for `norn score` (270; [retention](#fafnir-forecast-verify)) |
 
 Every directory the step writes (`store_dir`, `artifact_dir`, `norn_state_dir`,
 `norn_work_dir`, `dq_output_dir`) must be off the root filesystem: the night
@@ -4115,9 +4120,19 @@ production, and with no realized set loaded, the step exits 0 saying so.
    `--run-type daily`, into `artifact_dir`, with `TMPDIR` in `norn_work_dir`.
 5. **Load.** `fafnir forecast load` of each artifact, in the same process. One
    model's failure leaves the others' loads standing.
-6. **Checks.** The stored forecast checks on the night's runs, then dorq when
+6. **Score.** `norn score --as-of` the price session over the months of origin
+   whose targets can have matured in the last 63 sessions (norn's longest scored
+   horizon), reading every production version's designated runs of those months,
+   and of the refits before them, from `artifact_dir`, with fafnir's provenance (a
+   caught-up, `mixed` run is scored as `backfilled`). Then `--rescore-pending` over
+   the months of the pending targets whose delisting return fu now serves. Each
+   score run is loaded, its targets first, then each model's accuracy, and
+   `norn diagnose` judges each accuracy run: a breach is reported and the load
+   kept. A night with nothing to compute still scores, so a re-run after a failed
+   score step reaches it.
+7. **Checks.** The stored forecast checks on the night's runs, then dorq when
    `dorq_enabled`. They flag; they never undo a promotion.
-7. **Retention.** `fafnir forecast verify --prune-superseded`.
+8. **Retention.** `fafnir forecast verify --prune-superseded`, under [its keep rule](#fafnir-forecast-verify).
 
 The summary goes to `<log_dir>/forecast-nightly.json` (the latest) and a line of
 `forecast-nightly.jsonl`; the unit's log is `<log_dir>/forecasts.log`. The script
@@ -4140,7 +4155,8 @@ which step stopped. The night's prices and factors are in whatever happened here
 
 | Status (exit) | Meaning | What to do |
 |---|---|---|
-| `loaded` (0) | Computed and loaded | Nothing. |
+| `loaded` (0) | Computed, scored and loaded | Nothing. |
+| `loaded_with_breaches` (0) | Loaded; `norn diagnose` found thresholds breached | The loads stay. Read the breaches (`duk forecast diagnostics --breached`, the summary's `diagnose`). A VaR coverage breach on a stressed market day is expected now and then; a run of them is a model question for the owner. |
 | `nothing_to_do` (0) | Every target's last designated origin is the latest complete session | Nothing; a re-run of a loaded night ends here. |
 | `no_production_model` (0) | No name in `nightly_models` has a production version | Nothing until one is promoted (VM-A11). |
 | `planned` (0) | A dry run | Nothing ran. |
@@ -4151,6 +4167,8 @@ which step stopped. The night's prices and factors are in whatever happened here
 | `norn_config_mismatch` (3) | The deployed norn does not export the production version, or exports another hash | Deploy the norn release the production version was published with. Never re-publish the version to match. |
 | `compute_failed` (1-4) | `norn compute` failed for a target; the others went on | `3`: an input (the alert names it); fix it and re-run. `4`: an output invariant: a defect in norn on this data; escalate, do not re-run until it is understood. |
 | `load_refused` (1, 3, 4) | The loader refused an artifact; nothing of that run was promoted | As [`fafnir forecast load`](#fafnir-forecast-load)'s exit table says. |
+| `score_failed` (1, 3, 4) | `norn score` failed, or an artifact it reads is no longer in `artifact_dir` (3); the night's forecasts stay loaded | `3` with "no longer in": restore the named artifacts (a backfill's output) or score those months by hand with `norn score --from --to`, then load the runs. Otherwise norn's message names the input or the invariant; a re-run of the night scores again. |
+| `diagnose_failed` (1) | `norn diagnose` itself failed; the loads stay | Run it by hand on the accuracy artifact the alert names. |
 | `check_failed` (4) | The stored checks or dorq could not run; the loads stand | Run `fafnir forecast dq` by hand and read its error. |
 
 Re-run a night after fixing the cause (it computes only what is still missing):

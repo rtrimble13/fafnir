@@ -243,6 +243,12 @@ default_output_type = "csv"
 # Days a run's artifact is kept after its load, and a superseded run's Parquet
 # files after they were superseded.
 # artifact_retention_days = 30
+# norn score reads the forecasts it scores from the runs' artifacts, so a model
+# run's artifact also stays this many days after its last origin, and while an open
+# pending target's rescoring needs it (ADR 0038 §5, amended 2026-12-17). It covers
+# norn's longest scored horizon (63 sessions), the month scored whole and the
+# refits before it; raise it when norn scores longer horizons.
+# score_keep_days = 270
 # dorq on the night's daily volatility series, after promotion (ADR 0042 §5;
 # `fafnir forecast dq`). Off until the profile is installed from
 # etc/dorq-forecast.toml.example; the binary is [dq] dorq_path. A dorq failure is a

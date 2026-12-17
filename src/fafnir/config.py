@@ -354,6 +354,22 @@ class FafnirConfig:
         return value
 
     @property
+    def forecast_score_keep_days(self) -> int:
+        """Days after its last origin a model run's artifact is kept for ``norn
+        score``, which reads forecasts from artifacts, whatever
+        ``artifact_retention_days`` says (ADR 0038 §5, amended 2026-12-17). The
+        default covers norn's longest scored horizon (63 sessions), the month
+        scored whole and the refits it reads."""
+        from fafnir.ingest.forecasts import SCORE_KEEP_DAYS
+
+        value = int(self._get("forecast", "score_keep_days", SCORE_KEEP_DAYS))
+        if value < 1:
+            raise ValueError(
+                f"[forecast] score_keep_days must be at least 1, not {value}"
+            )
+        return value
+
+    @property
     def forecast_dorq_enabled(self) -> bool:
         """Whether the forecast nightly runs dorq on the night's daily volatility
         series (ADR 0042 §5; :mod:`fafnir.dq.dorq_forecasts`). False until the

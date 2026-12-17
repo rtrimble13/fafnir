@@ -24,7 +24,14 @@ time (the ``fafnir-forecasts`` unit, after ``fafnir-dq``). One night:
 3. **Load and promote**: each artifact through
    :func:`fafnir.ingest.forecasts.load_artifact`, in this process. One model's
    failure leaves another's promoted run standing.
-4. **Score and diagnose**: not built yet (#373's second part); the summary says so.
+4. **Score and diagnose** (ADR 0043 §4 step 5). ``norn score`` as of the price
+   session over the months of origin whose targets can have matured in the last
+   :data:`MAX_SCORED_HORIZON` sessions, every production version's designated runs
+   read from their artifacts (kept for it, ADR 0038 §5 as amended) with fafnir's
+   provenance; then ``--rescore-pending`` over the months of the pending targets
+   fu's delisting return now resolves (ADR 0040 §8). Each run is loaded, targets
+   first, and each accuracy run diagnosed: a breach is ``loaded_with_breaches``
+   (exit 0), the loads kept. A night with nothing to compute still scores.
 5. **Checks**: the stored SQL checks scoped to the night's runs, then dorq when
    ``[forecast] dorq_enabled`` (``fafnir forecast dq``). They flag; they never undo
    a promotion. A dorq failure is a warning.
@@ -32,10 +39,12 @@ time (the ``fafnir-forecasts`` unit, after ``fafnir-dq``). One night:
 7. **Summary**: ``forecast-nightly.json`` and a line of ``forecast-nightly.jsonl``
    in ``log_dir`` (:func:`write_summary`), read by ``fafnir forecast status``.
 
-Exit codes are the factor step's table (ADR 0043 §5): ``0`` loaded, nothing to do
-or no production model; ``1`` unexpected, a gap, a model never backfilled, no
-complete session; ``2`` configuration; ``3`` an input refused (norn's identity, a
-load refused as invalid); ``4`` a check failed.
+Exit codes are the factor step's table (ADR 0043 §5): ``0`` loaded, loaded with a
+breach, nothing to do or no production model; ``1`` unexpected, a gap, a model
+never backfilled, no complete session, ``norn diagnose`` failing; ``2``
+configuration; ``3`` an input refused (norn's identity, a load refused as invalid,
+an artifact scoring needs no longer kept); ``4`` a check failed. A failure in
+scoring leaves the night's forecasts loaded.
 """
 
 from __future__ import annotations
@@ -59,6 +68,11 @@ BASELINE_SESSIONS = 5
 LOOKBACK_SESSIONS = 15
 #: The key of the realized set in the plan and the summary (it has no model).
 REALIZED = "realized"
+#: The longest horizon ``norn score`` scores (norn ``scoring.MAX_SCORED_HORIZON``):
+#: a night scores the months of origin whose targets can have matured since, up to
+#: this many sessions back. Raise it with norn's, and ``[forecast] score_keep_days``
+#: with it.
+MAX_SCORED_HORIZON = 63
 
 SUMMARY_NAME = "forecast-nightly.json"
 HISTORY_NAME = "forecast-nightly.jsonl"
@@ -380,6 +394,7 @@ def run(
     load: Optional[Callable[[str], Any]] = None,
     checks: Optional[Callable[[list[str], date], dict]] = None,
     retain: Optional[Callable[[], dict]] = None,
+    score_inputs: Optional[Callable[[Plan], dict]] = None,
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     root: Path = Path("/"),
 ) -> dict:
@@ -423,11 +438,13 @@ def run(
         )
     summary["plan"] = p.as_dict()
     summary["plan"]["dq_sweep"] = dq_sweep
-    if p.status != "ready":
+    # A night with nothing to compute still scores: targets mature every session,
+    # and a re-run after a failed scoring step must reach it.
+    if p.status not in ("ready", "nothing_to_do"):
         code = PLAN_EXIT[p.status]
         return finish(p.status, code, "; ".join(p.notes) if code else None)
     if dry_run:
-        return finish("planned", 0)
+        return finish("planned" if p.status == "ready" else p.status, 0)
 
     norn = [cfg.norn_bin, "--format", "json"]
     work = Path(cfg.forecast_norn_work_dir)
@@ -527,9 +544,56 @@ def run(
             continue
         loaded.append(result.run_id)
 
-    # 4. Score and diagnose: #373's second part.
-    summary["score"] = {"ran": False, "reason": "the scoring step is not built yet"}
-    summary["diagnose"] = {"ran": False}
+    # 4. Score, rescore what fu's delisting returns resolved, and diagnose. A
+    # scoring failure leaves the forecasts loaded (ADR 0043 §5).
+    breaches: list[dict] = []
+    models = [t for t in p.targets if t.model is not None]
+    summary["score"] = {"ran": False}
+    summary["diagnose"] = {"ran": False, "runs": []}
+    if not models:
+        summary["score"]["reason"] = "no production model"
+    else:
+        try:
+            inputs = (score_inputs or _score_inputs(cfg))(p)
+        except Exception as exc:  # noqa: BLE001 - reported, the loads stand
+            inputs = None
+            fail("score_failed", 1, f"the scoring inputs could not be read: {exc}")
+        if inputs is not None:
+            summary["score"] = {"ran": True, "as_of": p.price_session}
+            for purpose, part in (
+                ("score", inputs["score"]),
+                (
+                    "rescore_pending",
+                    inputs.get("rescore_pending"),
+                ),
+            ):
+                if part is None:
+                    continue
+                if part.get("note"):
+                    summary["alerts"].append(part["note"])
+                if not part.get("runs"):
+                    continue
+                out = _score(cfg, p, part, purpose, norn, env, work, runner, load, fail)
+                summary["score"][purpose] = out
+                loaded.extend(out.get("loaded", []))
+                for artifact in out.get("accuracy", []):
+                    d = _diagnose(cfg, norn, env, runner, artifact)
+                    summary["diagnose"]["ran"] = True
+                    summary["diagnose"]["runs"].append(d)
+                    breaches.extend(d.get("breaches") or [])
+                    if d["exit_code"] not in (0, 5):
+                        fail(
+                            "diagnose_failed",
+                            1,
+                            f"norn diagnose {artifact} exited {d['exit_code']}: "
+                            f"{d.get('error')}",
+                        )
+    summary["diagnose"]["breach_count"] = len(breaches)
+    if breaches:
+        summary["alerts"].append(
+            f"{len(breaches)} diagnostic threshold(s) breached (the loads stand; "
+            "duk forecast diagnostics --breached)"
+        )
 
     # 5. Checks: they flag; they never undo a promotion.
     if loaded:
@@ -557,7 +621,178 @@ def run(
     if failure:
         status, code = failure[0]
         return finish(status, code)
-    return finish("loaded", 0)
+    if not loaded:
+        return finish(p.status, 0)
+    return finish("loaded_with_breaches" if breaches else "loaded", 0)
+
+
+# ---------------------------------------------------------------------------
+# Scoring (ADR 0043 §4 step 5)
+# ---------------------------------------------------------------------------
+def _month(d: date) -> date:
+    return d.replace(day=1)
+
+
+def _score_inputs(cfg) -> Callable[["Plan"], dict]:
+    """What tonight's ``norn score`` reads, from the warehouse: the months of origin
+    whose targets can have matured since the last :data:`MAX_SCORED_HORIZON`
+    sessions, each production version's runs designated for them (and for the
+    refits before them), and the same for the open pending targets fu's delisting
+    return now resolves (ADR 0040 §8)."""
+
+    def read(p: "Plan") -> dict:
+        from fafnir.db import repository as repo
+        from fafnir.db.connection import Database
+        from fafnir.ingest import forecasts as loader
+
+        lookback = timedelta(days=loader.SCORE_LOOKBACK_DAYS)
+        models = [t for t in p.targets if t.model is not None]
+        with Database(cfg.dsn) as db:
+            window = repo.recent_open_sessions(
+                db, p.price_session, MAX_SCORED_HORIZON + 1, CALENDAR
+            )
+            first, last = window[-1], window[1]
+            score = {
+                "months": (_month(first), _month(last)),
+                "runs": {
+                    t.key: repo.forecast_score_runs(
+                        db, t.model["model_id"], _month(first) - lookback, last
+                    )
+                    for t in models
+                },
+            }
+        found, _, note = loader.resolvable_targets(cfg.dsn, today=p.price_session)
+        rescore: Optional[dict] = None
+        if found is None:
+            rescore = {"note": f"pending targets not rescored: {note}"}
+        elif found:
+            origins = sorted({r["origin_date"] for r in found})
+            lo, hi = _month(origins[0]), _month(origins[-1])
+            end = (hi + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+            with Database(cfg.dsn) as db:
+                rescore = {
+                    "months": (lo, hi),
+                    "targets": len(found),
+                    "runs": {
+                        t.key: repo.forecast_score_runs(
+                            db, t.model["model_id"], lo - lookback, end
+                        )
+                        for t in models
+                    },
+                }
+        return {"score": score, "rescore_pending": rescore}
+
+    return read
+
+
+def _score(cfg, p, part, purpose, norn, env, work, runner, load, fail) -> dict:
+    """One ``norn score`` over ``part``'s months and runs, and the load of what it
+    wrote: its targets, then each model's accuracy. Returns what the summary keeps,
+    with the run ids loaded and the accuracy artifacts to diagnose."""
+    runs = {r["run_id"]: r for rs in part["runs"].values() for r in rs}
+    first, last = part["months"]
+    out: dict[str, Any] = {
+        "months": [first.isoformat()[:7], last.isoformat()[:7]],
+        "runs_read": len(runs),
+        "loaded": [],
+        "accuracy": [],
+    }
+    artifact_dir = Path(cfg.forecast_artifact_dir)
+    missing = sorted(r for r in runs if not (artifact_dir / r).is_dir())
+    if missing:
+        fail(
+            "score_failed",
+            3,
+            f"norn {purpose} needs {len(missing)} run artifact(s) no longer in "
+            f"{artifact_dir} (first {missing[0]}): restore them from the backfill's "
+            "output, or score those months by hand",
+        )
+        return out
+    # fafnir's provenance, not each manifest's claim: a run the loader stored
+    # mixed (a caught-up night) is scored as backfilled, so a backfilled origin is
+    # never pooled with live ones (norn invariant 8).
+    provenance = work / f"provenance-{purpose}-{p.price_session}.json"
+    provenance.write_text(
+        json.dumps(
+            {
+                r: ("live" if v["provenance"] == "live" else "backfilled")
+                for r, v in sorted(runs.items())
+            },
+            indent=1,
+        )
+        + "\n",
+        "utf-8",
+    )
+    args = norn + ["score", "--as-of", str(p.price_session), "--dsn", cfg.norn_dsn]
+    args += ["--out", str(artifact_dir), "--run-type", "daily"]
+    args += ["--from", out["months"][0], "--to", out["months"][1]]
+    args += ["--provenance", str(provenance)]
+    if cfg.norn_diagnostics:
+        args += ["--diagnostics", cfg.norn_diagnostics]
+    if purpose == "rescore_pending":
+        args.append("--rescore-pending")
+    for r in sorted(runs):
+        args += ["--artifact", str(artifact_dir / r)]
+    started = time.monotonic()
+    proc = runner(args, env)
+    doc = _json(proc.stdout)
+    out["exit_code"] = proc.returncode
+    out["seconds"] = round(time.monotonic() - started, 1)
+    out["not_matured"] = doc.get("not_matured")
+    if proc.returncode != 0 or not (doc.get("targets") or {}).get("artifact"):
+        fail(
+            "score_failed",
+            _step_code(proc.returncode or 1),
+            f"norn score ({purpose}) as of {p.price_session} over "
+            f"{out['months'][0]}..{out['months'][1]} exited {proc.returncode}: "
+            f"{_error_text(proc, doc)}",
+        )
+        return out
+    written = [("targets", doc["targets"])] + [
+        (m.get("model"), m) for m in doc.get("models") or []
+    ]
+    out["runs"] = {}
+    for what, entry in written:
+        result = load(entry["artifact"])
+        out["runs"][what] = {
+            "run_id": result.run_id,
+            "status": result.status,
+            "exit_code": result.exit_code,
+            "rows": result.counts,
+        }
+        if result.exit_code != 0:
+            fail(
+                "load_refused",
+                _step_code(result.exit_code),
+                f"fafnir forecast load {entry['artifact']} ({purpose}) ended "
+                f"{result.status} (exit {result.exit_code}): {result.message}",
+            )
+            continue
+        out["loaded"].append(result.run_id)
+        if what != "targets":
+            out["accuracy"].append(entry["artifact"])
+    return out
+
+
+def _diagnose(cfg, norn, env, runner, artifact: str) -> dict:
+    """``norn diagnose`` on an accuracy run: exit 5 is a breach, reported, the load
+    kept; anything else non-zero is the step failing."""
+    args = norn + ["diagnose", artifact]
+    if cfg.norn_diagnostics:
+        args += ["--diagnostics", cfg.norn_diagnostics]
+    proc = runner(args, env)
+    doc = _json(proc.stdout)
+    body = doc.get("error") if proc.returncode else doc
+    body = body if isinstance(body, dict) else {}
+    out = {
+        "artifact": artifact,
+        "run_id": body.get("run_id"),
+        "exit_code": proc.returncode,
+        "breaches": body.get("breaches") or [],
+    }
+    if proc.returncode not in (0, 5):
+        out["error"] = _error_text(proc, doc)
+    return out
 
 
 def _checks(cfg) -> Callable[[list[str], date], dict]:
@@ -600,6 +835,7 @@ def _retain(cfg) -> Callable[[], dict]:
                 retention_days=cfg.forecast_artifact_retention_days,
                 artifact_dir=Path(cfg.forecast_artifact_dir),
                 artifact_retention_days=cfg.forecast_artifact_retention_days,
+                score_keep_days=cfg.forecast_score_keep_days,
             )
             db.commit()
         return {
