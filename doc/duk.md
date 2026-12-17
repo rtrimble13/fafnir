@@ -1265,6 +1265,62 @@ client's argument, and a request estimated at more than 250,000 rows is refused 
 the bulk reads' are. The MCP read profile has `factor_models`, `factor_exposures`,
 `factor_returns` and `factor_covariance` ([agent.md](agent.md)).
 
+## `forecast` — the forecast API
+
+What `fafnir forecast load` stored from norn's runs (VM-A9; ADRs
+[0040](adr/0040-forecast-point-in-time-rules.md) and
+[0044](adr/0044-duk-forecast-reads.md)). fafnir 3.65.0 serves the registry, the
+runs, accuracy and diagnostics. The forecasts themselves (`realized`, `vol`, `var`,
+`returns`, `cma`, `covariance`) follow, each with its horizons derived on read by
+`duk.datasource.forecast_horizons` (3.64.0).
+
+| Command | Library read | Returns |
+|---|---|---|
+| `duk forecast models [--status S]` | `forecast_models(model=None, status=None)` | one row per model version and series, in position order: status, `config_hash`, the configuration as published, method, role |
+| `duk forecast series [--status S] [--target T]` | `forecast_series(model=None, status=None, target=None)` | series definitions: target, level, method, unit, horizons, cadence, benchmark, lifecycle status; with `--model`, that version's series and their roles |
+| `duk forecast runs [--since D]` | `forecast_runs(model=None, since=None)` | each run's type, origins, claimed and decided provenance, norn version and commit, `arch` version, configuration hash, row counts, status |
+| `duk forecast accuracy` | `forecast_accuracy(model, series, horizon, level, entity, slice, start_date, end_date, as_of, provenance)` | accuracy aggregates per series, horizon, level, entity, slice, origin month, measure and provenance, with `n`, `n_pending`, `n_refused`, `n_flagged_input`, `complete_through` |
+| `duk forecast diagnostics` | `forecast_diagnostics(model, date \| start_date/end_date, scope, breached_only, run_id)` | fit, evaluation and output diagnostics of the promoted runs (or one run), with thresholds and breaches |
+
+```bash
+duk forecast models
+duk forecast series --model us_vol_v1@1
+duk forecast runs --model us_vol_v1 --since 2026-12-01
+duk forecast accuracy --model us_vol_v1 --horizon 21 --level security
+duk forecast accuracy --model us_vol_v1:ewma -s 2025-01 -e 2025-12 --provenance live --csv
+duk forecast diagnostics --model us_vol_v1 --breached
+```
+
+**Which model and method.** `--model NAME[@VERSION][:METHOD]`. Without a version,
+the production version; with no `--model`, the production version of the one model
+that has one. A value read without a method serves the version's one `active`
+challenger for the target and level; where there is none, the benchmark, and a note
+says so; where there are several, the read is refused and names them. A draft's
+`candidate` series is served only when its method is named. `accuracy` and
+`diagnostics` read every series of the version, or the named method's.
+
+**As of and provenance** (ADR 0040 §5–§6). `--as-of D` keeps nothing whose content
+depends on a session after D: for accuracy, the rows with `complete_through ≤ D`.
+As of is on the origin axis: it is what a forecaster could have known at the close
+of D, not what fafnir held on D, and a backfilled origin can change when a later
+backfill is designated. `--provenance live|backfilled|any` (default `any`);
+provenance is always a column, and live and backfilled accuracy are always
+separate rows, never pooled.
+
+**The lineage columns.** Every forecast row ends with `run_id`, `model_name`,
+`model_version`, `config_hash`, `method` and `provenance`. The provenance block is
+`duk factor`'s: the model version (with the method named), the runs, the rules
+applied (`as_of`, `provenance_rule`) and notes (pending targets, a version that is
+not production).
+
+**Refusals, never an empty table** (ADR 0044 §6). A read with nothing to return
+exits 1 and says why: an unknown model, version, method or series with the nearest
+names, no production version yet, an as-of date before the first complete row,
+`--provenance live` before the first live night. The MCP read profile has
+`forecast_models`, `forecast_series`, `forecast_runs`, `forecast_accuracy` (at most
+5,000 rows, with `truncated` set when it cut) and `forecast_diagnostics`
+([agent.md](agent.md)); the HTTP API serves the same reads.
+
 ## `macro` — economic indicators
 
 The indicator reads of migration 0058 (EI-4) on the command line (EI-6, fafnir
