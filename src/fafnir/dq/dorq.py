@@ -66,13 +66,24 @@ DORQ_PREFIX = "dorq_"
 SINCE_OVERLAP_SESSIONS = 5
 
 #: dorq's checks whose judgement spans securities: a failed load across a cohort,
-#: several series moving by one split ratio, a market-wide day, and on the
-#: statements, many series revised on one date (DQ951). A re-run over the few
+#: several series moving by one split ratio, a market-wide day, one load fault
+#: across the bars loaded on one day (DQ306), and on the statements, many series
+#: revised on one date (DQ951). A re-run over the few
 #: securities with open flags cannot reproduce them, so ``dq recheck`` leaves them
 #: alone.
 CROSS_SECTIONAL_CHECKS = frozenset(
-    {"dorq_cohort_gap", "dorq_cohort_move", "dorq_market_day", "dorq_revision_cohort"}
+    {
+        "dorq_cohort_gap",
+        "dorq_cohort_move",
+        "dorq_market_day",
+        "dorq_revision_cohort",
+        "dorq_load_cohort",
+    }
 )
+
+#: DQ306's check: many securities with one pattern in bars loaded on one day, one
+#: load fault (dorq 0.19, from the bars' ``loaded_on``; DE-26).
+LOAD_COHORT_CHECK = "dorq_load_cohort"
 
 #: DQ951's check: a revision cohort on the statements (dorq 0.13).
 REVISION_COHORT_CHECK = "dorq_revision_cohort"
@@ -800,13 +811,23 @@ def write_market(db: Database, path: Path, security_id: int) -> int:
 
 
 def bars_copy_statement(
-    bars_from: Optional[dt.date], security_ids: Optional[Sequence[int]]
+    bars_from: Optional[dt.date],
+    security_ids: Optional[Sequence[int]],
+    *,
+    provenance: bool = False,
 ) -> sql.Composed:
     """``COPY (SELECT ... FROM core.daily_price ...) TO STDOUT`` for one run.
 
     Ordered by security and date: dorq checks a large input as it streams, which
     needs every row of a series together. COPY takes no bind parameters, so the
     values are composed as literals.
+
+    With ``provenance`` (a dorq that reads them, :func:`reads_provenance`), each bar
+    also carries its ``source`` and ``loaded_on``, the UTC date of its
+    ``loaded_at`` (DE-26): dorq weighs a level shift where the vendor changes, and
+    groups the bars loaded on one day into one load (DQ205, DQ306). UTC, not the
+    exchange's day: the nightly load starts at 23:15 New York time, so its rows
+    can straddle New York's midnight, and never UTC's.
     """
     clauses = [sql.SQL("TRUE")]
     if bars_from is not None:
@@ -817,11 +838,31 @@ def bars_copy_statement(
                 sql.Literal(list(security_ids))
             )
         )
+    columns = "security_id, trade_date, open, high, low, close, volume"
+    if provenance:
+        columns += PROVENANCE_COLUMNS
     return sql.SQL(
-        "COPY (SELECT security_id, trade_date, open, high, low, close, volume"
-        " FROM core.daily_price WHERE {} ORDER BY security_id, trade_date)"
-        " TO STDOUT (FORMAT csv, HEADER)"
+        "COPY (SELECT " + columns + " FROM core.daily_price WHERE {}"
+        " ORDER BY security_id, trade_date) TO STDOUT (FORMAT csv, HEADER)"
     ).format(sql.SQL(" AND ").join(clauses))
+
+
+#: The bars' provenance columns, as dorq 0.19 reads them (DE-22): who supplied the
+#: bar, and the day it was written (:func:`bars_copy_statement`).
+PROVENANCE_COLUMNS = ", source, (loaded_at AT TIME ZONE 'UTC')::date AS loaded_on"
+
+#: The first dorq that reads a bar's ``source`` and ``loaded_on`` (DE-22). An
+#: older one is sent the bars without them: its output stays as it was.
+DORQ_PROVENANCE_VERSION = "0.19.0"
+
+
+def reads_provenance(version: str) -> bool:
+    """Whether this dorq reads the bars' provenance columns: a release, or a build
+    on its way to one, at or above :data:`DORQ_PROVENANCE_VERSION`."""
+    parsed = DorqVersion.parse(version)
+    first = DorqVersion.parse(DORQ_PROVENANCE_VERSION)
+    assert first is not None
+    return parsed is not None and parsed.release >= first.release
 
 
 # ---------------------------------------------------------------------------
@@ -908,7 +949,9 @@ def run_dorq(
         records, sent = invoke(
             db,
             args,
-            bars_copy_statement(window.bars_from, security_ids),
+            bars_copy_statement(
+                window.bars_from, security_ids, provenance=reads_provenance(version)
+            ),
             workdir,
             version,
         )
@@ -1630,8 +1673,9 @@ def condition_record_key(record: dict) -> dict:
         return key
     inner = (record.get("detail") or {}).get("detail")
     inner = inner if isinstance(inner, dict) else {}
-    if record.get("check_name") == COHORT_GAP_CHECK:
-        # One cohort gap per session: its date is the condition. Its members, which
+    if record.get("check_name") in (COHORT_GAP_CHECK, LOAD_COHORT_CHECK):
+        # One cohort gap per session, one load cohort per load day: its date is
+        # the condition. A gap's members, which
         # fafnir estimates when it restates the gap (:func:`adjust_ended_cohorts`),
         # change as series end or come back, and must not make it a new one.
         return key
