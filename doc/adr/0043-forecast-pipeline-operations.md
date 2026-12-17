@@ -2,6 +2,14 @@
 
 - Status: Accepted (G1, 2026-12-06)
 - Date: 2026-12-06
+- Status note (2026-12-17, #373): **§2, §4 and §5 built** in fafnir 3.67.0 and
+  3.68.0: `fafnir forecast nightly|status`, `scripts/forecast_update.sh`, the
+  `fafnir-forecasts` units, and scoring, rescoring and `norn diagnose` in the night.
+  The score step reads the runs it scores from their artifacts, which
+  [ADR 0038 §5](0038-forecast-storage.md#amendment-2026-12-17-an-artifact-is-kept-while-norn-scores-it)
+  now keeps for it. Two choices the decision left open: a night with nothing to
+  compute still scores, and a caught-up (`mixed`) run is scored as `backfilled`.
+  The monitor, the morning report and the skill are #374 and #375.
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q5 and Q8, with Q4b for the checks' place in the night)
 - To be implemented by: milestones VP1 (the volumes), VM-A11 (the backfill) and

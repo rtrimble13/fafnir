@@ -1,0 +1,36 @@
+[Unit]
+Description=fafnir nightly forecast step (norn compute, load, checks)
+Documentation=file://@FAFNIR_HOME@/doc/operations.md
+# After the DQ sweep (ADR 0043 §2): the night's input flags are known when norn
+# reads them. After=/Before= order the jobs; none is Requires=, so a failed sweep
+# still lets this run (the summary says the flags were read as they stood).
+After=postgresql.service fafnir-dq.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=@FAFNIR_USER@
+Group=@FAFNIR_GROUP@
+WorkingDirectory=@FAFNIR_HOME@
+EnvironmentFile=@ENV_FILE@
+# The CLI writes its own rotating fafnir.log via log_dir, whose default is
+# RELATIVE -- so with WorkingDirectory above it would land in
+# @FAFNIR_HOME@/var/fafnir/log, inside the deployed git checkout, where
+# logrotate and monitor.sh never look. Pin it to the unit's own log dir. The
+# night's summary (forecast-nightly.json) is written beside it.
+Environment=FAFNIR_LOG_DIR=@LOG_DIR@
+ExecStart=@FAFNIR_HOME@/scripts/forecast_update.sh
+StandardOutput=append:@LOG_DIR@/forecasts.log
+StandardError=append:@LOG_DIR@/forecasts.log
+# norn and the loader share this cap (ADR 0043 §3), the factor step's: the two never
+# run at once, so PostgreSQL keeps the rest of the machine. Exceeding it is an OOM
+# kill of the step, never of the database.
+MemoryMax=2G
+# The budget is 15 minutes (an ordinary night takes seconds, a month-end refit
+# night a few minutes, doc/performance-budgets.md in norn); half an hour is the
+# guard against a hung read, not a budget.
+TimeoutStartSec=30min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only

@@ -41,7 +41,10 @@ Config sections
     artifact_retention_days -- the forecast store, the run artifacts norn writes,
     and norn's run state and scratch space (ADR 0038, ADR 0039);
     dorq_enabled, dorq_config, dq_output_dir, dorq_lookback_sessions -- dorq on
-    the forecast outputs (ADR 0042 §5, :mod:`fafnir.dq.dorq_forecasts`)
+    the forecast outputs (ADR 0042 §5, :mod:`fafnir.dq.dorq_forecasts`);
+    nightly_models, norn_bin, norn_dsn, norn_workers, norn_diagnostics,
+    nightly_max_sessions, nightly_min_bar_share -- the nightly forecast step (ADR
+    0043, :mod:`fafnir.forecast.nightly`)
 ``[regime]``
     model_file, artifact_dir, nightly_max_runs -- the nightly regime step (ADR 0036
     §4, :mod:`fafnir.regime.nightly`); it runs ``[factor] fu_bin`` against
@@ -56,7 +59,7 @@ Config sections
 Environment overrides
 ---------------------
 ``FAFNIR_DSN``, ``FAFNIR_DB_PASSWORD``/``PGPASSWORD``, ``FMP_API_KEY``, ``FAFNIR_LOG_DIR``,
-``FAFNIR_DORQ_PATH``, ``FAFNIR_EDGAR_USER_AGENT``, ``FAFNIR_FU_DSN``,
+``FAFNIR_DORQ_PATH``, ``FAFNIR_EDGAR_USER_AGENT``, ``FAFNIR_FU_DSN``, ``FAFNIR_NORN_DSN``,
 ``SHARADAR_API_KEY`` (the only source of that key),
 ``SHARADAR_BASE_URL``.
 """
@@ -351,6 +354,22 @@ class FafnirConfig:
         return value
 
     @property
+    def forecast_score_keep_days(self) -> int:
+        """Days after its last origin a model run's artifact is kept for ``norn
+        score``, which reads forecasts from artifacts, whatever
+        ``artifact_retention_days`` says (ADR 0038 §5, amended 2026-12-17). The
+        default covers norn's longest scored horizon (63 sessions), the month
+        scored whole and the refits it reads."""
+        from fafnir.ingest.forecasts import SCORE_KEEP_DAYS
+
+        value = int(self._get("forecast", "score_keep_days", SCORE_KEEP_DAYS))
+        if value < 1:
+            raise ValueError(
+                f"[forecast] score_keep_days must be at least 1, not {value}"
+            )
+        return value
+
+    @property
     def forecast_dorq_enabled(self) -> bool:
         """Whether the forecast nightly runs dorq on the night's daily volatility
         series (ADR 0042 §5; :mod:`fafnir.dq.dorq_forecasts`). False until the
@@ -383,6 +402,81 @@ class FafnirConfig:
         if value < 20:
             raise ValueError(
                 f"[forecast] dorq_lookback_sessions must be at least 20, not {value}"
+            )
+        return value
+
+    # -- the nightly forecast step (ADR 0043, VM-A12) --------------------------
+    @property
+    def forecast_nightly_models(self) -> list[str]:
+        """The model names the nightly computes: each one's production version,
+        whichever that is. A name with no production version is skipped, said in
+        the plan."""
+        value = self._get(
+            "forecast", "nightly_models", ["us_vol_v1", "us_ret_v1", "us_cma_v1"]
+        )
+        if isinstance(value, str):
+            value = [v.strip() for v in value.split(",")]
+        names = [str(v).strip() for v in value or [] if str(v).strip()]
+        if len(set(names)) != len(names):
+            raise ValueError(f"[forecast] nightly_models names a model twice: {names}")
+        return names
+
+    @property
+    def norn_bin(self) -> str:
+        """The ``norn`` executable the nightly runs: its own virtual environment on
+        the data volume, installed from the released tag (releasing.md, "Deploying
+        norn")."""
+        default = "/mnt/fafnir-data/norn/.venv/bin/norn"
+        return str(self._get("forecast", "norn_bin", default) or default)
+
+    @property
+    def norn_dsn(self) -> str:
+        """The connection ``norn`` reads the warehouse through, ``norn_app``: a
+        read-only member of ``fafnir_app`` (ADR 0037). ``FAFNIR_NORN_DSN`` wins over
+        the file. Empty means not configured, and the nightly refuses to compute."""
+        env = os.environ.get("FAFNIR_NORN_DSN", "").strip()
+        if env:
+            return env
+        return str(self._get("forecast", "norn_dsn", "") or "")
+
+    @property
+    def norn_workers(self) -> int:
+        """norn's worker processes (``--workers``): at most the host's cores. The
+        default is four, or the cores when there are fewer."""
+        value = int(self._get("forecast", "norn_workers", min(4, os.cpu_count() or 1)))
+        if not 1 <= value <= (os.cpu_count() or 1):
+            raise ValueError(
+                f"[forecast] norn_workers must be 1 to the host's {os.cpu_count()} "
+                f"cores, not {value}"
+            )
+        return value
+
+    @property
+    def norn_diagnostics(self) -> str:
+        """A diagnostics thresholds file (JSON) for ``norn score`` and ``norn
+        diagnose``, or empty for norn's defaults. Never part of a model's hash."""
+        return str(self._get("forecast", "norn_diagnostics", "") or "")
+
+    @property
+    def forecast_nightly_max_sessions(self) -> int:
+        """The most origins one night computes per model. A longer gap is a
+        backfill, run by hand from its runbook (ADR 0043 §3)."""
+        value = int(self._get("forecast", "nightly_max_sessions", 10))
+        if value < 1:
+            raise ValueError(
+                f"[forecast] nightly_max_sessions must be at least 1, not {value}"
+            )
+        return value
+
+    @property
+    def forecast_nightly_min_bar_share(self) -> float:
+        """A session's price load counts as complete when it holds at least this
+        share of the median bar count of the five sessions before it: the factor
+        step's measured rule, under the forecast step's own setting."""
+        value = float(self._get("forecast", "nightly_min_bar_share", 0.95))
+        if not 0 < value <= 1:
+            raise ValueError(
+                f"[forecast] nightly_min_bar_share must be in (0, 1], not {value}"
             )
         return value
 

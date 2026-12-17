@@ -5,6 +5,8 @@
   fafnir 3.43.0 (VM-A7, A7.1): the forecast store, its register and the encoding the
   loader refuses to depart from. Retention (§5) and the backup mirror (§6) are A7.2
   (#362).
+- Amended (2026-12-17, #373): **§5 keeps a run's artifact while `norn score` may
+  read it**, below ([the amendment](#amendment-2026-12-17-an-artifact-is-kept-while-norn-scores-it)).
 - Status note (2026-12-14, #362): **§5 and §6 built** in fafnir 3.45.0 (merged as 3.44.0, which #430 had released; VM-A7,
   A7.2): `fafnir forecast promote` and `purge`, `verify --prune-superseded`, and the
   register-driven backup mirror in `scripts/backup_dump.sh`.
@@ -201,3 +203,34 @@ about 40%.
   dictionary.
 - Compacting a year's nightly files into one. Not needed at the measured volumes.
 - The cap and blend rule's formula: norn's methodology.
+
+## Amendment (2026-12-17): an artifact is kept while norn scores it
+
+`norn score` reads the forecasts it scores from the runs' artifact directories, not
+through `duk` (ADR 0039's amendment of 2026-12-16): a month of origin is scored whole,
+so the nightly's score step (ADR 0043 §4, step 5) reads every designated run of the
+months whose targets can have matured in the last 63 sessions, and the runs whose
+refits those months' first origins use. §5's 30 days after the load would delete them
+while their targets are still maturing: a daily run's 63-session target matures about
+91 days after its origin.
+
+§5's last row becomes: a run artifact directory is kept 30 days after a successful
+load **and**, for a run of a model version that is not itself a score run, while
+either holds:
+
+- its last origin is within `[forecast] score_keep_days` (270) of today: 63 sessions
+  (about 91 days) to the longest horizon norn scores, the month scored whole (31
+  days), the refits before it under the fallback rule's three months of a fit's age
+  plus one (124 days), and room for missed nights; or
+- an open pending target (ADR 0040 §8) needs it: its origins reach the pending
+  target's month, or the 124 days before it, which the rescoring scores when fu's
+  delisting return arrives.
+
+A realized-set run and a score run are never read again by `norn score`, and keep the
+30 days. At the measured 41.8 bytes per security-date (norn's performance budgets),
+a version's year of nightly artifacts is about 70 MB, so the rule costs well under a
+gigabyte on the data volume. When norn scores longer horizons (norn#88),
+`score_keep_days` rises with them, in the same change. `fafnir forecast verify
+--prune-superseded` and the nightly's retention step apply the same rule. An artifact
+that scoring needs and finds missing stops the night's scoring with exit 3 and the
+forecasts loaded; the months are scored by hand after the artifacts are restored.

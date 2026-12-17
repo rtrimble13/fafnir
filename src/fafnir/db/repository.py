@@ -12852,3 +12852,125 @@ def insert_composite_computation(
             ),
         )
     return int(computation_id)
+
+
+# ---------------------------------------------------------------------------
+# The nightly forecast step (ADR 0043, VM-A12)
+# ---------------------------------------------------------------------------
+def forecast_production_models(
+    db: Database, names: Optional[Sequence[str]]
+) -> list[dict]:
+    """The production versions of ``names`` (None: of every model), in the order
+    the names are given, else by name."""
+    rows = db.fetchall(
+        """
+        SELECT model_id, name, version, model_family, config_hash, config,
+               start_date, promoted_at
+          FROM forecast.model_def
+         WHERE status = 'production'
+           AND (%(names)s::text[] IS NULL OR name = ANY(%(names)s))
+         ORDER BY name, version
+        """,
+        {"names": None if names is None else list(names)},
+    )
+    if names is None:
+        return rows
+    order = {n: i for i, n in enumerate(names)}
+    return sorted(rows, key=lambda r: order[r["name"]])
+
+
+def forecast_last_designated(db: Database, model_id: Optional[int]) -> Optional[date]:
+    """The model version's latest designated origin (None: the realized set's),
+    or None when it has none."""
+    return db.fetchval(
+        """
+        SELECT max(origin_date) FROM forecast.designated_run
+         WHERE model_id IS NOT DISTINCT FROM %s
+        """,
+        (model_id,),
+    )
+
+
+def forecast_latest_breaches(db: Database, model_id: int) -> list[dict]:
+    """The breached diagnostics of the model version's most recently loaded
+    promoted run that stored any diagnostic."""
+    return db.fetchall(
+        """
+        WITH latest AS (
+            SELECT r.run_id FROM forecast.run r
+             WHERE r.model_id = %s AND r.status = 'promoted'
+               AND EXISTS (SELECT 1 FROM forecast.diagnostic d
+                            WHERE d.run_id = r.run_id)
+             ORDER BY r.loaded_at DESC LIMIT 1)
+        SELECT d.run_id::text AS run_id, d.origin_date, d.scope, d.name,
+               s.code AS series_code, d.value, d.threshold
+          FROM forecast.diagnostic d
+          JOIN latest l ON l.run_id = d.run_id
+          LEFT JOIN forecast.series_def s ON s.series_id = d.series_id
+         WHERE d.breached
+         ORDER BY d.origin_date NULLS FIRST, d.scope, d.name, s.code
+        """,
+        (model_id,),
+    )
+
+
+def forecast_open_flag_counts(db: Database) -> list[dict]:
+    """Open forecast flags (``forecast_*`` checks, ``forecast_dorq_*`` among them)
+    by check and severity."""
+    return db.fetchall(r"""
+        SELECT check_name, severity, count(*) AS flags
+          FROM ops.data_quality_flag
+         WHERE resolved_at IS NULL AND check_name LIKE 'forecast\_%'
+         GROUP BY check_name, severity
+         ORDER BY check_name, severity
+        """)
+
+
+def forecast_score_runs(
+    db: Database, model_id: int, date_from: date, date_to: date
+) -> list[dict]:
+    """The runs of the model version designated for an origin from ``date_from`` to
+    ``date_to``, with their stored provenance: what one night's ``norn score``
+    reads (the months scored, and the runs whose refits their first origins use)."""
+    return db.fetchall(
+        """
+        SELECT r.run_id::text AS run_id, r.provenance, r.date_from, r.date_to
+          FROM forecast.run r
+         WHERE r.run_id IN (
+                 SELECT d.run_id FROM forecast.designated_run d
+                  WHERE d.model_id = %s AND d.origin_date BETWEEN %s AND %s)
+         ORDER BY r.date_from, r.run_id
+        """,
+        (model_id, date_from, date_to),
+    )
+
+
+def forecast_runs_still_scored(
+    db: Database, run_ids: Sequence[str], since: date, lookback_days: int
+) -> set[str]:
+    """Of ``run_ids``, the forecast runs ``norn score`` may still read from their
+    artifacts (ADR 0038 §5, amended): a run of a model, not itself a score run,
+    whose last origin is on or after ``since``, or whose origins reach a month an
+    open pending target's rescoring scores (its origin's month, and the
+    ``lookback_days`` before it for the refits)."""
+    if not run_ids:
+        return set()
+    return {
+        r["run_id"]
+        for r in db.fetchall(
+            """
+            SELECT r.run_id::text AS run_id FROM forecast.run r
+             WHERE r.run_id::text = ANY(%(ids)s)
+               AND r.model_id IS NOT NULL
+               AND r.manifest->>'purpose' IS NULL
+               AND (r.date_to >= %(since)s
+                    OR EXISTS (
+                        SELECT 1 FROM forecast.pending_target p
+                         WHERE p.resolved_run_id IS NULL
+                           AND r.date_to >= p.origin_date - %(lookback)s
+                           AND r.date_from < (date_trunc('month', p.origin_date)
+                                              + interval '1 month')::date))
+            """,
+            {"ids": list(run_ids), "since": since, "lookback": lookback_days},
+        )
+    }
