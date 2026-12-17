@@ -72,12 +72,20 @@ Write a plain-text email body, at most 40 lines. Structure:
 4. "Vendor gaps" -- the securities in the VENDOR GAPS section, one line
    each (symbol, last bar, sessions behind), or "none". Say which are new
    since the previous run. These are for an FMP ticket, not a DQ resolve.
-5. "Factors" -- from the FACTORS section and fafnir-factors' UNIT RESULT:
+5. "Factors and forecasts" -- from the FACTORS section and fafnir-factors' UNIT RESULT:
    whether the nightly factor step loaded, did nothing (say why), or stopped
    (name its status and exit code); each production model's latest session
    against the last loaded price session; breached diagnostics and open
    factor flags; every "!!" line there. Before a model is production, one
    line saying so.
+   Then the forecast step, from the FORECASTS section and fafnir-forecasts'
+   UNIT RESULT: whether the nightly forecast step loaded (how many origins
+   per model, and whether any were caught up), scored, did nothing, or
+   stopped (its status and exit code); each production forecast model's
+   latest origin against the last complete price session; breached
+   diagnostics (a breach is reported, the load kept); open forecast flags;
+   pending targets a rescoring can score; every "!!" line there. Before a
+   forecast model is production, one line saying so.
 6. "Indicators" -- from the INDICATORS section: whether the night's
    indicator load ran and how many series loaded (name any that failed), the
    new vintages, each expected release that brought no new vintage, values

@@ -31,7 +31,7 @@ JOURNAL_SINCE="${FAFNIR_JOURNAL_SINCE:-2 days ago}"
 SHARADAR_WARN_GB="${FAFNIR_SHARADAR_WARN_GB:-8}"
 QUIET="no"
 
-ALL_SECTIONS=(status dq disk timers journal backups runs bandwidth sharadar factors slow)
+ALL_SECTIONS=(status dq disk timers journal backups runs bandwidth sharadar factors forecasts slow)
 
 usage() {
     cat <<'USAGE'
@@ -58,6 +58,11 @@ Sections (default: all, in this order):
              against the last loaded price session, breached diagnostics of its
              latest run, open factor flags, the last nightly factor step, and
              the store's disk (ADR 0029 §4). Warns on each "!!" line.
+  forecasts  `fafnir forecast status` -- each production forecast model's latest
+             origin against the last complete price session, breached
+             diagnostics, open forecast flags, pending targets a rescoring can
+             score, the last nightly forecast step, and the store's disk (ADR
+             0043 §5). Warns on each "!!" line.
   slow       Top queries by total time from pg_stat_statements.
 
 Options:
@@ -396,6 +401,26 @@ sec_factors() {
     local line
     while IFS= read -r line; do
         [[ "${line}" == '!! '* ]] && warn "factors: ${line#!! }"
+    done <<<"${out}"
+}
+
+# ----------------------------------------------------------- forecasts ----
+# ADR 0043 §5: the last nightly forecast step's non-zero exit; a production model's
+# latest origin behind the last complete price session; an open error-severity
+# forecast flag; a breach; pending targets a rescoring can score; the store's
+# filesystem filling. `fafnir forecast status` decides each and prints it as a "!!"
+# line; this only reports them. Before a model is production it says so, clean.
+sec_forecasts() {
+    head_ "Forecast platform"
+    local out
+    if ! out=$(fafnir forecast status --disk-warn-pct "${DISK_WARN_PCT}" 2>&1); then
+        warn "fafnir forecast status failed: ${out}"
+        return
+    fi
+    say "${out}"
+    local line
+    while IFS= read -r line; do
+        [[ "${line}" == '!! '* ]] && warn "forecasts: ${line#!! }"
     done <<<"${out}"
 }
 

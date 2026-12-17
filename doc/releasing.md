@@ -211,6 +211,55 @@ version is published, backfilled and promoted ([operations.md](operations.md#a-n
 A fu release that changes no output (a fix to a command, a faster read) keeps the
 hash, and deploying it is the whole step.
 
+## Deploying norn
+
+The nightly forecast step runs `norn`, a separate release (rtrimble13/norn), in the
+same shape as fu: a checkout of the released tag owned by `fafnir`, with its own
+virtual environment and an editable install, so every manifest records the commit
+norn ran (a checkout with uncommitted changes is refused for a daily or backfill
+run). It lives on the data volume, `/mnt/fafnir-data/norn`, not the root disk
+(ADR 0043 §1, #331); `[forecast] norn_bin` defaults to its `.venv/bin/norn`.
+
+```bash
+# once
+sudo install -d -o fafnir -g fafnir /mnt/fafnir-data/norn
+sudo -u fafnir -H git clone https://github.com/rtrimble13/norn /mnt/fafnir-data/norn
+sudo -u fafnir -H env PREFIX=/mnt/fafnir-data/norn/.venv LINK_DIR= \
+    /mnt/fafnir-data/norn/scripts/install.sh
+
+# each release
+sudo -u fafnir -H git -C /mnt/fafnir-data/norn fetch --tags
+sudo -u fafnir -H git -C /mnt/fafnir-data/norn checkout vX.Y.Z
+sudo -u fafnir -H env PREFIX=/mnt/fafnir-data/norn/.venv LINK_DIR= \
+    /mnt/fafnir-data/norn/scripts/install.sh
+sudo -u fafnir -H /mnt/fafnir-data/norn/.venv/bin/norn --version
+```
+
+norn reads the warehouse through `duk`, from the fafnir installed in its environment,
+so `/mnt/fafnir-data/norn/.venv/bin/pip install -e /opt/fafnir` follows every fafnir
+upgrade. It connects as `norn_app` (`[forecast] norn_dsn`, or `FAFNIR_NORN_DSN` in
+`/etc/fafnir/fafnir.env`), a read-only member of `fafnir_app`.
+
+**Then check that the deployed norn computes each production version.** A norn
+release that changes any output is a new model version (norn ADR 0008), and the
+nightly refuses to compute when the two differ (`norn_config_mismatch`, exit 3):
+
+```bash
+N=/mnt/fafnir-data/norn/.venv/bin/norn
+sudo -u fafnir -H $N --format json registry export --model us_vol_v1@1 --out /tmp/r.json \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["model"], d["config_hash"])'
+sudo -u fafnir -H /opt/fafnir/.venv/bin/duk forecast models --status production
+sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir forecast nightly --dry-run
+```
+
+The model and hash `norn registry export` prints must be the production version's
+(`duk forecast models` names it and its `config_hash`). If they differ, keep the
+previous norn tag for the nightly until the new version is published, backfilled and
+promoted ([operations.md](operations.md#a-new-forecast-model-version)). A release
+that changes no output keeps every hash, and deploying it is the whole step. The
+pinned `arch`, NumPy and SciPy are part of norn's release; upgrading them is a new
+model version and the owner's decision.
+
 ## Which number to trust
 
 `fafnir --version` reads the source constant, so it is right the moment the pull

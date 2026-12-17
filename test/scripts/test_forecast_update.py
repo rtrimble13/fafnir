@@ -21,6 +21,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FORECAST_UPDATE = REPO_ROOT / "scripts" / "forecast_update.sh"
 INSTALL_TIMERS = REPO_ROOT / "scripts" / "install_timers.sh"
+MONITOR = REPO_ROOT / "scripts" / "monitor.sh"
 
 STUB = """#!/usr/bin/env bash
 echo "$*" >> "$STUB_CALLS"
@@ -33,6 +34,7 @@ case "$*" in
         fi
         exit "$STUB_RC"
         ;;
+    forecast\\ status*) printf '%b' "$STUB_STATUS_OUT" ;;
 esac
 """
 
@@ -66,6 +68,7 @@ def _env(tmp_path: Path, **extra) -> dict:
         STUB_RC="0",
         STUB_DQ_RESULT="success",
         STUB_DQ_EXITED="",
+        STUB_STATUS_OUT="",
         FAFNIR_ENV_FILE=str(tmp_path / "absent.env"),
     )
     env.pop("FAFNIR_DQ_SWEEP", None)
@@ -198,3 +201,37 @@ def test_the_default_set_and_cron_include_the_forecast_step():
     # Chained after the sweep with `;`, as systemd's After= without Requires=.
     between = entry[entry.index("run_dq_checks.sh") : entry.index("forecast_update")]
     assert ";" in between and "&&" not in between
+
+
+def test_the_monitor_reports_each_problem_the_status_finds(tmp_path):
+    out = (
+        "Price load complete through : 2027-01-29\\n"
+        "!! us_vol_v1@1's latest origin is 2027-01-27, 2 session(s) behind\\n"
+    )
+    run = subprocess.run(
+        ["bash", str(MONITOR), "forecasts"],
+        env=_env(tmp_path, STUB_STATUS_OUT=out),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.returncode == 1
+    assert "forecasts: us_vol_v1@1's latest origin is 2027-01-27" in run.stdout
+    assert "forecast status --disk-warn-pct 85" in _calls(tmp_path)
+
+    clean = "Price load complete through : 2027-01-29\\nProduction models : none\\n"
+    run = subprocess.run(
+        ["bash", str(MONITOR), "forecasts"],
+        env=_env(tmp_path, STUB_STATUS_OUT=clean),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.returncode == 0, run.stdout
+
+
+def test_the_nightly_report_collects_the_forecast_step():
+    facts = (REPO_ROOT / "scripts" / "collect_facts.sh").read_text()
+    assert 'section "FORECASTS"' in facts and "fafnir-forecasts" in facts
+    report = (REPO_ROOT / "scripts" / "nightly_report.sh").read_text()
+    assert "FORECASTS section and fafnir-forecasts'" in report

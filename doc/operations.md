@@ -4178,6 +4178,114 @@ sudo -u fafnir -H bash -c 'set -a; . /etc/fafnir/fafnir.env; set +a; \
     cd /opt/fafnir && FAFNIR_LOG_DIR=/var/log/fafnir scripts/forecast_update.sh'
 ```
 
+The monitor's `forecasts` section (`scripts/monitor.sh forecasts`) turns each `!!`
+line of `fafnir forecast status` into a problem, and the morning report reads the
+same command's output (`collect_facts.sh`'s FORECASTS section) beside
+`fafnir-forecasts`' unit result.
+
+### A backfill of a range of origins
+
+A gap longer than `nightly_max_sessions`, a model version's history, or a range to
+recompute. It is run by hand, never by the unit (ADR 0043 §6): in chunks of a year,
+each loaded in date order, resumable, with the nightly's `--state-dir` so the
+nightly continues where it ends. Not between 22:00 and 01:00 ET nor 03:45 and
+05:30 ET, and never while a `fu backfill` runs: both take the same lock.
+
+```bash
+N=/mnt/fafnir-data/norn/.venv/bin/norn
+flock -n /var/log/fafnir/backfill.lock \
+  sudo -u fafnir $N --format json backfill --model us_vol_v1@1 --from 2025-01-02 \
+    --to 2025-12-31 --chunk year --dsn "$FAFNIR_NORN_DSN" \
+    --state-dir /mnt/fafnir-data/norn-state --out /mnt/fafnir-data/forecast-artifacts \
+    --workers 4 > backfill.json
+# each chunk's artifact, in date order:
+python3 -c 'import json; [print(c["artifact"]) for c in json.load(open("backfill.json"))["chunks"]]' |
+  while read -r art; do sudo -u fafnir $F forecast load "$art" || break; done
+```
+
+The realized set is backfilled the same way with `--realized` in place of `--model`.
+A backfill's origins are stored `backfilled`; one the nightly already holds `live`
+keeps its live row (ADR 0040 §3, §4). Then `fafnir forecast nightly --dry-run`
+shows the nightly continuing from the backfill's last origin.
+
+### A new forecast model version
+
+A change that alters outputs is a new version (norn ADR 0008), never an edit:
+
+1. norn: `norn model new` writes the version's file; the owner publishes it (`norn
+   model publish --yes`), and `fafnir forecast registry sync` loads the registry
+   (a dry run first).
+2. Backfill its history (above), with its `--model-file` where norn needs one, and
+   load it. It is `published`, not production: the nightly ignores it.
+3. Compare: `norn report` over the overlap with the production version, and the
+   challenger series' evaluation runs loaded, `duk forecast accuracy` beside the
+   production version's.
+4. Promote, the owner's decision and an `owner:operator` issue that starts with a
+   dump (ADR 0043 §8): `fafnir forecast promote --model NAME --version V
+   --evaluation SERIES=RUN_ID ... --dry-run`, then `--yes`. The next night computes the new version,
+   after its `norn registry export` agrees ([releasing.md](releasing.md#deploying-norn)).
+
+The previous version's files stay (ADR 0038 §5) until `fafnir forecast purge`, also
+the operator's.
+
+### Pending targets after fu's backfill
+
+A target whose window holds a delisting waits for fu's imputed return (ADR 0040 §8).
+When fu's backfill or nightly loads it, `fafnir forecast status` counts the targets
+now **resolvable**, and the next night rescores their months with `norn score
+--rescore-pending` and loads the runs; the summary's `score.rescore_pending` says
+which months. By hand, for months the night has not reached:
+
+```bash
+sudo -u fafnir $N --format json score --rescore-pending --as-of <last session> \
+    --from 2024-06 --to 2024-08 --dsn "$FAFNIR_NORN_DSN" --run-type backfill \
+    --out /mnt/fafnir-data/forecast-artifacts --artifact <each designated run of those months> ...
+```
+
+The runs those months need are kept for it ([the keep rule](#fafnir-forecast-verify)).
+
+### Restated source data
+
+A price or action correction that changes inputs norn already read: recompute the
+affected origins with a backfill of that range (above) and load it. The new rows are
+`backfilled`; an origin designated `live` keeps its live row, which stays the
+record of what was known that night (ADR 0040 §4). Its months are rescored by the
+next nights' score step while they are within the 63 sessions; older months by
+`norn score --from --to` by hand.
+
+### A `forecast_dorq_*` flag
+
+dorq's findings on the production versions' daily volatility series (ADR 0042 §5),
+in the queue with the series, model and origin. They flag; they never undo a
+promotion. Read the series around the origin (`duk forecast vol SYMBOL --model M
+-s ... -e ...`) and the security's prices: a market event the
+series follows is resolved with a note; a value the model could not have meant (a
+jump with no price move, a stuck series) is evidence for the owner, and the fix is
+a corrected run or a new version, never an edited row. The playbooks are in the
+`fafnir-dba` skill's `dq-playbooks.md`.
+
+### Disk pressure in the forecast store
+
+`fafnir forecast status` warns at 85% of the store's filesystem. In order:
+
+1. `fafnir forecast verify --prune-superseded` (the nightly runs it): superseded
+   runs' files after 30 days, and artifacts norn no longer scores.
+2. The artifacts under `artifact_dir` that no run in `forecast.run` names are the
+   operator's to remove, after checking none is a backfill still being loaded.
+3. Older model versions: `fafnir forecast purge`, the operator's, a dry run first.
+4. Otherwise the data volume grows (VP1); `score_keep_days` is never lowered below
+   what norn scores to make room.
+
+Restoring a file from the backup mirror is in [the forecast store's backup
+mirror](#the-forecast-stores-backup-mirror).
+
+### Deploying norn, and adding or retiring a series
+
+Deploying a norn release, and checking it computes the production versions, is
+[releasing.md, "Deploying norn"](releasing.md#deploying-norn). Adding and retiring a
+series are norn's lifecycle (`norn series add|retire`, `norn model new`; norn ADR
+0008), each a new model version here.
+
 ## Maintenance tasks
 
 - **Partitions & calendar horizon** — kept rolling automatically by
