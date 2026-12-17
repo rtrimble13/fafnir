@@ -208,6 +208,14 @@ ADR 0008) only the first group. A tool the profile lacks does not exist on it
 | `factor_exposures` | read | factor exposures per security and session, or a date's cross-section: each style's final and transformed exposure and whether it was imputed; `raw` for the descriptors; with a provenance block naming the model version, runs and notes (`duk factor exposures`) |
 | `factor_returns` | read | factor returns per session with standard errors and t-statistics, optionally compounded (`duk factor returns`) |
 | `factor_covariance` | read | the factor covariance or correlation matrix in force on a date, labelled (`duk factor covariance`) |
+| `forecast_models` | read | the forecast registry: each model version's series in position order, with status, configuration hash, method and role (`duk forecast models`) |
+| `forecast_series` | read | forecast series definitions: target, level, method, horizons, benchmark and lifecycle status; with a model, its roles (`duk forecast series`) |
+| `forecast_runs` | read | loaded forecast runs: type, origins, provenance decided by the loader, norn version and commit, configuration hash (`duk forecast runs`) |
+| `forecast_realized` | read | the realized set: trailing returns and realized variances per security and origin, or the realized targets with pending ones as pending; at most 5,000 rows (`duk forecast realized`) |
+| `forecast_vol` | read | security volatility per origin and horizon, stored or derived on read from the row's fit, blended above 63 sessions; at most 5,000 rows (`duk forecast vol`) |
+| `forecast_var` | read | VaR and ES at 1 and 10 sessions, 95% and 99%, losses about the risk-free return; at most 5,000 rows (`duk forecast var`) |
+| `forecast_accuracy` | read | accuracy aggregates, live and backfilled never pooled, with pending, refused and flagged-input counts; as of and provenance rules; at most 5,000 rows (`duk forecast accuracy`) |
+| `forecast_diagnostics` | read | fit, evaluation and output diagnostics of a model version's runs, with thresholds and breaches (`duk forecast diagnostics`) |
 | `macro_catalogue` | read | the indicator registry: each series' title, units, frequency, panel and state now, coverage and licence; `details` adds the classification records with their evidence and the lifecycle records (`duk macro series`) |
 | `macro_panel` | read | a panel's indicators as of a date or latest (one is required), on a grid, transformed; decimal text, with a lineage block (`duk macro panel`; [below](#economic-indicators)) |
 | `macro_series` | read | one indicator the same way (`duk macro obs`), or with `vintages` its revision history (`duk macro vintages`) |

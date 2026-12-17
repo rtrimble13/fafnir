@@ -535,6 +535,166 @@ def build_server(
             dsn=dsn, date=date, model=model, correlation=correlation
         )
 
+    # -- the forecast API (VM-A9): the reads behind `duk forecast` --------------
+    @server.tool()
+    @_surfaced
+    def forecast_models(
+        model: Optional[str] = None, status: Optional[str] = None
+    ) -> dict:
+        """The forecast registry: each model version (status draft, published,
+        production, superseded; config_hash; configuration as published) and its
+        series in position order, each with its method and role (benchmark or
+        challenger). model is NAME or NAME@VERSION."""
+        return T.forecast_models(dsn=dsn, model=model, status=status)
+
+    @server.tool()
+    @_surfaced
+    def forecast_series(
+        model: Optional[str] = None,
+        status: Optional[str] = None,
+        target: Optional[str] = None,
+    ) -> dict:
+        """Forecast series definitions: target, level, method, unit, horizons in
+        sessions, cadence, benchmark and lifecycle status. With model
+        (NAME[@VERSION][:METHOD]), that version's series and their roles."""
+        return T.forecast_series(dsn=dsn, model=model, status=status, target=target)
+
+    @server.tool()
+    @_surfaced
+    def forecast_runs(model: Optional[str] = None, since: Optional[str] = None) -> dict:
+        """Loaded forecast runs: type, origins, the provenance the loader decided
+        (live or backfilled), norn's version and commit, config_hash, status."""
+        return T.forecast_runs(dsn=dsn, model=model, since=since)
+
+    @server.tool()
+    @_surfaced
+    def forecast_realized(
+        symbols: Optional[list[str]] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        series: Optional[list[str]] = None,
+        targets: bool = False,
+        horizon: Optional[list[int]] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+        simple: bool = False,
+        annualize: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """The realized set, outside any model version: per security and origin,
+        trailing log returns and realized variances per session, one column per
+        series (units in provenance.units; simple=true gives simple returns,
+        annualize=true annualized volatilities). targets=true: the realized
+        targets forecasts are scored against, per horizon in sessions, pending
+        ones as pending with their reason (date or start_date..end_date
+        required; as_of keeps those matured by then). symbols narrow a date's
+        cross-section."""
+        return T.forecast_realized(
+            dsn=dsn, symbols=symbols, date=date, start_date=start_date,
+            end_date=end_date, series=series, targets=targets, horizon=horizon,
+            as_of=as_of, provenance=provenance, simple=simple, annualize=annualize,
+            limit=limit,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
+    def forecast_vol(
+        symbols: Optional[list[str]] = None,
+        model: Optional[str] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        horizon: Optional[list[int]] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Security volatility forecasts per origin and horizon in sessions
+        (default 1, 21, 63, 252): variance of the log total return over the
+        horizon, volatility, volatility_ann (sqrt(252/h x variance)), source
+        (stored or derived from the row's own fit), blend_weight above 63
+        sessions. date: one origin; start_date..end_date: a range (name
+        symbols); neither: the latest; as_of: nothing after it. model is
+        NAME[@VERSION][:METHOD] (default the production version's active
+        challenger, else its benchmark, said in the notes)."""
+        return T.forecast_vol(
+            dsn=dsn, symbols=symbols, model=model, date=date, start_date=start_date,
+            end_date=end_date, horizon=horizon, as_of=as_of, provenance=provenance,
+            limit=limit,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
+    def forecast_var(
+        symbols: Optional[list[str]] = None,
+        model: Optional[str] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        horizon: Optional[list[int]] = None,
+        confidence: Optional[list[float]] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Value at risk and expected shortfall at 1 and 10 sessions, 95% and 99%:
+        losses, positive, decimal log returns about the risk-free log return over
+        the horizon; distribution names the constants (normal for EWMA and every
+        fallback); ten sessions are an approximation, said in the row. HAR
+        serves none. Selection as forecast_vol."""
+        return T.forecast_var(
+            dsn=dsn, symbols=symbols, model=model, date=date, start_date=start_date,
+            end_date=end_date, horizon=horizon, confidence=confidence, as_of=as_of,
+            provenance=provenance, limit=limit,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
+    def forecast_accuracy(
+        model: Optional[str] = None,
+        series: Optional[list[str]] = None,
+        horizon: Optional[list[int]] = None,
+        level: Optional[str] = None,
+        entity: Optional[str] = None,
+        slice: Optional[str] = None,  # noqa: A002
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+    ) -> dict:
+        """Accuracy of a forecast model version's series: one row per series,
+        horizon (sessions), level, entity, slice, origin month (start_date and
+        end_date are YYYY-MM), measure and provenance, with n, n_pending,
+        n_refused and n_flagged_input. Live and backfilled are separate rows,
+        never pooled; provenance live|backfilled|any (default any). as_of keeps
+        rows complete through that date. model is NAME[@VERSION][:METHOD]."""
+        return T.forecast_accuracy(
+            dsn=dsn, model=model, series=series, horizon=horizon, level=level,
+            entity=entity, slice=slice, start_date=start_date, end_date=end_date,
+            as_of=as_of, provenance=provenance,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
+    def forecast_diagnostics(
+        model: Optional[str] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        scope: Optional[str] = None,
+        breached_only: bool = False,
+        run_id: Optional[str] = None,
+    ) -> dict:
+        """Diagnostics of a forecast model version's promoted runs (or run_id's)
+        and their thresholds: scope fit, evaluation or output; breached_only for
+        the breaches. A breach is reported; it never undoes a load."""
+        return T.forecast_diagnostics(
+            dsn=dsn, model=model, date=date, start_date=start_date,
+            end_date=end_date, scope=scope, breached_only=breached_only,
+            run_id=run_id,
+        )  # fmt: skip
+
     # -- economic indicators (EI-6): the reads behind `duk macro` ---------------
     withhold = not third_party
 

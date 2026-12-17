@@ -2787,6 +2787,7 @@ def classification(
 # in SERVED_READS when it loads. Loaded here, last, so that every importer of this
 # module, the HTTP API's server among them, serves them.
 from duk.datasource import factors as _factors  # noqa: E402
+from duk.datasource import forecasts as _forecasts  # noqa: E402
 from duk.datasource import macro as _macro  # noqa: E402
 from duk.datasource import panels as _panels  # noqa: E402
 
@@ -2797,7 +2798,7 @@ def __getattr__(name: str):
     name)`` for a name in :data:`SERVED_READS`). Looked up on use: those modules
     may still be loading when this one finishes."""
     if name in SERVED_READS:
-        for module in (_panels, _factors, _macro):
+        for module in (_panels, _factors, _forecasts, _macro):
             if hasattr(module, name):
                 return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

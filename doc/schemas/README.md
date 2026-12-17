@@ -73,8 +73,8 @@ carries the expected derived horizons, VaR and ES of three cases (a GARCH-t unde
 the persistence cap, a GJR-skew-t above it, the EWMA benchmark) from stated
 parameters and state ([ADR 0044 §4](../adr/0044-duk-forecast-reads.md)):
 `duk.datasource.forecast_horizons` (VM-A9) and norn's term structure are both held
-to them, and fafnir's test checks them against the closed forms of norn's
-methodology. It has no schema; it is a fixture both repositories copy.
+to them (`test/duk/test_forecast_horizons.py`, to 1e-12 relative), and fafnir's
+registry test checks them against the closed forms of norn's methodology. It has no schema; it is a fixture both repositories copy.
 How the registry file's `config_hash` is computed is in
 [operations.md](../operations.md#the-forecast-model-hash): unlike the factor rule,
 the model's name is in the document.
