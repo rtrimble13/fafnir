@@ -243,6 +243,17 @@ default_output_type = "csv"
 # Days a run's artifact is kept after its load, and a superseded run's Parquet
 # files after they were superseded.
 # artifact_retention_days = 30
+# dorq on the night's daily volatility series, after promotion (ADR 0042 §5;
+# `fafnir forecast dq`). Off until the profile is installed from
+# etc/dorq-forecast.toml.example; the binary is [dq] dorq_path. A dorq failure is a
+# warning: it never changes the night's status or blocks a promotion.
+# dorq_enabled = false
+# dorq_config = "/etc/fafnir/dorq-forecast.toml"
+# Its findings, <as-of>.jsonl: never inside [dq] dorq_shadow_dir, which the dorq
+# efficacy study reads.
+# dq_output_dir = "/mnt/fafnir-data/forecast-dq"
+# The NYSE sessions of history each night's series are judged with.
+# dorq_lookback_sessions = 260
 
 [regime]
 # The nightly regime step (scripts/regime_update.sh, `fafnir regime nightly`; ADR

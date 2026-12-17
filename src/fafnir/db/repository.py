@@ -12153,6 +12153,95 @@ def forecast_pending_targets(db: Database) -> list[dict]:
         """)
 
 
+def forecast_designated_models(db: Database) -> list[dict]:
+    """The model versions with a designated origin, in id order: what the stored
+    forecast checks judge (VM-A10)."""
+    return db.fetchall("""
+        SELECT m.model_id, m.name, m.version, m.model_family, m.config, m.status,
+               m.start_date
+          FROM forecast.model_def m
+         WHERE EXISTS (SELECT 1 FROM forecast.designated_run d
+                        WHERE d.model_id = m.model_id)
+         ORDER BY m.model_id
+        """)
+
+
+def forecast_designated(db: Database, model_id: int) -> dict:
+    """A model version's designated run per origin, ``{origin_date: run_id}``."""
+    return {
+        r["origin_date"]: r["run_id"]
+        for r in db.fetchall(
+            """
+            SELECT origin_date, run_id::text AS run_id
+              FROM forecast.designated_run WHERE model_id = %s
+             ORDER BY origin_date
+            """,
+            (model_id,),
+        )
+    }
+
+
+def forecast_traded(
+    db: Database, security_ids: Sequence[int], days: Sequence[date]
+) -> set[tuple[int, date]]:
+    """Which of the (security, session) pairs have a price bar
+    (``forecast_missing_session``)."""
+    if not security_ids:
+        return set()
+    rows = db.fetchall(
+        """
+        SELECT k.security_id, k.trade_date
+          FROM unnest(%s::bigint[], %s::date[]) AS k (security_id, trade_date)
+         WHERE EXISTS (SELECT 1 FROM core.daily_price p
+                        WHERE p.security_id = k.security_id
+                          AND p.trade_date = k.trade_date)
+        """,
+        (list(security_ids), list(days)),
+    )
+    return {(int(r["security_id"]), r["trade_date"]) for r in rows}
+
+
+def write_forecast_flags(db: Database, conditions: Sequence[dict]) -> int:
+    """Insert stored forecast conditions as flags, once per open (or accepted)
+    condition (VM-A10). Each condition is ``check``, ``severity``, ``key``,
+    ``detail`` and ``table``; a ``security_id`` in the key is the flag's own
+    column, and the rest of the key is its ``record_key``. Returns the number of
+    new flags."""
+    written = 0
+    for c in conditions:
+        key = dict(c["key"])
+        sid = key.pop("security_id", None)
+        record_key = json.dumps(key, sort_keys=True)
+        row = db.fetchone(
+            """
+            INSERT INTO ops.data_quality_flag
+                   (security_id, table_name, record_key, check_name, severity,
+                    detail, detected_at)
+            SELECT %s, %s, %s::jsonb, %s, %s, %s::jsonb, now()
+             WHERE NOT EXISTS (
+                    SELECT 1 FROM ops.data_quality_flag f
+                     WHERE f.check_name = %s
+                       AND f.security_id IS NOT DISTINCT FROM %s::bigint
+                       AND f.record_key = %s::jsonb
+                       AND (f.resolved_at IS NULL OR f.accepted_at IS NOT NULL))
+            RETURNING 1
+            """,
+            (
+                sid,
+                c["table"],
+                record_key,
+                c["check"],
+                c["severity"],
+                json.dumps(c["detail"], default=str),
+                c["check"],
+                sid,
+                record_key,
+            ),
+        )
+        written += row is not None
+    return written
+
+
 def forecast_pending_resolved_count(db: Database) -> int:
     """Pending targets a rescoring run has scored."""
     return int(
