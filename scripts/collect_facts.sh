@@ -37,7 +37,7 @@ systemctl list-timers 'fafnir-*' --all --no-pager 2>&1
 # The exit status of each unit, which is the load-bearing evidence: it is the
 # only signal here that does not depend on the agent being able to read a log.
 section "UNIT RESULT"
-for u in fafnir-daily fafnir-factors fafnir-regime fafnir-dq fafnir-dump fafnir-backup-offsite fafnir-reconcile; do
+for u in fafnir-daily fafnir-factors fafnir-regime fafnir-dq fafnir-forecasts fafnir-dump fafnir-backup-offsite fafnir-reconcile; do
     # Started AND finished: the journal is the only other place a duration can
     # come from, and it is exactly what the agent loses when it is not in `adm`.
     # Without both timestamps the model is asked for a duration it cannot derive,
@@ -68,6 +68,13 @@ section "OPEN DQ QUEUE"
 # "!!" lines are the problems. Read-only; before a model is production it says so.
 section "FACTORS"
 "${FAF[@]}" factor status 2>&1
+
+# The forecast platform (ADR 0043 §5): each production model's latest origin against
+# the last complete price session, breaches, open forecast flags, the pending
+# register, the last nightly forecast step and the store's disk. Its "!!" lines are
+# the problems. Read-only; before a model is production it says so.
+section "FORECASTS"
+"${FAF[@]}" forecast status 2>&1
 
 # The economic indicators (ADR 0035 §3-§4): the night's load, the releases the
 # calendar expected and whether each brought a vintage, quarantines, registry drift,
