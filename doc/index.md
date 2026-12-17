@@ -168,3 +168,4 @@ read through the `duk` CLI.
 - Agent configuration templates: [`etc/agent/`](../etc/agent/)
 - Agent skill (DQ playbooks, data semantics): [`.claude/skills/fafnir-dba/`](../.claude/skills/fafnir-dba/)
 - Agent skill (the nightly factor step): [`.claude/skills/fafnir-factors/`](../.claude/skills/fafnir-factors/)
+- Agent skill (the nightly forecast step): [`.claude/skills/fafnir-forecasts/`](../.claude/skills/fafnir-forecasts/)

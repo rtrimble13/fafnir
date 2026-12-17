@@ -169,6 +169,7 @@ peer authentication apply.
 | `~claude/.dukrc` | [`etc/agent/dukrc.example`](../etc/agent/dukrc.example) | `duk -S db` spot checks as `claude_app` |
 | the `fafnir-dba` skill | `.claude/skills/fafnir-dba/` in the checkout | the triage playbooks and standing rules |
 | the `fafnir-factors` skill | `.claude/skills/fafnir-factors/` in the checkout | the nightly factor step: the daily check, triage, and which commands are the operator's |
+| the `fafnir-forecasts` skill | `.claude/skills/fafnir-forecasts/` in the checkout | the nightly forecast step: the daily check, triage, the pending and dorq paths, and which commands are the operator's |
 
 **Do not give the `claude` user a `~/.fafnirrc`.** The deployment's names
 `fafnir_ingest`, the write role; a copy would hand the agent the write identity

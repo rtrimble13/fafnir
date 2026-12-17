@@ -423,6 +423,11 @@ the full sort order, with the queries.
   nightly step, its triage and its operator boundaries. Use it for anything about
   `fafnir factor …`, `fu` on the host or a factor run; the `factor_*` flags'
   playbooks stay in `references/dq-playbooks.md`.
+- [`../fafnir-forecasts/SKILL.md`](../fafnir-forecasts/SKILL.md) — the forecast
+  platform's nightly step (norn compute, load, score, diagnose), its triage and its
+  operator boundaries. Use it for anything about `fafnir forecast …`, `norn` on the
+  host or a forecast run; the `forecast_*` flags' playbooks stay in
+  `references/dq-playbooks.md`.
 - [`../fafnir-indicators/SKILL.md`](../fafnir-indicators/SKILL.md) — the economic
   indicators: the nightly indicator step and its report section, the `indicator_*`
   flags, the registry's file-and-sync workflow, and the operator's backfills, calendar

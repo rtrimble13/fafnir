@@ -13,6 +13,7 @@ Templates for the scheduled jobs described in
 | `fafnir-factors` | Mon–Fri 22:50, after `fafnir-daily` | `scripts/factor_update.sh` |
 | `fafnir-regime` | Mon–Fri 22:50, after `fafnir-daily` | `scripts/regime_update.sh` |
 | `fafnir-dq` | Mon–Fri 23:00 | `scripts/run_dq_checks.sh` |
+| `fafnir-forecasts` | Mon–Fri 23:10, after `fafnir-dq` | `scripts/forecast_update.sh` |
 | `fafnir-reconcile` | Sun 06:00 | `scripts/reconcile.sh` |
 | `fafnir-dump` | Mon–Sat 04:00 | `scripts/backup_dump.sh` |
 | `fafnir-backup-offsite` | Mon–Sat 04:45 | `scripts/backup_offsite.sh` |
