@@ -12395,44 +12395,189 @@ def forecast_runs(ctx, model, since, provenance, limit, as_json):
         )
 
 
+@forecast.command("nightly")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Print the plan; run nothing and write no summary.",
+)
+@click.option(
+    "--today",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="Plan as of this date (default: today, US Eastern).",
+)
+@click.option(
+    "--dq-sweep",
+    type=click.Choice(["succeeded", "failed", "not_run"]),
+    default="not_run",
+    show_default=True,
+    help="How tonight's fafnir-dq ended (scripts/forecast_update.sh passes it).",
+)
+@click.option("--json", "as_json", is_flag=True, help="The summary as one JSON object.")
+@click.pass_context
+def forecast_nightly(ctx, dry_run, today, dq_sweep, as_json):
+    """The nightly forecast step: preflight, plan, norn compute, load, checks,
+    retention (ADR 0043).
+
+    \b
+      fafnir forecast nightly --dry-run    # what tonight would compute
+      fafnir forecast nightly              # scripts/forecast_update.sh runs this
+
+    For the realized set and the production version of each [forecast]
+    nightly_models name: the origins after its last designated one, up to the
+    latest session whose price load is complete, in one daily run each; the
+    loader decides each origin's provenance, so a night caught up is backfilled
+    and tonight's origin live. The deployed norn must export each production
+    version's config_hash first. Every forecast directory must be off the root
+    filesystem. Writes <log_dir>/forecast-nightly.json (the latest) and a line of
+    forecast-nightly.jsonl. Scoring joins the night with #373's second part.
+
+    \b
+    Exit status (ADR 0043 §5):
+      0  loaded; nothing to do; no production model yet
+      1  unexpected error; a gap longer than nightly_max_sessions, or a model or
+         the realized set never backfilled (a backfill, by its runbook); no
+         session with a complete price load; a compute failed
+      2  misconfigured: a forecast directory on the root filesystem, no norn, no
+         norn_dsn
+      3  the deployed norn computes another version than the production one, or
+         the loader refused a run
+      4  a structural or output check failed (the loads that passed stand)
+    """
+    import json
+
+    from fafnir.forecast import nightly
+    from fafnir.ingest.rates import eastern_today
+
+    cfg = ctx.obj["config"]
+    day = today.date() if today else eastern_today()
+    summary = nightly.run(cfg, day, dry_run=dry_run, dq_sweep=dq_sweep)
+    if not dry_run:
+        summary["summary_path"] = str(nightly.write_summary(summary, cfg.log_dir))
+    if as_json:
+        click.echo(json.dumps(summary, indent=2, default=nightly._default))
+    else:
+        plan = summary.get("plan") or {}
+        click.echo(f"Status   : {summary['status']} (exit {summary['exit_code']})")
+        click.echo(
+            f"Session  : price load complete through {plan.get('price_session') or '-'}"
+            + (" (a month-end)" if plan.get("month_end") else "")
+        )
+        for key, m in (plan.get("models") or {}).items():
+            origins = m["origins"]
+            click.echo(
+                f"  {key:<20} last {m['last_promoted_origin'] or '-'}; "
+                + (
+                    f"{len(origins)} origin(s) {origins[0]} .. {origins[-1]}"
+                    if origins
+                    else "nothing to compute"
+                )
+                + (
+                    f", {len(m['catch_up_origins'])} caught up"
+                    if m["catch_up_origins"]
+                    else ""
+                )
+            )
+        for note in plan.get("notes") or []:
+            click.echo(f"  note: {note}")
+        for key, r in summary.get("runs", {}).items():
+            load = r.get("load") or {}
+            click.echo(
+                f"Run      : {key} {r.get('run_id') or '-'} "
+                f"{load.get('status', 'not loaded')} {r.get('provenance') or ''}"
+            )
+        for alert in summary["alerts"]:
+            click.echo(f"!! {alert}", err=True)
+    ctx.exit(summary["exit_code"])
+
+
 @forecast.command("status")
+@click.option(
+    "--disk-warn-pct",
+    type=float,
+    default=85.0,
+    show_default=True,
+    help="Report the store's filesystem at or above this percentage used.",
+)
 @click.option("--json", "as_json", is_flag=True, help="The status as JSON.")
 @click.pass_context
-def forecast_status(ctx, as_json):
-    """The forecast platform's state for the operator: the pending register.
+def forecast_status(ctx, disk_warn_pct, as_json):
+    """The forecast platform's health, for scripts/monitor.sh and the morning
+    report (ADR 0043 §5).
 
     \b
       fafnir forecast status
       fafnir forecast status --json
 
-    pending is the security targets waiting on fu's imputed delisting return
-    (forecast.pending_target, ADR 0040 §8); resolvable, those whose return duk
-    factor specific now serves, which a rescoring run (norn score
-    --rescore-pending) would score. A line that starts with !! is a problem. The
-    production models' latest origins, the last night, breaches and the store's
-    disk join this command with the nightly step (VM-A12).
+    Each production model's latest designated origin against the last session
+    whose price load is complete; the breached diagnostics of its promoted runs;
+    the open forecast flags (forecast_dorq_* among them); the pending register
+    (security targets waiting on fu's imputed delisting return, ADR 0040 §8) and
+    how many a rescoring could score now; the last nightly step's outcome; the
+    store's disk. Lines starting "!!" are problems. Read-only; exits 0 whatever
+    it finds.
     """
     import json
 
-    from fafnir.ingest import forecasts as loader
+    from fafnir.forecast import nightly
+    from fafnir.ingest.rates import eastern_today
 
-    status = loader.pending_status(ctx.obj["config"].dsn)
-    if as_json:
-        click.echo(json.dumps({"pending": status.as_dict()}, indent=2))
-        return
-    resolvable = "unknown" if status.resolvable is None else str(status.resolvable)
-    click.echo(
-        f"pending targets: {status.pending} open"
-        + (f" (oldest delisting {status.oldest_delisting})" if status.pending else "")
-        + f", {status.resolved} resolved; resolvable now: {resolvable}"
-    )
-    if status.resolvable:
-        click.echo(
-            f"!! {status.resolvable} pending target(s) can be scored: run norn score "
-            "--rescore-pending and load its runs"
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        report = nightly.status(
+            database, cfg, eastern_today(), disk_warn_pct=disk_warn_pct
         )
-    if status.note:
-        click.echo(f"!! {status.note}")
+    if as_json:
+        click.echo(json.dumps(report, indent=2, default=nightly._default))
+        return
+    click.echo(f"Price load complete through : {report['price_session'] or '-'}")
+    if not report["models"]:
+        click.echo("Production models           : none")
+    for m in report["models"]:
+        click.echo(
+            f"Model {m['name']}@{m['version']:<12} : latest origin "
+            f"{m['last_origin'] or '-'}; {len(m['breaches'])} breach(es)"
+        )
+    flags = ", ".join(
+        f"{f['check_name']} {f['severity']} {f['flags']}"
+        for f in report["open_forecast_flags"]
+    )
+    click.echo(f"Open forecast flags         : {flags or 'none'}")
+    pending = report["pending"]
+    resolvable = pending.get("resolvable")
+    click.echo(
+        f"pending targets: {pending.get('pending')} open"
+        + (
+            f" (oldest delisting {pending['oldest_delisting']})"
+            if pending.get("pending")
+            else ""
+        )
+        + f", {pending.get('resolved')} resolved; resolvable now: "
+        + ("unknown" if resolvable is None else str(resolvable))
+    )
+    if pending.get("note"):
+        click.echo(f"!! {pending['note']}")
+    last = report["last_nightly"]
+    click.echo(
+        "Last nightly step           : "
+        + (
+            f"{last.get('status')} (exit {last.get('exit_code')}) at "
+            f"{last.get('finished_at')}"
+            if last
+            else "none on record"
+        )
+    )
+    store = report["store"]
+    if store.get("exists"):
+        click.echo(
+            f"Store                       : {store['files']} files, "
+            f"{store['bytes'] / 1e9:.2f} GB; filesystem "
+            f"{store['filesystem_used_pct']}% used"
+        )
+    else:
+        click.echo(f"Store                       : {store['store_dir']} (absent)")
+    for p in report["problems"]:
+        click.echo(f"!! {p}")
 
 
 @forecast.command("verify")

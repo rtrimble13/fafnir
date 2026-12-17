@@ -1,0 +1,15 @@
+[Unit]
+Description=Run the fafnir nightly forecast step after the DQ sweep
+
+[Timer]
+Unit=fafnir-forecasts.service
+# 23:10 ET: after fafnir-dq's latest start (23:00 plus at most 5 min of jitter), so
+# the sweep's job is already queued or running and this unit's
+# After=fafnir-dq.service holds it until the sweep ends. No jitter of its own, so
+# the ordering holds every night.
+OnCalendar=@ONCALENDAR@
+Persistent=true
+RandomizedDelaySec=@RANDOMIZED_DELAY@
+
+[Install]
+WantedBy=timers.target

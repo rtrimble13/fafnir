@@ -254,6 +254,29 @@ default_output_type = "csv"
 # dq_output_dir = "/mnt/fafnir-data/forecast-dq"
 # The NYSE sessions of history each night's series are judged with.
 # dorq_lookback_sessions = 260
+#
+# The nightly forecast step (scripts/forecast_update.sh, `fafnir forecast nightly`;
+# ADR 0043). It computes the realized set and the production version of each name
+# below; a name with no production version is skipped, and with none at all the
+# night does nothing (exit 0).
+# nightly_models = ["us_vol_v1", "us_ret_v1", "us_cma_v1"]
+# The deployed norn: its own virtual environment on the data volume, installed from
+# its release tag (doc/releasing.md, "Deploying norn").
+# norn_bin = "/mnt/fafnir-data/norn/.venv/bin/norn"
+# norn's read-only connection (norn_app, a member of fafnir_app). FAFNIR_NORN_DSN in
+# /etc/fafnir/fafnir.env wins; with neither, the night refuses to start (exit 2).
+# norn_dsn = "host=/var/run/postgresql dbname=fafnir user=norn_app"
+# norn's worker processes: at most the host's cores (default 4, or fewer cores).
+# norn_workers = 4
+# A diagnostics thresholds file for norn score and norn diagnose; empty for norn's
+# own. Never part of a model's hash.
+# norn_diagnostics = ""
+# The most origins one night computes per model: a longer gap is a backfill, by
+# its runbook (the night stops with exit 1).
+# nightly_max_sessions = 10
+# A session counts as loaded when it holds this share of the median bar count of
+# the five sessions before it (the factor step's rule, under its own setting).
+# nightly_min_bar_share = 0.95
 
 [regime]
 # The nightly regime step (scripts/regime_update.sh, `fafnir regime nightly`; ADR

@@ -2,13 +2,14 @@
 # install_timers.sh -- install the fafnir systemd timers described in
 # doc/install_hetzner.md §8-§9.
 #
-# Generates seven service/timer pairs from the templates in etc/systemd/,
+# Generates eight service/timer pairs from the templates in etc/systemd/,
 # verifies them, and enables the timers:
 #
 #   fafnir-daily            Mon-Fri 22:30 ET  scripts/daily_update.sh
 #   fafnir-factors          Mon-Fri 22:50 ET  scripts/factor_update.sh (after daily)
 #   fafnir-regime           Mon-Fri 22:50 ET  scripts/regime_update.sh (after daily)
 #   fafnir-dq               Mon-Fri 23:00 ET  scripts/run_dq_checks.sh
+#   fafnir-forecasts        Mon-Fri 23:10 ET  scripts/forecast_update.sh (after dq)
 #   fafnir-reconcile        Sun     06:00 ET  scripts/reconcile.sh
 #   fafnir-dump             Mon-Sat 04:00 ET  scripts/backup_dump.sh
 #   fafnir-backup-offsite   Mon-Sat 04:45 ET  scripts/backup_offsite.sh
@@ -83,6 +84,7 @@ declare -A SCHEDULE=(
     [fafnir-factors]="Mon..Fri 22:50 America/New_York"
     [fafnir-regime]="Mon..Fri 22:50 America/New_York"
     [fafnir-dq]="Mon..Fri 23:00 America/New_York"
+    [fafnir-forecasts]="Mon..Fri 23:10 America/New_York"
     [fafnir-reconcile]="Sun 06:00 America/New_York"
     [fafnir-dump]="Mon..Sat 04:00 America/New_York"
     [fafnir-backup-offsite]="Mon..Sat 04:45 America/New_York"
@@ -95,6 +97,9 @@ declare -A JITTER=(
     # The same, for the regime step: after fafnir-daily, before fafnir-dq.
     [fafnir-regime]=0
     [fafnir-dq]=300
+    # None: 23:10 must fall after fafnir-dq's latest start (23:05), so the unit's
+    # After=fafnir-dq.service holds it until the sweep ends (ADR 0043 §2).
+    [fafnir-forecasts]=0
     [fafnir-reconcile]=900
     [fafnir-dump]=300
     [fafnir-backup-offsite]=600
@@ -105,11 +110,12 @@ declare -A UNIT_OF=(
     [factors]=fafnir-factors
     [regime]=fafnir-regime
     [dq]=fafnir-dq
+    [forecasts]=fafnir-forecasts
     [reconcile]=fafnir-reconcile
     [dump]=fafnir-dump
     [offsite]=fafnir-backup-offsite
 )
-ALL_SHORT=(daily factors regime dq reconcile dump offsite)
+ALL_SHORT=(daily factors regime dq forecasts reconcile dump offsite)
 
 DRY_RUN="no"
 DO_ENABLE="yes"
@@ -125,6 +131,7 @@ Jobs (default: all):
   factors    fafnir-factors          Mon-Fri 22:50 ET  nightly factor step (after daily)
   regime     fafnir-regime           Mon-Fri 22:50 ET  nightly regime step (after daily)
   dq         fafnir-dq               Mon-Fri 23:00 ET  data-quality sweep
+  forecasts  fafnir-forecasts        Mon-Fri 23:10 ET  nightly forecast step (after dq)
   reconcile  fafnir-reconcile        Sun     06:00 ET  weekly reconciliation
   dump       fafnir-dump             Mon-Sat 04:00 ET  nightly logical dump
   offsite    fafnir-backup-offsite   Mon-Sat 04:45 ET  off-server copy
@@ -258,6 +265,7 @@ for job in "${SELECTED[@]}"; do
         factors)   script="factor_update.sh" ;;
         regime)    script="regime_update.sh" ;;
         dq)        script="run_dq_checks.sh" ;;
+        forecasts) script="forecast_update.sh" ;;
         reconcile) script="reconcile.sh" ;;
         dump)      script="backup_dump.sh" ;;
         offsite)   script="backup_offsite.sh" ;;

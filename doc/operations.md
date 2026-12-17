@@ -3881,7 +3881,7 @@ a `!!` line: run `norn score --rescore-pending` over their months and load its
 runs. When the factor read cannot be made (no production factor model, no factor
 store) resolvable is `unknown`, with the reason on a `!!` line, never zero. The
 production models' latest origins, the last night, breaches and the store's disk
-join this command with the nightly step (VM-A12).
+are [the nightly step's](#the-nightly-forecast-step).
 
 ### `fafnir forecast runs`
 
@@ -4068,6 +4068,97 @@ end, and `backup.log` holds the report. `--no-store` skips both stores.
 skipped while the directory does not exist. To restore a file, copy it back from
 `forecast-store/` to the same relative path in the store and run
 `fafnir forecast verify`.
+
+## The nightly forecast step
+
+Each weeknight the `fafnir-forecasts` unit computes the night's origins for the
+realized set and each production forecast model, and loads them (ADR 0043). It runs
+`scripts/forecast_update.sh`, which runs `fafnir forecast nightly`; the unit fires
+at 23:10 ET with no jitter and is ordered after `fafnir-dq`, so the night's input
+flags are known when norn reads them. The decisions are in
+`src/fafnir/forecast/nightly.py`. Scoring and `norn diagnose` join the night with
+#373's second part; until then the summary says `"score": {"ran": false}`.
+
+### Settings
+
+In `[forecast]` of the service user's rc file (`etc/fafnirrc` documents each),
+beside the store's:
+
+| Setting | Meaning |
+|---|---|
+| `nightly_models` | The model names computed, each one's production version (`us_vol_v1`, `us_ret_v1`, `us_cma_v1`); a name with no production version is skipped, and said |
+| `norn_bin` | The `norn` executable (`/mnt/fafnir-data/norn/.venv/bin/norn`) |
+| `norn_dsn` | The connection `norn` reads through, `norn_app`, a `fafnir_app` member; `FAFNIR_NORN_DSN` wins |
+| `norn_workers` | norn's worker processes, at most the host's cores (4) |
+| `norn_diagnostics` | A diagnostics thresholds file for `norn score` and `norn diagnose`, if not norn's |
+| `nightly_max_sessions` | The most origins one night computes per model (10); a longer gap is a backfill |
+| `nightly_min_bar_share` | A session's price load counts as complete at this share of the median bar count of the five sessions before it (0.95), the factor step's rule |
+
+Every directory the step writes (`store_dir`, `artifact_dir`, `norn_state_dir`,
+`norn_work_dir`, `dq_output_dir`) must be off the root filesystem: the night
+refuses to start otherwise (ADR 0043 §7). Install the unit with `sudo
+scripts/install_timers.sh forecasts` (it is in the default set). Until a model is
+production, and with no realized set loaded, the step exits 0 saying so.
+
+### What a night does
+
+1. **Preflight.** The directories above, `norn_bin` and `norn_dsn`.
+2. **Plan.** The latest session whose price load is complete. For the realized set
+   and each production version: the origins after its last designated one, up to
+   that session, all in one `daily` run. A missed night is caught up by the next:
+   the loader stores the origins it promoted after their next open as
+   `backfilled` and tonight's `live` (ADR 0040 §3). The summary marks a month-end
+   night (`month_end`, `refit`): norn refits then.
+3. **Identity.** `norn registry export` must give each production version's name,
+   version and `config_hash`.
+4. **Compute.** `norn compute --realized`, then `norn compute --model` for each,
+   `--run-type daily`, into `artifact_dir`, with `TMPDIR` in `norn_work_dir`.
+5. **Load.** `fafnir forecast load` of each artifact, in the same process. One
+   model's failure leaves the others' loads standing.
+6. **Checks.** The stored forecast checks on the night's runs, then dorq when
+   `dorq_enabled`. They flag; they never undo a promotion.
+7. **Retention.** `fafnir forecast verify --prune-superseded`.
+
+The summary goes to `<log_dir>/forecast-nightly.json` (the latest) and a line of
+`forecast-nightly.jsonl`; the unit's log is `<log_dir>/forecasts.log`. The script
+tells the step how tonight's `fafnir-dq` ended (`--dq-sweep`): a failed sweep does
+not stop the night, and the plan's notes say the flags were read as they stood.
+
+```bash
+sudo -u fafnir $F forecast nightly --dry-run     # what tonight would compute
+sudo -u fafnir $F forecast status                # the platform's health; "!!" lines are problems
+```
+
+`fafnir forecast status` reports each production model's latest origin against the
+last complete price session, the breached diagnostics of its promoted runs, the open
+forecast flags, the pending register, the last night's outcome and the store's disk.
+
+### A failed nightly forecast run
+
+Read `<log_dir>/forecast-nightly.json`: its `status`, `exit_code` and `alerts` say
+which step stopped. The night's prices and factors are in whatever happened here.
+
+| Status (exit) | Meaning | What to do |
+|---|---|---|
+| `loaded` (0) | Computed and loaded | Nothing. |
+| `nothing_to_do` (0) | Every target's last designated origin is the latest complete session | Nothing; a re-run of a loaded night ends here. |
+| `no_production_model` (0) | No name in `nightly_models` has a production version | Nothing until one is promoted (VM-A11). |
+| `planned` (0) | A dry run | Nothing ran. |
+| `no_complete_session` (1) | None of the last 15 sessions has a complete price load | The price load is the problem: fix it first. The next night catches up. |
+| `not_backfilled` (1) | A production version, or the realized set, has no designated origin | Load its history by the backfill runbook first. |
+| `gap_too_large` (1) | More origins are missing than `nightly_max_sessions` | A backfill (`norn backfill` with the nightly's `--state-dir`, each chunk loaded in date order); the nightly then continues. |
+| `misconfigured` (2) | A directory on the root filesystem, no `norn`, no `norn_dsn` | Fix the setting; run `forecast_update.sh` by hand or wait for the next night. |
+| `norn_config_mismatch` (3) | The deployed norn does not export the production version, or exports another hash | Deploy the norn release the production version was published with. Never re-publish the version to match. |
+| `compute_failed` (1-4) | `norn compute` failed for a target; the others went on | `3`: an input (the alert names it); fix it and re-run. `4`: an output invariant: a defect in norn on this data; escalate, do not re-run until it is understood. |
+| `load_refused` (1, 3, 4) | The loader refused an artifact; nothing of that run was promoted | As [`fafnir forecast load`](#fafnir-forecast-load)'s exit table says. |
+| `check_failed` (4) | The stored checks or dorq could not run; the loads stand | Run `fafnir forecast dq` by hand and read its error. |
+
+Re-run a night after fixing the cause (it computes only what is still missing):
+
+```bash
+sudo -u fafnir -H bash -c 'set -a; . /etc/fafnir/fafnir.env; set +a; \
+    cd /opt/fafnir && FAFNIR_LOG_DIR=/var/log/fafnir scripts/forecast_update.sh'
+```
 
 ## Maintenance tasks
 

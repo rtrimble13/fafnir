@@ -107,7 +107,7 @@ platform's R1–R16:
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
 | VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | in progress: the stored checks and the interim checks built (3.62.0, A10.1); the dorq forecast pass, its namespace and `fafnir forecast dq` built (3.63.0, A10.2); the profile installed on the host next (A10.3, the operator) |
 | VM-A11 | Backfill, fafnir side: pilot (G3), audit (G4), full history (G5) | VM-A8, VM-A9, VM-A10, VP1, G2 | RV1, RV2, RV3, RV16 | 0040, 0043 | not started |
-| VM-A12 | Daily automation, fafnir side: unit, script, summary, monitor, report, runbooks, skill | VM-A11's pilot | RV9, RV12 | 0043 | not started |
+| VM-A12 | Daily automation, fafnir side: unit, script, summary, monitor, report, runbooks, skill | VM-A11's pilot | RV9, RV12 | 0043 | in progress: `fafnir forecast nightly\|status`, `scripts/forecast_update.sh`, the units and the summary built (3.67.0, A12.1's first part, #373); scoring in the night, the monitor, the report, the runbooks and the skill next. The timer is enabled after G5's promotions |
 | VM-A14 | Phase A handover, fafnir side: docs gate, data dictionary, traceability (G6) | all of the above | RV8, RV11 | — | not started |
 | VM-B0 | Phase B readiness: fu M9 loaded, `duk factor` released at it, Phase B ADRs | fu M9 | RV14 | new at VM-B0 | not started |
 | VM-B1/B2/B3 | Storage for F(h), composed security variance and factor-implied returns (fafnir side) | VM-B0 | RV1, RV3, RV13 | new at VM-B0 | not started |
