@@ -535,6 +535,83 @@ def build_server(
             dsn=dsn, date=date, model=model, correlation=correlation
         )
 
+    # -- the forecast API (VM-A9): the reads behind `duk forecast` --------------
+    @server.tool()
+    @_surfaced
+    def forecast_models(
+        model: Optional[str] = None, status: Optional[str] = None
+    ) -> dict:
+        """The forecast registry: each model version (status draft, published,
+        production, superseded; config_hash; configuration as published) and its
+        series in position order, each with its method and role (benchmark or
+        challenger). model is NAME or NAME@VERSION."""
+        return T.forecast_models(dsn=dsn, model=model, status=status)
+
+    @server.tool()
+    @_surfaced
+    def forecast_series(
+        model: Optional[str] = None,
+        status: Optional[str] = None,
+        target: Optional[str] = None,
+    ) -> dict:
+        """Forecast series definitions: target, level, method, unit, horizons in
+        sessions, cadence, benchmark and lifecycle status. With model
+        (NAME[@VERSION][:METHOD]), that version's series and their roles."""
+        return T.forecast_series(dsn=dsn, model=model, status=status, target=target)
+
+    @server.tool()
+    @_surfaced
+    def forecast_runs(model: Optional[str] = None, since: Optional[str] = None) -> dict:
+        """Loaded forecast runs: type, origins, the provenance the loader decided
+        (live or backfilled), norn's version and commit, config_hash, status."""
+        return T.forecast_runs(dsn=dsn, model=model, since=since)
+
+    @server.tool()
+    @_surfaced
+    def forecast_accuracy(
+        model: Optional[str] = None,
+        series: Optional[list[str]] = None,
+        horizon: Optional[list[int]] = None,
+        level: Optional[str] = None,
+        entity: Optional[str] = None,
+        slice: Optional[str] = None,  # noqa: A002
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+    ) -> dict:
+        """Accuracy of a forecast model version's series: one row per series,
+        horizon (sessions), level, entity, slice, origin month (start_date and
+        end_date are YYYY-MM), measure and provenance, with n, n_pending,
+        n_refused and n_flagged_input. Live and backfilled are separate rows,
+        never pooled; provenance live|backfilled|any (default any). as_of keeps
+        rows complete through that date. model is NAME[@VERSION][:METHOD]."""
+        return T.forecast_accuracy(
+            dsn=dsn, model=model, series=series, horizon=horizon, level=level,
+            entity=entity, slice=slice, start_date=start_date, end_date=end_date,
+            as_of=as_of, provenance=provenance,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
+    def forecast_diagnostics(
+        model: Optional[str] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        scope: Optional[str] = None,
+        breached_only: bool = False,
+        run_id: Optional[str] = None,
+    ) -> dict:
+        """Diagnostics of a forecast model version's promoted runs (or run_id's)
+        and their thresholds: scope fit, evaluation or output; breached_only for
+        the breaches. A breach is reported; it never undoes a load."""
+        return T.forecast_diagnostics(
+            dsn=dsn, model=model, date=date, start_date=start_date,
+            end_date=end_date, scope=scope, breached_only=breached_only,
+            run_id=run_id,
+        )  # fmt: skip
+
     # -- economic indicators (EI-6): the reads behind `duk macro` ---------------
     withhold = not third_party
 

@@ -4709,6 +4709,283 @@ def factor_diagnostics_cmd(
 
 
 # ---------------------------------------------------------------------------
+# `duk forecast`: the forecast API (fafnir ADRs 0040, 0044; VM-A9)
+# ---------------------------------------------------------------------------
+def _forecast_options(func):
+    """--model NAME[@VERSION][:METHOD] and the output flags of `duk factor`."""
+    func = _factor_options(func)
+    for param in func.__click_params__:
+        if param.name == "model":
+            param.metavar = "NAME[@VERSION][:METHOD]"
+            param.help = (
+                "The model version (default: the production version); :METHOD "
+                "names a series' method (default: the active challenger, else the "
+                "benchmark)"
+            )
+        if param.name == "output":
+            param.help = (
+                "Write to a file (CSV beside FILE.provenance.json, or one JSON "
+                "object); a directory gets forecast_<command>.<ext>"
+            )
+    return func
+
+
+def _forecast_read(ctx, read, verbose, **kwargs):
+    """Run one read of duk.datasource.forecasts, or exit 1 with its message: a
+    read with nothing to return refuses and says why (ADR 0044 §6)."""
+    logger = ctx.obj.get("logger", logging.getLogger("duk"))
+    if verbose:
+        enable_console_logging(logger)
+    _refuse_vendor_source(ctx, "forecast", what="forecast data")
+    require_source_credentials(ctx, "db")
+    cfg = ctx.obj["config"]
+    from duk.datasource import forecasts as ds_forecasts
+
+    try:
+        return ds_forecasts.READS[read](dsn=cfg.dsn, **kwargs), logger
+    except ds_base.DataSourceError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except Exception as exc:
+        logger.error(f"Failed to read forecast {read}: {exc}")
+        click.echo(f"Error: Failed to read forecast {read}: {exc}", err=True)
+        sys.exit(1)
+
+
+def _emit_forecast(ctx, panel, logger, command, title, columns, **out):
+    _emit_factor(
+        panel,
+        console=out["console"],
+        output=out["output"],
+        quiet=out["quiet"],
+        logger=logger,
+        default_name=f"forecast_{command}",
+        title=title,
+        table_columns=columns,
+    )
+
+
+_PROVENANCE_OPTION = click.option(
+    "--provenance",
+    type=click.Choice(["live", "backfilled", "any"]),
+    default="any",
+    show_default=True,
+    help="live: origins made on their night; backfilled: computed later; any: the "
+    "designated row whatever its provenance (always a column)",
+)
+_AS_OF_OPTION = click.option(
+    "--as-of",
+    metavar="YYYY-MM-DD",
+    help="Nothing that depends on a session after D (ADR 0040 §5). On the origin "
+    "axis: not what fafnir held on D, and not stable for backfilled origins (pin "
+    "--run)",
+)
+
+
+@main.group()
+@click.pass_context
+def forecast(ctx):
+    """
+    Forecasts: the registry, runs, accuracy and diagnostics.
+
+    What `fafnir forecast load` stored from norn's runs, read through the
+    warehouse (fafnir ADRs 0040, 0044). Every command takes --model
+    NAME[@VERSION][:METHOD] (default: the production version; without a method,
+    its one active challenger, else the benchmark, said in a note) and heads its
+    output with a provenance block: the model version and its configuration hash,
+    the runs the rows came from, the rules applied, and notes on what the rows
+    cannot say. A read with nothing to return refuses and says why (exit 1),
+    never an empty table.
+
+    Every number is a floating-point estimate: there is no --exact. The
+    warehouse only (-S db).
+    """
+
+
+@forecast.command("models")
+@_forecast_options
+@click.option(
+    "--status", type=click.Choice(["draft", "published", "production", "superseded"])
+)
+@click.pass_context
+def forecast_models_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output, status
+):
+    """
+    The registry: each model version and its series, in position order.
+
+    --model NAME lists that model's versions; NAME@VERSION one version.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _forecast_read(ctx, "models", verbose, model=model, status=status)
+    _emit_forecast(
+        ctx, panel, logger, "models", "Forecast models",
+        ["model_name", "model_version", "status", "config_hash", "position",
+         "series_code", "method", "role"],
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
+@forecast.command("series")
+@_forecast_options
+@click.option(
+    "--status", type=click.Choice(["candidate", "active", "deprecated", "retired"])
+)
+@click.option("--target", help="variance, return, cma, covariance, ...")
+@click.pass_context
+def forecast_series_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    status,
+    target,
+):
+    """
+    Series definitions: target, level, method, horizons, role and status.
+
+    Without --model, every series; with it, that version's in position order
+    and each one's role (benchmark or challenger).
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _forecast_read(
+        ctx, "series", verbose, model=model, status=status, target=target
+    )
+    _emit_forecast(
+        ctx, panel, logger, "series", "Forecast series",
+        ["series_code", "target", "level", "method", "horizons", "role",
+         "benchmark_code", "status"],
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
+@forecast.command("runs")
+@_forecast_options
+@click.option("--since", metavar="YYYY-MM-DD", help="Runs ending on or after D")
+@click.pass_context
+def forecast_runs_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output, since
+):
+    """
+    The runs fafnir has loaded: type, origins, provenance, norn's version and
+    commit, configuration hash, status.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _forecast_read(ctx, "runs", verbose, model=model, since=since)
+    _emit_forecast(
+        ctx, panel, logger, "runs", "Forecast runs",
+        ["run_id", "model_name", "model_version", "run_type", "provenance",
+         "date_from", "date_to", "norn_version", "status"],
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
+@forecast.command("accuracy")
+@_forecast_options
+@click.option("--series", "series", multiple=True, help="Series codes (repeat, or a,b)")
+@click.option("--horizon", multiple=True, help="Horizons in sessions (repeat, or 1,21)")
+@click.option("--level", type=click.Choice(["security", "aggregate", "asset_class"]))
+@click.option("--entity", metavar="CODE", help="An aggregate or asset class code")
+@click.option("--slice", "slice_", metavar="NAME", help="A slice (default: every one)")
+@click.option("-s", "--start-date", metavar="YYYY-MM", help="First origin month")
+@click.option("-e", "--end-date", metavar="YYYY-MM", help="Last origin month")
+@_AS_OF_OPTION
+@_PROVENANCE_OPTION
+@click.pass_context
+def forecast_accuracy_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    series,
+    horizon,
+    level,
+    entity,
+    slice_,
+    start_date,
+    end_date,
+    as_of,
+    provenance,
+):
+    """
+    Accuracy aggregates: live and backfilled always separate rows, with the
+    pending, refused and flagged-input counts.
+
+    \b
+    Examples:
+      duk forecast accuracy --model us_vol_v1 --horizon 21 --level security
+      duk forecast accuracy --model us_vol_v1:ewma -s 2025-01 -e 2025-12 --csv
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _forecast_read(
+        ctx, "accuracy", verbose, model=model, series=list(series) or None,
+        horizon=list(horizon) or None, level=level, entity=entity, slice=slice_,
+        start_date=start_date, end_date=end_date, as_of=as_of, provenance=provenance,
+    )  # fmt: skip
+    _emit_forecast(
+        ctx, panel, logger, "accuracy", "Forecast accuracy",
+        ["series_code", "horizon_sessions", "level", "entity_code", "slice",
+         "origin_month", "measure", "value", "n", "n_pending", "n_refused",
+         "provenance"],
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
+@forecast.command("diagnostics")
+@_forecast_options
+@click.option("--date", "day", metavar="YYYY-MM-DD", help="One origin")
+@click.option("-s", "--start-date", metavar="YYYY-MM-DD", help="First origin")
+@click.option("-e", "--end-date", metavar="YYYY-MM-DD", help="Last origin")
+@click.option("--scope", type=click.Choice(["fit", "evaluation", "output"]))
+@click.option("--run", "run_id", metavar="RUN_ID", help="One run's rows")
+@click.option("--breached", is_flag=True, help="Only diagnostics that breached")
+@click.pass_context
+def forecast_diagnostics_cmd(
+    ctx,
+    model,
+    verbose,
+    quiet,
+    output_table,
+    output_csv,
+    output_json,
+    output,
+    day,
+    start_date,
+    end_date,
+    scope,
+    run_id,
+    breached,
+):
+    """
+    Diagnostics of a model version's runs and their thresholds (norn ADR 0007).
+
+    The promoted runs' rows (whole-run statistics included), or --run's. A breach
+    is reported; it never undoes a load.
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    if day and (start_date or end_date):
+        raise click.UsageError("--date, or -s and -e: not both")
+    panel, logger = _forecast_read(
+        ctx, "diagnostics", verbose, model=model, date=day, start_date=start_date,
+        end_date=end_date, scope=scope, breached_only=breached, run_id=run_id,
+    )  # fmt: skip
+    _emit_forecast(
+        ctx, panel, logger, "diagnostics", "Forecast diagnostics",
+        ["origin_date", "series_code", "scope", "name", "entity_code", "value",
+         "threshold", "breached"],
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
+# ---------------------------------------------------------------------------
 # `duk rc` and `duk ti ...`: compute on a price file
 #
 # The five commands differ only in what they compute. Reading the file, checking

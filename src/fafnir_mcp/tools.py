@@ -1086,6 +1086,75 @@ def _factor_envelope(panel, cap: int, **extra) -> dict:
     )
 
 
+# ---------------------------------------------------------------------------
+# The forecast API (VM-A9): the reads behind `duk forecast`
+# ---------------------------------------------------------------------------
+_FORECAST_NOTE = (
+    "Floating-point estimates of statistical models; there is no exact form. "
+    "provenance names the model version (name, version, status, config_hash, the "
+    "method), the runs the rows came from, the as-of and provenance rules applied, "
+    "and notes on what the rows cannot say: read them before using the numbers. "
+    "Live and backfilled rows are never pooled; provenance is a column. A read with "
+    "nothing to return is an error saying why, never an empty list."
+)
+#: The most accuracy rows a tool returns; it says what was cut.
+FORECAST_ACCURACY_CAP = 5000
+
+
+def _forecast(read_name: str, cap: int, **kwargs) -> dict:
+    from duk.datasource import forecasts
+
+    dsn = kwargs.pop("dsn")
+    try:
+        panel = forecasts.READS[read_name](dsn=dsn, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        raise _wrap(exc, dsn) from None
+    rows = [
+        {k: _plain_float(v) for k, v in row.items()} for row in panel.table.to_pylist()
+    ]
+    return envelope(
+        rows, max_rows=cap, provenance=jsonable(panel.lineage), note=_FORECAST_NOTE
+    )
+
+
+def forecast_models(
+    *, dsn: str, model: Optional[str] = None, status: Optional[str] = None
+) -> dict:
+    """The forecast registry, as ``duk forecast models``."""
+    return _forecast("models", DEFAULT_MAX_ROWS, dsn=dsn, model=model, status=status)
+
+
+def forecast_series(
+    *,
+    dsn: str,
+    model: Optional[str] = None,
+    status: Optional[str] = None,
+    target: Optional[str] = None,
+) -> dict:
+    """Series definitions, as ``duk forecast series``."""
+    return _forecast(
+        "series", DEFAULT_MAX_ROWS, dsn=dsn, model=model, status=status, target=target
+    )
+
+
+def forecast_runs(
+    *, dsn: str, model: Optional[str] = None, since: Optional[str] = None
+) -> dict:
+    """Loaded forecast runs, as ``duk forecast runs``."""
+    return _forecast("runs", DEFAULT_MAX_ROWS, dsn=dsn, model=model, since=since)
+
+
+def forecast_accuracy(*, dsn: str, **kwargs) -> dict:
+    """Accuracy aggregates, as ``duk forecast accuracy``; at most
+    :data:`FORECAST_ACCURACY_CAP` rows, and the envelope says what was cut."""
+    return _forecast("accuracy", FORECAST_ACCURACY_CAP, dsn=dsn, **kwargs)
+
+
+def forecast_diagnostics(*, dsn: str, **kwargs) -> dict:
+    """Diagnostics and their thresholds, as ``duk forecast diagnostics``."""
+    return _forecast("diagnostics", DEFAULT_MAX_ROWS, dsn=dsn, **kwargs)
+
+
 def factor_models(*, dsn: str, model: Optional[str] = None) -> dict:
     """The factor registry, as ``duk factor models``: one row per model version and
     factor, in position order, with each factor's first fully observed date."""
