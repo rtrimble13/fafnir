@@ -104,7 +104,7 @@ platform's R1–R16:
 | VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); migrations 0056 and 0066 applied on the host (2026-12-09, 12-14); the host's timing (A3.2) open |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the small tables open |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | A8.1 built (3.60.0) |
-| VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | in progress: `duk.datasource.forecast_horizons`, held to the contract's examples (3.64.0, A9.1); `duk forecast models|series|runs|accuracy|diagnostics`, served and as MCP tools (3.65.0); the forecast values (`realized`, `vol`, `var`, `returns`, `cma`, `covariance`) next |
+| VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | in progress: `duk.datasource.forecast_horizons`, held to the contract's examples (3.64.0, A9.1); `duk forecast models|series|runs|accuracy|diagnostics`, served and as MCP tools (3.65.0); `duk forecast realized|vol|var` from the store, with the size guard (3.66.0); `returns`, `cma`, `covariance`, a pinned `--run` and the worked examples next |
 | VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | not started |
 | VM-A11 | Backfill, fafnir side: pilot (G3), audit (G4), full history (G5) | VM-A8, VM-A9, VM-A10, VP1, G2 | RV1, RV2, RV3, RV16 | 0040, 0043 | not started |
 | VM-A12 | Daily automation, fafnir side: unit, script, summary, monitor, report, runbooks, skill | VM-A11's pilot | RV9, RV12 | 0043 | not started |
@@ -1075,7 +1075,7 @@ the plan above, or says what the plan left open:
 
 ## VM-A9 — duk forecast
 
-**Status:** in progress: the derived horizons, VaR and ES (`duk.datasource.forecast_horizons`, 3.64.0); the registry, runs, accuracy and diagnostics reads, their commands and MCP tools (3.65.0). **Scope.** Reads of forecast data through `duk`: library
+**Status:** in progress: the derived horizons, VaR and ES (`duk.datasource.forecast_horizons`, 3.64.0); the registry, runs, accuracy and diagnostics reads, their commands and MCP tools (3.65.0); the realized set, security volatility and VaR from the store, their commands, MCP tools and the API's size guard (3.66.0). Aggregate and asset-class volatility wait on VM-A7's small-table load. **Scope.** Reads of forecast data through `duk`: library
 functions, the command group, served reads over the HTTP API and MCP tools; the
 as-of and provenance rules; horizons derived on read; `doc/duk.md` with worked
 examples. **Decisions:** [ADR 0044](../adr/0044-duk-forecast-reads.md),
