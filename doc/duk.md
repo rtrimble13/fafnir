@@ -1265,6 +1265,111 @@ client's argument, and a request estimated at more than 250,000 rows is refused 
 the bulk reads' are. The MCP read profile has `factor_models`, `factor_exposures`,
 `factor_returns` and `factor_covariance` ([agent.md](agent.md)).
 
+## `forecast` — the forecast API
+
+What `fafnir forecast load` stored from norn's runs (VM-A9; ADRs
+[0040](adr/0040-forecast-point-in-time-rules.md) and
+[0044](adr/0044-duk-forecast-reads.md)). fafnir 3.65.0 serves the registry, the
+runs, accuracy and diagnostics; 3.66.0 the realized set, security volatility and VaR
+from the forecast store, their horizons derived on read by
+`duk.datasource.forecast_horizons` (3.64.0). `returns`, `cma` and `covariance`, a
+pinned `--run`, and aggregate and asset-class volatility follow.
+
+| Command | Library read | Returns |
+|---|---|---|
+| `duk forecast models [--status S]` | `forecast_models(model=None, status=None)` | one row per model version and series, in position order: status, `config_hash`, the configuration as published, method, role |
+| `duk forecast series [--status S] [--target T]` | `forecast_series(model=None, status=None, target=None)` | series definitions: target, level, method, unit, horizons, cadence, benchmark, lifecycle status; with `--model`, that version's series and their roles |
+| `duk forecast runs [--since D]` | `forecast_runs(model=None, since=None)` | each run's type, origins, claimed and decided provenance, norn version and commit, `arch` version, configuration hash, row counts, status |
+| `duk forecast realized [SYMBOL…]` | `forecast_realized(security_ids, date \| start_date/end_date, series, targets, horizon, as_of, provenance, simple, annualize)` | the realized set, outside any model version: one column per realized series (trailing log returns, variances per session; units in the provenance block), `flags`, `run_id`, `provenance`; `--targets`: per horizon, `matured_on`, `realized_log_return`, `realized_variance`, `pending`, `pending_reason`, `delisting_return_source` |
+| `duk forecast vol [SYMBOL…]` | `forecast_vol(model, security_ids, date \| start_date/end_date, horizon, as_of, provenance, level)` | per security, origin and horizon (default 1, 21, 63, 252): `variance` (cumulative over the horizon), `volatility`, `volatility_ann`, `source` (`stored`\|`derived`), `blend_weight`, `refit_date`, `training_end`, `flags`, `fallback_reason` |
+| `duk forecast var [SYMBOL…]` | `forecast_var(model, security_ids, date \| start_date/end_date, horizon, confidence, as_of, provenance)` | per security, origin, horizon (1, 10) and confidence (0.95, 0.99): `var`, `es`, `distribution`, `approximation` |
+| `duk forecast accuracy` | `forecast_accuracy(model, series, horizon, level, entity, slice, start_date, end_date, as_of, provenance)` | accuracy aggregates per series, horizon, level, entity, slice, origin month, measure and provenance, with `n`, `n_pending`, `n_refused`, `n_flagged_input`, `complete_through` |
+| `duk forecast diagnostics` | `forecast_diagnostics(model, date \| start_date/end_date, scope, breached_only, run_id)` | fit, evaluation and output diagnostics of the promoted runs (or one run), with thresholds and breaches |
+
+```bash
+duk forecast models
+duk forecast series --model us_vol_v1@1
+duk forecast runs --model us_vol_v1 --since 2026-12-01
+duk forecast realized AAPL --date 2026-11-30 --series sec_rv_cc_21,sec_ret_total_12m
+duk forecast realized AAPL --date 2026-08-31 --targets --horizon 21
+duk forecast vol AAPL MSFT --as-of 2026-11-30 --horizon 21 --csv
+duk forecast vol AAPL --date 2026-11-30 --horizon 252 --annualize --table
+duk forecast var AAPL --date 2026-11-30 --model us_vol_v1:gjr_skewt
+duk forecast accuracy --model us_vol_v1 --horizon 21 --level security
+duk forecast accuracy --model us_vol_v1:ewma -s 2025-01 -e 2025-12 --provenance live --csv
+duk forecast diagnostics --model us_vol_v1 --breached
+```
+
+**Which model and method.** `--model NAME[@VERSION][:METHOD]`. Without a version,
+the production version; with no `--model`, the production version of the one model
+that has one. A value read without a method serves the version's one `active`
+challenger for the target and level; where there is none, the benchmark, and a note
+says so; where there are several, the read is refused and names them. A draft's
+`candidate` series is served only when its method is named. `accuracy` and
+`diagnostics` read every series of the version, or the named method's.
+
+**As of and provenance** (ADR 0040 §5–§6). `--as-of D` keeps nothing whose content
+depends on a session after D: for accuracy, the rows with `complete_through ≤ D`.
+As of is on the origin axis: it is what a forecaster could have known at the close
+of D, not what fafnir held on D, and a backfilled origin can change when a later
+backfill is designated. `--provenance live|backfilled|any` (default `any`);
+provenance is always a column, and live and backfilled accuracy are always
+separate rows, never pooled.
+
+**Which origins** (ADR 0040 §4). A value read serves each origin's designated run
+(`mart.v_forecast_designated_run`): the latest-promoted live run where there is one,
+else the current backfill. `--date D` is one origin (the cross-section; SYMBOLs
+narrow it), `-s/-e` the origins in range (name SYMBOLs), neither the latest origin.
+With `--as-of D`: neither is the latest origin on or before D, a range is cut at D,
+and a `--date` after D is refused. Realized targets are the latest-loaded row per
+security, origin and horizon (a rescoring after fu's delisting return replaces a
+pending one); `--as-of` keeps those matured on or before D, pending ones as pending.
+
+**Horizons.** `vol`'s variance is of the daily log total return, cumulative over
+sessions t+1 … t+h; `volatility_ann` is √(252/h · variance). `source` is `stored`
+for what norn stored (the next session's variance; HAR's 1, 5 and 21 sessions, and
+its 63, 126 and 252 at month-end origins only) and `derived` for the rest, computed
+on read from the row's own fit, the refit its state row names, never one ending
+after the origin. Above 63 sessions the GARCH family is capped and blended toward
+the fit's V̄ (norn methodology §6.6), with `blend_weight`. EWMA is h·σ², and so is a
+fallback row with no fit (`fallback_reason`, norn ADR 0005). A horizon the series
+does not serve is refused with the ones it does; a default one it cannot serve at
+the origins read is dropped, with a note.
+
+**VaR and ES** are losses, positive, in decimal log returns about the risk-free log
+return over the horizon: −(F + q√V(h)) and e√V(h) − F. q and e are the fit's
+standardized constants (`distribution` `student_t` or `skew_t`); EWMA and every
+fallback row use the Normal's. F is the DTB3 rate in force at the origin
+(`mart.fn_risk_free`) held flat over the calendar days to session t + h (norn
+methodology §7.1); an origin with no rate published has no VaR (a note counts
+them). Ten sessions scale the one-session distribution by √V(10): an approximation,
+`approximation = true` and said in the notes. HAR serves no VaR.
+
+**The store.** `realized`, `vol` and `var` open the forecast store's Parquet files on
+the host that serves them: `FAFNIR_FORECAST_STORE`, else `[forecast] store_dir`.
+Only files `mart.v_forecast_partition` registers are opened, and the provenance
+block lists each with its sha256 (`files`).
+
+**The lineage columns.** Every forecast row ends with `run_id`, `model_name`,
+`model_version`, `config_hash`, `method` and `provenance`, and a value row with
+`input_dq`; the realized set's rows carry `run_id` and `provenance` (they belong to
+no model version). The provenance block is `duk factor`'s: the model version (with
+the method named), the runs, the rules applied (`as_of`, `provenance_rule`), the
+origins read, the units and notes (the benchmark served, blended horizons,
+fallbacks, pending targets, approximations, a version that is not production).
+
+**Refusals, never an empty table** (ADR 0044 §6). A read with nothing to return
+exits 1 and says why: an unknown model, version, method or series with the nearest
+names, no production version yet, an as-of date before the first origin or complete
+row, `--provenance live` before the first live night, a horizon not served, a
+refit dated after its origin. Over the HTTP API a value read is refused before
+anything is read when securities (6,000 when none are named) × origins × horizons
+exceeds 250,000 rows (ADR 0044 §5): read it over a database connection. The MCP
+read profile has `forecast_models`, `forecast_series`, `forecast_runs`,
+`forecast_realized`, `forecast_vol`, `forecast_var` (at most 5,000 rows each),
+`forecast_accuracy` (at most 5,000, with `truncated` set when it cut) and
+`forecast_diagnostics` ([agent.md](agent.md)); the HTTP API serves the same reads.
+
 ## `macro` — economic indicators
 
 The indicator reads of migration 0058 (EI-4) on the command line (EI-6, fafnir

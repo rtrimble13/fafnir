@@ -52,6 +52,15 @@ READ_TOOLS = {
     "factor_exposures",
     "factor_returns",
     "factor_covariance",
+    # The forecast API (VM-A9): the reads behind `duk forecast`.
+    "forecast_models",
+    "forecast_series",
+    "forecast_runs",
+    "forecast_realized",
+    "forecast_vol",
+    "forecast_var",
+    "forecast_accuracy",
+    "forecast_diagnostics",
     # Economic indicators (EI-6): the reads behind `duk macro`.
     "macro_catalogue",
     "macro_panel",

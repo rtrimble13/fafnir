@@ -16,8 +16,11 @@ import datetime as dt
 import os
 from datetime import date, timedelta
 from test.duk.test_db_fundamentals import _history, _price, _security, _year
+from test.duk.test_forecast_values import _rates
+from test.fafnir import forecast_artifact_fixture as F
 from test.fafnir import regime_artifacts as ra
 from test.fafnir.indicator_reads_fixture import Rows
+from test.fafnir.test_forecast_load import _sync, fdb, load, store  # noqa: F401
 
 import pandas as pd
 import psycopg
@@ -28,6 +31,7 @@ from psycopg.conninfo import make_conninfo
 from duk import identifiers
 from duk.cli import main as duk_main
 from duk.datasource import db as ds_db
+from duk.datasource import forecasts
 from duk.datasource.base import ApiAddress, DataSourceError, Panel
 from fafnir.cli import main as fafnir_main
 from fafnir.db import maintenance
@@ -402,11 +406,37 @@ def _cases(w) -> list[tuple[str, dict]]:
         ),
         # The regime read (EI-14): the real-time path as of a date.
         ("regime_probabilities", {"as_of": "2024-04-30"}),
+        # The forecast API (VM-A9), over norn's golden run and its score runs.
+        ("forecast_models", {}),
+        ("forecast_series", {"model": "golden_vol@1"}),
+        ("forecast_runs", {"model": "golden_vol@1"}),
+        ("forecast_realized", {"date": "2024-08-15", "series": ["sec_rv_cc_21"]}),
+        ("forecast_vol", {"model": "golden_vol@1", "date": "2024-08-15"}),
+        (
+            "forecast_var",
+            {"model": "golden_vol@1:gjr_skewt", "date": "2024-08-15", "horizon": [10]},
+        ),
+        ("forecast_accuracy", {"model": "golden_vol@1", "horizon": [21]}),
+        ("forecast_diagnostics", {"model": "golden_vol@1"}),
     ]
 
 
+@pytest.fixture()
+def forecasts_loaded(fdb, load, store, monkeypatch):  # noqa: F811
+    """norn's golden run, its realized set and two score runs, loaded
+    (test/fixtures/forecast), the store named for the API, and a DTB3 rate for
+    VaR."""
+    _sync(fdb)
+    for art in ("golden_vol.1", "realized", F.SCORE_TARGETS, F.SCORE_ACCURACY):
+        result = load(art)
+        assert result.status == "loaded", result.message
+    monkeypatch.setenv(forecasts.STORE_ENV, str(store.root))
+    _rates(fdb, [(date(2024, 8, 13), "5.20")])
+    return fdb
+
+
 def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(
-    warehouse, factor_loaded, indicators, address
+    warehouse, factor_loaded, indicators, forecasts_loaded, address
 ):
     cases = _cases(warehouse)
     assert {name for name, _ in cases} == set(ds_db.SERVED_READS), (
