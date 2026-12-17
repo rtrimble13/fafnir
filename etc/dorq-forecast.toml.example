@@ -1,0 +1,51 @@
+# dorq's profile for fafnir's forecast outputs (ADR 0042 §5; VM-A10, #367). The
+# operator installs it as /etc/fafnir/dorq-forecast.toml and names it in fafnirrc:
+#
+#   [forecast]
+#   dorq_enabled = true
+#   dorq_config = "/etc/fafnir/dorq-forecast.toml"
+#   dq_output_dir = "/mnt/fafnir-data/forecast-dq"
+#
+# Spike S3's profile, config only (dorq's code is unchanged): every daily volatility
+# series a production model's designated runs hold, over a lookback window, one
+# point series per security, series and model version, as fafnir exports them
+# (fafnir.dq.dorq_forecasts): the ANNUALIZED one-session volatility, sqrt(252 x
+# variance), so the bounds below read as S3's. A value is a level, never a return.
+#
+# dorq is primary for the per-series anomalies (a x100 value or era, a zero or
+# negative value, a reverting spike against a real jump). Its findings flag rows as
+# forecast_dorq_<check> and alert through the morning report; they never block a
+# promotion. The run passes --config, never --isolated (dorq#74: --isolated ignores
+# --config). An unknown key is an error in dorq:
+#
+#   dorq config show --config /etc/fafnir/dorq-forecast.toml
+#
+# checks this file. Two gaps S3 measured are fafnir's interim SQL checks until dorq
+# ships them: stale runs on point series (forecast_stale_run, dorq#71) and a single
+# missing session (forecast_missing_session, dorq#72).
+
+kind = "point"
+min_severity = "warn"   # S3: no finding at warn or above on clean series; about 2.9
+                        # a series-year at info (DQ209, "probably a real move")
+fail_on = "never"       # fafnir passes --exit-zero too: a finding never fails a run
+
+[columns]
+date = "origin_date"
+series = "series_key"   # "<security_id>/<series_code>/<model>.<version>"
+value = "annual_vol"
+
+[integrity]
+positive_point_series = true   # a zero or negative volatility is an error
+bounds = [0.01, 3.0]           # S3's, on the annualized volatility as exported
+
+[price]
+transform = "log"              # a volatility moves by ratios
+
+[coverage]
+frequency = "daily"            # one value per XNYS session
+
+[calendar]
+name = "XNYS"
+
+[fafnir]
+table_name = "security_state"  # the forecast dataset the series come from

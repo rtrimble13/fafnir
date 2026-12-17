@@ -48,6 +48,7 @@ from fafnir.dq.checks import (
     ATTRIBUTE_DETECTORS,
     CLASSIFICATION_DETECTORS,
     DEFAULT_OUTLIER_THRESHOLD,
+    FORECAST_DETECTORS,
     FRESHNESS_CUTOFF_CTES,
     FUNDAMENTALS_DETECTORS,
     GAP_MIN_SESSION_DENSITY,
@@ -294,6 +295,7 @@ def _redetect_sql(check: str) -> str:
         **ATTRIBUTE_DETECTORS,
         **INDICATOR_DETECTORS,
         **REGIME_DETECTORS,
+        **FORECAST_DETECTORS,
     }[check]
     return f"""
 WITH detected AS ({detect()})
@@ -538,6 +540,33 @@ RECHECKABLE: dict[str, _Rule] = {
         "the release's next date (a late load: ALFRED dates it by its release), or "
         "the date is no longer the one expected for it (the calendar changed, or "
         "the series is not active on it)",
+    ),
+    "forecast_run_gap": _Rule(
+        _redetect_sql("forecast_run_gap"),
+        (),
+        "the origin has a designated run now (a load caught it up), or it is no "
+        "longer one the production version owes (the version is no longer "
+        "production, or its start date moved)",
+    ),
+    "forecast_pending_age": _Rule(
+        _redetect_sql("forecast_pending_age"),
+        ("indicator_today",),
+        "the pending target has been resolved by a rescoring run",
+    ),
+    "forecast_pending_resolvable": _Rule(
+        """
+SELECT f.dq_flag_id
+  FROM ops.data_quality_flag f
+ WHERE f.check_name = 'forecast_pending_resolvable' AND f.resolved_at IS NULL
+   AND NOT EXISTS (
+        SELECT 1 FROM forecast.pending_target p
+         WHERE p.security_id = f.security_id
+           AND p.origin_date = (f.record_key ->> 'origin')::date
+           AND p.horizon_sessions = (f.record_key ->> 'horizon')::int
+           AND p.resolved_run_id IS NULL)
+""",
+        (),
+        "a rescoring run has resolved the target (or it is no longer pending)",
     ),
     "regime_run_missing": _Rule(
         _redetect_sql("regime_run_missing"),

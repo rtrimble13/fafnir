@@ -46,7 +46,7 @@ partial index (ix_dq_flag_open_condition, ix_dq_flag_accepted_condition).
 from __future__ import annotations
 
 import datetime as _dt
-from typing import Optional
+from typing import Optional, Sequence
 
 from fafnir.db.connection import Database
 from fafnir.logging_config import get_logger
@@ -3291,6 +3291,190 @@ def run_factor_checks(db: Database, store_dir: Optional[str] = None) -> dict:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Forecast data (the forecast schema and store; ADR 0042 §3-§4, VM-A10)
+#
+# Nine checks after promotion, which flag and never block. Two are queries
+# (``forecast_run_gap``, ``forecast_pending_age``), written here and closed by `dq
+# recheck` when their query no longer selects them. The other seven read the
+# store's Parquet files or ``duk`` (fafnir.forecast.stored), so a condition that no
+# longer holds is closed by `dq resolve` once the corrected run is loaded, as the
+# factor checks' are, except ``forecast_pending_resolvable``, which `dq recheck`
+# closes once a rescoring run has resolved the target. They run whole here and
+# scoped to a night's runs at the end of the forecast nightly
+# (:func:`run_forecast_checks` with ``run_ids``).
+# ---------------------------------------------------------------------------
+#: The calendar the forecast checks count sessions on (as the forecast loader).
+FORECAST_CALENDAR = "NYSE"
+#: The forecast checks, in the order ``run_all`` reports them: its last keys
+#: (``fafnir.forecast.stored.CHECKS``, held equal by a test).
+FORECAST_CHECKS = (
+    "forecast_bounds",
+    "forecast_coverage",
+    "forecast_ewma_floor_boundary",
+    "forecast_store_register",
+    "forecast_run_gap",
+    "forecast_pending_resolvable",
+    "forecast_pending_age",
+    "forecast_stale_run",
+    "forecast_missing_session",
+)
+
+
+def forecast_tables_exist(db: Database) -> bool:
+    """Whether the forecast schema exists (migration 0059)."""
+    return bool(
+        db.fetchval("SELECT to_regclass('forecast.designated_run') IS NOT NULL")
+    )
+
+
+def detect_forecast_run_gap() -> str:
+    """An origin of a production model version, from its ``start_date`` to its last
+    designated origin, with no designated run (``warn``), keyed by the model
+    (``name.version``) and the origin: every session for a model of daily series,
+    every month-end session for one of month-end series only."""
+    return f"""
+        WITH models AS (
+            SELECT m.model_id, m.name || '.' || m.version AS model, m.start_date,
+                   (SELECT max(d.origin_date) FROM forecast.designated_run d
+                     WHERE d.model_id = m.model_id) AS last_origin,
+                   EXISTS (SELECT 1 FROM forecast.model_series ms
+                             JOIN forecast.series_def s USING (series_id)
+                            WHERE ms.model_id = m.model_id AND s.cadence = 'daily')
+                       AS daily
+              FROM forecast.model_def m
+             WHERE m.status = 'production'
+        ),
+        sessions AS (
+            SELECT c.trade_date,
+                   lead(c.trade_date) OVER (ORDER BY c.trade_date) AS next_session
+              FROM ref.trading_calendar c
+             WHERE c.exchange_code = '{FORECAST_CALENDAR}' AND c.is_open
+        )
+        SELECT NULL::bigint AS security_id,
+               'forecast.designated_run' AS table_name,
+               jsonb_build_object('model', mo.model,
+                                  'origin', s.trade_date::text) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('start_date', mo.start_date,
+                                  'last_origin', mo.last_origin,
+                                  'cadence', CASE WHEN mo.daily THEN 'daily'
+                                                  ELSE 'month_end' END) AS detail
+          FROM models mo
+          JOIN sessions s
+            ON s.trade_date BETWEEN mo.start_date AND mo.last_origin
+         WHERE (mo.daily OR s.next_session IS NULL
+                OR date_trunc('month', s.next_session) <> date_trunc('month', s.trade_date))
+           AND NOT EXISTS (SELECT 1 FROM forecast.designated_run d
+                            WHERE d.model_id = mo.model_id
+                              AND d.origin_date = s.trade_date)
+        """
+
+
+def detect_forecast_pending_age() -> str:
+    """A pending target whose delisting was more than
+    :data:`fafnir.forecast.stored.PENDING_AGE_SESSIONS` sessions before the date
+    judged on (``info``): fu's delisting return has not arrived. Keyed by the
+    security and the target's origin and horizon. Takes the date as its
+    parameter."""
+    from fafnir.forecast.stored import PENDING_AGE_SESSIONS
+
+    return f"""
+        SELECT p.security_id,
+               'forecast.pending_target' AS table_name,
+               jsonb_build_object('horizon', p.horizon_sessions,
+                                  'origin', p.origin_date::text) AS record_key,
+               'info' AS severity,
+               jsonb_build_object('delisting_date', p.delisting_date,
+                                  'reason', p.reason, 'sessions', n.sessions,
+                                  'run_id', p.run_id) AS detail
+          FROM forecast.pending_target p
+          CROSS JOIN LATERAL (
+                SELECT count(*) AS sessions FROM ref.trading_calendar c
+                 WHERE c.exchange_code = '{FORECAST_CALENDAR}' AND c.is_open
+                   AND c.trade_date > p.delisting_date
+                   AND c.trade_date <= %s::date) n
+         WHERE p.resolved_run_id IS NULL
+           AND n.sessions > {PENDING_AGE_SESSIONS}
+        """
+
+
+def check_forecast_run_gap(db: Database) -> int:
+    """:func:`detect_forecast_run_gap`, written once per open condition."""
+    return _write_flags(
+        db,
+        "forecast_run_gap",
+        detect_forecast_run_gap(),
+        what="origins of production forecast models with no designated run",
+    )
+
+
+def check_forecast_pending_age(db: Database, today: Optional[_dt.date] = None) -> int:
+    """:func:`detect_forecast_pending_age`, written once per open condition."""
+    return _write_flags(
+        db,
+        "forecast_pending_age",
+        detect_forecast_pending_age(),
+        (today or indicator_today(),),
+        what="pending targets whose delisting return is overdue",
+    )
+
+
+#: The forecast checks that are queries, for ``dq recheck``.
+FORECAST_DETECTORS = {
+    "forecast_run_gap": detect_forecast_run_gap,
+    "forecast_pending_age": detect_forecast_pending_age,
+}
+
+
+def run_forecast_checks(
+    db: Database,
+    store_dir: Optional[str] = None,
+    *,
+    run_ids: Optional[Sequence[str]] = None,
+    today: Optional[_dt.date] = None,
+) -> dict:
+    """Every forecast check, written as flags once per open condition; the number
+    of new flags per check, in :data:`fafnir.forecast.stored.CHECKS` order.
+    ``run_ids`` scopes the checks over files to the origins those runs are
+    designated for (a night's); the queries and the pending read are whole either
+    way. Without ``store_dir`` the checks over files do not run (logged)."""
+    from fafnir.db import repository as repo
+    from fafnir.forecast import stored
+    from fafnir.forecast.store import Store
+
+    found, notes = stored.stored_conditions(
+        db,
+        Store(store_dir) if store_dir else None,
+        run_ids=run_ids,
+        dsn=getattr(db, "dsn", None),
+        today=today,
+    )
+    for name, note in notes.items():
+        logger.info("forecast checks: %s not checked: %s", name, note)
+    out = {}
+    for check in FORECAST_CHECKS:
+        if check == "forecast_run_gap":
+            out[check] = check_forecast_run_gap(db)
+            continue
+        if check == "forecast_pending_age":
+            out[check] = check_forecast_pending_age(db, today)
+            continue
+        mine = [
+            {
+                **c.as_dict(),
+                "table": c.detail.get("dataset", stored.TABLE[check]),
+            }
+            for c in found
+            if c.check == check
+        ]
+        out[check] = repo.write_forecast_flags(db, mine)
+        logger.info(
+            "%s check: %d condition(s), %d newly flagged", check, len(mine), out[check]
+        )
+    return out
+
+
 def run_all(
     db: Database,
     exchange_code: str = "NASDAQ",
@@ -3304,6 +3488,8 @@ def run_all(
     include_indicators: bool = True,
     include_regime: bool = True,
     today: Optional[_dt.date] = None,
+    include_forecasts: bool = True,
+    forecast_store_dir: Optional[str] = None,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -3325,7 +3511,9 @@ def run_all(
     (``include_indicators``, migration 0057, ADR 0035 §4; ``today`` is the date
     they judge on, US Eastern today by default), and the regime check's is the last
     (``include_regime``, migration 0065, ADR 0036 §5; it needs the indicator tables
-    too, and judges on the same date).
+    too, and judges on the same date). The forecast checks' keys come after the
+    regime check's (``include_forecasts``, migration 0059, ADR 0042 §3-§4;
+    ``forecast_store_dir`` is the store the checks over files read).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -3366,4 +3554,11 @@ def run_all(
     run_regime = include_regime and run_ind and regime_tables_exist(db)
     for key, check in REGIME_CHECKS.items():
         out[key] = check(db, day) if run_regime else 0
+    # The forecast checks' keys come last (0059), on the same terms.
+    run_fc = include_forecasts and forecast_tables_exist(db)
+    forecast = (
+        run_forecast_checks(db, forecast_store_dir, today=today) if run_fc else {}
+    )
+    for key in FORECAST_CHECKS:
+        out[key] = forecast.get(key, 0)
     return out
