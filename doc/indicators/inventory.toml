@@ -490,7 +490,7 @@ composite_basis = "level"
 composite_change = "sym_pct"
 licence = "public"
 canonical = "CB CEI"
-units = "Index 2017=100"  # as FRED states them (measure-lags, 2026-12-11)
+units = "Index 2022=100"  # as FRED states them (2026-12-17); 2017=100 before the G.17 annual revision of 2026-11-24
 seasonal_adjustment = "SA"  # as FRED states it
 release_id = 13  # G.17 Industrial Production and Capacity Utilization (FRED)
 lag_rule_days = 77  # longest first-release lag 64 d (2025-09-01, first valued 2025-12-03) + 7, rounded up to a week; n = 1198, median 16 d, p90 27 d
