@@ -39,7 +39,9 @@ Config sections
 ``[forecast]``
     store_dir, artifact_dir, norn_state_dir, norn_work_dir,
     artifact_retention_days -- the forecast store, the run artifacts norn writes,
-    and norn's run state and scratch space (ADR 0038, ADR 0039)
+    and norn's run state and scratch space (ADR 0038, ADR 0039);
+    dorq_enabled, dorq_config, dq_output_dir, dorq_lookback_sessions -- dorq on
+    the forecast outputs (ADR 0042 §5, :mod:`fafnir.dq.dorq_forecasts`)
 ``[regime]``
     model_file, artifact_dir, nightly_max_runs -- the nightly regime step (ADR 0036
     §4, :mod:`fafnir.regime.nightly`); it runs ``[factor] fu_bin`` against
@@ -91,6 +93,7 @@ SCRIPT_KEYS = (
     "factor_artifact_dir",
     "forecast_store_dir",
     "forecast_artifact_dir",
+    "forecast_dq_output_dir",
 )
 
 
@@ -344,6 +347,42 @@ class FafnirConfig:
         if value < 0:
             raise ValueError(
                 f"[forecast] artifact_retention_days must be 0 or more, not {value}"
+            )
+        return value
+
+    @property
+    def forecast_dorq_enabled(self) -> bool:
+        """Whether the forecast nightly runs dorq on the night's daily volatility
+        series (ADR 0042 §5; :mod:`fafnir.dq.dorq_forecasts`). False until the
+        operator installs the profile."""
+        return bool(self._get("forecast", "dorq_enabled", False))
+
+    @property
+    def forecast_dorq_config(self) -> str:
+        """dorq's forecast profile, installed from ``etc/dorq-forecast.toml.example``.
+        The pass runs ``--config`` with it, never ``--isolated``."""
+        return str(
+            self._get("forecast", "dorq_config", "/etc/fafnir/dorq-forecast.toml")
+            or "/etc/fafnir/dorq-forecast.toml"
+        )
+
+    @property
+    def forecast_dq_output_dir(self) -> str:
+        """Where the forecast dorq pass writes ``<as-of>.jsonl``: never inside
+        ``[dq] dorq_shadow_dir`` (ADR 0042 §5). The host sets
+        ``/mnt/fafnir-data/forecast-dq``."""
+        return str(
+            self._get("forecast", "dq_output_dir", "var/fafnir/forecast-dq")
+            or "var/fafnir/forecast-dq"
+        )
+
+    @property
+    def forecast_dorq_lookback_sessions(self) -> int:
+        """The NYSE sessions of history dorq judges each night's series with."""
+        value = int(self._get("forecast", "dorq_lookback_sessions", 260))
+        if value < 20:
+            raise ValueError(
+                f"[forecast] dorq_lookback_sessions must be at least 20, not {value}"
             )
         return value
 

@@ -12636,6 +12636,125 @@ def _forecast_version_command(ctx, action, name, version, dry_run, yes, as_json,
             click.echo(f"  Recorded as ingestion run {out['ingestion_run_id']}.")
 
 
+@forecast.command("dq")
+@click.option(
+    "--as-of",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The night judged (default: the newest designated origin of the models).",
+)
+@click.option(
+    "--run-id",
+    "run_ids",
+    multiple=True,
+    help="Scope the SQL checks over files to the origins this run is designated "
+    "for (repeat; the nightly passes the night's runs). Default: every origin.",
+)
+@click.option(
+    "--model",
+    "model_refs",
+    multiple=True,
+    help="NAME@VERSION for dorq to judge in place of the production versions "
+    "(repeat; a pilot's version, by hand).",
+)
+@click.option("--no-dorq", is_flag=True, help="Run the SQL checks only.")
+@click.option("--json", "as_json", is_flag=True, help="The result as one JSON object.")
+@click.pass_context
+def forecast_dq(ctx, as_of, run_ids, model_refs, no_dorq, as_json):
+    """The output checks after promotion: the nightly's step 6 (ADR 0043 §4).
+
+    \b
+      fafnir forecast dq --run-id <run_id> --as-of 2026-12-15
+      fafnir forecast dq --model us_vol_v1@1 --as-of 2026-12-15 --json
+
+    First the stored SQL checks and the two interim checks (ADR 0042 §3-§4;
+    fafnir.forecast.stored), scoped to --run-id's origins; then dorq on the
+    production models' daily volatility series (ADR 0042 §5;
+    fafnir.dq.dorq_forecasts), with [forecast] dorq_config, its findings to
+    [forecast] dq_output_dir/<as-of>.jsonl and the queue as forecast_dorq_<check>,
+    recorded as ingestion run endpoint forecast-dq. Both flag; neither blocks or
+    undoes a promotion.
+
+    \b
+    Exit status:
+      0  checked; a dorq failure, or dorq disabled, is a warning ("dorq.warning")
+         and leaves the status 0
+      1  the SQL checks could not run
+      2  usage
+    """
+    import json
+
+    from fafnir.db import repository as repo
+    from fafnir.dq import checks
+    from fafnir.dq import dorq as dorq_engine
+    from fafnir.dq import dorq_forecasts
+
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        models = None
+        if model_refs:
+            known = {
+                f"{m['name']}@{m['version']}": m
+                for m in repo.forecast_designated_models(database)
+            }
+            missing = [r for r in model_refs if r not in known]
+            if missing:
+                raise click.UsageError(
+                    "no designated rows for " + ", ".join(missing) + " (NAME@VERSION)"
+                )
+            models = [known[r] for r in model_refs]
+        judged = (
+            models if models is not None else dorq_forecasts.production_models(database)
+        )
+        day = as_of.date() if as_of else None
+        if day is None:
+            latest = [
+                max(repo.forecast_designated(database, m["model_id"])) for m in judged
+            ]
+            if not latest and not no_dorq:
+                raise click.UsageError(
+                    "no production model has a designated origin: pass --as-of"
+                )
+            day = max(latest) if latest else None
+        sql = checks.run_forecast_checks(
+            database, cfg.forecast_store_dir, run_ids=list(run_ids) or None
+        )
+        database.commit()
+        dorq_out = None
+        if not no_dorq:
+            dorq_out = dorq_forecasts.run(
+                database,
+                _forecast_store(cfg),
+                dorq_engine.settings_from(cfg),
+                dorq_forecasts.settings_from(cfg),
+                day,
+                models=models,
+            )
+    result = {
+        "sql": sql,
+        "dorq": dorq_out.as_dict() if dorq_out else {"status": "skipped"},
+    }
+    if as_json:
+        click.echo(json.dumps(result, indent=2, default=str))
+        return
+    new = {k: v for k, v in sql.items() if v}
+    click.echo(
+        "SQL checks: "
+        + (", ".join(f"{k} {v}" for k, v in new.items()) or "nothing new flagged")
+    )
+    if dorq_out is None:
+        click.echo("dorq: not run (--no-dorq)")
+    elif dorq_out.status != "ok":
+        click.echo(f"!! dorq: {dorq_out.warning}")
+    else:
+        flagged = sum(dorq_out.flagged.values())
+        click.echo(
+            f"dorq {dorq_out.version}: {dorq_out.series} series, {dorq_out.values} "
+            f"values from {dorq_out.window_from}, reported from {dorq_out.since}; "
+            f"{sum(dorq_out.detected.values())} findings, {flagged} newly flagged; "
+            f"{dorq_out.output_file}"
+        )
+
+
 @forecast.command("promote")
 @click.option("--model", "name", required=True, help="The model name.")
 @click.option("--version", required=True, help="The model version.")
