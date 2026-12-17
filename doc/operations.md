@@ -3957,6 +3957,55 @@ because `fafnir-dq` has run by then. `dq recheck` closes `forecast_run_gap`,
 `forecast_pending_age` and `forecast_pending_resolvable`; the rest read files and
 close by `dq resolve` once the corrected run is loaded.
 
+### `fafnir forecast dq` and the dorq forecast profile
+
+`fafnir forecast dq` is the forecast nightly's step 6 (ADR 0043 §4), and can be run
+by hand: the stored checks above, scoped to `--run-id`'s origins, then dorq on the
+production models' daily volatility series (ADR 0042 §5, `fafnir.dq.dorq_forecasts`).
+
+```bash
+fafnir forecast dq --run-id <run_id> --as-of 2026-12-15 --json
+fafnir forecast dq --model us_vol_v1@1 --as-of 2026-12-15   # a pilot's version
+fafnir forecast dq --no-dorq                                # the SQL checks only
+```
+
+dorq is sent one point series per security, series and model version, the annualized
+volatility √(252 σ²) of each designated row over `[forecast] dorq_lookback_sessions`
+NYSE sessions (260), with `ref.trading_calendar`'s NYSE sessions as its calendar; it
+reports from the session after its watermark (endpoint `forecast-dq`) less five
+sessions, so a spike dorq still holds as provisional is reported on a later night.
+Its findings go to `[forecast] dq_output_dir/<as-of>.jsonl` (with a `.meta.json`)
+and to the queue as `forecast_dorq_<check>`; the run is an `ops.ingestion_run` row,
+source `dorq`, endpoint `forecast-dq`. None of it is under `[dq] dorq_shadow_dir`
+(refused if it is), so `dq compare`, `sample`, `audit`, the labels and recheck never
+meet it.
+
+**A dorq failure is a warning.** A missing binary or profile, a dorq older than
+0.18.0 (S3's), a refused profile or a dorq error leave the command's exit status 0
+and its `dorq.status` `failed` with the reason in `dorq.warning`; the run's row says
+`failed`, and the watermark stays where it was, so the next night reports the
+missed sessions. `[forecast] dorq_enabled = false`, the default, gives `disabled`.
+
+**Installing the profile (A10.3, the operator).** Copy `etc/dorq-forecast.toml.example`
+to `/etc/fafnir/dorq-forecast.toml`, check it with `dorq config show --config
+/etc/fafnir/dorq-forecast.toml` (an unknown key is an error), create
+`/mnt/fafnir-data/forecast-dq` owned by the service user, mode 0750, and set in
+fafnirrc:
+
+```toml
+[forecast]
+dorq_enabled = true
+dorq_config = "/etc/fafnir/dorq-forecast.toml"
+dq_output_dir = "/mnt/fafnir-data/forecast-dq"
+```
+
+The profile is S3's: `kind = "point"`, a log transform, `positive_point_series`,
+bounds 0.01–3.0 on the annualized volatility, daily, XNYS, at warn and above. The pass
+always passes `--config`, never `--isolated` (dorq#74). Two gaps S3 measured stay with
+the interim SQL checks until dorq ships them: stale runs (dorq#71) and a single
+missing session (dorq#72); `test/fafnir/test_forecast_dorq.py` asserts both as misses,
+so it fails, and the interim check retires, when a dorq release closes either.
+
 ### `fafnir forecast promote` and `purge`
 
 Operator commands, each with `--dry-run` first and then `--yes`:

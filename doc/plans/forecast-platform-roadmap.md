@@ -105,7 +105,7 @@ platform's R1–R16:
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the small tables open |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | A8.1 built (3.60.0) |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | not started |
-| VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | in progress: the stored checks and the interim checks built (3.62.0, A10.1) |
+| VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | in progress: the stored checks and the interim checks built (3.62.0, A10.1); the dorq forecast pass, its namespace and `fafnir forecast dq` built (3.63.0, A10.2); the profile installed on the host next (A10.3, the operator) |
 | VM-A11 | Backfill, fafnir side: pilot (G3), audit (G4), full history (G5) | VM-A8, VM-A9, VM-A10, VP1, G2 | RV1, RV2, RV3, RV16 | 0040, 0043 | not started |
 | VM-A12 | Daily automation, fafnir side: unit, script, summary, monitor, report, runbooks, skill | VM-A11's pilot | RV9, RV12 | 0043 | not started |
 | VM-A14 | Phase A handover, fafnir side: docs gate, data dictionary, traceability (G6) | all of the above | RV8, RV11 | — | not started |
@@ -1769,10 +1769,10 @@ by: A7.1.
 **A10.2 — The dorq forecast profile step and its namespace; file the five dorq issues** ([#367](https://github.com/rtrimble13/fafnir/issues/367))
 Labels: `op-forecasts`, `milestone:VM-A10`. RV15, RV14. Implements: ADR 0042.
 Blocked by: A7.1, A2.1.
-- [ ] `etc/dorq-forecast.toml.example` with the settings S3 measured, key names checked against the installed dorq's `dorq config show`.
-- [ ] The nightly's dorq pass exports daily volatility series as point series, runs `dorq check --format fafnir --exit-zero --config …`, writes `/mnt/fafnir-data/forecast-dq/<as-of>.jsonl` and `forecast_dorq_<check>` flags, and records `ops.ingestion_run` endpoint `forecast-dq`.
-- [ ] A test holds every efficacy and label selector (`fafnir.dq.labels`, `recheck_dorq`, `fafnir.dq.audit`, `compare`, `sample`) to drawing none of those flags or files.
-- [ ] A dorq failure is a warning in the summary and leaves the night's status unchanged.
+- [x] `etc/dorq-forecast.toml.example` with the settings S3 measured, key names checked against the installed dorq's `dorq config show`.
+- [x] The nightly's dorq pass exports daily volatility series as point series, runs `dorq check --format fafnir --exit-zero --config …`, writes `/mnt/fafnir-data/forecast-dq/<as-of>.jsonl` and `forecast_dorq_<check>` flags, and records `ops.ingestion_run` endpoint `forecast-dq`.
+- [x] A test holds every efficacy and label selector (`fafnir.dq.labels`, `recheck_dorq`, `fafnir.dq.audit`, `compare`, `sample`) to drawing none of those flags or files.
+- [x] A dorq failure is a warning in the summary and leaves the night's status unchanged.
 - [x] Issues D1–D5 filed in `rtrimble13/dorq` ([#71](https://github.com/rtrimble13/dorq/issues/71)–[#75](https://github.com/rtrimble13/dorq/issues/75)); their URLs in ADR 0042 and in the interim checks' `retire_on`.
 
 **A10.3 — Install the dorq forecast profile on the host** ([#368](https://github.com/rtrimble13/fafnir/issues/368))

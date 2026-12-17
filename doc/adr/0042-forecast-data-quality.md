@@ -17,6 +17,17 @@
   [#73](https://github.com/rtrimble13/dorq/issues/73), D4
   [#74](https://github.com/rtrimble13/dorq/issues/74) (still so at dorq 0.19.0), D5
   [#75](https://github.com/rtrimble13/dorq/issues/75).
+- Status note (2026-12-17, #367): **§5 built** in fafnir 3.63.0
+  (`fafnir.dq.dorq_forecasts`, `fafnir forecast dq`, `etc/dorq-forecast.toml.example`).
+  The units are fixed: dorq is sent the **annualized** one-session volatility
+  √(252 σ²) of each designated daily series, so S3's bounds read as measured. The
+  profile, checked with dorq 0.19.0's `dorq config show`, reproduces S3 on synthetic
+  series: the ×100 value and era, zero, negative and ×5 spike at error, nothing at
+  warn on clean series, the stale run and the single missing session missed. dorq
+  older than 0.18.0 is refused (a warning). The run reports from its watermark less
+  five sessions, since dorq holds a new spike as provisional. Aggregates join when
+  their state is loaded (VM-A7's small tables). Whether `duk ls` lists the flags is
+  left to #364.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q4 and Q4b)

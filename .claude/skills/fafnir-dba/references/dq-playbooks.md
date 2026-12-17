@@ -67,6 +67,7 @@ and they are not interchangeable:
 | `factor_store_register`, `factor_run_gap` | nightly `dq run` | `repo.write_factor_flags` | every `dq run` while the condition holds | yes | no: `fafnir factor verify` is the re-check |
 | `forecast_bounds`, `forecast_coverage`, `forecast_ewma_floor_boundary`, `forecast_store_register`, `forecast_stale_run`, `forecast_missing_session` | nightly `dq run` (whole); the forecast nightly (its runs' origins, VM-A12) | `repo.write_forecast_flags` | every run while the condition holds | yes | **no**: they read Parquet files; close with `dq resolve` once the corrected run is loaded (`forecast verify` for the register) |
 | `forecast_run_gap`, `forecast_pending_age`, `forecast_pending_resolvable` | as above | `dq.checks` (`repo.write_forecast_flags` for the last) | every run while the condition holds | yes | yes |
+| `forecast_dorq_*` (`forecast_dorq_bad_print`, `forecast_dorq_out_of_bounds`, `forecast_dorq_non_positive`, `forecast_dorq_scale_shift`, …) | the forecast nightly's `fafnir forecast dq` (dorq on the production models' daily volatility series; `[forecast] dorq_enabled`) | `dorq.ingest` (the open/accepted guards) | a later night that reports it again, from the watermark less five sessions | yes | **no**: `dq resolve` once the corrected run is loaded. Never drawn by the dorq efficacy study or the labels (ADR 0042 §5) |
 | `dividend_no_prior_close`, `dividend_exceeds_price`, `dividend_split_basis_suspect`, `adjustment_factor_extreme`, `adjustment_failed` | `adjust` | `add_dq_flag_once` | the next `adjust` of that security | yes | `dividend_no_prior_close` only |
 | `price_scale_collapse` | price loader | `add_dq_flag_once` | a re-read of that bar | yes | no |
 | `price_restatement_conflict` | nightly price load (not `--from`) | `add_dq_flag_once` | a nightly re-read of that date while the vendor still restates it beyond the guard. An explicit `ingest prices --from` re-fetch of the date **resolves it itself** | yes | no |
@@ -2191,6 +2192,27 @@ become flags: an error refuses the load (exit 4).
 | `forecast_pending_age` | `info` | fu's delisting return is late: ask in fu; `dq recheck` closes it once a rescoring run resolves the target |
 | `forecast_stale_run` (interim) | `warn` | a series that did not update: read the inputs at those origins (a stale price is norn's own fallback, `stale_input`); retired when dorq ships issue D1 ([dorq#71](https://github.com/rtrimble13/dorq/issues/71)) |
 | `forecast_missing_session` (interim) | `warn` | a security norn did not write while it traded: read the run's refusals for it; retired when dorq ships issue D2 ([dorq#72](https://github.com/rtrimble13/dorq/issues/72)) |
+
+### `forecast_dorq_*` — dorq's judgement of a forecast series
+
+dorq is primary for the per-series anomalies (ADR 0042 §5): `fafnir forecast dq`, the
+forecast nightly's step 6, sends it each production model version's daily series as
+annualized volatility, √(252 σ²), one series per security, series and version, over
+`[forecast] dorq_lookback_sessions`, with the profile `/etc/fafnir/dorq-forecast.toml`.
+A flag names its security; `record_key` is `model`, `series`, `origin` (and any key
+field of dorq's own); `detail` is dorq's record with `series_key`. The night's rows are
+also in `[forecast] dq_output_dir/<as-of>.jsonl`, never under `dorq_shadow_dir`. They
+never block a promotion and never enter the dorq efficacy study's sample or the labels.
+
+| Check | What it usually is | Closes by |
+|---|---|---|
+| `forecast_dorq_out_of_bounds` (DQ108) | annualized volatility outside 0.01–3.0: one flag per value (dorq#75 asks for one per run), so a ×100 era is many | as `forecast_bounds`: a real extreme is `dq accept`; a scale error is a run to recompute, then `dq resolve` |
+| `forecast_dorq_non_positive` | a zero or negative volatility; the loader refuses a variance ≤ 0, so this is a stored file changed after load | `fafnir forecast verify`, then the run recomputed |
+| `forecast_dorq_bad_print` (DQ201) | a one-day spike that reverts; a real jump is told from it (S3) | read the input bars at the origin (`input_dq`, an open price flag): a bad input is fixed at the bar and the origin recomputed |
+| `forecast_dorq_scale_shift` (DQ202) | an era on another scale; on an unpaired era dorq may propose rescaling the clean side (dorq#73) | compare the era's runs (`fafnir forecast runs`): one run on another scale is recomputed |
+
+A failed dorq pass is a warning in the nightly's summary and leaves its status
+unchanged: read the `forecast-dq` run's `error_message` (`ops.ingestion_run`).
 
 ## The `dorq_*` statements family — dorq's judgement of a statement
 
