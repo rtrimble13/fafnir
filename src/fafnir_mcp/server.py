@@ -568,6 +568,89 @@ def build_server(
 
     @server.tool()
     @_surfaced
+    def forecast_realized(
+        symbols: Optional[list[str]] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        series: Optional[list[str]] = None,
+        targets: bool = False,
+        horizon: Optional[list[int]] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+        simple: bool = False,
+        annualize: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """The realized set, outside any model version: per security and origin,
+        trailing log returns and realized variances per session, one column per
+        series (units in provenance.units; simple=true gives simple returns,
+        annualize=true annualized volatilities). targets=true: the realized
+        targets forecasts are scored against, per horizon in sessions, pending
+        ones as pending with their reason (date or start_date..end_date
+        required; as_of keeps those matured by then). symbols narrow a date's
+        cross-section."""
+        return T.forecast_realized(
+            dsn=dsn, symbols=symbols, date=date, start_date=start_date,
+            end_date=end_date, series=series, targets=targets, horizon=horizon,
+            as_of=as_of, provenance=provenance, simple=simple, annualize=annualize,
+            limit=limit,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
+    def forecast_vol(
+        symbols: Optional[list[str]] = None,
+        model: Optional[str] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        horizon: Optional[list[int]] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Security volatility forecasts per origin and horizon in sessions
+        (default 1, 21, 63, 252): variance of the log total return over the
+        horizon, volatility, volatility_ann (sqrt(252/h x variance)), source
+        (stored or derived from the row's own fit), blend_weight above 63
+        sessions. date: one origin; start_date..end_date: a range (name
+        symbols); neither: the latest; as_of: nothing after it. model is
+        NAME[@VERSION][:METHOD] (default the production version's active
+        challenger, else its benchmark, said in the notes)."""
+        return T.forecast_vol(
+            dsn=dsn, symbols=symbols, model=model, date=date, start_date=start_date,
+            end_date=end_date, horizon=horizon, as_of=as_of, provenance=provenance,
+            limit=limit,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
+    def forecast_var(
+        symbols: Optional[list[str]] = None,
+        model: Optional[str] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        horizon: Optional[list[int]] = None,
+        confidence: Optional[list[float]] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Value at risk and expected shortfall at 1 and 10 sessions, 95% and 99%:
+        losses, positive, decimal log returns about the risk-free log return over
+        the horizon; distribution names the constants (normal for EWMA and every
+        fallback); ten sessions are an approximation, said in the row. HAR
+        serves none. Selection as forecast_vol."""
+        return T.forecast_var(
+            dsn=dsn, symbols=symbols, model=model, date=date, start_date=start_date,
+            end_date=end_date, horizon=horizon, confidence=confidence, as_of=as_of,
+            provenance=provenance, limit=limit,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
     def forecast_accuracy(
         model: Optional[str] = None,
         series: Optional[list[str]] = None,

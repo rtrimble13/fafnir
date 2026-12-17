@@ -56,6 +56,9 @@ READ_TOOLS = {
     "forecast_models",
     "forecast_series",
     "forecast_runs",
+    "forecast_realized",
+    "forecast_vol",
+    "forecast_var",
     "forecast_accuracy",
     "forecast_diagnostics",
     # Economic indicators (EI-6): the reads behind `duk macro`.

@@ -211,6 +211,9 @@ ADR 0008) only the first group. A tool the profile lacks does not exist on it
 | `forecast_models` | read | the forecast registry: each model version's series in position order, with status, configuration hash, method and role (`duk forecast models`) |
 | `forecast_series` | read | forecast series definitions: target, level, method, horizons, benchmark and lifecycle status; with a model, its roles (`duk forecast series`) |
 | `forecast_runs` | read | loaded forecast runs: type, origins, provenance decided by the loader, norn version and commit, configuration hash (`duk forecast runs`) |
+| `forecast_realized` | read | the realized set: trailing returns and realized variances per security and origin, or the realized targets with pending ones as pending; at most 5,000 rows (`duk forecast realized`) |
+| `forecast_vol` | read | security volatility per origin and horizon, stored or derived on read from the row's fit, blended above 63 sessions; at most 5,000 rows (`duk forecast vol`) |
+| `forecast_var` | read | VaR and ES at 1 and 10 sessions, 95% and 99%, losses about the risk-free return; at most 5,000 rows (`duk forecast var`) |
 | `forecast_accuracy` | read | accuracy aggregates, live and backfilled never pooled, with pending, refused and flagged-input counts; as of and provenance rules; at most 5,000 rows (`duk forecast accuracy`) |
 | `forecast_diagnostics` | read | fit, evaluation and output diagnostics of a model version's runs, with thresholds and breaches (`duk forecast diagnostics`) |
 | `macro_catalogue` | read | the indicator registry: each series' title, units, frequency, panel and state now, coverage and licence; `details` adds the classification records with their evidence and the lifecycle records (`duk macro series`) |

@@ -1144,6 +1144,50 @@ def forecast_runs(
     return _forecast("runs", DEFAULT_MAX_ROWS, dsn=dsn, model=model, since=since)
 
 
+#: The most value rows (realized, vol, var) a tool returns; it says what was cut.
+FORECAST_VALUES_CAP = 5000
+
+
+def _forecast_named(
+    read_name: str, cap: int, *, dsn: str, symbols, limit, **kwargs
+) -> dict:
+    """A value read for the securities ``symbols`` names (all, for none), at most
+    ``limit`` (else ``cap``) rows."""
+    named = [_resolve_named(dsn, s) for s in symbols or []]
+    if named:
+        kwargs["security_ids"] = [sid for _, sid in named]
+    return _forecast(read_name, clamp_limit(limit, cap), dsn=dsn, **kwargs)
+
+
+def forecast_realized(
+    *, dsn: str, symbols: Optional[list[str]] = None, limit=None, **kwargs
+) -> dict:
+    """The realized set, as ``duk forecast realized``: trailing returns and realized
+    variances, or with targets the realized targets (pending ones as pending)."""
+    return _forecast_named(
+        "realized", FORECAST_VALUES_CAP, dsn=dsn, symbols=symbols, limit=limit,
+        **kwargs,
+    )  # fmt: skip
+
+
+def forecast_vol(
+    *, dsn: str, symbols: Optional[list[str]] = None, limit=None, **kwargs
+) -> dict:
+    """Volatility forecasts, as ``duk forecast vol``."""
+    return _forecast_named(
+        "vol", FORECAST_VALUES_CAP, dsn=dsn, symbols=symbols, limit=limit, **kwargs
+    )
+
+
+def forecast_var(
+    *, dsn: str, symbols: Optional[list[str]] = None, limit=None, **kwargs
+) -> dict:
+    """Value at risk and expected shortfall, as ``duk forecast var``."""
+    return _forecast_named(
+        "var", FORECAST_VALUES_CAP, dsn=dsn, symbols=symbols, limit=limit, **kwargs
+    )
+
+
 def forecast_accuracy(*, dsn: str, **kwargs) -> dict:
     """Accuracy aggregates, as ``duk forecast accuracy``; at most
     :data:`FORECAST_ACCURACY_CAP` rows, and the envelope says what was cut."""

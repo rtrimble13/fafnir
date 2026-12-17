@@ -4884,6 +4884,210 @@ def forecast_runs_cmd(
     )  # fmt: skip
 
 
+def _forecast_securities(ctx, symbols, symbols_file):
+    """The security ids SYMBOLs name (as for `duk mc`), or None for none named."""
+    arguments = list(symbols) + (
+        _symbols_from_file(symbols_file) if symbols_file else []
+    )
+    if not arguments:
+        return None
+    _refuse_vendor_source(ctx, "forecast", what="forecast data")
+    require_source_credentials(ctx, "db")
+    return [sid for _, sid in _mc_securities(ctx, arguments)]
+
+
+def _forecast_value_options(func):
+    """SYMBOLs, --symbols-file, --date, -s/-e, --as-of and --provenance: the
+    value reads'."""
+    options = [
+        click.argument("symbols", metavar="[SYMBOL]...", nargs=-1),
+        click.option(
+            "--symbols-file",
+            type=click.File("r"),
+            help="Read more SYMBOLs from a file ('-' for stdin)",
+        ),
+        click.option(
+            "--date", "day", metavar="YYYY-MM-DD", help="One origin (default: latest)"
+        ),
+        click.option("-s", "--start-date", metavar="YYYY-MM-DD", help="First origin"),
+        click.option("-e", "--end-date", metavar="YYYY-MM-DD", help="Last origin"),
+        _AS_OF_OPTION,
+        _PROVENANCE_OPTION,
+    ]
+    for option in reversed(options):
+        func = option(func)
+    return func
+
+
+def _range_needs_symbols(ids, day, start_date, end_date):
+    if (start_date or end_date) and ids is None:
+        raise click.UsageError(
+            "name SYMBOLs for a range of origins, or --date for a cross-section"
+        )
+    if day and (start_date or end_date):
+        raise click.UsageError("--date, or -s and -e: not both")
+
+
+@forecast.command("realized")
+@_factor_options
+@_forecast_value_options
+@click.option("--series", "series", multiple=True, help="Series codes (repeat, or a,b)")
+@click.option(
+    "--targets",
+    is_flag=True,
+    help="The realized targets forecasts are scored against, pending ones with "
+    "their reason",
+)
+@click.option(
+    "--horizon", multiple=True, help="With --targets: horizons in sessions (1,21)"
+)
+@click.option("--simple", is_flag=True, help="Log returns as simple returns")
+@click.option("--annualize", is_flag=True, help="Variances as annualized volatilities")
+@click.pass_context
+def forecast_realized_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
+    symbols, symbols_file, day, start_date, end_date, as_of, provenance, series,
+    targets, horizon, simple, annualize,
+):  # fmt: skip
+    """
+    The realized set: trailing returns and realized variances, or with
+    --targets the realized targets.
+
+    Outside any model version (--model does not apply). One column per realized
+    series (--series narrows them; their units in the provenance block), with
+    the run each row came from and its provenance. --targets: per horizon, the
+    window's log return and variance, pending targets as pending with their
+    reason, never missing; --date or -s/-e is required, and --as-of keeps those
+    matured on or before it.
+
+    \b
+    Examples:
+      duk forecast realized AAPL --date 2026-11-30 --series sec_rv_cc_21
+      duk forecast realized AAPL MSFT -s 2026-11-02 -e 2026-11-30 --annualize --csv
+      duk forecast realized AAPL --date 2026-08-31 --targets --horizon 21
+    """
+    if model:
+        raise click.UsageError("the realized set belongs to no model version")
+    console = output_format(ctx, output_table, output_csv, output_json)
+    ids = _forecast_securities(ctx, symbols, symbols_file)
+    _range_needs_symbols(ids, day, start_date, end_date)
+    panel, logger = _forecast_read(
+        ctx, "realized", verbose, security_ids=ids, date=day, start_date=start_date,
+        end_date=end_date, series=list(series) or None, targets=targets,
+        horizon=list(horizon) or None, as_of=as_of, provenance=provenance,
+        simple=simple, annualize=annualize,
+    )  # fmt: skip
+    columns = (
+        ["symbol", "origin_date", "horizon_sessions", "matured_on",
+         "realized_log_return", "realized_variance", "pending", "pending_reason"]
+        if targets
+        else [c for c in panel.table.column_names if c not in ("run_id",)]
+    )  # fmt: skip
+    _emit_forecast(
+        ctx, panel, logger, "realized", "Realized", columns,
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
+@forecast.command("vol")
+@_forecast_options
+@_forecast_value_options
+@click.option(
+    "--horizon",
+    multiple=True,
+    help="Horizons in sessions (default 1,21,63,252: those the series serves)",
+)
+@click.option(
+    "--annualize",
+    is_flag=True,
+    help="Show volatility_ann in --table (every other output always has it)",
+)
+@click.option(
+    "--level",
+    type=click.Choice(["security", "aggregate", "asset_class"]),
+    default="security",
+    show_default=True,
+)
+@click.pass_context
+def forecast_vol_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
+    symbols, symbols_file, day, start_date, end_date, as_of, provenance, horizon,
+    annualize, level,
+):  # fmt: skip
+    """
+    Volatility forecasts per security, origin and horizon.
+
+    variance is of the log total return, cumulative over the horizon's sessions;
+    volatility its square root; volatility_ann sqrt(252/h x variance). source
+    says whether a horizon is stored or derived on read from the row's fit (the
+    latest refit with training_end on or before the origin); horizons above 63
+    sessions are capped and blended, with blend_weight. A horizon the series
+    cannot serve at the origins read is refused, naming those it can.
+
+    \b
+    Examples:
+      duk forecast vol AAPL MSFT --as-of 2026-11-30 --horizon 21 --csv
+      duk forecast vol AAPL --date 2026-11-30 --horizon 252 --annualize --table
+      duk forecast vol --date 2026-11-30 --model us_vol_v1:gjr_skewt -o vol.csv
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    ids = _forecast_securities(ctx, symbols, symbols_file)
+    _range_needs_symbols(ids, day, start_date, end_date)
+    panel, logger = _forecast_read(
+        ctx, "vol", verbose, model=model, security_ids=ids, date=day,
+        start_date=start_date, end_date=end_date, horizon=list(horizon) or None,
+        as_of=as_of, provenance=provenance, level=level,
+    )  # fmt: skip
+    _emit_forecast(
+        ctx, panel, logger, "vol", "Volatility forecasts",
+        ["symbol", "origin_date", "series_code", "horizon_sessions",
+         "volatility_ann" if annualize else "volatility", "source", "blend_weight",
+         "training_end", "provenance"],
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
+@forecast.command("var")
+@_forecast_options
+@_forecast_value_options
+@click.option("--horizon", multiple=True, help="1 and/or 10 sessions (default both)")
+@click.option("--confidence", multiple=True, help="0.95 and/or 0.99 (default both)")
+@click.pass_context
+def forecast_var_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
+    symbols, symbols_file, day, start_date, end_date, as_of, provenance, horizon,
+    confidence,
+):  # fmt: skip
+    """
+    Value at risk and expected shortfall per security, origin and horizon.
+
+    Losses, positive, in decimal log returns about the risk-free log return over
+    the horizon (the DTB3 rate in force at the origin). distribution names the
+    standardized constants (Normal for EWMA and every fallback row); ten
+    sessions scale the one-session distribution by the cumulative variance, an
+    approximation the rows and the provenance say. HAR serves none.
+
+    \b
+    Examples:
+      duk forecast var AAPL --date 2026-11-30
+      duk forecast var --date 2026-11-30 --horizon 10 --confidence 0.99 --csv
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    ids = _forecast_securities(ctx, symbols, symbols_file)
+    _range_needs_symbols(ids, day, start_date, end_date)
+    panel, logger = _forecast_read(
+        ctx, "var", verbose, model=model, security_ids=ids, date=day,
+        start_date=start_date, end_date=end_date, horizon=list(horizon) or None,
+        confidence=list(confidence) or None, as_of=as_of, provenance=provenance,
+    )  # fmt: skip
+    _emit_forecast(
+        ctx, panel, logger, "var", "Value at risk",
+        ["symbol", "origin_date", "series_code", "horizon_sessions", "confidence",
+         "var", "es", "distribution", "approximation", "provenance"],
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
 @forecast.command("accuracy")
 @_forecast_options
 @click.option("--series", "series", multiple=True, help="Series codes (repeat, or a,b)")
