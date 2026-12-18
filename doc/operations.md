@@ -3789,10 +3789,25 @@ shows) while its run is designated for an origin it holds.
 different manifest is refused: a run is immutable, and a different result is a
 different run.
 
-**Not loaded yet.** A manifest that lists a small table of the aggregate,
-asset-class or CMA levels (`param`, `aggregate_state`, `aggregate_forecast`, `cma`,
-`cma_implied`, `asset_class_covariance`) is refused whole, exit 3, never loaded in
-part. The scoring outputs load: [score runs](#score-runs-targets-the-pending-register-accuracy-and-diagnostics).
+**A CMA model's run** writes small tables only (`cma`, `cma_implied`,
+`asset_class_covariance` and `aggregate_forecast`), and they load into
+`forecast.<table>` for the origins the run is designated for. Each table holds the
+designated run's rows only. For every origin a run is designated for, the model's rows
+in every small table are replaced by its rows, with that origin's provenance. A
+research run is designated nowhere, so its small tables are checked and loaded
+nowhere: a CMA's figures reach `forecast.cma` only from a published version's
+backfill or daily run.
+
+Every class and aggregate a CMA run names must be registered first: run `norn
+registry export` for the model, then `fafnir forecast registry sync` on the file.
+norn 0.32.0 and later write both into the file. The covariance arrives as one row per
+cell. The loader gathers each matrix into `packed_upper`, with its classes in the
+order of the diagonal, and its `method` from the series' registered method.
+
+**Not loaded yet.** A manifest that lists `param` or `aggregate_state` (the fits and
+the daily state of the aggregates, which only a volatility run that walks the
+aggregates writes) is refused whole, exit 3, never loaded in part. The scoring outputs
+load: [score runs](#score-runs-targets-the-pending-register-accuracy-and-diagnostics).
 
 | Exit | Meaning |
 |---|---|
@@ -3810,21 +3825,23 @@ that broke it and the first three.
 
 | Check | Property |
 |---|---|
-| `forecast_manifest_rows` | Every origin has rows (in `security_state`, or `security_realized` for the realized set); the manifest's `universe` (securities per origin, min and max), `input_dq_rows`, `fits`, `nonconverged` and `fallback` by reason are what the files hold. Each file's own row count is held at step 1 |
+| `forecast_manifest_rows` | Every origin has rows (in `security_state`, or `security_realized` for the realized set); the manifest's `universe` (securities per origin, min and max), `input_dq_rows`, `fits`, `nonconverged` and `fallback` by reason are what the files hold. Each file's own row count is held at step 1. A CMA run's small tables are unique on their keys |
 | `forecast_finite` | Every float value finite (a null is a refusal and allowed); every key column non-null |
 | `forecast_variance_positive` | Every stored variance (`<series>__var_h<N>`, `variance`) > 0 |
 | `forecast_params` | Where the fit is used (no `fallback_reason`), φ = α + β + γκ < 1; 0 ≤ κ ≤ 1; ν > 2; `converged` false only with a `fallback_reason`; `training_start ≤ training_end ≤ refit_date`; for every state row, its series' refit ≤ the origin and that refit's `training_end` ≤ the origin ([ADR 0040 §1](adr/0040-forecast-point-in-time-rules.md)). A refit made before the run's first origin is not in the run and is counted, not judged |
-| `forecast_term_structure` | Stored horizon variances non-decreasing in h (relative tolerance 1e-6, for float32); CMAs: `band_low ≤ exp_return_geo ≤ band_high`, `exp_return_arith ≥ exp_return_geo` |
-| `forecast_covariance_psd` | Each asset-class covariance's smallest eigenvalue ≥ −1e-12 × its trace, recomputed by the loader, never read from `psd_min_eig` |
+| `forecast_term_structure` | Stored horizon variances non-decreasing in h (relative tolerance 1e-6, for float32), an aggregate's or class's long horizons included; CMAs: `outcome_p05 ≤ outcome_p25 ≤ exp_return_geo ≤ outcome_p75 ≤ outcome_p95`, `assumption_low ≤ exp_return_geo ≤ assumption_high`, `exp_return_arith ≥ exp_return_geo`; the reverse-optimization cross-check: a class in the matrix exactly when it has a weight and an implied return, weights in [0, 1], δ > 0 |
+| `forecast_covariance_psd` | Each asset-class covariance is whole: its cells are exactly the upper triangle packed by rows, each named for its row's and column's classes; its figures (`n_classes`, `n_months`, `shrinkage`, `psd_min_eig`) are the same on every cell; and it states a shrinkage exactly when it is Ledoit–Wolf. Its smallest eigenvalue is ≥ −1e-12 × its trace, recomputed by the loader and never read from `psd_min_eig` |
 | `forecast_ewma_floor` | For each EWMA series (method `ewma`), σ²ₜ₊₁ ≥ λ σ²ₜ over consecutive origins of the run, λ the model configuration's `ewma_lambda` (relative tolerance 1e-9) |
 | `forecast_targets` | A security or aggregate target matures after its origin; it is pending exactly when its return and variance are null, and then it has its reason; its variance is not negative; an aggregate's pending members are among its members, and an aggregate with one is pending. The run's `pending_target` rows are its pending security targets, key for key. Rows are unique on their key. A score run's `counts.pending` by reason is its targets' pending rows |
 | `forecast_accuracy` | An accuracy row's `origin_month` is a month's first day, its provenance `live`, `backfilled` or `any`, its horizon positive, its counts not negative and `n_flagged_input ≤ n`. Accuracy and diagnostic rows are unique on their natural keys |
 
-The CMA and covariance checks are written and tested; they run on a load once the
-small tables load. Every load reports what is not checked (`not_checked` in
-`--json`): a stored horizon's consistency with the derived ones it borders waits
-for the derivation in `duk forecast` (VM-A9), and `counts.refused` and
-`counts.pending` cannot be seen in the files, so they are stored as norn states them.
+Every load reports what is not checked (`not_checked` in `--json`):
+- A stored horizon's consistency with the derived ones it borders waits for the
+  derivation in `duk forecast` (VM-A9).
+- `counts.refused` and `counts.pending` cannot be seen in the files, so they are
+  stored as norn states them.
+- A CMA run's `counts.universe`, the classes present at each origin, is stored as norn
+  states it, because a present class may be refused every figure.
 
 ### Score runs: targets, the pending register, accuracy and diagnostics
 

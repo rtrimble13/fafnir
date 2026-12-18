@@ -66,7 +66,21 @@ MODEL_DATASETS = ("security_state", "security_monthend", "security_param")
 #: The scoring outputs norn score writes (VM-A8, fafnir#363): the security targets
 #: go to the store, the rest are small tables loaded into ``forecast.<dataset>``.
 TARGET_DATASETS = ("security_target", "aggregate_target", "pending_target")
-SMALL_DATASETS = ("aggregate_target", "pending_target", "accuracy", "diagnostic")
+#: The small tables a compute run writes (a CMA model's run, norn methodology §8),
+#: loaded into ``forecast.<dataset>`` for the origins the run is designated for.
+COMPUTE_SMALL_DATASETS = (
+    "aggregate_forecast",
+    "cma",
+    "cma_implied",
+    "asset_class_covariance",
+)
+SMALL_DATASETS = (
+    "aggregate_target",
+    "pending_target",
+    "accuracy",
+    "diagnostic",
+    *COMPUTE_SMALL_DATASETS,
+)
 #: What only a score run (a manifest with a ``purpose``) may write. ``diagnostic``
 #: is not here: a compute run may carry its own.
 SCORE_DATASETS = ("security_target", "aggregate_target", "pending_target", "accuracy")
@@ -80,21 +94,20 @@ ORIGIN_DATED = (
     "security_monthend",
     "security_param",
     "diagnostic",
+    *COMPUTE_SMALL_DATASETS,
 )
 #: The datasets whose date may be null: a whole-run diagnostic has no origin. A
 #: file with no dated row spans the run's origins, as norn writes it.
 NULLABLE_DATE = ("diagnostic",)
 
-#: Datasets the contract defines that this fafnir does not load yet: the small
-#: tables of the aggregate, asset-class and CMA levels. A manifest that lists one is
+#: Datasets the contract defines that this fafnir does not load yet: the daily state
+#: and the fits of the aggregates, which only a volatility run that walks the
+#: aggregates writes (norn ADR 0008's decision 3). norn writes neither, so there is
+#: no artifact of theirs to test a load against. A manifest that lists one is
 #: refused whole (exit 3), never loaded in part.
 NOT_LOADED_YET = {
-    "param": "the small-table load of VM-A7",
-    "aggregate_state": "the small-table load of VM-A7",
-    "aggregate_forecast": "the small-table load of VM-A7",
-    "cma": "the small-table load of VM-A7",
-    "cma_implied": "the small-table load of VM-A7",
-    "asset_class_covariance": "the small-table load of VM-A7",
+    "param": "a us_vol_v1 run that walks the aggregates (norn ADR 0008)",
+    "aggregate_state": "a us_vol_v1 run that walks the aggregates (norn ADR 0008)",
 }
 
 #: The column a dataset's rows are dated by: the origin, or for parameters the
@@ -109,6 +122,10 @@ DATE_COLUMN = {
     "pending_target": "origin_date",
     "accuracy": "origin_month",
     "diagnostic": "origin_date",
+    "aggregate_forecast": "origin_date",
+    "cma": "origin_date",
+    "cma_implied": "origin_date",
+    "asset_class_covariance": "origin_date",
 }
 
 #: The columns every row of a dataset must have, non-null. Every other column may
@@ -171,6 +188,50 @@ KEY_COLUMNS = {
         "run_id",
     ),
     "diagnostic": ("scope", "name", "breached", "run_id"),
+    # The compute run's small tables (norn's datasets.py: each key, and the columns
+    # it holds non-null).
+    "aggregate_forecast": (
+        "series_code",
+        "level",
+        "entity_code",
+        "origin_date",
+        "horizon_sessions",
+        "variance",
+        "input_dq",
+        "flags",
+        "run_id",
+    ),
+    "cma": (
+        "series_code",
+        "asset_class_code",
+        "origin_date",
+        "horizon_sessions",
+        "statistic",
+        "value",
+        "assumptions",
+        "run_id",
+    ),
+    "cma_implied": (
+        "series_code",
+        "asset_class_code",
+        "origin_date",
+        "reference_weight",
+        "in_matrix",
+        "delta",
+        "run_id",
+    ),
+    "asset_class_covariance": (
+        "series_code",
+        "origin_date",
+        "position",
+        "row_class_code",
+        "col_class_code",
+        "value",
+        "n_classes",
+        "n_months",
+        "psd_min_eig",
+        "run_id",
+    ),
 }
 
 #: The columns a dataset's rows may hold, beside its key columns, which the loader
@@ -199,6 +260,10 @@ OTHER_COLUMNS = {
         "value",
         "threshold",
     ),
+    "aggregate_forecast": ("long_run_variance", "blend_weight"),
+    "cma": (),
+    "cma_implied": ("weight", "implied_excess"),
+    "asset_class_covariance": ("shrinkage",),
 }
 
 #: Parquet's dictionary encodings, refused in every column (ADR 0038 §4).
