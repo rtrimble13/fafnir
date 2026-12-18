@@ -1,6 +1,16 @@
 # ADR 0044: `duk forecast`: reads of estimates, forecasts and accuracy, with horizons derived on read
 
 - Status: Accepted (G1, 2026-12-06)
+- Status note (2026-12-18): `cma` and `covariance` built in fafnir 3.71.0, on VM-A7's
+  small tables (3.70.0). Decision 2's method rule applies to `cma` **class by
+  class**, because a cma version's challengers cover different classes (equity's
+  building blocks, the Treasuries' yield and roll-down, cash's path). A named
+  method serves its series. Otherwise each class is served by its one active
+  challenger, else by the benchmark, with a note naming the classes, and two
+  active challengers for one class are refused. The reverse-optimization
+  cross-check is never served as a CMA (migration 0068). `covariance` reads one
+  month-end; the method rule picks `lw` or `ewma`. `returns` waits on norn's
+  `us_ret_v1`.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (f), Q10 and Q2)

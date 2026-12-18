@@ -61,6 +61,8 @@ READ_TOOLS = {
     "forecast_var",
     "forecast_accuracy",
     "forecast_diagnostics",
+    "forecast_cma",
+    "forecast_covariance",
     # Economic indicators (EI-6): the reads behind `duk macro`.
     "macro_catalogue",
     "macro_panel",

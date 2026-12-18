@@ -677,6 +677,50 @@ def build_server(
 
     @server.tool()
     @_surfaced
+    def forecast_cma(
+        model: Optional[str] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        horizon: Optional[list[str]] = None,
+        classes: Optional[list[str]] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+    ) -> dict:
+        """Capital market assumptions of a cma model version (model
+        NAME[@VERSION][:METHOD], e.g. us_cma_v1): per asset class, month-end
+        origin and horizon (3y, 5y, 10y), annual decimal exp_return_geo,
+        exp_return_arith, volatility, outcome quantiles and, for US equity, the
+        assumption band, with the inflation and real-growth assumptions. The
+        method rule applies by class; the reverse-optimization cross-check is not a
+        CMA. date: one origin; start_date..end_date; neither: the latest."""
+        return T.forecast_cma(
+            dsn=dsn, model=model, date=date, start_date=start_date,
+            end_date=end_date, horizon=horizon, classes=classes, as_of=as_of,
+            provenance=provenance,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
+    def forecast_covariance(
+        model: Optional[str] = None,
+        date: Optional[str] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+        correlation: bool = False,
+        annualize: bool = False,
+    ) -> dict:
+        """The asset-class covariance of a cma model version at one month-end
+        (date, else the latest on or before as_of): a row per class, a column per
+        class, covariances of monthly log returns (annualize: x 12) or
+        correlation. :lw (the benchmark) or :ewma picks the method."""
+        return T.forecast_covariance(
+            dsn=dsn, model=model, date=date, as_of=as_of, provenance=provenance,
+            correlation=correlation, annualize=annualize,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
     def forecast_diagnostics(
         model: Optional[str] = None,
         date: Optional[str] = None,

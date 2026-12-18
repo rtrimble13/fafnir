@@ -1272,8 +1272,9 @@ What `fafnir forecast load` stored from norn's runs (VM-A9; ADRs
 [0044](adr/0044-duk-forecast-reads.md)). fafnir 3.65.0 serves the registry, the
 runs, accuracy and diagnostics; 3.66.0 the realized set, security volatility and VaR
 from the forecast store, their horizons derived on read by
-`duk.datasource.forecast_horizons` (3.64.0). `returns`, `cma` and `covariance`, a
-pinned `--run`, and aggregate and asset-class volatility follow.
+`duk.datasource.forecast_horizons` (3.64.0); 3.71.0 the CMAs and the asset-class
+covariance. `returns` (it waits on norn's `us_ret_v1`), a pinned `--run`, and
+aggregate and asset-class volatility follow.
 
 | Command | Library read | Returns |
 |---|---|---|
@@ -1285,6 +1286,8 @@ pinned `--run`, and aggregate and asset-class volatility follow.
 | `duk forecast var [SYMBOL…]` | `forecast_var(model, security_ids, date \| start_date/end_date, horizon, confidence, as_of, provenance)` | per security, origin, horizon (1, 10) and confidence (0.95, 0.99): `var`, `es`, `distribution`, `approximation` |
 | `duk forecast accuracy` | `forecast_accuracy(model, series, horizon, level, entity, slice, start_date, end_date, as_of, provenance)` | accuracy aggregates per series, horizon, level, entity, slice, origin month, measure and provenance, with `n`, `n_pending`, `n_refused`, `n_flagged_input`, `complete_through` |
 | `duk forecast diagnostics` | `forecast_diagnostics(model, date \| start_date/end_date, scope, breached_only, run_id)` | fit, evaluation and output diagnostics of the promoted runs (or one run), with thresholds and breaches |
+| `duk forecast cma [--class C…]` | `forecast_cma(model, date \| start_date/end_date, horizon, classes, as_of, provenance)` | per asset class, month-end origin and horizon (3y, 5y, 10y): `exp_return_geo`, `exp_return_arith`, `volatility`, `outcome_p05` … `outcome_p95`, equity's `assumption_low` and `assumption_high`, `inflation_assumption`, `real_growth_assumption`, `gap_note`, `assumptions` (JSON) |
+| `duk forecast covariance` | `forecast_covariance(model, date, as_of, provenance, correlation, annualize)` | the matrix at one month-end: a row per class, a column per class, in its order; `n_months`, `psd_min_eig`, `shrinkage` in the provenance block |
 
 ```bash
 duk forecast models
@@ -1298,7 +1301,29 @@ duk forecast var AAPL --date 2026-11-30 --model us_vol_v1:gjr_skewt
 duk forecast accuracy --model us_vol_v1 --horizon 21 --level security
 duk forecast accuracy --model us_vol_v1:ewma -s 2025-01 -e 2025-12 --provenance live --csv
 duk forecast diagnostics --model us_vol_v1 --breached
+duk forecast cma --model us_cma_v1:building_block --class us_equity --horizon 10y
+duk forecast covariance --model us_cma_v1 --as-of 2026-06-30 --correlation --table
 ```
+
+**CMAs and the covariance** are a `cma` model version's (`--model us_cma_v1`); a
+volatility model is refused. The CMA figures are annual and decimal. Each row states
+the inflation and real-growth assumptions it rests on (fixed in the model
+configuration until Phase C), and the outcome quantiles describe randomness if the
+CMA were exactly right. Equity's assumption band is the range of its geometric return
+as those assumptions move and the valuation term runs from none to full. The two kinds
+of band are never merged.
+
+The method rule applies class by class:
+- a named method serves its series;
+- otherwise each class is served by its one `active` challenger, else by the
+  benchmark (the trailing history), and a note names the classes;
+- two active challengers for one class are refused.
+
+The reverse-optimization cross-check is not served as a CMA. A class with no figure at
+an origin is named in the notes, never shown as a zero. The covariance is of monthly
+log returns. `--annualize` multiplies it by 12, `--correlation` gives the correlations,
+and the two are not taken together. `:lw`, the Ledoit–Wolf benchmark, or `:ewma` picks
+the method.
 
 **Which model and method.** `--model NAME[@VERSION][:METHOD]`. Without a version,
 the production version; with no `--model`, the production version of the one model
