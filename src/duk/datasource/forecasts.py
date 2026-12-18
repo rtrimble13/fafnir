@@ -889,6 +889,8 @@ STORE_ENV = "FAFNIR_FORECAST_STORE"
 ANNUAL_SESSIONS = 252
 #: ``forecast_vol``'s horizons when none are named (ADR 0044 §2).
 DEFAULT_VOL_HORIZONS = (1, 21, 63, 252)
+#: The aggregates or asset classes the size guard counts when none are named.
+ENTITY_ESTIMATE = 50
 #: ``forecast_var``'s confidence levels, and the tail probability of each.
 CONFIDENCES = {0.95: 0.05, 0.99: 0.01}
 #: The standardized distribution of each method's VaR and ES. A row served from
@@ -998,6 +1000,180 @@ _RUN_SQL = """
 _RISK_FREE_SQL = """
     SELECT trade_date, rate_pct FROM mart.fn_risk_free(%(start)s, %(end)s)
 """
+
+#: A read pinned to one run (``--run``) opens that run's files whether or not
+#: they are current (migration 0071), and every other file only if it is.
+_PINNED_FILES_SQL = """
+    SELECT path, run_id::text AS run_id, date_from, date_to, sha256, removed_at
+      FROM mart.v_forecast_run_partition
+     WHERE dataset = %(dataset)s
+       AND model_id IS NOT DISTINCT FROM %(model_id)s
+       AND date_to >= %(start)s AND date_from <= %(end)s
+       AND (%(runs)s::uuid[] IS NULL OR run_id = ANY(%(runs)s::uuid[]))
+       AND ((is_current AND removed_at IS NULL) OR run_id = %(pinned)s::uuid)
+     ORDER BY date_from, path
+"""
+
+_PINNED_RUN_SQL = """
+    SELECT run_id::text AS run_id, model_id, model_name, model_version, run_type,
+           provenance, date_from, date_to, status, superseded_at
+      FROM mart.v_forecast_run
+     WHERE run_id = %(run)s::uuid
+"""
+
+_RUN_DESIGNATED_SQL = """
+    SELECT origin_date
+      FROM mart.v_forecast_designated_run
+     WHERE run_id = %(run)s::uuid AND origin_date BETWEEN %(start)s AND %(end)s
+     ORDER BY origin_date
+"""
+
+
+def _parse_run(run_id) -> str:
+    import uuid
+
+    try:
+        return str(uuid.UUID(str(run_id).strip()))
+    except ValueError:
+        raise DataSourceError(
+            f"run {run_id!r} is not a run id: `duk forecast runs` lists them"
+        ) from None
+
+
+def _pinned_run(cur, run_id, *, model_id: Optional[int], what: str, rule: str):
+    """The run ``--run`` names, refused when it is not loaded, belongs to another
+    model version (or to none, for the realized set and score runs), or has
+    another provenance than ``--provenance`` asks."""
+    run = _parse_run(run_id)
+    cur.execute(_PINNED_RUN_SQL, {"run": run})
+    r = cur.fetchone()
+    if r is None:
+        raise DataSourceError(
+            f"no forecast run {run} is loaded: `duk forecast runs` lists them"
+        )
+    if r["model_id"] != model_id:
+        owner = (
+            f"{r['model_name']}@{r['model_version']}'s"
+            if r["model_id"] is not None
+            else "a realized-set or score run"
+        )
+        raise DataSourceError(f"run {run} is {owner}, not {what}'s")
+    if rule != "any" and r["provenance"] != rule:
+        raise DataSourceError(
+            f"run {run} is {r['provenance']}: --provenance {rule} reads none of it"
+        )
+    return r
+
+
+def _run_note(r: dict) -> str:
+    state = r["status"]
+    if r["superseded_at"] is not None:
+        state += f" on {r['superseded_at'].date()}"
+    return (
+        f"pinned to run {r['run_id']} ({r['run_type']}, {r['provenance']}, {state}): "
+        "its own rows, whether or not it is designated for their origins"
+    )
+
+
+def _run_origins(
+    cur,
+    *,
+    run_id,
+    model_id: Optional[int],
+    what: str,
+    dataset: Optional[str],
+    day: Optional[date],
+    start: Optional[date],
+    end: Optional[date],
+    as_of: Optional[date],
+    rule: str,
+) -> tuple[dict, list[str]]:
+    """The origins a read pinned to one run serves (ADR 0044 §2, ``--run``), as
+    :func:`_origins` returns them: the run's own, from its ``dataset`` files
+    (current or not), or for the small tables (``dataset`` None) the origins it
+    is still designated for, since they hold the designated run's rows only."""
+    r = _pinned_run(cur, run_id, model_id=model_id, what=what, rule=rule)
+    run = r["run_id"]
+    lo, hi = r["date_from"], r["date_to"]
+    span = f"its origins run from {lo} to {hi}"
+    if as_of is not None and as_of < lo:
+        raise DataSourceError(f"as of {as_of} run {run} has no origin: {span}")
+    top = hi if as_of is None else min(hi, as_of)
+    notes = [_run_note(r)]
+    if day is not None:
+        if as_of is not None and day > as_of:
+            raise DataSourceError(
+                f"date {day} is after the as-of {as_of}: an as-of read serves no "
+                "origin after it"
+            )
+        if not lo <= day <= hi:
+            raise DataSourceError(f"run {run} has no origin {day}: {span}")
+        first = last = day
+    elif start is not None:
+        if as_of is not None and start > as_of:
+            raise DataSourceError(
+                f"the range starts on {start}, after the as-of {as_of}"
+            )
+        first, last = max(start, lo), min(end, top)
+        if first > last:
+            raise DataSourceError(
+                f"run {run} has no origin between {start} and {end}: {span}"
+            )
+        if as_of is not None and end > as_of:
+            notes.append(f"origins after the as-of {as_of} are not read")
+    else:
+        first, last = lo, top
+    if dataset is None:
+        cur.execute(_RUN_DESIGNATED_SQL, {"run": run, "start": first, "end": last})
+        dates = [x["origin_date"] for x in cur.fetchall()]
+        if not dates:
+            why = (
+                "a research run is never designated"
+                if r["run_type"] == "research"
+                else "another run is designated there"
+            )
+            raise DataSourceError(
+                f"run {run} has no rows in the small tables between {first} and "
+                f"{last}: they hold each origin's designated run only, and {why}"
+            )
+    else:
+        table, _ = _read_files(
+            cur,
+            dataset=dataset,
+            model_id=model_id,
+            start=first,
+            end=last,
+            runs=[run],
+            columns=["origin_date"],
+            filters=[("origin_date", ">=", first), ("origin_date", "<=", last)],
+            files=[],
+            pinned=run,
+        )
+        dates = (
+            []
+            if table is None
+            else sorted(d for d in set(table.column("origin_date").to_pylist()))
+        )
+        if not dates:
+            raise DataSourceError(
+                f"run {run} stored no {dataset} between {first} and {last}: {span}"
+            )
+    if day is None and start is None:
+        dates = [dates[-1]]
+        notes.append(
+            f"the latest origin of run {run}"
+            + (f" on or before {as_of}" if as_of else "")
+            + f": {dates[0]}"
+        )
+    return {d: (run, r["provenance"]) for d in dates}, notes
+
+
+def _value_origins(cur, *, run_id, dataset, **kwargs) -> tuple[dict, list[str]]:
+    """Each origin's designated run (:func:`_origins`), or with ``run_id`` that
+    run's own origins (:func:`_run_origins`)."""
+    if run_id is None:
+        return _origins(cur, **kwargs)
+    return _run_origins(cur, run_id=run_id, dataset=dataset, **kwargs)
 
 
 def _window_args(day, start_date, end_date, as_of, read: str):
@@ -1116,25 +1292,37 @@ def _read_files(
     columns: list[str],
     filters: list,
     files: list,
+    pinned: Optional[str] = None,
 ):
     """The rows of the registered ``dataset`` files whose origins overlap
     ``start``..``end`` (of ``runs`` only, when given), with ``filters`` applied.
     ``files`` is extended with each file opened (``path``, ``run_id``,
-    ``sha256``). None when no file matches."""
+    ``sha256``). None when no file matches. The current files only, and with
+    ``pinned`` that run's too, current or not; a file of it that was removed
+    from the store is refused with the date."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    cur.execute(
-        _FILES_SQL,
-        {
-            "dataset": dataset,
-            "model_id": model_id,
-            "start": start,
-            "end": end,
-            "runs": runs,
-        },
-    )
+    args = {
+        "dataset": dataset,
+        "model_id": model_id,
+        "start": start,
+        "end": end,
+        "runs": runs,
+    }
+    if pinned is None:
+        cur.execute(_FILES_SQL, args)
+    else:
+        cur.execute(_PINNED_FILES_SQL, {**args, "pinned": pinned})
     parts = cur.fetchall()
+    removed = [p for p in parts if p.get("removed_at") is not None]
+    if removed:
+        p = removed[0]
+        raise DataSourceError(
+            f"run {p['run_id']}'s {dataset} file {p['path']} was removed from the "
+            f"store on {p['removed_at'].date()} (past retention, or purged): the run "
+            "can no longer be read; read the designated rows without --run"
+        )
     if not parts:
         return None, parts
     root = _open_root()
@@ -1166,10 +1354,12 @@ def _read_designated(
     columns: list[str],
     files: list,
     extra_filters: Sequence = (),
+    pinned: Optional[str] = None,
 ):
     """The rows of ``dataset`` at ``origins`` from each origin's designated run
     only (ADR 0040 §4): a file's rows of an origin another run is designated for
-    are dropped."""
+    are dropped. With ``pinned``, ``origins`` all name that run, and its files
+    are read whether or not they are current."""
     import pyarrow as pa
 
     start, end = min(origins), max(origins)
@@ -1189,14 +1379,16 @@ def _read_designated(
         columns=wanted,
         filters=filters,
         files=files,
+        pinned=pinned,
     )
     found = {p["run_id"] for p in parts}
     for run in runs:
         if run not in found and dataset in ("security_state", "security_realized"):
             day = min(d for d, (r, _) in origins.items() if r == run)
             raise DataSourceError(
-                f"run {run} is designated for {day} but no {dataset} file of it is "
-                "registered: run `fafnir forecast verify` on the host"
+                f"run {run} is {'pinned' if pinned else 'designated'} for {day} but "
+                f"no {dataset} file of it is registered: run `fafnir forecast "
+                "verify` on the host"
             )
     if table is None:
         return None
@@ -1306,6 +1498,7 @@ def _fits(
     keys: set,
     prefer: dict,
     files: list,
+    pinned: Optional[str] = None,
 ) -> dict:
     """The fits ``keys`` name, ``(security_id, training_end)`` → the parameter
     row (the GARCH family's, horizon null; HAR's at one session). A refit stored
@@ -1329,6 +1522,7 @@ def _fits(
             ("training_end", "in", ends),
         ],
         files=files,
+        pinned=pinned,
     )
     candidates: dict = {}
     for r in [] if table is None else table.to_pylist():
@@ -1384,6 +1578,8 @@ def _guard_values(read: str, default_horizons: int):
         )
         ids = _panels._ids(kwargs.get("security_ids"))
         n = len(ids) if ids is not None else _panels._UNIVERSE_ESTIMATE
+        if kwargs.get("level", "security") != "security":
+            n = len(_list(kwargs.get("entities")) or []) or ENTITY_ESTIMATE
         origins = _panels._sessions(start, end) if start is not None else 1
         horizons = len(_list(kwargs.get("horizon")) or []) or default_horizons
         if read == "forecast_var":
@@ -1423,6 +1619,7 @@ def _state_rows(
     ids: Optional[list[int]],
     files: list,
     with_har: bool = False,
+    pinned: Optional[str] = None,
 ):
     code = s["series_code"]
     columns = [
@@ -1443,13 +1640,15 @@ def _state_rows(
         ids=ids,
         columns=columns,
         files=files,
+        pinned=pinned,
     )
     return [] if table is None else table.to_pylist()
 
 
-def _state_fits(cur, *, m, s, rows, origins, files) -> dict:
+def _state_fits(cur, *, m, s, rows, origins, files, pinned=None) -> dict:
     """The fits the state rows name, each checked to end on or before the row's
-    origin (ADR 0040 §5: never a later refit)."""
+    origin (ADR 0040 §5: never a later refit). A refit several runs stored is
+    taken from the run designated for its training end, or the pinned run."""
     code = s["series_code"]
     keys = set()
     for r in rows:
@@ -1465,17 +1664,22 @@ def _state_fits(cur, *, m, s, rows, origins, files) -> dict:
         keys.add((int(r["security_id"]), refit))
     if not keys:
         return {}
-    prefer = {d: run for d, (run, _) in origins.items()}
-    cur.execute(
-        _DESIGNATED_SQL,
-        {
-            "model_id": m["model_id"],
-            "start": min(k[1] for k in keys),
-            "end": max(k[1] for k in keys),
-        },
+    if pinned is not None:
+        prefer = {k[1]: pinned for k in keys}
+    else:
+        prefer = {d: run for d, (run, _) in origins.items()}
+        cur.execute(
+            _DESIGNATED_SQL,
+            {
+                "model_id": m["model_id"],
+                "start": min(k[1] for k in keys),
+                "end": max(k[1] for k in keys),
+            },
+        )
+        prefer.update({r["origin_date"]: r["run_id"] for r in cur.fetchall()})
+    fits = _fits(
+        cur, m=m, code=code, keys=keys, prefer=prefer, files=files, pinned=pinned
     )
-    prefer.update({r["origin_date"]: r["run_id"] for r in cur.fetchall()})
-    fits = _fits(cur, m=m, code=code, keys=keys, prefer=prefer, files=files)
     if s["method"] in _horizons.GARCH_METHODS:
         lost = sorted(keys - set(fits))
         if lost:
@@ -1501,10 +1705,12 @@ def forecast_vol(
     as_of: Optional[str | date] = None,
     provenance: Optional[str] = None,
     level: str = "security",
+    entities: Optional[Sequence[str]] = None,
+    run_id: Optional[str] = None,
 ) -> Panel:
-    """Security volatility forecasts: the designated rows of the model version's
-    variance series (the method rule), at each horizon asked (default 1, 21, 63,
-    252 sessions, those the series serves).
+    """Volatility forecasts: the designated rows of the model version's variance
+    series (the method rule), at each horizon asked (default 1, 21, 63, 252
+    sessions, those the series serves), or with ``run_id`` that run's own rows.
 
     Columns: ``security_id``, ``symbol`` (today's ticker), ``origin_date``,
     ``series_code``, ``horizon_sessions``, ``variance`` (of the log total return,
@@ -1518,8 +1724,16 @@ def forecast_vol(
 
     ``date``: one origin (the cross-section; ``security_ids`` narrow it);
     ``start_date``..``end_date``: the origins in range; neither: the latest.
-    ``as_of``: nothing after it (ADR 0040 §5). Aggregates and asset classes are
-    refused until their state is loaded (VM-A7's small tables).
+    ``as_of``: nothing after it (ADR 0040 §5).
+
+    ``level`` ``aggregate`` or ``asset_class`` (``entities`` narrows them by
+    code): the stored long horizons of a cma model version's run, 756, 1,260
+    and 2,520 sessions at month-end origins, by the method rule class by class;
+    columns ``level``, ``entity_code``, ``origin_date``, ``series_code``,
+    ``horizon_sessions``, ``variance``, ``volatility``, ``volatility_ann``,
+    ``source`` (``stored``), ``blend_weight``, ``long_run_variance``, ``flags``,
+    then the lineage columns and ``input_dq``. Their daily volatility waits on
+    a run that writes ``aggregate_state``.
     """
     import math
 
@@ -1532,10 +1746,28 @@ def forecast_vol(
     if level not in LEVELS:
         raise DataSourceError(f"level {level!r}: one of {', '.join(LEVELS)}")
     if level != "security":
+        if security_ids:
+            raise DataSourceError(
+                f"forecast_vol at level {level}: name {level.replace('_', ' ')} "
+                "codes (entities), not securities"
+            )
+        return _entity_vol(
+            dsn=dsn,
+            model=model,
+            level=level,
+            entities=_list(entities),
+            day=day,
+            start=start,
+            end=end,
+            horizon=horizon,
+            as_of=as_of_day,
+            rule=rule,
+            run_id=run_id,
+        )
+    if entities:
         raise DataSourceError(
-            f"no {level} volatility is loaded: norn writes aggregate and asset-class "
-            "state to the small tables, which fafnir does not load yet (VM-A7); "
-            "read --level security"
+            "forecast_vol: entities are aggregate or asset-class codes; name "
+            "level aggregate or asset_class"
         )
     from duk.datasource import panels as _panels
 
@@ -1551,8 +1783,10 @@ def forecast_vol(
             horizon, offered, DEFAULT_VOL_HORIZONS, code
         )
         where = f"{m['name']}@{m['version']}"
-        origins, more = _origins(
+        origins, more = _value_origins(
             cur,
+            run_id=run_id,
+            dataset="security_state",
             model_id=m["model_id"],
             what=where,
             day=day,
@@ -1562,11 +1796,21 @@ def forecast_vol(
             rule=rule,
         )
         notes.extend(more)
+        pinned = None if run_id is None else next(iter(origins.values()))[0]
         har = method == "har_rv"
         rows = _state_rows(
-            cur, m=m, s=s, origins=origins, ids=ids, files=files, with_har=har
+            cur,
+            m=m,
+            s=s,
+            origins=origins,
+            ids=ids,
+            files=files,
+            with_har=har,
+            pinned=pinned,
         )
-        fits = _state_fits(cur, m=m, s=s, rows=rows, origins=origins, files=files)
+        fits = _state_fits(
+            cur, m=m, s=s, rows=rows, origins=origins, files=files, pinned=pinned
+        )
         monthend: dict = {}
         if har and any(h in stored for h in horizons):
             table = _read_designated(
@@ -1577,6 +1821,7 @@ def forecast_vol(
                 ids=ids,
                 columns=["series_code", "horizon_sessions", "variance", "flags"],
                 files=files,
+                pinned=pinned,
                 extra_filters=[
                     ("series_code", "=", code),
                     ("horizon_sessions", "in", [h for h in horizons if h in stored]),
@@ -1734,6 +1979,7 @@ def forecast_vol(
                 as_of=as_of_day,
                 provenance=rule,
                 level=level,
+                run_id=pinned,
             ),
             series_code=code,
             as_of=as_of_day.isoformat() if as_of_day else None,
@@ -1771,10 +2017,11 @@ def forecast_var(
     confidence=None,
     as_of: Optional[str | date] = None,
     provenance: Optional[str] = None,
+    run_id: Optional[str] = None,
 ) -> Panel:
     """Value at risk and expected shortfall of the model version's variance
     series (the method rule; HAR serves none), at 1 and 10 sessions and 95% and
-    99% unless narrowed.
+    99% unless narrowed; the designated rows, or with ``run_id`` that run's.
 
     Columns: ``security_id``, ``symbol``, ``origin_date``, ``series_code``,
     ``horizon_sessions``, ``confidence``, ``var`` and ``es`` (losses, positive
@@ -1826,8 +2073,10 @@ def forecast_var(
             )
         horizons = sorted(set(named)) or list(_horizons.VAR_HORIZONS)
         where = f"{m['name']}@{m['version']}"
-        origins, more = _origins(
+        origins, more = _value_origins(
             cur,
+            run_id=run_id,
+            dataset="security_state",
             model_id=m["model_id"],
             what=where,
             day=day,
@@ -1837,8 +2086,13 @@ def forecast_var(
             rule=rule,
         )
         notes.extend(more)
-        rows = _state_rows(cur, m=m, s=s, origins=origins, ids=ids, files=files)
-        fits = _state_fits(cur, m=m, s=s, rows=rows, origins=origins, files=files)
+        pinned = None if run_id is None else next(iter(origins.values()))[0]
+        rows = _state_rows(
+            cur, m=m, s=s, origins=origins, ids=ids, files=files, pinned=pinned
+        )
+        fits = _state_fits(
+            cur, m=m, s=s, rows=rows, origins=origins, files=files, pinned=pinned
+        )
         cur.execute(
             _RISK_FREE_SQL,
             {"start": min(origins), "end": max(origins) + timedelta(days=40)},
@@ -1973,6 +2227,7 @@ def forecast_var(
                 confidence=confidences,
                 as_of=as_of_day,
                 provenance=rule,
+                run_id=pinned,
             ),
             series_code=code,
             as_of=as_of_day.isoformat() if as_of_day else None,
@@ -2038,10 +2293,12 @@ def forecast_realized(
     provenance: Optional[str] = None,
     simple: bool = False,
     annualize: bool = False,
+    run_id: Optional[str] = None,
 ) -> Panel:
     """The realized set, outside any model version: trailing returns and realized
     variances per security and origin, or with ``targets`` the realized targets
-    forecasts are scored against.
+    forecasts are scored against. ``run_id`` reads that run's rows only: a
+    realized-set run's estimates, or a score run's targets.
 
     Estimates: ``security_id``, ``symbol``, ``origin_date``, one column per
     realized series (``series`` narrows them; their units in the provenance
@@ -2088,6 +2345,7 @@ def forecast_realized(
                 rule=rule,
                 files=files,
                 notes=notes,
+                run_id=run_id,
             )
         else:
             if horizon:
@@ -2106,6 +2364,7 @@ def forecast_realized(
                 rule=rule,
                 files=files,
                 notes=notes,
+                run_id=run_id,
             )
         symbols = _symbols(cur, [r["security_id"] for r in rows])
     out_units = {}
@@ -2167,6 +2426,7 @@ def forecast_realized(
                 provenance=rule,
                 simple=bool(simple),
                 annualize=bool(annualize),
+                run_id=None if run_id is None else _parse_run(run_id),
             ),
             as_of=as_of_day.isoformat() if as_of_day else None,
             provenance_rule=rule,
@@ -2183,7 +2443,9 @@ def forecast_realized(
     )
 
 
-def _estimates(cur, *, ids, day, start, end, series, as_of, rule, files, notes):
+def _estimates(
+    cur, *, ids, day, start, end, series, as_of, rule, files, notes, run_id=None
+):
     cur.execute(_REALIZED_SERIES_SQL)
     defs = {r["series_code"]: r for r in cur.fetchall()}
     if not defs:
@@ -2198,8 +2460,10 @@ def _estimates(cur, *, ids, day, start, end, series, as_of, rule, files, notes):
         codes = list(dict.fromkeys(series))
     else:
         codes = sorted(defs)
-    origins, more = _origins(
+    origins, more = _value_origins(
         cur,
+        run_id=run_id,
+        dataset="security_realized",
         model_id=None,
         what="the realized set",
         day=day,
@@ -2217,6 +2481,7 @@ def _estimates(cur, *, ids, day, start, end, series, as_of, rule, files, notes):
         ids=ids,
         columns=[*codes, "flags"],
         files=files,
+        pinned=None if run_id is None else next(iter(origins.values()))[0],
     )
     rows = [] if table is None else table.to_pylist()
     if not rows:
@@ -2228,10 +2493,17 @@ def _estimates(cur, *, ids, day, start, end, series, as_of, rule, files, notes):
     return rows, {c: defs[c]["unit"] for c in codes}
 
 
-def _targets(cur, *, ids, start, end, horizon, as_of, rule, files, notes):
+def _targets(cur, *, ids, start, end, horizon, as_of, rule, files, notes, run_id=None):
     horizons = [int(h) for h in _list(horizon) or []]
     if as_of is not None and start > as_of:
         raise DataSourceError(f"the origins start on {start}, after the as-of {as_of}")
+    pinned = None
+    if run_id is not None:
+        r = _pinned_run(
+            cur, run_id, model_id=None, what="the realized targets", rule=rule
+        )
+        pinned = r["run_id"]
+        notes.append(_run_note(r))
     filters = [("origin_date", ">=", start), ("origin_date", "<=", end)]
     if ids is not None:
         filters.append(("security_id", "in", ids))
@@ -2243,15 +2515,20 @@ def _targets(cur, *, ids, start, end, horizon, as_of, rule, files, notes):
         model_id=None,
         start=start,
         end=end,
-        runs=None,
+        runs=None if pinned is None else [pinned],
         columns=["security_id", "origin_date", *_TARGET_COLUMNS, "run_id"],
         filters=filters,
         files=files,
+        pinned=pinned,
     )
     if table is None or table.num_rows == 0:
         raise DataSourceError(
-            f"no realized target is loaded for origins {start} to {end}: a target "
-            "is stored once a score run has scored its forecast"
+            f"no realized target is loaded for origins {start} to {end}"
+            + (
+                f" from run {pinned}"
+                if pinned
+                else ": a target is stored once a score run has scored its forecast"
+            )
         )
     cur.execute(_RUN_SQL, {"runs": sorted({p["run_id"] for p in parts})})
     runs = {r["run_id"]: r for r in cur.fetchall()}
@@ -2414,13 +2691,20 @@ def _cma_series(m: dict) -> tuple[dict[str, list[dict]], list[str]]:
     return {"active": active, "benchmark": bench}, []
 
 
-def _cma_choose(by_role: dict, rows: list[dict], where: str) -> tuple[dict, list[str]]:
-    """Per class, the series whose rows are served: the named method's; else the
-    class's one active challenger, else the benchmark. Two active challengers
-    for one class are refused, named."""
+def _cma_choose(
+    by_role: dict,
+    rows: list[dict],
+    where: str,
+    *,
+    key: str = "asset_class_code",
+    what: str = "CMA",
+) -> tuple[dict, list[str]]:
+    """Per class (per ``key``: an aggregate's or class's code), the series whose
+    rows are served: the named method's; else the class's one active challenger,
+    else the benchmark. Two active challengers for one class are refused, named."""
     have: dict[str, set[str]] = {}
     for r in rows:
-        have.setdefault(r["asset_class_code"], set()).add(r["series_code"])
+        have.setdefault(r[key], set()).add(r["series_code"])
     chosen: dict[str, str] = {}
     benchmark_for: list[str] = []
     for cls, codes in sorted(have.items()):
@@ -2436,7 +2720,7 @@ def _cma_choose(by_role: dict, rows: list[dict], where: str) -> tuple[dict, list
         ]
         if len(active) > 1:
             raise DataSourceError(
-                f"{where} has several active CMA challengers for {cls}: "
+                f"{where} has several active {what} challengers for {cls}: "
                 + ", ".join(active)
                 + "; name one with --model NAME@VERSION:METHOD"
             )
@@ -2451,9 +2735,10 @@ def _cma_choose(by_role: dict, rows: list[dict], where: str) -> tuple[dict, list
             benchmark_for.append(cls)
     notes = []
     if benchmark_for:
+        bench_codes = sorted({s["series_code"] for s in by_role["benchmark"]})
         notes.append(
             "no active challenger: serving the benchmark "
-            f"{by_role['benchmark'][0]['series_code']} for " + ", ".join(benchmark_for)
+            f"{', '.join(bench_codes)} for " + ", ".join(benchmark_for)
         )
     return chosen, notes
 
@@ -2477,6 +2762,7 @@ def forecast_cma(
     classes: Optional[Sequence[str]] = None,
     as_of: Optional[str | date] = None,
     provenance: Optional[str] = None,
+    run_id: Optional[str] = None,
 ) -> Panel:
     """Capital market assumptions of a cma model version (norn methodology §8;
     migration 0068): one row per class, origin (a month-end), horizon and series,
@@ -2496,7 +2782,8 @@ def forecast_cma(
     which classes). The reverse-optimization cross-check is never a CMA and is not
     served here. A class with no figure at an origin is named in the notes.
     ``date`` (a month-end origin), ``start_date``..``end_date``, or neither (the
-    latest); ``as_of``: nothing after it (ADR 0040 §5)."""
+    latest); ``as_of``: nothing after it (ADR 0040 §5). ``run_id``: that run's
+    origins only, which the small tables hold while it is designated for them."""
     import pyarrow as pa
 
     rule = _provenance_rule(provenance)
@@ -2518,8 +2805,10 @@ def forecast_cma(
                     f"unknown asset class {unknown[0]!r} "
                     f"({_nearest(unknown[0], sorted(known), 'asset class')})"
                 )
-        origins, more = _origins(
+        origins, more = _value_origins(
             cur,
+            run_id=run_id,
+            dataset=None,
             model_id=m["model_id"],
             what=where,
             day=day,
@@ -2631,6 +2920,7 @@ def forecast_cma(
                 classes=wanted,
                 as_of=as_of_day,
                 provenance=rule,
+                run_id=None if run_id is None else _parse_run(run_id),
             ),
             as_of=None if as_of_day is None else as_of_day.isoformat(),
             as_of_rule=AS_OF_NOTE if as_of_day is not None else None,
@@ -2650,6 +2940,7 @@ def forecast_covariance(
     provenance: Optional[str] = None,
     correlation: bool = False,
     annualize: bool = False,
+    run_id: Optional[str] = None,
 ) -> Panel:
     """The asset-class covariance of a cma model version at one month-end origin
     (``date``, else the latest on or before ``as_of``), unpacked: one row per
@@ -2660,7 +2951,8 @@ def forecast_covariance(
 
     The method rule picks the series (``:lw``, the Ledoit-Wolf benchmark, or
     ``:ewma``). ``n_months``, ``psd_min_eig`` and ``shrinkage`` are in the
-    provenance block, with the classes not in the matrix."""
+    provenance block, with the classes not in the matrix. ``run_id``: that run's
+    matrix, while it is designated for the origin."""
     import math
 
     import pyarrow as pa
@@ -2676,8 +2968,10 @@ def forecast_covariance(
         m = _cma_model(cur, model, "forecast_covariance")
         where = f"{m['name']}@{m['version']}"
         s, notes = _choose_series(m, target="covariance", level="asset_class")
-        origins, more = _origins(
+        origins, more = _value_origins(
             cur,
+            run_id=run_id,
+            dataset=None,
             model_id=m["model_id"],
             what=where,
             day=day,
@@ -2766,6 +3060,7 @@ def forecast_covariance(
                 provenance=rule,
                 correlation=bool(correlation),
                 annualize=bool(annualize),
+                run_id=None if run_id is None else _parse_run(run_id),
             ),
             origin_date=origin.isoformat(),
             series_code=s["series_code"],
@@ -2776,6 +3071,246 @@ def forecast_covariance(
             units=unit,
             as_of=None if as_of_day is None else as_of_day.isoformat(),
             provenance_rule=rule,
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Aggregate and asset-class volatility: forecast_vol at those levels
+# ---------------------------------------------------------------------------
+_ENTITY_SQL = {
+    "aggregate": "SELECT code FROM mart.v_forecast_aggregate_def ORDER BY code",
+    "asset_class": "SELECT code FROM mart.v_forecast_asset_class_def ORDER BY code",
+}
+
+_AGGREGATE_FORECAST_SQL = """
+    SELECT series_code, level, entity_code, origin_date, horizon_sessions, variance,
+           long_run_variance, blend_weight, input_dq, flags, run_id::text AS run_id,
+           provenance
+      FROM mart.v_forecast_aggregate_forecast
+     WHERE model_id = %(model_id)s AND level = %(level)s
+       AND origin_date = ANY(%(origins)s::date[])
+       AND series_code = ANY(%(series)s)
+       AND horizon_sessions = ANY(%(horizons)s)
+       AND (%(entities)s::text[] IS NULL OR entity_code = ANY(%(entities)s))
+     ORDER BY entity_code, origin_date, series_code, horizon_sessions
+"""
+
+
+def _entity_series(m: dict, level: str) -> tuple[dict[str, list[dict]], list[str]]:
+    """The variance series that may serve each aggregate or class (the method
+    rule class by class, as :func:`_cma_series` for the CMAs)."""
+    where = f"{m['name']}@{m['version']}"
+    pool = [s for s in m["series"] if s["target"] == "variance" and s["level"] == level]
+    if not pool:
+        raise DataSourceError(
+            f"{where} has no {level.replace('_', '-')} volatility series. The long "
+            "horizons of aggregates and asset classes (756, 1260 and 2520 sessions) "
+            "are a cma model's (--model us_cma_v1); their daily volatility waits on "
+            "a run that writes aggregate_state"
+        )
+    if m["method"] is not None:
+        named = [s for s in pool if s["method"] == m["method"]]
+        if not named:
+            raise DataSourceError(
+                f"{where} has no {m['method']!r} {level} volatility series "
+                f"({_nearest(m['method'], sorted({s['method'] for s in pool}), 'method')})"
+            )
+        notes = [
+            f"{s['series_code']} is a candidate series"
+            for s in named
+            if s["series_status"] == "candidate"
+        ]
+        return {"named": named}, notes
+    active = [
+        s for s in pool if s["role"] == "challenger" and s["series_status"] == "active"
+    ]
+    bench = [s for s in pool if s["role"] == "benchmark"]
+    return {"active": active, "benchmark": bench}, []
+
+
+def _entity_vol(
+    *,
+    dsn: str,
+    model: Optional[str],
+    level: str,
+    entities: Optional[list],
+    day: Optional[date],
+    start: Optional[date],
+    end: Optional[date],
+    horizon,
+    as_of: Optional[date],
+    rule: str,
+    run_id: Optional[str],
+) -> Panel:
+    """forecast_vol for aggregates and asset classes: the stored month-end
+    horizons of ``forecast.aggregate_forecast`` (VM-A7's small tables)."""
+    import math
+
+    import pyarrow as pa
+
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        m = _resolve_model(cur, model)
+        where = f"{m['name']}@{m['version']}"
+        by_role, notes = _entity_series(m, level)
+        pool = [s for v in by_role.values() for s in v]
+        codes = sorted({s["series_code"] for s in pool})
+        offered = sorted({int(h) for s in pool for h in s["stored_horizons"] or []})
+        horizons, _ = _requested_horizons(horizon, offered, offered, ", ".join(codes))
+        cur.execute(_ENTITY_SQL[level])
+        known = [r["code"] for r in cur.fetchall()]
+        if entities:
+            unknown = [c for c in entities if c not in known]
+            if unknown:
+                raise DataSourceError(
+                    f"unknown {level.replace('_', ' ')} {unknown[0]!r} "
+                    f"({_nearest(unknown[0], known, level.replace('_', ' '))})"
+                )
+        if not pool:
+            raise DataSourceError(
+                f"{where} has no {level} volatility series that can serve without a "
+                "method named: name one with --model NAME@VERSION:METHOD"
+            )
+        origins, more = _value_origins(
+            cur,
+            run_id=run_id,
+            dataset=None,
+            model_id=m["model_id"],
+            what=where,
+            day=day,
+            start=start,
+            end=end,
+            as_of=as_of,
+            rule=rule,
+        )
+        notes += more
+        cur.execute(
+            _AGGREGATE_FORECAST_SQL,
+            {
+                "model_id": m["model_id"],
+                "level": level,
+                "origins": sorted(origins),
+                "series": codes,
+                "horizons": horizons,
+                "entities": entities,
+            },
+        )
+        found = cur.fetchall()
+    if not found:
+        raise DataSourceError(
+            f"{where} has no {level} volatility of {', '.join(codes)} at the origins "
+            f"read ({min(origins)} to {max(origins)})"
+            + (" for " + ", ".join(entities) if entities else "")
+            + ": the run refused them there, or too short a history"
+        )
+    chosen, more = _cma_choose(
+        by_role, found, where, key="entity_code", what=f"{level} volatility"
+    )
+    notes += more
+    methods = {s["series_code"]: s["method"] for s in m["series"]}
+    out = []
+    for r in found:
+        if chosen.get(r["entity_code"]) != r["series_code"]:
+            continue
+        run, prov = origins[r["origin_date"]]
+        if (run, prov) != (r["run_id"], r["provenance"]):
+            raise DataSourceError(
+                f"{where} on {r['origin_date']}: the {r['entity_code']} row's run "
+                f"{r['run_id']} is not the designated {run}; reload the run "
+                "(fafnir forecast load)"
+            )
+        h = int(r["horizon_sessions"])
+        out.append(
+            {
+                "level": level,
+                "entity_code": r["entity_code"],
+                "origin_date": r["origin_date"],
+                "series_code": r["series_code"],
+                "horizon_sessions": h,
+                "variance": r["variance"],
+                "volatility": math.sqrt(r["variance"]),
+                "volatility_ann": math.sqrt(ANNUAL_SESSIONS / h * r["variance"]),
+                "source": "stored",
+                "blend_weight": r["blend_weight"],
+                "long_run_variance": r["long_run_variance"],
+                "flags": r["flags"],
+                "run_id": run,
+                "model_name": m["name"],
+                "model_version": m["version"],
+                "config_hash": m["config_hash"],
+                "method": methods.get(r["series_code"]),
+                "provenance": prov,
+                "input_dq": r["input_dq"],
+            }
+        )
+    served = {r["horizon_sessions"] for r in out}
+    missing = [h for h in horizons if h not in served]
+    if missing:
+        notes.append(
+            f"no {level} volatility at horizon {', '.join(map(str, missing))} at "
+            "these origins"
+        )
+    asked = entities or known
+    for origin in sorted(origins):
+        have = {r["entity_code"] for r in out if r["origin_date"] == origin}
+        absent = [c for c in asked if c not in have]
+        if absent:
+            notes.append(f"no {level} volatility on {origin} for " + ", ".join(absent))
+    if any(r["blend_weight"] is not None for r in out):
+        notes.append(
+            "the long horizons are blended toward the fit's long-run variance "
+            "(long_run_variance; norn methodology §6.6): blend_weight is the weight "
+            "on it at the horizon's last session"
+        )
+    if as_of is not None:
+        notes.append(f"as of {as_of} ({AS_OF_NOTE})")
+    out.sort(key=lambda x: (x["entity_code"], x["origin_date"], x["horizon_sessions"]))
+    columns = _value_columns(
+        [
+            ("level", pa.string()),
+            ("entity_code", pa.string()),
+            ("origin_date", pa.date32()),
+            ("series_code", pa.string()),
+            ("horizon_sessions", pa.int32()),
+            ("variance", pa.float64()),
+            ("volatility", pa.float64()),
+            ("volatility_ann", pa.float64()),
+            ("source", pa.string()),
+            ("blend_weight", pa.float64()),
+            ("long_run_variance", pa.float64()),
+            ("flags", pa.int32()),
+        ]
+    )
+    pinned = None if run_id is None else next(iter(origins.values()))[0]
+    return Panel(
+        _from_rows(columns, out),
+        _provenance(
+            "forecast_vol",
+            m,
+            run_ids=[r["run_id"] for r in out],
+            notes=notes,
+            args=_args(
+                model=model,
+                level=level,
+                entities=entities,
+                date=day,
+                start_date=start,
+                end_date=end,
+                horizon=horizons,
+                as_of=as_of,
+                provenance=rule,
+                run_id=pinned,
+            ),
+            as_of=as_of.isoformat() if as_of else None,
+            provenance_rule=rule,
+            origins=_span(origins),
+            units={
+                "variance": "variance of the log total return over the horizon, "
+                "decimal",
+                "volatility": "its square root",
+                "volatility_ann": "sqrt(252 / h x variance)",
+                "long_run_variance": "per session, decimal",
+            },
         ),
     )
 

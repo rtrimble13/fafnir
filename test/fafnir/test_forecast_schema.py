@@ -78,9 +78,9 @@ VIEWS = tuple(
     )
 )
 #: The forecast objects later migrations add, which the database at head also holds:
-#: the reverse-optimization cross-check (0068).
+#: the reverse-optimization cross-check (0068) and every file for a pinned read (0071).
 LATER_TABLES = ("cma_implied",)
-LATER_VIEWS = ("mart.v_forecast_cma_implied",)
+LATER_VIEWS = ("mart.v_forecast_cma_implied", "mart.v_forecast_run_partition")
 
 
 def _version() -> str:

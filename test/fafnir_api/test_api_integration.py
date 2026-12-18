@@ -413,6 +413,19 @@ def _cases(w) -> list[tuple[str, dict]]:
         ("forecast_runs", {"model": "golden_vol@1"}),
         ("forecast_realized", {"date": "2024-08-15", "series": ["sec_rv_cc_21"]}),
         ("forecast_vol", {"model": "golden_vol@1", "date": "2024-08-15"}),
+        # A read pinned to one run, and the long horizons of the aggregates.
+        (
+            "forecast_vol",
+            {"model": "golden_vol@1", "date": "2024-08-15", "run_id": F.MODEL_RUN},
+        ),
+        (
+            "forecast_vol",
+            {
+                "model": "golden_cma@1:gjr_skewt",
+                "level": "aggregate",
+                "date": "2025-01-31",
+            },
+        ),
         (
             "forecast_var",
             {"model": "golden_vol@1:gjr_skewt", "date": "2024-08-15", "horizon": [10]},

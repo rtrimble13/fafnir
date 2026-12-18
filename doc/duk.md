@@ -1273,21 +1273,21 @@ What `fafnir forecast load` stored from norn's runs (VM-A9; ADRs
 runs, accuracy and diagnostics; 3.66.0 the realized set, security volatility and VaR
 from the forecast store, their horizons derived on read by
 `duk.datasource.forecast_horizons` (3.64.0); 3.71.0 the CMAs and the asset-class
-covariance. `returns` (it waits on norn's `us_ret_v1`), a pinned `--run`, and
-aggregate and asset-class volatility follow.
+covariance; 3.72.0 a pinned `--run` and the long-horizon volatility of aggregates and
+asset classes. `returns` waits on norn's `us_ret_v1`.
 
 | Command | Library read | Returns |
 |---|---|---|
 | `duk forecast models [--status S]` | `forecast_models(model=None, status=None)` | one row per model version and series, in position order: status, `config_hash`, the configuration as published, method, role |
 | `duk forecast series [--status S] [--target T]` | `forecast_series(model=None, status=None, target=None)` | series definitions: target, level, method, unit, horizons, cadence, benchmark, lifecycle status; with `--model`, that version's series and their roles |
 | `duk forecast runs [--since D]` | `forecast_runs(model=None, since=None)` | each run's type, origins, claimed and decided provenance, norn version and commit, `arch` version, configuration hash, row counts, status |
-| `duk forecast realized [SYMBOL…]` | `forecast_realized(security_ids, date \| start_date/end_date, series, targets, horizon, as_of, provenance, simple, annualize)` | the realized set, outside any model version: one column per realized series (trailing log returns, variances per session; units in the provenance block), `flags`, `run_id`, `provenance`; `--targets`: per horizon, `matured_on`, `realized_log_return`, `realized_variance`, `pending`, `pending_reason`, `delisting_return_source` |
-| `duk forecast vol [SYMBOL…]` | `forecast_vol(model, security_ids, date \| start_date/end_date, horizon, as_of, provenance, level)` | per security, origin and horizon (default 1, 21, 63, 252): `variance` (cumulative over the horizon), `volatility`, `volatility_ann`, `source` (`stored`\|`derived`), `blend_weight`, `refit_date`, `training_end`, `flags`, `fallback_reason` |
-| `duk forecast var [SYMBOL…]` | `forecast_var(model, security_ids, date \| start_date/end_date, horizon, confidence, as_of, provenance)` | per security, origin, horizon (1, 10) and confidence (0.95, 0.99): `var`, `es`, `distribution`, `approximation` |
+| `duk forecast realized [SYMBOL…]` | `forecast_realized(security_ids, date \| start_date/end_date, series, targets, horizon, as_of, provenance, simple, annualize, run_id)` | the realized set, outside any model version: one column per realized series (trailing log returns, variances per session; units in the provenance block), `flags`, `run_id`, `provenance`; `--targets`: per horizon, `matured_on`, `realized_log_return`, `realized_variance`, `pending`, `pending_reason`, `delisting_return_source` |
+| `duk forecast vol [SYMBOL…]` | `forecast_vol(model, security_ids, date \| start_date/end_date, horizon, as_of, provenance, level, entities, run_id)` | per security, origin and horizon (default 1, 21, 63, 252): `variance` (cumulative over the horizon), `volatility`, `volatility_ann`, `source` (`stored`\|`derived`), `blend_weight`, `refit_date`, `training_end`, `flags`, `fallback_reason`; with `--aggregate`, `--class` or `--level`, per aggregate or class: `level`, `entity_code` and the stored month-end horizons (756, 1260, 2520) with `long_run_variance` |
+| `duk forecast var [SYMBOL…]` | `forecast_var(model, security_ids, date \| start_date/end_date, horizon, confidence, as_of, provenance, run_id)` | per security, origin, horizon (1, 10) and confidence (0.95, 0.99): `var`, `es`, `distribution`, `approximation` |
 | `duk forecast accuracy` | `forecast_accuracy(model, series, horizon, level, entity, slice, start_date, end_date, as_of, provenance)` | accuracy aggregates per series, horizon, level, entity, slice, origin month, measure and provenance, with `n`, `n_pending`, `n_refused`, `n_flagged_input`, `complete_through` |
 | `duk forecast diagnostics` | `forecast_diagnostics(model, date \| start_date/end_date, scope, breached_only, run_id)` | fit, evaluation and output diagnostics of the promoted runs (or one run), with thresholds and breaches |
-| `duk forecast cma [--class C…]` | `forecast_cma(model, date \| start_date/end_date, horizon, classes, as_of, provenance)` | per asset class, month-end origin and horizon (3y, 5y, 10y): `exp_return_geo`, `exp_return_arith`, `volatility`, `outcome_p05` … `outcome_p95`, equity's `assumption_low` and `assumption_high`, `inflation_assumption`, `real_growth_assumption`, `gap_note`, `assumptions` (JSON) |
-| `duk forecast covariance` | `forecast_covariance(model, date, as_of, provenance, correlation, annualize)` | the matrix at one month-end: a row per class, a column per class, in its order; `n_months`, `psd_min_eig`, `shrinkage` in the provenance block |
+| `duk forecast cma [--class C…]` | `forecast_cma(model, date \| start_date/end_date, horizon, classes, as_of, provenance, run_id)` | per asset class, month-end origin and horizon (3y, 5y, 10y): `exp_return_geo`, `exp_return_arith`, `volatility`, `outcome_p05` … `outcome_p95`, equity's `assumption_low` and `assumption_high`, `inflation_assumption`, `real_growth_assumption`, `gap_note`, `assumptions` (JSON) |
+| `duk forecast covariance` | `forecast_covariance(model, date, as_of, provenance, correlation, annualize, run_id)` | the matrix at one month-end: a row per class, a column per class, in its order; `n_months`, `psd_min_eig`, `shrinkage` in the provenance block |
 
 ```bash
 duk forecast models
@@ -1303,6 +1303,8 @@ duk forecast accuracy --model us_vol_v1:ewma -s 2025-01 -e 2025-12 --provenance 
 duk forecast diagnostics --model us_vol_v1 --breached
 duk forecast cma --model us_cma_v1:building_block --class us_equity --horizon 10y
 duk forecast covariance --model us_cma_v1 --as-of 2026-06-30 --correlation --table
+duk forecast vol --model us_cma_v1 --class us_equity --horizon 2520 --annualize
+duk forecast vol AAPL --date 2026-11-30 --run RUN_ID
 ```
 
 **CMAs and the covariance** are a `cma` model version's (`--model us_cma_v1`); a
@@ -1324,6 +1326,27 @@ an origin is named in the notes, never shown as a zero. The covariance is of mon
 log returns. `--annualize` multiplies it by 12, `--correlation` gives the correlations,
 and the two are not taken together. `:lw`, the Ledoit–Wolf benchmark, or `:ewma` picks
 the method.
+
+**Aggregates and asset classes.** `vol --aggregate CODE…`, `--class CODE…`, or
+`--level aggregate|asset_class` for all of them, read a cma version's stored long
+horizons (`--model us_cma_v1`): 756, 1,260 and 2,520 sessions at month-end origins,
+cumulative over the horizon like a security's, blended toward `long_run_variance`
+with `blend_weight`. The method rule applies class by class, as for `cma` (the
+GJR-skew-t long horizon for the classes with daily proxies, the monthly sample for
+the Treasuries and cash). A volatility model is refused at these levels: the
+aggregates' daily volatility waits on a run that writes `aggregate_state`.
+
+**A pinned run** (ADR 0044 §2). `--run RUN_ID` reads that run's own rows, not the
+designated ones, so a read can be reproduced exactly after a later backfill is
+designated over it (`duk forecast runs` lists the run ids). Without `--date` or
+`-s/-e`, the run's latest origin (on or before `--as-of`). The run must be the
+model version's (`realized` takes a realized-set run, or a score run's with
+`--targets`), and `--provenance` must not exclude it. Its files are opened through
+`mart.v_forecast_run_partition`, current or not, while they are in the store; once
+`fafnir forecast verify --prune-superseded` has removed one, the read refuses with
+the date. The small tables (`cma`, `covariance`, class and aggregate `vol`) hold the
+designated run's rows only, so there a pinned run is read at the origins it is still
+designated for, and refused elsewhere (a research run never is).
 
 **Which model and method.** `--model NAME[@VERSION][:METHOD]`. Without a version,
 the production version; with no `--model`, the production version of the one model
@@ -1372,8 +1395,9 @@ them). Ten sessions scale the one-session distribution by √V(10): an approxima
 
 **The store.** `realized`, `vol` and `var` open the forecast store's Parquet files on
 the host that serves them: `FAFNIR_FORECAST_STORE`, else `[forecast] store_dir`.
-Only files `mart.v_forecast_partition` registers are opened, and the provenance
-block lists each with its sha256 (`files`).
+Only files `mart.v_forecast_partition` registers are opened (with `--run`, that
+run's in `mart.v_forecast_run_partition` too), and the provenance block lists each
+with its sha256 (`files`).
 
 **The lineage columns.** Every forecast row ends with `run_id`, `model_name`,
 `model_version`, `config_hash`, `method` and `provenance`, and a value row with

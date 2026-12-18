@@ -2181,6 +2181,25 @@ errors (UMCSENT 264, the Philadelphia Fed's 139) and leaves the two vintages ALF
 dates 1961-08-29 for August 1961 (PAYEMS, UNRATE), which are the owner's. Its down
 migration drops the column; the next `dq run` then flags the surveys again.
 
+### Applying migration 0071
+
+`0071_forecast_run_partition` (3.72.0, #364) adds one view,
+`mart.v_forecast_run_partition`: every registered forecast file, current or not,
+with `is_current` and `removed_at`, for `duk forecast … --run RUN_ID`. It writes no
+row and changes no other object, so it takes seconds. Restart `fafnir-api` after it,
+as after every release.
+
+```bash
+F="sudo -u fafnir /opt/fafnir/.venv/bin/fafnir"
+$F db status                                       # 0071 pending
+$F db migrate
+sudo systemctl restart fafnir-api
+```
+
+A pinned read opens a superseded run's files for as long as they are in the store:
+`fafnir forecast verify --prune-superseded` removes them after the retention period,
+and a read of that run then refuses with the date they were removed.
+
 ### Applying migration 0070
 
 `0070_split_and_spin_factor_on_one_date` (3.50.0, #392) changes two keys and no
