@@ -29,6 +29,9 @@ from the worksheet and outside sources.**
   `User-Agent: research-client contact@example.org`. **Never put a real person's name
   or e-mail address, or anything about the user, in a request.** Do not try to get
   around a site's bot protection (stooq's proof-of-work page, captchas): skip it.
+  Ordinary client headers (`Accept`, `Accept-Language`, `Accept-Encoding`) are not
+  getting around it; headers that impersonate the site's own pages (`Origin` or
+  `Referer` set to the site, a browser's cookies or identity) are (2026-12-17).
   Pause about a second between requests.
 
 ## The unit
@@ -391,6 +394,67 @@ sent one unit to a fresh re-judge twice. They follow the brief's wording.
   the source's value; a match with the only source that covers a traded day is
   `correct`; a bar identified as another instrument's after a conversion into another
   CIK is `wrong_history`, not `phantom_bar`.
+
+The rules below were decided on Phase 2 cycle `2026-12-17-bars` (2026-12-18, #267).
+Three of them (successor ticker, last trading day, a source that returned nothing) sent
+nine units to a fresh re-judge, and the first sent the second verification's three SVM
+units to a fresh re-verification. They follow the brief's wording.
+
+- **An issuer's own filings include its exhibits.** A document the registrant filed on
+  EDGAR as an exhibit (a management information circular, an annual information form,
+  a press release attached to its 6-K or 8-K) is the issuer's own filing, for "tied to
+  it by the issuer's own filings" and "named in the issuer's 6-K or 8-K" (both
+  2026-12-15). A FINRA row under an OTC ticker such an exhibit names for the
+  registrant's shares proves a trade that day. EDGAR's full-text search finds them.
+- **A successor OTC ticker must be named by the issuer.** The tie needs an issuer
+  record naming the ticker: a filing or exhibit, its own press release, its
+  investor-relations page. A data site's company name, a series starting on the
+  suspension day and a FINRA total equal to the stored volume fall short, together or
+  alone: the OTC series is then no evidence for this security, and the unit is
+  `unverifiable`.
+- **A last trading day the issuer names ends the listed life.** When an issuer's or
+  venue's record names the last day the shares trade (before a liquidation, a merger's
+  closing, a voluntary delisting) and no source shows trading after it (no FINRA row;
+  the sources' trading rows end there), the security is gone from the next session,
+  even before its Form 25 takes effect: a stored bar after that day is `phantom_bar`,
+  a null unit `correct` / `no_trading`. A source's flat zero-volume rows after it are
+  placeholder quotes. The 2026-12-15 halt rule is for a halt within the listed life.
+- **A null unit before the shares existed.** When an issuer record shows the security
+  did not yet exist on the item's date (a prospectus saying the fund has not commenced
+  operations, a later inception or listing date), the unit is `correct` /
+  `no_trading`, as for a null unit after the shares ceased to exist (2026-12-08).
+- **A date before listing, against a zero-volume source row.** A stored bar dated
+  before the security listed (the venue's certification, the issuer's notice) is
+  `phantom_bar`, even when a source has a zero-volume row that day: that row is a
+  placeholder quote, and the 2026-12-01 `matches_source` rule does not apply to it.
+- **A row with no volume that repeats the prior close.** A source row with volume "N/A"
+  (or none) whose price is the previous day's close is a carried quote: it neither
+  confirms nor contradicts the stored price and does not make the sources disagree.
+  Judge on the other source, where its zero is evidence under the 2026-12-03 rule (no
+  FINRA row on its zero days within the item's window).
+- **A source that returned nothing has not been read.** An empty reply, or "no rows"
+  for a date inside the source's window (Nasdaq's ~10 years), is a failed fetch, not
+  the source's coverage: fetch it yourself before applying the single-source rules.
+  Nasdaq answers a narrow window on an older date with no rows but serves its whole
+  ~10-year history in one request (`fromdate` ten years back, `limit=9999`): query that
+  and filter it to the item's window. If it still returns nothing, apply the
+  single-source rules to the sources read, and say so in the note.
+- **A volume off from the source's raw volume.** Compare the stored volume with the
+  source's converted to raw (raw = adjusted × denominator ÷ numerator); the ~25%
+  tolerance is measured against that. Wrong beyond tolerance in two sources is
+  `bad_volume` (FINRA's total counts as one only for a security that traded OTC only,
+  2026-12-03). `scale_error` applies to a volume only at exactly a power of ten or the
+  issuer's split ratio for the date, shown by a source.
+- **Settled by the wording** (2026-12-17-bars): with a neighbour's prices and a volume
+  matching the item day's in either source within tolerance, the volume is the item
+  day's own, so `bad_price` (2026-12-11); with no stored bar, a split missing on the
+  item's date does not displace `missing_bar` when a trade is proven (name the split
+  in the note); a filing's period range is not a source's price for the date, so a
+  stored price outside it on another scale is `bad_price` with the factor named;
+  applying a source's split list includes a spin-off it encodes as a split (name it);
+  an intraday first print with volume is another source for the open when a daily row
+  contradicts itself; a bar after a conversion into another CIK that matches the
+  successor's series is `wrong_history` (2026-12-15).
 
 ## Verdicts
 
