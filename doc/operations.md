@@ -2383,12 +2383,13 @@ The first load on a host, each step the operator's:
    [#343](https://github.com/rtrimble13/fafnir/issues/343). The pilot review
    (EI-8) decides the full core load: the owner approves it there.
 
-**The nightly step** (EI-9, 3.37.0). `scripts/daily_update.sh` runs, after `ingest
-rates` and as upkeep:
+**The nightly step** (EI-9, 3.37.0; the composites since 3.69.0). `scripts/daily_update.sh`
+runs, after `ingest rates` and as upkeep:
 
 ```bash
 fafnir indicators calendar --start <35 days ago> --end <400 days ahead>   # UTC dates
 fafnir ingest indicators                                                  # every active series
+fafnir indicators composite update                                        # the composites (3.69.0)
 ```
 
 The calendar is re-read every night because FRED lists a release's dates only to the
@@ -2453,6 +2454,10 @@ loaded, #344):
 5. **Update**: `fafnir indicators composite update --dry-run`, then
    `fafnir indicators composite update`. The first computes the whole history.
 6. **Verify**: `fafnir indicators composite rebuild --verify`; exit 0.
+
+From then on the nightly step above keeps them current (3.69.0): `composite update`
+after `ingest indicators`, a few seconds a night. Before the sync it finds no
+composite registered and does nothing.
 
 Measured on a synthetic history at the core load's scale (about a million
 vintages, 918,000 of them NFCI's weekly restatements; `scripts/measure_composites.py`):

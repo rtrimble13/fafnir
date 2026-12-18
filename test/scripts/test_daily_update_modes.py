@@ -69,6 +69,7 @@ FMP_NIGHT = [
     # Economic indicators, the calendar first (ADR 0035 §3).
     CALENDAR,
     "ingest indicators",
+    "indicators composite update",
     # Nor is the SEC's classification (ADR 0028).
     "ingest classification --nightly",
     # The attributes held only as of today, recorded as they change (ADR 0030).
@@ -94,6 +95,7 @@ SHARADAR_NIGHT = [
     # Economic indicators, the calendar first (ADR 0035 §3).
     CALENDAR,
     "ingest indicators",
+    "indicators composite update",
     # Nor is the SEC's classification (ADR 0028).
     "ingest classification --nightly",
     # The attributes held only as of today, recorded as they change (ADR 0030).
@@ -179,6 +181,7 @@ def test_sharadar_mode_without_fmp(tmp_path):
         # Economic indicators, the calendar first (ADR 0035 §3).
         CALENDAR,
         "ingest indicators",
+        "indicators composite update",
         "ingest classification --nightly",
         "ingest attribute-snapshot",
         "factor verify --prune-superseded --quick",
@@ -472,11 +475,12 @@ def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
     for code in (1, 75):
         done, calls = _night(tmp_path, "sharadar", fail="ingest rates", fail_code=code)
         assert done.returncode == 0, done.stderr
-        assert calls[-8:] == [
+        assert calls[-9:] == [
             "ingest rates",
             # Economic indicators, the calendar first (ADR 0035 §3).
             CALENDAR,
             "ingest indicators",
+            "indicators composite update",
             "ingest classification --nightly",
             "ingest attribute-snapshot",
             "factor verify --prune-superseded --quick",
@@ -486,7 +490,9 @@ def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
         assert "'fafnir ingest rates' failed" in done.stdout
 
 
-@pytest.mark.parametrize("step", [CALENDAR, "ingest indicators"])
+@pytest.mark.parametrize(
+    "step", [CALENDAR, "ingest indicators", "indicators composite update"]
+)
 def test_a_failed_indicator_step_does_not_cost_the_night_its_marts(tmp_path, step):
     """FRED down or no key: the indicators are a night older and the marts are still
     refreshed over the night's bars (ADR 0035 §3); a failed calendar read does not
@@ -498,10 +504,11 @@ def test_a_failed_indicator_step_does_not_cost_the_night_its_marts(tmp_path, ste
             fail = _calendar_call()
         done, calls = _night(tmp_path, "sharadar", fail=fail, fail_code=code)
         assert done.returncode == 0, done.stderr
-        assert calls[-8:] == [
+        assert calls[-9:] == [
             "ingest rates",
             CALENDAR,
             "ingest indicators",
+            "indicators composite update",
             "ingest classification --nightly",
             "ingest attribute-snapshot",
             "factor verify --prune-superseded --quick",

@@ -423,6 +423,22 @@ def test_measure_computes_an_unregistered_composite_and_writes_nothing(built):
     assert low < r.low <= r.high < high
 
 
+@pytest.mark.parametrize("built", [False], indirect=True)
+def test_update_with_no_composite_registered_does_nothing_and_exits_0(built, invoke):
+    """The nightly step runs before the first sync: nothing registered is nothing to
+    compute, not a failure. A composite named and not registered is still refused."""
+    built.history(months=30)
+    before = _counts(built.db)
+    quiet = invoke("update")
+    assert quiet.exit_code == 0, quiet.output
+    assert "No composite is registered: nothing to compute." in quiet.output
+    assert _json(invoke("update", "--format", "json"))["composites"] == []
+    assert _counts(built.db) == before  # not even a run row
+    named = invoke("update", "--composite", "EI_LEADING")
+    assert named.exit_code == 1
+    assert "not a composite registered" in named.output
+
+
 # ---------------------------------------------------------------------------
 # Strict and dated reads of a composite that read a lag-rule value
 # ---------------------------------------------------------------------------
