@@ -423,10 +423,10 @@ class FafnirConfig:
 
     @property
     def norn_bin(self) -> str:
-        """The ``norn`` executable the nightly runs: its own virtual environment on
-        the data volume, installed from the released tag (releasing.md, "Deploying
-        norn")."""
-        default = "/mnt/fafnir-data/norn/.venv/bin/norn"
+        """The ``norn`` executable the nightly runs: its own virtual environment in
+        the release checkout at ``/opt/norn``, installed from the released tag
+        (releasing.md, "Deploying norn"; ADR 0043 amendment of 2026-12-18)."""
+        default = "/opt/norn/.venv/bin/norn"
         return str(self._get("forecast", "norn_bin", default) or default)
 
     @property

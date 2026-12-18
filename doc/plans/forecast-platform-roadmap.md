@@ -145,7 +145,7 @@ the volumes must be grown before G5.
 | 3 | Grow the data volume to 160 GB | the same for the data volume; `df -h /mnt/fafnir-data` | G5 |
 | 4 | Root-disk tripwire ([fafnir#331](https://github.com/rtrimble13/fafnir/issues/331)): above 3 GB free; move dorq's shadow directory to the data volume if not | `df -h /`; the move is the dorq effort's issue | ongoing |
 | 5 | Directories on the data volume, owned by the service user, mode 0750. Nothing of the forecast platform's on the root disk (ADR 0043 §7) | `sudo install -d -o fafnir -g fafnir -m 0750 /mnt/fafnir-data/{norn,forecast,forecast-artifacts,norn-state,norn-work,forecast-dq}` | VM-A11 |
-| 6 | Install norn with its pinned `arch`: a checkout of its release tag and its virtual environment, owned by `fafnir`, on the data volume (ADR 0043 §1) | `sudo -u fafnir git clone --branch v<version> <norn repository> /mnt/fafnir-data/norn`; `sudo -u fafnir python3 -m venv /mnt/fafnir-data/norn/.venv`; install norn and its lock file into it as norn's install script says; `/mnt/fafnir-data/norn/.venv/bin/norn --version` | VM-A11 |
+| 6 | Install norn with its pinned `arch`: a checkout of its release tag and its virtual environment, owned by `fafnir`, at `/opt/norn` (ADR 0043 §1 as amended 2026-12-18; the paths in this row are the original plan's) | `sudo -u fafnir git clone --branch v<version> <norn repository> /mnt/fafnir-data/norn`; `sudo -u fafnir python3 -m venv /mnt/fafnir-data/norn/.venv`; install norn and its lock file into it as norn's install script says; `/mnt/fafnir-data/norn/.venv/bin/norn --version` | VM-A11 |
 | 7 | A read role for norn: `norn_app`, a login member of `fafnir_app`, peer-mapped for the service user, as `[factor] fu_dsn` assumes for `fu_app` (`etc/fafnirrc`). The repository does not record how `fu_app` was made on the host; the operator repeats that | `CREATE ROLE norn_app LOGIN IN ROLE fafnir_app;` and the matching `pg_ident.conf` line | VM-A11 |
 | 8 | `[forecast]` settings in the service user's rc file | the keys of [VM-A2](#other-deliverables) and [VM-A12](#settings) | VM-A11 |
 | 9 | Restart `fafnir-api` after each fafnir release this project ships | `sudo systemctl restart fafnir-api`; `GET /v1/reads` (with a key) reports the installed version | VM-A3, VM-A9 |
@@ -1418,7 +1418,7 @@ runbooks, and the `fafnir-forecasts` skill. norn's `add-series`,
 ### Settings
 
 In `[forecast]`, beside VM-A2's: `nightly_models = ["us_vol_v1", "us_ret_v1",
-"us_cma_v1"]`; `norn_bin = "/mnt/fafnir-data/norn/.venv/bin/norn"`;
+"us_cma_v1"]`; `norn_bin = "/opt/norn/.venv/bin/norn"` (the default since 3.69.1; ADR 0043 amendment);
 `norn_workers = 4` (at most the host's cores); `norn_dsn = "host=/var/run/postgresql
 dbname=fafnir user=norn_app"` (`FAFNIR_NORN_DSN` wins); `nightly_max_sessions =
 10`; `nightly_min_bar_share = 0.95`; `norn_diagnostics` (a thresholds file, if
@@ -1648,7 +1648,7 @@ Labels: `op-forecasts`, `milestone:VP1`, `owner:operator`. RV16. Implements: ADR
 0038, 0043. Blocked by: norn's first release (VM-A6), A2.3. Goal: everything
 VM-A11 assumes on the host.
 - [ ] Logical dump taken.
-- [ ] norn's release checkout and `.venv` under `/mnt/fafnir-data/norn`, owned by `fafnir`; `norn --version` and `arch.__version__` match the release's pins.
+- [ ] norn's release checkout and `.venv` under `/opt/norn` (owner, 2026-12-18; ADR 0043 amendment; first written as `/mnt/fafnir-data/norn`), owned by `fafnir`; `norn --version` and `arch.__version__` match the release's pins.
 - [ ] `norn_app` created as a login member of `fafnir_app`, peer-mapped for the service user; it reads `mart.v_forecast_series` and is refused on `forecast.run`.
 - [ ] `/mnt/fafnir-data/{norn,forecast,forecast-artifacts,norn-state,norn-work,forecast-dq}` exist, owned by the service user, mode 0750; `df` puts each on the data volume.
 - [ ] `[forecast]` settings in the service user's rc file; `fafnir config get forecast_store_dir` and `forecast_artifact_dir` print them.

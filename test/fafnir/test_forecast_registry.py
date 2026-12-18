@@ -580,6 +580,8 @@ def test_forecast_settings_default_and_read_the_file(tmp_path):
     assert cfg.forecast_norn_state_dir == "var/fafnir/norn-state"
     assert cfg.forecast_norn_work_dir == "var/fafnir/norn-work"
     assert cfg.forecast_artifact_retention_days == 30
+    # the release checkout beside fafnir and fu (ADR 0043 amendment, 2026-12-18)
+    assert cfg.norn_bin == "/opt/norn/.venv/bin/norn"
 
     path = tmp_path / "fafnirrc"
     path.write_text(

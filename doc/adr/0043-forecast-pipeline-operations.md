@@ -165,3 +165,15 @@ security).
 - **More CPU for the backfill.** The backfill fits in chunks on 4 vCPU (Q5).
 - **A documented rule alone against concurrent backfills.** Relies on memory; the
   lock costs one line in each runbook.
+
+## Amendment, 2026-12-18: the norn checkout at `/opt/norn`
+
+The owner installed norn at `/opt/norn` on 2026-12-13 and, upgrading it to 0.31.0 on
+2026-12-18, kept it there rather than move it to `/mnt/fafnir-data/norn` (#355). §1
+is amended: the release checkout and its virtual environment sit at `/opt/norn`,
+beside `/opt/fafnir` and `/opt/fu`, owned by `fafnir`, mode 0750, and `[forecast]
+norn_bin` defaults to `/opt/norn/.venv/bin/norn`. What grows stays on the data
+volume as §7 decides: norn's state and working files (`norn-state`, `norn-work`,
+also its `TMPDIR`), the store, the artifacts and the forecast DQ output. The
+checkout and its environment change size only with a release; the root disk had
+17 GB free that day, and the #331 tripwire (3 GB) still applies.

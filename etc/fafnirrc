@@ -266,9 +266,9 @@ default_output_type = "csv"
 # below; a name with no production version is skipped, and with none at all the
 # night does nothing (exit 0).
 # nightly_models = ["us_vol_v1", "us_ret_v1", "us_cma_v1"]
-# The deployed norn: its own virtual environment on the data volume, installed from
-# its release tag (doc/releasing.md, "Deploying norn").
-# norn_bin = "/mnt/fafnir-data/norn/.venv/bin/norn"
+# The deployed norn: its own virtual environment in the release checkout, installed
+# from its release tag (doc/releasing.md, "Deploying norn").
+# norn_bin = "/opt/norn/.venv/bin/norn"
 # norn's read-only connection (norn_app, a member of fafnir_app). FAFNIR_NORN_DSN in
 # /etc/fafnir/fafnir.env wins; with neither, the night refuses to start (exit 2).
 # norn_dsn = "host=/var/run/postgresql dbname=fafnir user=norn_app"
