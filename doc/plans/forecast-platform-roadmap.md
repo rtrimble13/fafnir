@@ -1111,7 +1111,7 @@ the plan above, or says what the plan left open:
 
 ## VM-A9 — duk forecast
 
-**Status:** in progress: the derived horizons, VaR and ES (`duk.datasource.forecast_horizons`, 3.64.0); the registry, runs, accuracy and diagnostics reads, their commands and MCP tools (3.65.0); the realized set, security volatility and VaR from the store, their commands, MCP tools and the API's size guard (3.66.0). The CMA run's long horizons for aggregates and classes load since 3.70.0 (VM-A7's small tables). The aggregates' daily volatility waits on a run that writes `aggregate_state`. **Scope.** Reads of forecast data through `duk`: library
+**Status:** in progress: the derived horizons, VaR and ES (`duk.datasource.forecast_horizons`, 3.64.0); the registry, runs, accuracy and diagnostics reads, their commands and MCP tools (3.65.0); the realized set, security volatility and VaR from the store, their commands, MCP tools and the API's size guard (3.66.0); `cma` and `covariance`, their commands and MCP tools (3.71.0; ADR 0044's status note of 2026-12-18: the method rule by class); `returns` waits on norn's `us_ret_v1`. The CMA run's long horizons for aggregates and classes load since 3.70.0 (VM-A7's small tables). The aggregates' daily volatility waits on a run that writes `aggregate_state`. **Scope.** Reads of forecast data through `duk`: library
 functions, the command group, served reads over the HTTP API and MCP tools; the
 as-of and provenance rules; horizons derived on read; `doc/duk.md` with worked
 examples. **Decisions:** [ADR 0044](../adr/0044-duk-forecast-reads.md),

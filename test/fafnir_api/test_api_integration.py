@@ -21,6 +21,7 @@ from test.fafnir import forecast_artifact_fixture as F
 from test.fafnir import regime_artifacts as ra
 from test.fafnir.indicator_reads_fixture import Rows
 from test.fafnir.test_forecast_load import _sync, fdb, load, store  # noqa: F401
+from test.fafnir.test_forecast_small_tables import CMA, _sync_cma
 
 import pandas as pd
 import psycopg
@@ -418,6 +419,11 @@ def _cases(w) -> list[tuple[str, dict]]:
         ),
         ("forecast_accuracy", {"model": "golden_vol@1", "horizon": [21]}),
         ("forecast_diagnostics", {"model": "golden_vol@1"}),
+        (
+            "forecast_cma",
+            {"model": "golden_cma@1:cash_path", "date": "2025-01-31"},
+        ),
+        ("forecast_covariance", {"model": "golden_cma@1", "date": "2025-01-31"}),
     ]
 
 
@@ -427,7 +433,8 @@ def forecasts_loaded(fdb, load, store, monkeypatch):  # noqa: F811
     (test/fixtures/forecast), the store named for the API, and a DTB3 rate for
     VaR."""
     _sync(fdb)
-    for art in ("golden_vol.1", "realized", F.SCORE_TARGETS, F.SCORE_ACCURACY):
+    _sync_cma(fdb)
+    for art in ("golden_vol.1", "realized", F.SCORE_TARGETS, F.SCORE_ACCURACY, CMA):
         result = load(art)
         assert result.status == "loaded", result.message
     monkeypatch.setenv(forecasts.STORE_ENV, str(store.root))

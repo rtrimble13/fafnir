@@ -1194,6 +1194,17 @@ def forecast_accuracy(*, dsn: str, **kwargs) -> dict:
     return _forecast("accuracy", FORECAST_ACCURACY_CAP, dsn=dsn, **kwargs)
 
 
+def forecast_cma(*, dsn: str, **kwargs) -> dict:
+    """Capital market assumptions, as ``duk forecast cma``."""
+    return _forecast("cma", DEFAULT_MAX_ROWS, dsn=dsn, **kwargs)
+
+
+def forecast_covariance(*, dsn: str, **kwargs) -> dict:
+    """The asset-class covariance at one month-end, as ``duk forecast
+    covariance``."""
+    return _forecast("covariance", DEFAULT_MAX_ROWS, dsn=dsn, **kwargs)
+
+
 def forecast_diagnostics(*, dsn: str, **kwargs) -> dict:
     """Diagnostics and their thresholds, as ``duk forecast diagnostics``."""
     return _forecast("diagnostics", DEFAULT_MAX_ROWS, dsn=dsn, **kwargs)

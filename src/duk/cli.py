@@ -4786,7 +4786,7 @@ _AS_OF_OPTION = click.option(
 @click.pass_context
 def forecast(ctx):
     """
-    Forecasts: the registry, runs, accuracy and diagnostics.
+    Forecasts: the registry, runs, values, CMAs, accuracy and diagnostics.
 
     What `fafnir forecast load` stored from norn's runs, read through the
     warehouse (fafnir ADRs 0040, 0044). Every command takes --model
@@ -5186,6 +5186,99 @@ def forecast_diagnostics_cmd(
         ["origin_date", "series_code", "scope", "name", "entity_code", "value",
          "threshold", "breached"],
         console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
+@forecast.command("cma")
+@_forecast_options
+@click.option("--date", "day", metavar="YYYY-MM-DD", help="One month-end origin")
+@click.option("-s", "--start-date", metavar="YYYY-MM-DD", help="First origin")
+@click.option("-e", "--end-date", metavar="YYYY-MM-DD", help="Last origin")
+@click.option("--as-of", metavar="YYYY-MM-DD", help="Nothing after this date")
+@click.option(
+    "--provenance", type=click.Choice(["live", "backfilled", "any"]), default="any"
+)
+@click.option("--horizon", multiple=True, help="3y, 5y and/or 10y (default all)")
+@click.option("--class", "classes", multiple=True, help="Asset class code(s)")
+@click.pass_context
+def forecast_cma_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
+    day, start_date, end_date, as_of, provenance, horizon, classes,
+):  # fmt: skip
+    """
+    Capital market assumptions per asset class, origin and horizon.
+
+    Annual, decimal: the geometric and arithmetic expected returns, the
+    volatility, the outcome quantiles (of the realized annualized geometric
+    return if the CMA were exactly right) and, for US equity, the assumption
+    band; with the inflation and real-growth assumptions each row states. The
+    method rule applies class by class (--model us_cma_v1:building_block names
+    one); the reverse-optimization cross-check is never served as a CMA. A class
+    with no figure at an origin is named in the notes.
+
+    \b
+    Examples:
+      duk forecast cma --model us_cma_v1 --table
+      duk forecast cma --model us_cma_v1:yield_rolldown --horizon 10y --csv
+      duk forecast cma --model us_cma_v1 --as-of 2024-06-30 --class us_equity
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    panel, logger = _forecast_read(
+        ctx, "cma", verbose, model=model, date=day, start_date=start_date,
+        end_date=end_date, horizon=list(horizon) or None,
+        classes=list(classes) or None, as_of=as_of, provenance=provenance,
+    )  # fmt: skip
+    _emit_forecast(
+        ctx, panel, logger, "cma", "Capital market assumptions",
+        ["class_code", "origin_date", "horizon_years", "series_code",
+         "exp_return_geo", "exp_return_arith", "volatility", "outcome_p05",
+         "outcome_p95", "provenance"],
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
+@forecast.command("covariance")
+@_forecast_options
+@click.option("--date", "day", metavar="YYYY-MM-DD", help="One month-end origin")
+@click.option("--as-of", metavar="YYYY-MM-DD", help="Nothing after this date")
+@click.option(
+    "--provenance", type=click.Choice(["live", "backfilled", "any"]), default="any"
+)
+@click.option("--correlation", is_flag=True, help="Correlations, not covariances")
+@click.option("--annualize", is_flag=True, help="Scale the monthly covariance by 12")
+@click.pass_context
+def forecast_covariance_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
+    day, as_of, provenance, correlation, annualize,
+):  # fmt: skip
+    """
+    The asset-class covariance at one month-end, unpacked.
+
+    One row per class, a column per class, in the matrix's order: covariances of
+    monthly log returns (--annualize: x 12), or --correlation. The method by
+    --model us_cma_v1:lw (the Ledoit-Wolf benchmark) or :ewma. n_months,
+    psd_min_eig and shrinkage are in the provenance block, with the classes not
+    in the matrix.
+
+    \b
+    Examples:
+      duk forecast covariance --model us_cma_v1 --table
+      duk forecast covariance --model us_cma_v1:ewma --date 2024-06-28 --correlation
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    if correlation and annualize:
+        raise click.UsageError("--correlation or --annualize: not both")
+    panel, logger = _forecast_read(
+        ctx, "covariance", verbose, model=model, date=day, as_of=as_of,
+        provenance=provenance, correlation=correlation, annualize=annualize,
+    )  # fmt: skip
+    columns = [c for c in panel.table.column_names if c not in (
+        "run_id", "model_name", "model_version", "config_hash", "method",
+        "provenance")]  # fmt: skip
+    _emit_forecast(
+        ctx, panel, logger, "covariance",
+        "Asset-class correlation" if correlation else "Asset-class covariance",
+        columns, console=console, output=output, quiet=quiet,
     )  # fmt: skip
 
 

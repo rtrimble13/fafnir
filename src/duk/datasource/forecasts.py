@@ -2295,6 +2295,491 @@ def _targets(cur, *, ids, start, end, horizon, as_of, rule, files, notes):
 
 
 #: The reads by name, for ``duk forecast`` and the MCP tools.
+# ---------------------------------------------------------------------------
+# The CMA model's small tables: forecast_cma, forecast_covariance
+# ---------------------------------------------------------------------------
+#: The CMA horizons in sessions, by years (norn methodology §8: 252 · Y).
+CMA_HORIZONS = {3: 756, 5: 1260, 10: 2520}
+#: The statistics of a CMA row (migration 0068), in the order they are shown.
+CMA_STATISTICS = (
+    "exp_return_geo",
+    "exp_return_arith",
+    "volatility",
+    "outcome_p05",
+    "outcome_p25",
+    "outcome_p75",
+    "outcome_p95",
+    "assumption_low",
+    "assumption_high",
+)
+#: The reverse-optimization cross-check is a table of its own (migration 0068):
+#: an implied return is never read as a CMA.
+CROSS_CHECK_METHOD = "reverse_optimization"
+#: Months in a year: what --annualize scales a monthly covariance by.
+ANNUAL_MONTHS = 12
+
+_CLASSES_SQL = """
+    SELECT code, name, construction, gap_note
+      FROM mart.v_forecast_asset_class_def
+     ORDER BY code
+"""
+
+_CMA_SQL = """
+    SELECT c.series_code, c.asset_class_code, c.origin_date, c.horizon_sessions,
+           c.statistic, c.value, c.assumptions, c.gap_note, c.run_id::text AS run_id,
+           c.provenance
+      FROM mart.v_forecast_cma c
+     WHERE c.model_id = %(model_id)s
+       AND c.origin_date = ANY(%(origins)s::date[])
+       AND c.series_code = ANY(%(series)s)
+       AND c.horizon_sessions = ANY(%(horizons)s)
+       AND (%(classes)s::text[] IS NULL OR c.asset_class_code = ANY(%(classes)s))
+     ORDER BY c.origin_date, c.asset_class_code, c.series_code, c.horizon_sessions
+"""
+
+_COVARIANCE_SQL = """
+    SELECT series_code, method, origin_date, n_classes, class_codes, packed_upper,
+           n_months, shrinkage, psd_min_eig, run_id::text AS run_id, provenance
+      FROM mart.v_forecast_asset_class_covariance
+     WHERE model_id = %(model_id)s AND series_id = %(series_id)s
+       AND origin_date = %(origin)s
+"""
+
+
+def _cma_model(cur, model: Optional[str], read: str) -> dict:
+    m = _resolve_model(cur, model)
+    if m["family"] != "cma":
+        raise DataSourceError(
+            f"{read}: {m['name']}@{m['version']} is a {m['family']} model; the CMAs "
+            "and the covariance are a cma model's (--model us_cma_v1)"
+        )
+    return m
+
+
+def _cma_horizons(horizon) -> list[int]:
+    """``--horizon 3y|5y|10y`` (or the sessions, 756, 1260, 2520); all three for
+    none. Any other is refused, never interpolated."""
+    named = _list(horizon)
+    if not named:
+        return sorted(CMA_HORIZONS.values())
+    out = []
+    for h in named:
+        text = str(h).strip().lower()
+        years = text[:-1] if text.endswith("y") else None
+        if years is not None and years.isdigit() and int(years) in CMA_HORIZONS:
+            out.append(CMA_HORIZONS[int(years)])
+        elif text.isdigit() and int(text) in CMA_HORIZONS.values():
+            out.append(int(text))
+        else:
+            raise DataSourceError(
+                f"horizon {h!r}: a CMA's horizons are 3y, 5y and 10y "
+                "(756, 1260 and 2520 sessions)"
+            )
+    return sorted(set(out))
+
+
+def _cma_series(m: dict) -> tuple[dict[str, list[dict]], list[str]]:
+    """The CMA series each class may be served by (ADR 0044 §2, by class): every
+    series of target ``cma`` but the cross-check. With a method named, its series
+    alone; else the active challengers, then the benchmark (said in a note) for a
+    class no active challenger covers. Returns the candidates by role and the
+    notes; which class each serves is the rows'."""
+    where = f"{m['name']}@{m['version']}"
+    pool = [
+        s
+        for s in m["series"]
+        if s["target"] == "cma" and s["method"] != CROSS_CHECK_METHOD
+    ]
+    if not pool:
+        raise DataSourceError(f"{where} has no CMA series")
+    if m["method"] is not None:
+        named = [s for s in pool if s["method"] == m["method"]]
+        if not named:
+            raise DataSourceError(
+                f"{where} has no {m['method']!r} CMA series "
+                f"({_nearest(m['method'], sorted({s['method'] for s in pool}), 'method')})"
+            )
+        notes = [
+            f"{s['series_code']} is a candidate series"
+            for s in named
+            if s["series_status"] == "candidate"
+        ]
+        return {"named": named}, notes
+    active = [
+        s for s in pool if s["role"] == "challenger" and s["series_status"] == "active"
+    ]
+    bench = [s for s in pool if s["role"] == "benchmark"]
+    if len(bench) > 1:
+        raise DataSourceError(f"{where} has several CMA benchmarks")
+    return {"active": active, "benchmark": bench}, []
+
+
+def _cma_choose(by_role: dict, rows: list[dict], where: str) -> tuple[dict, list[str]]:
+    """Per class, the series whose rows are served: the named method's; else the
+    class's one active challenger, else the benchmark. Two active challengers
+    for one class are refused, named."""
+    have: dict[str, set[str]] = {}
+    for r in rows:
+        have.setdefault(r["asset_class_code"], set()).add(r["series_code"])
+    chosen: dict[str, str] = {}
+    benchmark_for: list[str] = []
+    for cls, codes in sorted(have.items()):
+        if "named" in by_role:
+            pick = [
+                s["series_code"] for s in by_role["named"] if s["series_code"] in codes
+            ]
+            if len(pick) == 1:
+                chosen[cls] = pick[0]
+            continue
+        active = [
+            s["series_code"] for s in by_role["active"] if s["series_code"] in codes
+        ]
+        if len(active) > 1:
+            raise DataSourceError(
+                f"{where} has several active CMA challengers for {cls}: "
+                + ", ".join(active)
+                + "; name one with --model NAME@VERSION:METHOD"
+            )
+        if active:
+            chosen[cls] = active[0]
+            continue
+        bench = [
+            s["series_code"] for s in by_role["benchmark"] if s["series_code"] in codes
+        ]
+        if bench:
+            chosen[cls] = bench[0]
+            benchmark_for.append(cls)
+    notes = []
+    if benchmark_for:
+        notes.append(
+            "no active challenger: serving the benchmark "
+            f"{by_role['benchmark'][0]['series_code']} for " + ", ".join(benchmark_for)
+        )
+    return chosen, notes
+
+
+def _assumption(doc: dict, name: str) -> Optional[float]:
+    for a in doc.get("assumptions") or []:
+        if a.get("name") == name:
+            return a.get("value")
+    return None
+
+
+@_served
+def forecast_cma(
+    *,
+    dsn: str,
+    model: Optional[str] = None,
+    date: Optional[str | date] = None,  # noqa: F811 - the flag's name
+    start_date: Optional[str | date] = None,
+    end_date: Optional[str | date] = None,
+    horizon=None,
+    classes: Optional[Sequence[str]] = None,
+    as_of: Optional[str | date] = None,
+    provenance: Optional[str] = None,
+) -> Panel:
+    """Capital market assumptions of a cma model version (norn methodology §8;
+    migration 0068): one row per class, origin (a month-end), horizon and series,
+    the statistics side by side.
+
+    Columns: ``class_code``, ``class_name``, ``origin_date``, ``horizon_years``,
+    ``horizon_sessions``, ``series_code``, ``exp_return_geo``,
+    ``exp_return_arith``, ``volatility``, ``outcome_p05`` … ``outcome_p95`` (the
+    quantiles of the realized annualized geometric return if the CMA were exactly
+    right), ``assumption_low`` and ``assumption_high`` (equity's assumption band,
+    null for the other classes), ``inflation_assumption``,
+    ``real_growth_assumption``, ``gap_note``, ``assumptions`` (the row's building
+    blocks and stated assumptions, JSON), then the lineage columns. Annual, decimal.
+
+    The method rule applies class by class: a method named serves its series;
+    else each class's one active challenger, else the benchmark (a note says for
+    which classes). The reverse-optimization cross-check is never a CMA and is not
+    served here. A class with no figure at an origin is named in the notes.
+    ``date`` (a month-end origin), ``start_date``..``end_date``, or neither (the
+    latest); ``as_of``: nothing after it (ADR 0040 §5)."""
+    import pyarrow as pa
+
+    rule = _provenance_rule(provenance)
+    day, start, end, as_of_day = _window_args(
+        date, start_date, end_date, as_of, "forecast_cma"
+    )
+    horizons = _cma_horizons(horizon)
+    wanted = _list(classes)
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        m = _cma_model(cur, model, "forecast_cma")
+        where = f"{m['name']}@{m['version']}"
+        by_role, notes = _cma_series(m)
+        cur.execute(_CLASSES_SQL)
+        known = {r["code"]: r for r in cur.fetchall()}
+        if wanted:
+            unknown = [c for c in wanted if c not in known]
+            if unknown:
+                raise DataSourceError(
+                    f"unknown asset class {unknown[0]!r} "
+                    f"({_nearest(unknown[0], sorted(known), 'asset class')})"
+                )
+        origins, more = _origins(
+            cur,
+            model_id=m["model_id"],
+            what=where,
+            day=day,
+            start=start,
+            end=end,
+            as_of=as_of_day,
+            rule=rule,
+        )
+        notes += more
+        codes = sorted({s["series_code"] for v in by_role.values() for s in v})
+        cur.execute(
+            _CMA_SQL,
+            {
+                "model_id": m["model_id"],
+                "origins": sorted(origins),
+                "series": codes,
+                "horizons": horizons,
+                "classes": wanted,
+            },
+        )
+        found = cur.fetchall()
+    if not found:
+        raise DataSourceError(
+            f"{where} has no CMA "
+            + ("of " + ", ".join(codes) + " " if codes else "")
+            + f"at the origins read ({min(origins)} to {max(origins)})"
+            + (" for " + ", ".join(wanted) if wanted else "")
+            + ": every class was refused there, or the series is another's "
+            "(name a method with --model NAME@VERSION:METHOD)"
+        )
+    chosen, more = _cma_choose(by_role, found, where)
+    notes += more
+    wide: dict[tuple, dict] = {}
+    for r in found:
+        if chosen.get(r["asset_class_code"]) != r["series_code"]:
+            continue
+        key = (r["origin_date"], r["asset_class_code"], r["horizon_sessions"])
+        row = wide.get(key)
+        if row is None:
+            doc = r["assumptions"] if isinstance(r["assumptions"], dict) else {}
+            cls = known.get(r["asset_class_code"], {})
+            run, prov = origins[r["origin_date"]]
+            row = wide[key] = {
+                "class_code": r["asset_class_code"],
+                "class_name": cls.get("name"),
+                "origin_date": r["origin_date"],
+                "horizon_years": r["horizon_sessions"] // ANNUAL_SESSIONS,
+                "horizon_sessions": r["horizon_sessions"],
+                "series_code": r["series_code"],
+                **{stat: None for stat in CMA_STATISTICS},
+                "inflation_assumption": _assumption(doc, "inflation"),
+                "real_growth_assumption": _assumption(doc, "real_growth"),
+                "gap_note": r["gap_note"] or None,
+                "assumptions": _json_text(doc),
+                "run_id": r["run_id"],
+                "model_name": m["name"],
+                "model_version": m["version"],
+                "config_hash": m["config_hash"],
+                "method": next(
+                    s["method"]
+                    for s in m["series"]
+                    if s["series_code"] == r["series_code"]
+                ),
+                "provenance": r["provenance"],
+            }
+            if (run, prov) != (r["run_id"], r["provenance"]):
+                raise DataSourceError(
+                    f"{where} on {r['origin_date']}: the CMA row's run {r['run_id']} is "
+                    f"not the designated {run}; reload the run (fafnir forecast load)"
+                )
+        row[r["statistic"]] = r["value"]
+    rows = sorted(
+        wide.values(),
+        key=lambda r: (r["origin_date"], r["class_code"], r["horizon_sessions"]),
+    )
+    asked = wanted or sorted(known)
+    for origin in sorted(origins):
+        served = {r["class_code"] for r in rows if r["origin_date"] == origin}
+        absent = [c for c in asked if c not in served]
+        if absent:
+            notes.append(f"no CMA on {origin} for " + ", ".join(absent))
+    columns = [
+        ("class_code", pa.string()),
+        ("class_name", pa.string()),
+        ("origin_date", pa.date32()),
+        ("horizon_years", pa.int32()),
+        ("horizon_sessions", pa.int32()),
+        ("series_code", pa.string()),
+        *((stat, pa.float64()) for stat in CMA_STATISTICS),
+        ("inflation_assumption", pa.float64()),
+        ("real_growth_assumption", pa.float64()),
+        ("gap_note", pa.string()),
+        ("assumptions", pa.string()),
+        *_lineage_columns(),
+    ]
+    return Panel(
+        _from_rows(columns, rows),
+        _provenance(
+            "forecast_cma",
+            m,
+            run_ids=[r["run_id"] for r in rows],
+            notes=notes,
+            args=_args(
+                model=model,
+                date=day,
+                start_date=start,
+                end_date=end,
+                horizon=horizons,
+                classes=wanted,
+                as_of=as_of_day,
+                provenance=rule,
+            ),
+            as_of=None if as_of_day is None else as_of_day.isoformat(),
+            as_of_rule=AS_OF_NOTE if as_of_day is not None else None,
+            provenance_rule=rule,
+            units="annual, decimal (0.06 is 6%)",
+        ),
+    )
+
+
+@_served
+def forecast_covariance(
+    *,
+    dsn: str,
+    model: Optional[str] = None,
+    date: Optional[str | date] = None,  # noqa: F811 - the flag's name
+    as_of: Optional[str | date] = None,
+    provenance: Optional[str] = None,
+    correlation: bool = False,
+    annualize: bool = False,
+) -> Panel:
+    """The asset-class covariance of a cma model version at one month-end origin
+    (``date``, else the latest on or before ``as_of``), unpacked: one row per
+    class, ``class_code`` then a column per class in the matrix's order, then the
+    lineage columns. Covariances of monthly log returns; ``annualize`` scales by
+    12; ``correlation`` gives the correlations instead (a correlation has no
+    unit, so the two are not taken together).
+
+    The method rule picks the series (``:lw``, the Ledoit-Wolf benchmark, or
+    ``:ewma``). ``n_months``, ``psd_min_eig`` and ``shrinkage`` are in the
+    provenance block, with the classes not in the matrix."""
+    import math
+
+    import pyarrow as pa
+
+    if correlation and annualize:
+        raise DataSourceError(
+            "forecast_covariance: a correlation has no unit to annualize; take "
+            "--correlation or --annualize"
+        )
+    rule = _provenance_rule(provenance)
+    day, _, _, as_of_day = _window_args(date, None, None, as_of, "forecast_covariance")
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        m = _cma_model(cur, model, "forecast_covariance")
+        where = f"{m['name']}@{m['version']}"
+        s, notes = _choose_series(m, target="covariance", level="asset_class")
+        origins, more = _origins(
+            cur,
+            model_id=m["model_id"],
+            what=where,
+            day=day,
+            start=None,
+            end=None,
+            as_of=as_of_day,
+            rule=rule,
+        )
+        notes += more
+        (origin,) = origins
+        cur.execute(
+            _COVARIANCE_SQL,
+            {"model_id": m["model_id"], "series_id": s["series_id"], "origin": origin},
+        )
+        found = cur.fetchone()
+        cur.execute(_CLASSES_SQL)
+        known = [r["code"] for r in cur.fetchall()]
+    if found is None:
+        raise DataSourceError(
+            f"{where} has no {s['series_code']} matrix on {origin}: too few classes "
+            "had the months it needs there, or the run refused it"
+        )
+    run, prov = origins[origin]
+    if found["run_id"] != run:
+        raise DataSourceError(
+            f"{where} on {origin}: the matrix's run {found['run_id']} is not the "
+            f"designated {run}; reload the run (fafnir forecast load)"
+        )
+    codes = list(found["class_codes"])
+    n = int(found["n_classes"])
+    packed = [float(v) for v in found["packed_upper"]]
+    if len(codes) != n or len(packed) != n * (n + 1) // 2:
+        raise DataSourceError(f"{where} on {origin}: the stored matrix is not whole")
+    matrix = [[0.0] * n for _ in range(n)]
+    k = 0
+    for i in range(n):
+        for j in range(i, n):
+            matrix[i][j] = matrix[j][i] = packed[k]
+            k += 1
+    if correlation:
+        sd = [math.sqrt(matrix[i][i]) for i in range(n)]
+        matrix = [[matrix[i][j] / (sd[i] * sd[j]) for j in range(n)] for i in range(n)]
+    elif annualize:
+        matrix = [[v * ANNUAL_MONTHS for v in row] for row in matrix]
+    absent = [c for c in known if c not in codes]
+    if absent:
+        notes.append("not in the matrix on " + f"{origin}: " + ", ".join(absent))
+    rows = [
+        {
+            "class_code": codes[i],
+            **{codes[j]: matrix[i][j] for j in range(n)},
+            "run_id": run,
+            "model_name": m["name"],
+            "model_version": m["version"],
+            "config_hash": m["config_hash"],
+            "method": s["method"],
+            "provenance": prov,
+        }
+        for i in range(n)
+    ]
+    columns = [
+        ("class_code", pa.string()),
+        *((c, pa.float64()) for c in codes),
+        *_lineage_columns(),
+    ]
+    unit = (
+        "correlation"
+        if correlation
+        else (
+            "annual covariance of log returns (monthly x 12)"
+            if annualize
+            else "monthly covariance of log returns"
+        )
+    )
+    return Panel(
+        _from_rows(columns, rows),
+        _provenance(
+            "forecast_covariance",
+            m,
+            run_ids=[run],
+            notes=notes,
+            args=_args(
+                model=model,
+                date=day,
+                as_of=as_of_day,
+                provenance=rule,
+                correlation=bool(correlation),
+                annualize=bool(annualize),
+            ),
+            origin_date=origin.isoformat(),
+            series_code=s["series_code"],
+            n_classes=n,
+            n_months=found["n_months"],
+            shrinkage=found["shrinkage"],
+            psd_min_eig=found["psd_min_eig"],
+            units=unit,
+            as_of=None if as_of_day is None else as_of_day.isoformat(),
+            provenance_rule=rule,
+        ),
+    )
+
+
 READS = {
     "models": forecast_models,
     "series": forecast_series,
@@ -2304,4 +2789,6 @@ READS = {
     "var": forecast_var,
     "accuracy": forecast_accuracy,
     "diagnostics": forecast_diagnostics,
+    "cma": forecast_cma,
+    "covariance": forecast_covariance,
 }
