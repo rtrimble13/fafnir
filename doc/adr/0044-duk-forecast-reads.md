@@ -11,6 +11,17 @@
   cross-check is never served as a CMA (migration 0068). `covariance` reads one
   month-end; the method rule picks `lw` or `ewma`. `returns` waits on norn's
   `us_ret_v1`.
+- Status note (2026-12-18, fafnir 3.72.0): `--run RUN_ID` built for `realized`,
+  `vol`, `var`, `cma` and `covariance`. A pinned read opens the run's own files
+  through `mart.v_forecast_run_partition` (migration 0071), current or not, and
+  refuses a removed one with its date. The small tables hold the designated run's
+  rows only (ADR 0040 §4), so `cma`, `covariance` and the class and aggregate
+  volatility read a pinned run at the origins it is still designated for, and
+  refuse otherwise, saying why (a research run is never designated). `vol
+  --aggregate|--class` (or `--level`) serves a cma version's stored long horizons
+  (756, 1,260 and 2,520 sessions at month-ends) by the same class-by-class method
+  rule as `cma`; their daily volatility waits on a run that writes
+  `aggregate_state`.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (f), Q10 and Q2)

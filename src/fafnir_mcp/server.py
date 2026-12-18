@@ -580,6 +580,7 @@ def build_server(
         provenance: Optional[str] = None,
         simple: bool = False,
         annualize: bool = False,
+        run_id: Optional[str] = None,
         limit: Optional[int] = None,
     ) -> dict:
         """The realized set, outside any model version: per security and origin,
@@ -589,12 +590,13 @@ def build_server(
         targets forecasts are scored against, per horizon in sessions, pending
         ones as pending with their reason (date or start_date..end_date
         required; as_of keeps those matured by then). symbols narrow a date's
-        cross-section."""
+        cross-section. run_id: that run's rows only (a realized-set run, or a
+        score run's targets)."""
         return T.forecast_realized(
             dsn=dsn, symbols=symbols, date=date, start_date=start_date,
             end_date=end_date, series=series, targets=targets, horizon=horizon,
             as_of=as_of, provenance=provenance, simple=simple, annualize=annualize,
-            limit=limit,
+            run_id=run_id, limit=limit,
         )  # fmt: skip
 
     @server.tool()
@@ -608,19 +610,26 @@ def build_server(
         horizon: Optional[list[int]] = None,
         as_of: Optional[str] = None,
         provenance: Optional[str] = None,
+        level: Optional[str] = None,
+        entities: Optional[list[str]] = None,
+        run_id: Optional[str] = None,
         limit: Optional[int] = None,
     ) -> dict:
-        """Security volatility forecasts per origin and horizon in sessions
+        """Volatility forecasts per origin and horizon in sessions
         (default 1, 21, 63, 252): variance of the log total return over the
         horizon, volatility, volatility_ann (sqrt(252/h x variance)), source
         (stored or derived from the row's own fit), blend_weight above 63
         sessions. date: one origin; start_date..end_date: a range (name
         symbols); neither: the latest; as_of: nothing after it. model is
         NAME[@VERSION][:METHOD] (default the production version's active
-        challenger, else its benchmark, said in the notes)."""
+        challenger, else its benchmark, said in the notes). level aggregate or
+        asset_class (entities names the codes, e.g. us_market, us_equity): a cma
+        model's stored month-end horizons 756, 1260 and 2520 (model us_cma_v1).
+        run_id: that run's own rows, not the designated ones."""
         return T.forecast_vol(
             dsn=dsn, symbols=symbols, model=model, date=date, start_date=start_date,
             end_date=end_date, horizon=horizon, as_of=as_of, provenance=provenance,
+            level=level or "security", entities=entities, run_id=run_id,
             limit=limit,
         )  # fmt: skip
 
@@ -636,6 +645,7 @@ def build_server(
         confidence: Optional[list[float]] = None,
         as_of: Optional[str] = None,
         provenance: Optional[str] = None,
+        run_id: Optional[str] = None,
         limit: Optional[int] = None,
     ) -> dict:
         """Value at risk and expected shortfall at 1 and 10 sessions, 95% and 99%:
@@ -646,7 +656,7 @@ def build_server(
         return T.forecast_var(
             dsn=dsn, symbols=symbols, model=model, date=date, start_date=start_date,
             end_date=end_date, horizon=horizon, confidence=confidence, as_of=as_of,
-            provenance=provenance, limit=limit,
+            provenance=provenance, run_id=run_id, limit=limit,
         )  # fmt: skip
 
     @server.tool()
@@ -686,6 +696,7 @@ def build_server(
         classes: Optional[list[str]] = None,
         as_of: Optional[str] = None,
         provenance: Optional[str] = None,
+        run_id: Optional[str] = None,
     ) -> dict:
         """Capital market assumptions of a cma model version (model
         NAME[@VERSION][:METHOD], e.g. us_cma_v1): per asset class, month-end
@@ -697,7 +708,7 @@ def build_server(
         return T.forecast_cma(
             dsn=dsn, model=model, date=date, start_date=start_date,
             end_date=end_date, horizon=horizon, classes=classes, as_of=as_of,
-            provenance=provenance,
+            provenance=provenance, run_id=run_id,
         )  # fmt: skip
 
     @server.tool()
@@ -709,6 +720,7 @@ def build_server(
         provenance: Optional[str] = None,
         correlation: bool = False,
         annualize: bool = False,
+        run_id: Optional[str] = None,
     ) -> dict:
         """The asset-class covariance of a cma model version at one month-end
         (date, else the latest on or before as_of): a row per class, a column per
@@ -716,7 +728,7 @@ def build_server(
         correlation. :lw (the benchmark) or :ewma picks the method."""
         return T.forecast_covariance(
             dsn=dsn, model=model, date=date, as_of=as_of, provenance=provenance,
-            correlation=correlation, annualize=annualize,
+            correlation=correlation, annualize=annualize, run_id=run_id,
         )  # fmt: skip
 
     @server.tool()

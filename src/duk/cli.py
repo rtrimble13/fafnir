@@ -4780,6 +4780,13 @@ _AS_OF_OPTION = click.option(
     "axis: not what fafnir held on D, and not stable for backfilled origins (pin "
     "--run)",
 )
+_RUN_OPTION = click.option(
+    "--run",
+    "run_id",
+    metavar="RUN_ID",
+    help="That run's own rows, not the designated ones: a read reproduced exactly "
+    "while its files are retained (`duk forecast runs` lists the runs)",
+)
 
 
 @main.group()
@@ -4897,8 +4904,8 @@ def _forecast_securities(ctx, symbols, symbols_file):
 
 
 def _forecast_value_options(func):
-    """SYMBOLs, --symbols-file, --date, -s/-e, --as-of and --provenance: the
-    value reads'."""
+    """SYMBOLs, --symbols-file, --date, -s/-e, --as-of, --provenance and --run:
+    the value reads'."""
     options = [
         click.argument("symbols", metavar="[SYMBOL]...", nargs=-1),
         click.option(
@@ -4913,6 +4920,7 @@ def _forecast_value_options(func):
         click.option("-e", "--end-date", metavar="YYYY-MM-DD", help="Last origin"),
         _AS_OF_OPTION,
         _PROVENANCE_OPTION,
+        _RUN_OPTION,
     ]
     for option in reversed(options):
         func = option(func)
@@ -4946,8 +4954,8 @@ def _range_needs_symbols(ids, day, start_date, end_date):
 @click.pass_context
 def forecast_realized_cmd(
     ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
-    symbols, symbols_file, day, start_date, end_date, as_of, provenance, series,
-    targets, horizon, simple, annualize,
+    symbols, symbols_file, day, start_date, end_date, as_of, provenance, run_id,
+    series, targets, horizon, simple, annualize,
 ):  # fmt: skip
     """
     The realized set: trailing returns and realized variances, or with
@@ -4975,7 +4983,7 @@ def forecast_realized_cmd(
         ctx, "realized", verbose, security_ids=ids, date=day, start_date=start_date,
         end_date=end_date, series=list(series) or None, targets=targets,
         horizon=list(horizon) or None, as_of=as_of, provenance=provenance,
-        simple=simple, annualize=annualize,
+        simple=simple, annualize=annualize, run_id=run_id,
     )  # fmt: skip
     columns = (
         ["symbol", "origin_date", "horizon_sessions", "matured_on",
@@ -5005,17 +5013,24 @@ def forecast_realized_cmd(
 @click.option(
     "--level",
     type=click.Choice(["security", "aggregate", "asset_class"]),
-    default="security",
-    show_default=True,
+    help="security (the default), aggregate or asset_class: every aggregate or "
+    "class, unless --aggregate or --class names them",
+)
+@click.option(
+    "--aggregate", "aggregates", multiple=True, help="Aggregate code(s): us_market"
+)
+@click.option(
+    "--class", "classes", multiple=True, help="Asset class code(s): us_equity"
 )
 @click.pass_context
 def forecast_vol_cmd(
     ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
-    symbols, symbols_file, day, start_date, end_date, as_of, provenance, horizon,
-    annualize, level,
+    symbols, symbols_file, day, start_date, end_date, as_of, provenance, run_id,
+    horizon, annualize, level, aggregates, classes,
 ):  # fmt: skip
     """
-    Volatility forecasts per security, origin and horizon.
+    Volatility forecasts per security, aggregate or asset class, origin and
+    horizon.
 
     variance is of the log total return, cumulative over the horizon's sessions;
     volatility its square root; volatility_ann sqrt(252/h x variance). source
@@ -5024,25 +5039,53 @@ def forecast_vol_cmd(
     sessions are capped and blended, with blend_weight. A horizon the series
     cannot serve at the origins read is refused, naming those it can.
 
+    Aggregates and asset classes (--aggregate, --class, or --level for all of
+    them) are a cma model's stored long horizons, 756, 1260 and 2520 sessions at
+    month-ends (--model us_cma_v1), by the method rule class by class.
+
     \b
     Examples:
       duk forecast vol AAPL MSFT --as-of 2026-11-30 --horizon 21 --csv
       duk forecast vol AAPL --date 2026-11-30 --horizon 252 --annualize --table
       duk forecast vol --date 2026-11-30 --model us_vol_v1:gjr_skewt -o vol.csv
+      duk forecast vol --model us_cma_v1 --class us_equity --horizon 2520 --annualize
+      duk forecast vol AAPL --date 2026-11-30 --run RUN_ID
     """
     console = output_format(ctx, output_table, output_csv, output_json)
-    ids = _forecast_securities(ctx, symbols, symbols_file)
-    _range_needs_symbols(ids, day, start_date, end_date)
-    panel, logger = _forecast_read(
-        ctx, "vol", verbose, model=model, security_ids=ids, date=day,
-        start_date=start_date, end_date=end_date, horizon=list(horizon) or None,
-        as_of=as_of, provenance=provenance, level=level,
-    )  # fmt: skip
+    if aggregates and classes:
+        raise click.UsageError("--aggregate or --class: not both")
+    named = "aggregate" if aggregates else ("asset_class" if classes else None)
+    if named and level and level != named:
+        raise click.UsageError(f"--level {level} with --{named.split('_')[-1]}")
+    level = named or level or "security"
+    if level != "security":
+        if symbols or symbols_file:
+            raise click.UsageError(
+                f"--level {level} reads aggregates or classes, not SYMBOLs"
+            )
+        panel, logger = _forecast_read(
+            ctx, "vol", verbose, model=model, level=level,
+            entities=list(aggregates or classes) or None, date=day,
+            start_date=start_date, end_date=end_date,
+            horizon=list(horizon) or None, as_of=as_of, provenance=provenance,
+            run_id=run_id,
+        )  # fmt: skip
+        columns = ["entity_code", "origin_date", "series_code", "horizon_sessions",
+                   "volatility_ann" if annualize else "volatility", "blend_weight",
+                   "provenance"]  # fmt: skip
+    else:
+        ids = _forecast_securities(ctx, symbols, symbols_file)
+        _range_needs_symbols(ids, day, start_date, end_date)
+        panel, logger = _forecast_read(
+            ctx, "vol", verbose, model=model, security_ids=ids, date=day,
+            start_date=start_date, end_date=end_date, horizon=list(horizon) or None,
+            as_of=as_of, provenance=provenance, level=level, run_id=run_id,
+        )  # fmt: skip
+        columns = ["symbol", "origin_date", "series_code", "horizon_sessions",
+                   "volatility_ann" if annualize else "volatility", "source",
+                   "blend_weight", "training_end", "provenance"]  # fmt: skip
     _emit_forecast(
-        ctx, panel, logger, "vol", "Volatility forecasts",
-        ["symbol", "origin_date", "series_code", "horizon_sessions",
-         "volatility_ann" if annualize else "volatility", "source", "blend_weight",
-         "training_end", "provenance"],
+        ctx, panel, logger, "vol", "Volatility forecasts", columns,
         console=console, output=output, quiet=quiet,
     )  # fmt: skip
 
@@ -5055,8 +5098,8 @@ def forecast_vol_cmd(
 @click.pass_context
 def forecast_var_cmd(
     ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
-    symbols, symbols_file, day, start_date, end_date, as_of, provenance, horizon,
-    confidence,
+    symbols, symbols_file, day, start_date, end_date, as_of, provenance, run_id,
+    horizon, confidence,
 ):  # fmt: skip
     """
     Value at risk and expected shortfall per security, origin and horizon.
@@ -5079,6 +5122,7 @@ def forecast_var_cmd(
         ctx, "var", verbose, model=model, security_ids=ids, date=day,
         start_date=start_date, end_date=end_date, horizon=list(horizon) or None,
         confidence=list(confidence) or None, as_of=as_of, provenance=provenance,
+        run_id=run_id,
     )  # fmt: skip
     _emit_forecast(
         ctx, panel, logger, "var", "Value at risk",
@@ -5198,12 +5242,13 @@ def forecast_diagnostics_cmd(
 @click.option(
     "--provenance", type=click.Choice(["live", "backfilled", "any"]), default="any"
 )
+@_RUN_OPTION
 @click.option("--horizon", multiple=True, help="3y, 5y and/or 10y (default all)")
 @click.option("--class", "classes", multiple=True, help="Asset class code(s)")
 @click.pass_context
 def forecast_cma_cmd(
     ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
-    day, start_date, end_date, as_of, provenance, horizon, classes,
+    day, start_date, end_date, as_of, provenance, run_id, horizon, classes,
 ):  # fmt: skip
     """
     Capital market assumptions per asset class, origin and horizon.
@@ -5227,6 +5272,7 @@ def forecast_cma_cmd(
         ctx, "cma", verbose, model=model, date=day, start_date=start_date,
         end_date=end_date, horizon=list(horizon) or None,
         classes=list(classes) or None, as_of=as_of, provenance=provenance,
+        run_id=run_id,
     )  # fmt: skip
     _emit_forecast(
         ctx, panel, logger, "cma", "Capital market assumptions",
@@ -5244,12 +5290,13 @@ def forecast_cma_cmd(
 @click.option(
     "--provenance", type=click.Choice(["live", "backfilled", "any"]), default="any"
 )
+@_RUN_OPTION
 @click.option("--correlation", is_flag=True, help="Correlations, not covariances")
 @click.option("--annualize", is_flag=True, help="Scale the monthly covariance by 12")
 @click.pass_context
 def forecast_covariance_cmd(
     ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
-    day, as_of, provenance, correlation, annualize,
+    day, as_of, provenance, run_id, correlation, annualize,
 ):  # fmt: skip
     """
     The asset-class covariance at one month-end, unpacked.
@@ -5271,6 +5318,7 @@ def forecast_covariance_cmd(
     panel, logger = _forecast_read(
         ctx, "covariance", verbose, model=model, date=day, as_of=as_of,
         provenance=provenance, correlation=correlation, annualize=annualize,
+        run_id=run_id,
     )  # fmt: skip
     columns = [c for c in panel.table.column_names if c not in (
         "run_id", "model_name", "model_version", "config_hash", "method",
