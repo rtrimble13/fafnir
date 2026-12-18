@@ -223,6 +223,7 @@ FORECAST_VIEWS = (
     "run",
     "designated_run",
     "partition",
+    "run_partition",
     "param",
     "aggregate_state",
     "aggregate_forecast",
