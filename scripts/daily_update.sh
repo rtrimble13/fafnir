@@ -254,6 +254,13 @@ echo "==> Economic indicators (FRED)"
 upkeep fafnir indicators calendar --start "$(date -u -d '35 days ago' +%F)" \
     --end "$(date -u -d '400 days' +%F)"
 upkeep fafnir ingest indicators
+# The composites (ADR 0033 §5, EI-13): each one as of every date on which a member
+# gained a vintage since its last computation, from the vintages available before
+# that date, so the night's new vintages reach them before fafnir-regime reads the
+# coincident one. Incremental: a few seconds on a night. Upkeep, like the load before
+# it: a failed update leaves the composites a night older, and the next night
+# computes the dates it missed. With no composite registered it does nothing.
+upkeep fafnir indicators composite update
 
 # Industry classification from SEC EDGAR filing headers (ADR 0028): the day's
 # index, and the header of each new filing by a known CIK that its quarter does

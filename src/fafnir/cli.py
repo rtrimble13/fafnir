@@ -14558,8 +14558,12 @@ def indicators_composite_update(ctx, codes, as_of, dry_run, fmt):
     from the vintages available before it, stored as the months whose value or
     members present changed. The first run computes the whole history. A
     composite the inventory lists and the registry does not is refused: measure
-    it, set its bounds and sync it first. Exits 0.
+    it, set its bounds and sync it first. With no composite registered and none
+    named there is nothing to compute: it says so and exits 0, because the nightly
+    step runs before the first sync. Exits 0.
     """
+    import json
+
     from fafnir.indicators import composite as cm
     from fafnir.indicators import composite_run as cr
     from fafnir.ingest.runlog import RunLog
@@ -14570,7 +14574,15 @@ def indicators_composite_update(ctx, codes, as_of, dry_run, fmt):
     with Database(dsn) as database, Database(dsn) as reader:
         targets = _composite_targets(database, codes)
         if not targets:
-            raise click.ClickException("No composite is registered.")
+            # Only when none was named: _composite_targets refuses a named composite
+            # that is not registered.
+            if fmt == "json":
+                click.echo(
+                    json.dumps({"command": "composite update", "composites": []})
+                )
+            else:
+                click.echo("No composite is registered: nothing to compute.")
+            return
         try:
             if dry_run:
                 for t in targets:

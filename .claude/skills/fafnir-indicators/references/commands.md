@@ -46,6 +46,9 @@ Give it to the operator on one line, with the output file names. Read the files 
 - `ingest indicators`: 0 every series loaded; 1 a series failed; 75 every failure was
   the source being unreachable (FRED down: the next night retries).
 - `indicators calendar`: 1 if a release failed.
+- `indicators composite update`: 0 when it stored, or found nothing to compute (no
+  composite registered, or no new vintage); 1 when a composite was refused (a
+  membership change, an unregistered composite named with `--composite`).
 - `indicators sync`: 0 when the registry matches the file afterwards; 1 when anything
   was refused or is registered but not in the file; 2 on a usage error.
 - `indicators replay`: 0 when every series matches.
@@ -55,11 +58,13 @@ Give it to the operator on one line, with the output file names. Read the files 
 
 ## Re-running a night
 
-The nightly's indicator steps (EI-9, `scripts/daily_update.sh` after `ingest rates`):
+The nightly's indicator steps (EI-9, `scripts/daily_update.sh` after `ingest rates`;
+the composite update since 3.69.0, a no-op until a composite is registered):
 
 ```bash
 fafnir indicators calendar --start <35 days ago> --end <400 days ahead>   # UTC dates
 fafnir ingest indicators                                                  # every active series
+fafnir indicators composite update                                        # the composites (3.69.0)
 ```
 
 Neither can stop the night. A failed series reloads the next night from its

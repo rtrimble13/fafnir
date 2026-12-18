@@ -140,10 +140,10 @@ def test_a_derived_series_needs_bounds_but_no_lag_rule():
 
 
 def test_the_real_inventory_adds_the_core_and_refuses_the_rest():
-    """What a sync into an empty registry does (#335, #343, #344): add the 31 core
-    series, which carry their measured lag rules and bounds, and refuse the other
-    15 entries: the 12 extended series lack a lag rule and bounds, the 3
-    composites lack bounds until EI-13. Nothing is defaulted."""
+    """What a sync into an empty registry does (#335, #343, #344, #347): add the 31
+    core series, which carry their measured lag rules and bounds, and the 3
+    composites, which carry their measured bounds (2026-12-18); refuse the 12
+    extended series, which lack a lag rule and bounds. Nothing is defaulted."""
     inventory = inv.load(inv.find_inventory())
     plan = reg.plan_sync(inventory, reg.State(series={}))
     core = {
@@ -152,15 +152,14 @@ def test_the_real_inventory_adds_the_core_and_refuses_the_rest():
         if s.tier == "core" and not s.is_composite
     }
     assert len(core) == 31
-    assert {c.code for c in plan.changes} == core
+    assert {c.code for c in plan.changes} == core | set(inventory.composites)
     assert all(c.action == "add" for c in plan.changes)
-    assert len(plan.refusals) == 15
+    assert len(plan.refusals) == 12
     reasons = {r.code: r.reasons[0] for r in plan.refusals}
-    assert not core & set(reasons)
+    assert not (core | set(inventory.composites)) & set(reasons)
     extended = [c for c, s in inventory.series.items() if s.tier == "extended"]
     assert len(extended) == 12
     assert all("no lag_rule_days, no bounds" in reasons[c] for c in extended)
-    assert all(": no bounds (" in reasons[c] for c in inventory.composites)
 
 
 # -- idempotence and updates ----------------------------------------------

@@ -104,11 +104,16 @@ def test_the_real_inventory_parses_to_the_approved_counts():
     assert len([s for s in entries if s.tier == "extended"]) == 12
     assert len([s for s in entries if s.is_derived and not s.is_composite]) == 4
     # Since 2026-12-12 every core series carries its measured lines (#414 for the
-    # EI-8 pilot, then the full core load, #344); the composites (EI-13) and the
-    # extended tier do not, and nothing they leave unset is filled in by the parser.
+    # EI-8 pilot, then the full core load, #344), and since 2026-12-18 the composites
+    # their measured bounds (EI-13, #347; a composite has no lag rule). The extended
+    # tier does not, and nothing it leaves unset is filled in by the parser.
+    composites = [s for s in entries if s.is_composite]
+    assert len(composites) == 3
+    assert all(s.bound_low is not None and s.lag_rule_days is None for s in composites)
     rest = [s for s in entries if s.tier != "core" or s.is_composite]
     assert len(rest) == 15
-    assert all(s.lag_rule_days is None and s.bound_low is None for s in rest)
+    assert all(s.lag_rule_days is None for s in rest)
+    assert all(s.bound_low is None for s in rest if not s.is_composite)
     assert all(s.release is None for s in rest)
     # Units are the source's to state (the loader records them): the file states
     # them for the series fafnir derives and, as measure-lags read them, the core.

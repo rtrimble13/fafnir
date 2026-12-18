@@ -3,9 +3,13 @@
 # Status: approved at Gate B, 2026-12-06 (Operation Fafnir: Economic Indicators). Not yet synced.
 # 2026-12-12: every core series carries its measured lines (measure-lags on the host,
 # 2026-12-11, with #413's rule; derived bounds set by hand), the six EI-8 pilot series
-# first (#414), the rest for the full core load (#344). The three composites wait for
-# EI-13 (#347) and the extended tier for the add-series workflow, so `sync` refuses
-# those 15 and exits 1.
+# first (#414), the rest for the full core load (#344). The extended tier waits for the
+# add-series workflow, so `sync` refuses those 12 and exits 1.
+# 2026-12-18: the three composites carry the bounds `fafnir indicators composite
+# measure` proposed on the host (EI-13 #347, first run; doc/operations.md). The highest
+# values are as of dates before a composite's history reached 2016: until then it is
+# held at 100 on its first month, not on the base year, so the coincident composite
+# (INDPRO alone from 1919) reaches about 1,280 on that base.
 # Decided at Gate A (doc/plans/indicators-decision-brief.md#gate-a-decisions):
 # 27 core panel series (4 derived by fafnir), 2 labels, 3 inputs, 3 composites; 12 extended.
 # Since 2026-12-09, 26 core panel series: the owner dropped BAA10Y on its licence reading
@@ -41,6 +45,7 @@ title = "fafnir leading composite (Conference Board style; not the Conference Bo
 derivation = "cb_style_v1"
 base_year = 2016
 min_member_share = 0.5
+bounds = ["70", "120"]  # measured 2026-12-18: values 86.7519 .. 108.8644 over 24,712 as-of dates from 1932-04-04, widened by half the range
 
 [[composite]]
 code = "EI_COINCIDENT"
@@ -48,6 +53,7 @@ title = "fafnir coincident composite (Conference Board style; not the Conference
 derivation = "cb_style_v1"
 base_year = 2016
 min_member_share = 0.5
+bounds = ["0", "2000"]  # measured 2026-12-18: values 7.8089 .. 1278.6438 over 3,522 as-of dates from 1919-04-19, widened by half the range
 
 [[composite]]
 code = "EI_LAGGING"
@@ -55,6 +61,7 @@ title = "fafnir lagging composite (Conference Board style; not the Conference Bo
 derivation = "cb_style_v1"
 base_year = 2016
 min_member_share = 0.5
+bounds = ["0", "600"]  # measured 2026-12-18: values 27.3514 .. 390.2218 over 6,469 as-of dates from 1943-04-19, widened by half the range
 
 [[series]]
 code = "AWHMAN"
