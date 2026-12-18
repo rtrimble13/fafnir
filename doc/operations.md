@@ -4096,7 +4096,7 @@ beside the store's:
 | Setting | Meaning |
 |---|---|
 | `nightly_models` | The model names computed, each one's production version (`us_vol_v1`, `us_ret_v1`, `us_cma_v1`); a name with no production version is skipped, and said |
-| `norn_bin` | The `norn` executable (`/mnt/fafnir-data/norn/.venv/bin/norn`) |
+| `norn_bin` | The `norn` executable (`/opt/norn/.venv/bin/norn`) |
 | `norn_dsn` | The connection `norn` reads through, `norn_app`, a `fafnir_app` member; `FAFNIR_NORN_DSN` wins |
 | `norn_workers` | norn's worker processes, at most the host's cores (4) |
 | `norn_diagnostics` | A diagnostics thresholds file for `norn score` and `norn diagnose`, if not norn's |
@@ -4197,7 +4197,7 @@ nightly continues where it ends. Not between 22:00 and 01:00 ET nor 03:45 and
 05:30 ET, and never while a `fu backfill` runs: both take the same lock.
 
 ```bash
-N=/mnt/fafnir-data/norn/.venv/bin/norn
+N=/opt/norn/.venv/bin/norn
 flock -n /var/log/fafnir/backfill.lock \
   sudo -u fafnir $N --format json backfill --model us_vol_v1@1 --from 2025-01-02 \
     --to 2025-12-31 --chunk year --dsn "$FAFNIR_NORN_DSN" \

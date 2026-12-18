@@ -217,26 +217,29 @@ The nightly forecast step runs `norn`, a separate release (rtrimble13/norn), in 
 same shape as fu: a checkout of the released tag owned by `fafnir`, with its own
 virtual environment and an editable install, so every manifest records the commit
 norn ran (a checkout with uncommitted changes is refused for a daily or backfill
-run). It lives on the data volume, `/mnt/fafnir-data/norn`, not the root disk
-(ADR 0043 §1, #331); `[forecast] norn_bin` defaults to its `.venv/bin/norn`.
+run). It lives at `/opt/norn`, beside fafnir and fu; `[forecast] norn_bin` defaults
+to its `.venv/bin/norn`. Its state, working files, artifacts and outputs are on the
+data volume (`/mnt/fafnir-data/norn-state`, `norn-work`, `forecast`,
+`forecast-artifacts`, `forecast-dq`), never the root disk (ADR 0043 §1 and §7, as
+amended 2026-12-18: the owner kept the checkout at `/opt/norn`).
 
 ```bash
 # once
-sudo install -d -o fafnir -g fafnir /mnt/fafnir-data/norn
-sudo -u fafnir -H git clone https://github.com/rtrimble13/norn /mnt/fafnir-data/norn
-sudo -u fafnir -H env PREFIX=/mnt/fafnir-data/norn/.venv LINK_DIR= \
-    /mnt/fafnir-data/norn/scripts/install.sh
+sudo install -d -o fafnir -g fafnir -m 0750 /opt/norn
+sudo -u fafnir -H git clone https://github.com/rtrimble13/norn /opt/norn
+sudo -u fafnir -H env PREFIX=/opt/norn/.venv LINK_DIR= \
+    /opt/norn/scripts/install.sh
 
 # each release
-sudo -u fafnir -H git -C /mnt/fafnir-data/norn fetch --tags
-sudo -u fafnir -H git -C /mnt/fafnir-data/norn checkout vX.Y.Z
-sudo -u fafnir -H env PREFIX=/mnt/fafnir-data/norn/.venv LINK_DIR= \
-    /mnt/fafnir-data/norn/scripts/install.sh
-sudo -u fafnir -H /mnt/fafnir-data/norn/.venv/bin/norn --version
+sudo -u fafnir -H git -C /opt/norn fetch --tags
+sudo -u fafnir -H git -C /opt/norn checkout vX.Y.Z
+sudo -u fafnir -H env PREFIX=/opt/norn/.venv LINK_DIR= \
+    /opt/norn/scripts/install.sh
+sudo -u fafnir -H /opt/norn/.venv/bin/norn --version
 ```
 
 norn reads the warehouse through `duk`, from the fafnir installed in its environment,
-so `/mnt/fafnir-data/norn/.venv/bin/pip install -e /opt/fafnir` follows every fafnir
+so `/opt/norn/.venv/bin/pip install -e /opt/fafnir` follows every fafnir
 upgrade. It connects as `norn_app` (`[forecast] norn_dsn`, or `FAFNIR_NORN_DSN` in
 `/etc/fafnir/fafnir.env`), a read-only member of `fafnir_app`.
 
@@ -245,7 +248,7 @@ release that changes any output is a new model version (norn ADR 0008), and the
 nightly refuses to compute when the two differ (`norn_config_mismatch`, exit 3):
 
 ```bash
-N=/mnt/fafnir-data/norn/.venv/bin/norn
+N=/opt/norn/.venv/bin/norn
 sudo -u fafnir -H $N --format json registry export --model us_vol_v1@1 --out /tmp/r.json \
     | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["model"], d["config_hash"])'
 sudo -u fafnir -H /opt/fafnir/.venv/bin/duk forecast models --status production

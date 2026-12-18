@@ -1,6 +1,6 @@
 # Commands, and who runs them
 
-`F=/opt/fafnir/.venv/bin/fafnir`, `N=/mnt/fafnir-data/norn/.venv/bin/norn`, each as
+`F=/opt/fafnir/.venv/bin/fafnir`, `N=/opt/norn/.venv/bin/norn`, each as
 `sudo -u fafnir …` (the sudo rule names the absolute path; fafnir-dba, "Check the
 environment"). norn connects as `norn_app` (`$FAFNIR_NORN_DSN`).
 
