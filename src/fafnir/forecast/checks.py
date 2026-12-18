@@ -18,15 +18,16 @@ many rows broke it and the first of them, never one per row.
   training_end ≤ refit_date``; and for every state row, its refit ≤ the origin and
   that refit's ``training_end ≤`` the origin (ADR 0040 §1).
 - ``forecast_term_structure``: stored horizon variances non-decreasing in h; for
-  CMAs, ``band_low ≤ exp_return_geo ≤ band_high`` and ``exp_return_arith ≥
-  exp_return_geo``.
-- ``forecast_covariance_psd``: every asset-class covariance positive
+  CMAs, the outcome quantiles increasing around ``exp_return_geo``, equity's
+  assumption band holding it, and ``exp_return_arith ≥ exp_return_geo``; for the
+  reverse-optimization cross-check, a class in the matrix exactly when it has a
+  weight and an implied return, weights in [0, 1] and δ > 0.
+- ``forecast_covariance_psd``: every asset-class covariance whole (its cells the
+  packed upper triangle of its classes, their figures one per matrix) and positive
   semi-definite, recomputed here: smallest eigenvalue ≥ −1e-12 × trace.
 - ``forecast_ewma_floor``: within the run, each EWMA variance ≥ λ × the previous
   session's.
 
-The CMA and covariance checks are written and tested now; they run on a load once
-the small tables are loaded (``fafnir.forecast.artifact.NOT_LOADED_YET``).
 :data:`NOT_CHECKED` says what is left unverified, and every load reports it.
 
 Copied in spirit from :mod:`fafnir.factor.checks`, not imported (ADR 0039 §6).
@@ -78,9 +79,10 @@ NOT_CHECKED = {
         "counts.refused and counts.pending: a refused value is not a row, so the "
         "files cannot show it; they are stored with the run as norn states them"
     ),
-    "small tables": (
-        "the CMA bands and the covariance check run once the small tables load "
-        "(the security-level files, targets, accuracy and diagnostics load now)"
+    "forecast_manifest_rows (small tables)": (
+        "a run with no security-level file (a CMA model's) has its counts.universe, "
+        "the classes present per origin, stored as norn states it: a present class "
+        "may be refused every figure, so the files cannot show it"
     ),
 }
 
@@ -223,6 +225,7 @@ def check_variance_positive(frame, *, path: str) -> list[Condition]:
                                 part,
                                 (
                                     "security_id",
+                                    "entity_code",
                                     "origin_date",
                                     "horizon_sessions",
                                     name,
@@ -406,10 +409,13 @@ def check_term_structure_state(frame, *, path: str) -> list[Condition]:
     return out
 
 
-def check_term_structure_monthend(frame, *, path: str) -> list[Condition]:
-    """A ``security_monthend`` file's variances are non-decreasing in
-    ``horizon_sessions`` for each security, origin and series."""
-    keys = ["security_id", "origin_date", "series_code"]
+def check_term_structure_monthend(
+    frame, *, path: str, entity: tuple[str, ...] = ("security_id",)
+) -> list[Condition]:
+    """A ``security_monthend`` file's variances (or ``aggregate_forecast``'s, its
+    ``entity`` the level and code) are non-decreasing in ``horizon_sessions`` for
+    each entity, origin and series."""
+    keys = [*entity, "origin_date", "series_code"]
     data = frame.loc[frame["variance"].notna(), [*keys, "horizon_sessions", "variance"]]
     data = data.sort_values([*keys, "horizon_sessions"])
     prev = data.groupby(keys, sort=False)["variance"].shift()
@@ -422,7 +428,7 @@ def check_term_structure_monthend(frame, *, path: str) -> list[Condition]:
                 {"path": path, "series": code, "rule": "variance falls with h"},
                 rows=len(rows),
                 examples=_examples(
-                    rows, ("security_id", "origin_date", "horizon_sessions", "variance")
+                    rows, (*entity, "origin_date", "horizon_sessions", "variance")
                 ),
             )
         )
@@ -437,7 +443,13 @@ def check_cma(frame, *, path: str = "cma") -> list[Condition]:
     ``exp_return_arith ≥ exp_return_geo``."""
     keys = [
         c
-        for c in ("series_code", "entity_code", "origin_date", "horizon_sessions")
+        for c in (
+            "series_code",
+            "entity_code",
+            "asset_class_code",
+            "origin_date",
+            "horizon_sessions",
+        )
         if c in frame.columns
     ]
     wide = frame.pivot_table(index=keys, columns="statistic", values="value")
@@ -472,6 +484,52 @@ def check_cma(frame, *, path: str = "cma") -> list[Condition]:
     return out
 
 
+def check_cma_implied(frame, *, path: str = "cma_implied.parquet") -> list[Condition]:
+    """The reverse-optimization cross-check (norn methodology §8.8; migration
+    0068): a class is in the matrix exactly when it has a weight and an implied
+    return; the stated and given weights lie in [0, 1]; δ > 0. A row that broke one
+    would be refused by the table, after the checks said the run was sound."""
+    out = []
+    held = frame["in_matrix"].fillna(False).astype(bool)
+    rules = (
+        (
+            "in_matrix exactly when weight and implied_excess are set",
+            (held != frame["weight"].notna())
+            | (held != frame["implied_excess"].notna()),
+        ),
+        (
+            "reference_weight in [0, 1]",
+            (frame["reference_weight"] < 0) | (frame["reference_weight"] > 1),
+        ),
+        ("weight in [0, 1]", (frame["weight"] < 0) | (frame["weight"] > 1)),
+        ("delta > 0", ~(frame["delta"] > 0)),
+    )
+    for rule, bad in rules:
+        rows = frame[bad.fillna(False).astype(bool)]
+        if len(rows):
+            out.append(
+                _error(
+                    "forecast_term_structure",
+                    {"path": path, "rule": rule},
+                    rows=len(rows),
+                    examples=_examples(
+                        rows,
+                        (
+                            "series_code",
+                            "asset_class_code",
+                            "origin_date",
+                            "reference_weight",
+                            "in_matrix",
+                            "weight",
+                            "implied_excess",
+                            "delta",
+                        ),
+                    ),
+                )
+            )
+    return out
+
+
 # ---------------------------------------------------------------------------
 # forecast_covariance_psd
 # ---------------------------------------------------------------------------
@@ -483,6 +541,107 @@ def unpack_upper(packed: Iterable[float], n: int) -> np.ndarray:
     out = np.zeros((n, n))
     out[np.triu_indices(n)] = values
     return out + np.triu(out, 1).T
+
+
+#: A matrix's figures, which each of its cells repeats (norn's datasets.py).
+MATRIX_FIGURES = ("n_classes", "n_months", "shrinkage", "psd_min_eig")
+
+
+def gather_covariance(
+    frame, methods: dict, *, path: str = "asset_class_covariance.parquet"
+) -> tuple[Any, list[Condition]]:
+    """norn's flat covariance rows (one per cell, ``position`` its index in the
+    upper triangle packed by rows) gathered into one row per series and origin:
+    ``method`` (the series' registered method, ``lw`` or ``ewma``),
+    ``n_classes``, ``classes`` (the class codes in the order of the diagonal),
+    ``packed_upper``, ``n_months``, ``shrinkage`` and ``psd_min_eig``.
+
+    A matrix whose cells are not exactly its triangle (a position missing or
+    twice, a cell whose classes are not its row's and column's), whose figures
+    differ between its cells, whose method is neither, or whose shrinkage is set
+    other than for Ledoit-Wolf is refused, never repaired: it would load as a
+    different matrix."""
+    import pandas as pd
+
+    out: list[Condition] = []
+    gathered = []
+    for (code, origin), cells in frame.groupby(
+        ["series_code", "origin_date"], sort=True
+    ):
+        key = {"path": path, "series_code": code, "origin_date": _plain(origin)}
+
+        def bad(rule: str, **detail: Any) -> None:
+            out.append(_error("forecast_covariance_psd", key, rule=rule, **detail))
+
+        cells = cells.sort_values("position")
+        figures = {}
+        for name in MATRIX_FIGURES:
+            values = cells[name]
+            if values.isna().any() and not values.isna().all():
+                bad(f"{name} differs between the matrix's cells")
+                break
+            distinct = values.dropna().unique()
+            if len(distinct) > 1:
+                bad(f"{name} differs between the matrix's cells")
+                break
+            figures[name] = None if values.isna().all() else _plain(distinct[0])
+        else:
+            n = int(figures["n_classes"])
+            size = n * (n + 1) // 2
+            positions = cells["position"].astype(int).tolist()
+            if positions != list(range(size)):
+                bad(
+                    "the cells are not the upper triangle packed by rows",
+                    n_classes=n,
+                    cells=len(positions),
+                )
+                continue
+            rows, cols = np.triu_indices(n)
+            diagonal = cells.iloc[[k for k in range(size) if rows[k] == cols[k]]]
+            classes = diagonal["row_class_code"].tolist()
+            if len(set(classes)) != n:
+                bad("a class is on the diagonal twice")
+                continue
+            want_row = [classes[i] for i in rows]
+            want_col = [classes[j] for j in cols]
+            if (
+                cells["row_class_code"].tolist() != want_row
+                or cells["col_class_code"].tolist() != want_col
+            ):
+                bad("a cell's classes are not its row's and column's")
+                continue
+            method = methods.get(code)
+            if method not in ("lw", "ewma"):
+                bad(f"series method {method!r} is neither lw nor ewma")
+                continue
+            if (method == "lw") != (figures["shrinkage"] is not None):
+                bad("shrinkage is stated exactly for Ledoit-Wolf")
+                continue
+            gathered.append(
+                {
+                    "series_code": code,
+                    "method": method,
+                    "origin_date": pd.Timestamp(origin).date(),
+                    "n_classes": n,
+                    "classes": classes,
+                    "packed_upper": cells["value"].astype("float64").tolist(),
+                    "n_months": int(figures["n_months"]),
+                    "shrinkage": figures["shrinkage"],
+                    "psd_min_eig": figures["psd_min_eig"],
+                }
+            )
+    columns = [
+        "series_code",
+        "method",
+        "origin_date",
+        "n_classes",
+        "classes",
+        "packed_upper",
+        "n_months",
+        "shrinkage",
+        "psd_min_eig",
+    ]
+    return pd.DataFrame(gathered, columns=columns), out
 
 
 def check_covariance_psd(

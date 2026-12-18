@@ -13,6 +13,11 @@
   of VM-A7, as `cma` is. The change is additive, every manifest valid before is valid
   after, so it stays `contract_version` 1 under decision 2 ("a breaking change is a new
   version"); norn vendors the new copy byte for byte.
+- Status note (2026-12-18): **the CMA run's small tables load** in fafnir 3.70.0
+  (VM-A7): `cma`, `cma_implied`, `asset_class_covariance` (gathered from norn's
+  flat cells) and `aggregate_forecast`, at the origins the run is designated for,
+  replacing the model's rows there (§3 step 4; ADR 0040 §4). `param` and
+  `aggregate_state` stay refused whole until a run writes them.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (c), (d) and (e), and Q10)

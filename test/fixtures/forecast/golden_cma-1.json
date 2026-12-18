@@ -1,0 +1,218 @@
+{
+  "config": {
+    "asset_classes": {
+      "class_warmup_sessions": 504,
+      "classes": [
+        {
+          "code": "us_equity",
+          "maturity_years": null,
+          "name": "US equity",
+          "proxy": "market_aggregate",
+          "security_id": null,
+          "ticker": null
+        },
+        {
+          "code": "ust_short",
+          "maturity_years": 2,
+          "name": "US Treasuries, short (2-year)",
+          "proxy": "treasury_curve",
+          "security_id": null,
+          "ticker": null
+        },
+        {
+          "code": "ust_intermediate",
+          "maturity_years": 5,
+          "name": "US Treasuries, intermediate (5-year)",
+          "proxy": "treasury_curve",
+          "security_id": null,
+          "ticker": null
+        },
+        {
+          "code": "ust_long",
+          "maturity_years": 20,
+          "name": "US Treasuries, long (20-year)",
+          "proxy": "treasury_curve",
+          "security_id": null,
+          "ticker": null
+        },
+        {
+          "code": "cash",
+          "maturity_years": null,
+          "name": "Cash (3-month bills)",
+          "proxy": "dtb3",
+          "security_id": null,
+          "ticker": null
+        },
+        {
+          "code": "intl_developed",
+          "maturity_years": null,
+          "name": "International developed equity",
+          "proxy": "etf",
+          "security_id": 1046,
+          "ticker": "INTL"
+        },
+        {
+          "code": "ig_credit",
+          "maturity_years": null,
+          "name": "US investment-grade credit",
+          "proxy": "etf",
+          "security_id": 1042,
+          "ticker": "BOND"
+        },
+        {
+          "code": "reits",
+          "maturity_years": null,
+          "name": "US REITs",
+          "proxy": "etf",
+          "security_id": 1043,
+          "ticker": "SHUT"
+        }
+      ],
+      "curve_max_age_days": 7
+    },
+    "cma": {
+      "bill_basis_days": 360,
+      "bill_days": 91,
+      "cma_assumption_band": 0.01,
+      "cma_band_probs": [
+        0.05,
+        0.25,
+        0.75,
+        0.95
+      ],
+      "cma_cash_long_run": 0.03,
+      "cma_cash_tau_years": 2.0,
+      "cma_horizons": [
+        3,
+        5,
+        10
+      ],
+      "cma_inflation": 0.025,
+      "cma_min_cap_coverage": 0.9,
+      "cma_real_growth": 0.02,
+      "ey_lr_min_months": 60,
+      "ey_reversion_years": 10,
+      "ey_window_months": 120,
+      "ttm_max_age_months": 15
+    },
+    "covariance": {
+      "cov_ewma_lambda": 0.97,
+      "cov_min_months": 12,
+      "psd_tol": 1e-12
+    },
+    "forecast_origin_start": "2024-01-02",
+    "history_start": "2022-03-01",
+    "long_volatility": {
+      "source_model": "us_vol_v1@1",
+      "source_series": "sec_vol_gjr_skewt"
+    },
+    "reverse_optimization": {
+      "ro_delta": 2.5,
+      "ro_reference_weights": [
+        [
+          "us_equity",
+          0.45
+        ],
+        [
+          "ust_short",
+          0.05
+        ],
+        [
+          "ust_intermediate",
+          0.1
+        ],
+        [
+          "ust_long",
+          0.05
+        ],
+        [
+          "intl_developed",
+          0.2
+        ],
+        [
+          "ig_credit",
+          0.1
+        ],
+        [
+          "reits",
+          0.05
+        ]
+      ]
+    }
+  },
+  "config_hash": "5c87bca70b8a3d60922302568a6e835eb5945374b943ecf73d21c35b2c036f87",
+  "model_family": "cma",
+  "model_file_version": 1,
+  "name": "golden_cma",
+  "series": [
+    {
+      "code": "ac_cma_trailing",
+      "definition_version": "1",
+      "position": 0,
+      "role": "benchmark"
+    },
+    {
+      "code": "ac_cma_building_block",
+      "definition_version": "1",
+      "position": 1,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_cma_building_block_exval",
+      "definition_version": "1",
+      "position": 2,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_cma_yield_rolldown",
+      "definition_version": "1",
+      "position": 3,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_cma_cash",
+      "definition_version": "1",
+      "position": 4,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_vol_long_gjr_skewt",
+      "definition_version": "1",
+      "position": 5,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_vol_long_sample",
+      "definition_version": "1",
+      "position": 6,
+      "role": "challenger"
+    },
+    {
+      "code": "agg_vol_long_gjr_skewt",
+      "definition_version": "1",
+      "position": 7,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_cov_lw",
+      "definition_version": "1",
+      "position": 8,
+      "role": "benchmark"
+    },
+    {
+      "code": "ac_cov_ewma",
+      "definition_version": "1",
+      "position": 9,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_ro_implied",
+      "definition_version": "1",
+      "position": 10,
+      "role": "challenger"
+    }
+  ],
+  "start_date": "2024-01-02",
+  "status": "draft",
+  "version": "1"
+}

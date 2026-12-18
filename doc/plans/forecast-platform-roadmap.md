@@ -102,7 +102,7 @@ platform's R1–R16:
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | in part (2026-12-16): backup volume 158 GB and data volume 157 GB (VP1.1, #354); `/opt/norn` and the `norn_app` role exist, no `norn` account yet (VP1.2, #355) |
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); migration 0059 applied on the host 2026-12-09 (A2.3) |
 | VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); migrations 0056 and 0066 applied on the host (2026-12-09, 12-14); the host's timing (A3.2) open |
-| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the small tables open |
+| VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the CMA run's small tables (3.70.0); `param` and `aggregate_state` wait on a run that writes them |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | A8.1 built (3.60.0) |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | in progress: `duk.datasource.forecast_horizons`, held to the contract's examples (3.64.0, A9.1); `duk forecast models|series|runs|accuracy|diagnostics`, served and as MCP tools (3.65.0); `duk forecast realized|vol|var` from the store, with the size guard (3.66.0); `returns`, `cma`, `covariance`, a pinned `--run` and the worked examples next |
 | VM-A10 | Output data quality: SQL checks, two interim checks, the dorq forecast profile, the five dorq issues | VM-A7 | RV15 | 0042 | in progress: the stored checks and the interim checks built (3.62.0, A10.1); the dorq forecast pass, its namespace and `fafnir forecast dq` built (3.63.0, A10.2); the profile installed on the host next (A10.3, the operator) |
@@ -789,7 +789,7 @@ does for 0056. norn's `DukSource.dq_flags` moving onto it is norn's A4-1 (rtrimb
 ## VM-A7 — Loader and store
 
 **Status:** A7.1 built in fafnir 3.43.0 (#361; [as built](#as-built-a71)); A7.2
-built in 3.45.0 (#362, merged as 3.44.0, which #430 had released; [as built](#as-built-a72)); the small tables open. **Scope.** `fafnir forecast load|runs|verify|promote|
+built in 3.45.0 (#362, merged as 3.44.0, which #430 had released; [as built](#as-built-a72)); the CMA run's small tables load from 3.70.0 ([as built](#as-built-the-small-tables)), and `param` and `aggregate_state` wait on a volatility run that walks the aggregates. **Scope.** `fafnir forecast load|runs|verify|promote|
 purge`; the store's management; the partition register; designation; the
 structural checks; retention; the backup mirror. **Decisions:**
 [ADR 0038](../adr/0038-forecast-storage.md) (storage, retention, backup),
@@ -870,7 +870,7 @@ plan above, or says what the plan left open:
   against. Loading them is the rest of A7.1, with VM-A8's for the scoring outputs
   (loaded since 3.60.0, [as built](#as-built-a81)).
 - **The CMA and covariance checks** are written and unit-tested; they run on a load
-  once the small tables do.
+  once the small tables do (since 3.70.0, [below](#as-built-the-small-tables)).
 - **Imports from `fafnir.factor`:** `sha256_file` alone. The factor JSON Schema
   helper is factor-specific (it states the `market_cap` rule first), so it was
   copied, not imported; a test holds the list.
@@ -932,6 +932,42 @@ Where it differs from the plan, or says what the plan left open:
   the step is skipped while the store directory does not exist.
 - **Scheduling.** `--prune-superseded` is for the forecast nightly (VM-A12); until
   then it is run by hand.
+
+### As built (the small tables)
+
+The load of a CMA model's run is built in 3.70.0. Its small tables are `cma`,
+`cma_implied`, `asset_class_covariance` and `aggregate_forecast`. It is tested on norn's
+own `golden_cma.1`, copied to `test/fixtures/forecast/`, and on variants made from it.
+Where it differs from the plan above, or says what the plan left open:
+
+- **Designated rows only.** Each table holds the designated run's rows. In the same
+  transaction as the designation, the model's rows at every origin the run is now
+  designated for are deleted and the run's are inserted, with that origin's
+  provenance. A class the later run has no figure for therefore does not keep the
+  earlier run's figure. A research run is designated nowhere, so it takes no row.
+  An origin whose live row is kept takes none of a backfill's.
+- **Entities.** Every class and aggregate a file names must be registered. norn
+  0.32.0's `registry export` writes them (norn ADR 0008's amendment of 2026-12-18),
+  and `fafnir forecast registry sync` stores them. An unknown code refuses the run
+  (exit 3).
+- **The covariance** arrives as norn's flat rows, one per cell. The loader gathers
+  each matrix into `packed_upper`, with `classes` in the order of the diagonal. A
+  matrix is refused (`forecast_covariance_psd`, exit 4) when any of these holds:
+  - its cells are not exactly the triangle packed by rows;
+  - a cell names other classes than its row's and column's;
+  - its figures differ between cells;
+  - its series' registered method is neither `lw` nor `ewma`;
+  - it states a shrinkage other than for Ledoit–Wolf.
+  It is never repaired. The PSD test then runs on the gathered matrix.
+- **The cross-check's rules** (in the matrix exactly when it has a weight and an
+  implied return, weights in [0, 1], δ > 0) are checked under
+  `forecast_term_structure`, beside the CMA orderings. A run that broke one fails the
+  checks (exit 4) rather than the table's constraint at promotion.
+- **The universe.** A CMA run's `counts.universe` is the classes present per origin.
+  A present class may be refused every figure, so the files cannot show it, and it is
+  stored as norn states it (`not_checked`).
+- **`param` and `aggregate_state`** are still refused whole (exit 3). Only a
+  volatility run that walks the aggregates writes them, and norn writes none yet.
 
 ### The backup mirror
 
@@ -1075,7 +1111,7 @@ the plan above, or says what the plan left open:
 
 ## VM-A9 — duk forecast
 
-**Status:** in progress: the derived horizons, VaR and ES (`duk.datasource.forecast_horizons`, 3.64.0); the registry, runs, accuracy and diagnostics reads, their commands and MCP tools (3.65.0); the realized set, security volatility and VaR from the store, their commands, MCP tools and the API's size guard (3.66.0). Aggregate and asset-class volatility wait on VM-A7's small-table load. **Scope.** Reads of forecast data through `duk`: library
+**Status:** in progress: the derived horizons, VaR and ES (`duk.datasource.forecast_horizons`, 3.64.0); the registry, runs, accuracy and diagnostics reads, their commands and MCP tools (3.65.0); the realized set, security volatility and VaR from the store, their commands, MCP tools and the API's size guard (3.66.0). The CMA run's long horizons for aggregates and classes load since 3.70.0 (VM-A7's small tables). The aggregates' daily volatility waits on a run that writes `aggregate_state`. **Scope.** Reads of forecast data through `duk`: library
 functions, the command group, served reads over the HTTP API and MCP tools; the
 as-of and provenance rules; horizons derived on read; `doc/duk.md` with worked
 examples. **Decisions:** [ADR 0044](../adr/0044-duk-forecast-reads.md),

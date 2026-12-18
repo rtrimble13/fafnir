@@ -50,6 +50,7 @@ from fafnir.db import repository as repo
 from fafnir.db.connection import Database
 from fafnir.forecast import checks as fchecks
 from fafnir.forecast.artifact import (
+    COMPUTE_SMALL_DATASETS,
     KEY_COLUMNS,
     MODEL_DATASETS,
     OTHER_COLUMNS,
@@ -176,6 +177,11 @@ class _Context:
     entities: dict[tuple[str, str], int] = field(default_factory=dict)
     #: The small tables, read once (a few thousand rows a run).
     small: dict[str, Any] = field(default_factory=dict)
+    #: Each of the model's series' registered method, by code.
+    series_methods: dict[str, str] = field(default_factory=dict)
+    #: The covariance gathered into one row per series and origin (the checks
+    #: make it; the promotion loads it).
+    covariance: Any = None
 
 
 def _distinct(path: Path, column: str) -> set:
@@ -254,6 +260,7 @@ def _validate_registry(db: Database, art: Artifact) -> _Context:
             [s["code"] for s in series if s["method"] == "ewma"],
             fchecks.ewma_lambda(row["config"]),
             series_ids={s["code"]: s["series_id"] for s in series},
+            series_methods={s["code"]: s["method"] for s in series},
         )
         _validate_scored_runs(db, art)
 
@@ -325,8 +332,18 @@ def _validate_small_tables(db: Database, art: Artifact, ctx: _Context) -> None:
         if o.dataset in SMALL_DATASETS:
             ctx.small[o.dataset] = pq.read_table(o.abspath)
     whose = ctx.label or "the realized set"
+    compute = sorted(set(ctx.small) & set(COMPUTE_SMALL_DATASETS))
+    if compute and ctx.model_id is None:
+        raise ArtifactInvalid(
+            f"{compute[0]}.parquet: a model's output, and the run names no model"
+        )
     wanted: dict[str, set[str]] = {}
-    for dataset in ("aggregate_target", "accuracy", "diagnostic"):
+    for dataset in (
+        "aggregate_target",
+        "accuracy",
+        "diagnostic",
+        *COMPUTE_SMALL_DATASETS,
+    ):
         table = ctx.small.get(dataset)
         if table is None:
             continue
@@ -338,11 +355,19 @@ def _validate_small_tables(db: Database, art: Artifact, ctx: _Context) -> None:
                     f"{dataset}.parquet: series {unknown[0]!r} is not one of "
                     f"{whose}'s"
                 )
+        if "level" not in table.column_names:
+            # A CMA table names asset classes alone, by their codes.
+            for column in ("asset_class_code", "row_class_code", "col_class_code"):
+                if column in table.column_names:
+                    wanted.setdefault("asset_class", set()).update(
+                        c for c in table.column(column).to_pylist() if c is not None
+                    )
+            continue
         levels = table.column("level").to_pylist()
         entities = table.column("entity_code").to_pylist()
         allowed = (
             ("aggregate", "asset_class")
-            if dataset == "aggregate_target"
+            if dataset in ("aggregate_target", "aggregate_forecast")
             else (ENTITY_LEVELS)
         )
         for level, code in zip(levels, entities):
@@ -504,6 +529,22 @@ def run_checks(
             tally.add(dataset, frame, primary=primary)
         elif dataset == "accuracy":
             out += fchecks.check_accuracy(frame, path=path)
+        elif dataset == "aggregate_forecast":
+            out += fchecks.check_variance_positive(frame, path=path)
+            out += fchecks.check_term_structure_monthend(
+                frame, path=path, entity=("level", "entity_code")
+            )
+            tally.add(dataset, frame, primary=primary)
+        elif dataset == "cma":
+            out += fchecks.check_cma(frame, path=path)
+        elif dataset == "cma_implied":
+            out += fchecks.check_cma_implied(frame, path=path)
+        elif dataset == "asset_class_covariance":
+            ctx.covariance, found = fchecks.gather_covariance(
+                frame, ctx.series_methods, path=path
+            )
+            out += found
+            out += fchecks.check_covariance_psd(ctx.covariance, path=path)
     if pending_keys or "pending_target" in ctx.small:
         targets = (
             pd.concat(pending_keys)
@@ -550,6 +591,22 @@ UNIQUE_KEY = {
         "level",
         "entity_code",
     ),
+    "aggregate_forecast": (
+        "series_code",
+        "level",
+        "entity_code",
+        "origin_date",
+        "horizon_sessions",
+    ),
+    "cma": (
+        "series_code",
+        "asset_class_code",
+        "origin_date",
+        "horizon_sessions",
+        "statistic",
+    ),
+    "cma_implied": ("series_code", "asset_class_code", "origin_date"),
+    "asset_class_covariance": ("series_code", "origin_date", "position"),
 }
 
 
@@ -559,6 +616,10 @@ def _primary(art: Artifact, ctx: _Context) -> Optional[str]:
     model's score run has none."""
     if art.purpose is not None:
         return None if ctx.model_id is not None else "security_target"
+    if ctx.model_id is not None and not art.files("security_state"):
+        # A CMA model's run: its universe is the classes present, which the files
+        # cannot show (NOT_CHECKED).
+        return None
     return "security_realized" if ctx.model_id is None else "security_state"
 
 
@@ -576,7 +637,11 @@ def _check_unique(frame, dataset: str, path: str) -> list[fchecks.Condition]:
             (
                 "forecast_accuracy"
                 if dataset in ("accuracy", "diagnostic")
-                else "forecast_targets"
+                else (
+                    "forecast_manifest_rows"
+                    if dataset in COMPUTE_SMALL_DATASETS
+                    else "forecast_targets"
+                )
             ),
             "error",
             {"path": path, "rule": f"rows are unique on {', '.join(key)}"},
@@ -747,6 +812,7 @@ def _promote(
             origins=per_origin,
             partitions=partitions,
             diagnostics=_diagnostic_rows(ctx),
+            small=_compute_small_rows(ctx),
         )
     promoted["provenance"] = run["provenance"]
     promoted["per_origin"] = per_origin
@@ -761,6 +827,91 @@ def _rows(table, columns: tuple[str, ...]) -> list[dict]:
         for c in columns:
             r.setdefault(c, None)
     return rows
+
+
+def _null(value: Any) -> Any:
+    """A figure pandas holds as NaN where it has none (EWMA's shrinkage) as the
+    null the table states it with."""
+    return None if isinstance(value, float) and value != value else value
+
+
+def _compute_small_rows(ctx: _Context) -> dict[str, list[tuple]]:
+    """A compute run's small tables as ``forecast.<table>`` rows, codes resolved
+    to ids, in :data:`repo.FORECAST_SMALL_COLUMNS`' order. The promotion keeps
+    the designated origins' rows."""
+    series = ctx.series_ids
+
+    def cls(code: str) -> int:
+        return ctx.entities[("asset_class", code)]
+
+    out: dict[str, list[tuple]] = {}
+    table = ctx.small.get("aggregate_forecast")
+    if table is not None:
+        out["aggregate_forecast"] = [
+            (
+                series[r["series_code"]],
+                r["level"],
+                ctx.entities[(r["level"], r["entity_code"])],
+                r["origin_date"],
+                r["horizon_sessions"],
+                r["variance"],
+                r["long_run_variance"],
+                r["blend_weight"],
+                r["input_dq"],
+                r["flags"],
+            )
+            for r in _rows(
+                table,
+                KEY_COLUMNS["aggregate_forecast"] + OTHER_COLUMNS["aggregate_forecast"],
+            )
+        ]
+    table = ctx.small.get("cma")
+    if table is not None:
+        out["cma"] = [
+            (
+                series[r["series_code"]],
+                cls(r["asset_class_code"]),
+                r["origin_date"],
+                r["horizon_sessions"],
+                r["statistic"],
+                r["value"],
+                r["assumptions"],
+            )
+            for r in _rows(table, KEY_COLUMNS["cma"])
+        ]
+    table = ctx.small.get("cma_implied")
+    if table is not None:
+        out["cma_implied"] = [
+            (
+                series[r["series_code"]],
+                cls(r["asset_class_code"]),
+                r["origin_date"],
+                r["reference_weight"],
+                r["in_matrix"],
+                r["weight"],
+                r["implied_excess"],
+                r["delta"],
+            )
+            for r in _rows(
+                table, KEY_COLUMNS["cma_implied"] + OTHER_COLUMNS["cma_implied"]
+            )
+        ]
+    if ctx.covariance is not None:
+        out["asset_class_covariance"] = [
+            (
+                series[r["series_code"]],
+                r["method"],
+                r["origin_date"],
+                r["n_classes"],
+                [cls(c) for c in r["classes"]],
+                r["packed_upper"],
+                r["n_months"],
+                _null(r["shrinkage"]),
+                r["psd_min_eig"],
+            )
+            for r in ctx.covariance.to_dict("records")
+        ]
+    return out
 
 
 def _resolved(db, art: Artifact) -> list[tuple]:

@@ -1,0 +1,1442 @@
+{
+  "contract_version": 1,
+  "run_id": "1fe5aba9-5517-53d5-83e0-dede463a00a5",
+  "run_type": "backfill",
+  "provenance": "backfilled",
+  "model": {
+    "name": "golden_cma",
+    "version": "1",
+    "model_family": "cma",
+    "config_hash": "5c87bca70b8a3d60922302568a6e835eb5945374b943ecf73d21c35b2c036f87"
+  },
+  "origins": {
+    "date_from": "2024-01-31",
+    "date_to": "2025-01-31",
+    "dates": [
+      "2024-01-31",
+      "2024-02-29",
+      "2024-03-28",
+      "2024-04-30",
+      "2024-05-31",
+      "2024-06-28",
+      "2024-07-31",
+      "2024-08-30",
+      "2024-09-30",
+      "2024-10-31",
+      "2024-11-29",
+      "2024-12-31",
+      "2025-01-31"
+    ]
+  },
+  "code": {
+    "norn_version": "0.25.0",
+    "norn_git_sha": "5e244784268a88f9b9be377d03474b618c3be72f",
+    "arch_version": "9.0.0",
+    "numpy_version": "2.5.5",
+    "scipy_version": "1.18.1"
+  },
+  "diagnostics": {
+    "config": {},
+    "config_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  "started_at": "2026-12-15T15:31:05Z",
+  "finished_at": "2026-12-15T15:31:18Z",
+  "host": "vm",
+  "inputs": [
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2022-01-01",
+        "end_date": "2025-02-14"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-01-01",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-01-24",
+        "end_date": "2022-01-31",
+        "as_of": "2022-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-02-21",
+        "end_date": "2022-02-28",
+        "as_of": "2022-02-28"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-03-24",
+        "end_date": "2022-03-31",
+        "as_of": "2022-03-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-04-22",
+        "end_date": "2022-04-29",
+        "as_of": "2022-04-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-05-24",
+        "end_date": "2022-05-31",
+        "as_of": "2022-05-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-06-23",
+        "end_date": "2022-06-30",
+        "as_of": "2022-06-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-07-22",
+        "end_date": "2022-07-29",
+        "as_of": "2022-07-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-08-24",
+        "end_date": "2022-08-31",
+        "as_of": "2022-08-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-09-23",
+        "end_date": "2022-09-30",
+        "as_of": "2022-09-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-10-24",
+        "end_date": "2022-10-31",
+        "as_of": "2022-10-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-11-23",
+        "end_date": "2022-11-30",
+        "as_of": "2022-11-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-12-23",
+        "end_date": "2022-12-30",
+        "as_of": "2022-12-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-01-24",
+        "end_date": "2023-01-31",
+        "as_of": "2023-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-02-21",
+        "end_date": "2023-02-28",
+        "as_of": "2023-02-28"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-03-24",
+        "end_date": "2023-03-31",
+        "as_of": "2023-03-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-04-21",
+        "end_date": "2023-04-28",
+        "as_of": "2023-04-28"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-05-24",
+        "end_date": "2023-05-31",
+        "as_of": "2023-05-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-06-23",
+        "end_date": "2023-06-30",
+        "as_of": "2023-06-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-07-24",
+        "end_date": "2023-07-31",
+        "as_of": "2023-07-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-08-24",
+        "end_date": "2023-08-31",
+        "as_of": "2023-08-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-09-22",
+        "end_date": "2023-09-29",
+        "as_of": "2023-09-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-10-24",
+        "end_date": "2023-10-31",
+        "as_of": "2023-10-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-11-23",
+        "end_date": "2023-11-30",
+        "as_of": "2023-11-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-12-22",
+        "end_date": "2023-12-29",
+        "as_of": "2023-12-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-24",
+        "end_date": "2024-01-31",
+        "as_of": "2024-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-02-22",
+        "end_date": "2024-02-29",
+        "as_of": "2024-02-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-03-21",
+        "end_date": "2024-03-28",
+        "as_of": "2024-03-28"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-04-23",
+        "end_date": "2024-04-30",
+        "as_of": "2024-04-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-05-24",
+        "end_date": "2024-05-31",
+        "as_of": "2024-05-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-06-21",
+        "end_date": "2024-06-28",
+        "as_of": "2024-06-28"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-07-24",
+        "end_date": "2024-07-31",
+        "as_of": "2024-07-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-08-23",
+        "end_date": "2024-08-30",
+        "as_of": "2024-08-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-09-23",
+        "end_date": "2024-09-30",
+        "as_of": "2024-09-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-10-24",
+        "end_date": "2024-10-31",
+        "as_of": "2024-10-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-11-22",
+        "end_date": "2024-11-29",
+        "as_of": "2024-11-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-12-24",
+        "end_date": "2024-12-31",
+        "as_of": "2024-12-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2025-01-24",
+        "end_date": "2025-01-31",
+        "as_of": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-01-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1042,
+          1043,
+          1046
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-01-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1042,
+          1043,
+          1046
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2011-02-16",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": null
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2020-10-27",
+        "end_date": "2025-02-14"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2022-02-01",
+        "end_date": "2025-02-14"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-02-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-03-31",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1048,
+          1049,
+          1050
+        ],
+        "items": [
+          "dividends_paid",
+          "net_equity_issuance",
+          "net_income_common"
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_statements",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:statements.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-31",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1042,
+          1043,
+          1046
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2012-11-21",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1042,
+          1043,
+          1046
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1042,
+          1043,
+          1046
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_bars",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:bars.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1042,
+          1043,
+          1046
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-01-03",
+        "end_date": "2025-01-31",
+        "security_ids": null
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_dq_flags",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:dq_flags.parquet"
+      ],
+      "sources": [],
+      "flag_ids": {}
+    }
+  ],
+  "outputs": [
+    {
+      "path": "aggregate_forecast.parquet",
+      "dataset": "aggregate_forecast",
+      "sha256": "53839e3362a346cbb91a16fe0d2f34bf0cc45e7c487c15aedee4c65c5b50e447",
+      "row_count": 534,
+      "year": null,
+      "date_from": "2024-01-31",
+      "date_to": "2025-01-31",
+      "columns": [
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "level",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "entity_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "variance",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "long_run_variance",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "blend_weight",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "asset_class_covariance.parquet",
+      "dataset": "asset_class_covariance",
+      "sha256": "8da9584d255265b31e3188cb684e326a1506942a7aedd9ab2813130513f2bb92",
+      "row_count": 672,
+      "year": null,
+      "date_from": "2024-01-31",
+      "date_to": "2025-01-31",
+      "columns": [
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "position",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "row_class_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "col_class_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "value",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "n_classes",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "n_months",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "shrinkage",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "psd_min_eig",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "cma.parquet",
+      "dataset": "cma",
+      "sha256": "55deb8eee24b91406104d14a70899956b17c98f30122808c7834972fb0d67b56",
+      "row_count": 1443,
+      "year": null,
+      "date_from": "2024-01-31",
+      "date_to": "2025-01-31",
+      "columns": [
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "asset_class_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "statistic",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "value",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "assumptions",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "cma_implied.parquet",
+      "dataset": "cma_implied",
+      "sha256": "38c1f5cfdd7ca74f97d306d1fd963a5cfcafd69f3e210e23e2ec62b9e4e439e5",
+      "row_count": 91,
+      "year": null,
+      "date_from": "2024-01-31",
+      "date_to": "2025-01-31",
+      "columns": [
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "asset_class_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "reference_weight",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "in_matrix",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "weight",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "implied_excess",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "delta",
+          "type": "double",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "universe": {
+      "min": 7,
+      "max": 8
+    },
+    "refused": {
+      "delisted": 4,
+      "short_history": 300,
+      "valuation_history_short": 39
+    },
+    "fallback": {},
+    "pending": {},
+    "nonconverged": 0,
+    "input_dq_rows": 0,
+    "fits": 0
+  },
+  "flag_bits": [
+    {
+      "bit": 0,
+      "name": "fallback",
+      "meaning": "Served by the fallback rule (ADR 0005); its code is the row's fallback_reason."
+    },
+    {
+      "bit": 1,
+      "name": "absent",
+      "meaning": "A value of the row is null: refused, short of history or with no fallback to serve it; counted in the manifest under its reason."
+    }
+  ],
+  "limitations": [
+    {
+      "code": "diagnostics_not_built",
+      "text": "No fit diagnostics are computed yet (VM-A8, norn#34): the diagnostics configuration is empty and no threshold was checked."
+    },
+    {
+      "code": "cma_assumptions",
+      "text": "Inflation, real growth and cash's long-run level are the owner's fixed assumptions, not data, until Phase C; every CMA row states them. A Treasury figure is an approximation (static curve); the long horizons and the trailing history are a track record, with no claim of significance."
+    },
+    {
+      "code": "aggregate_input_dq",
+      "text": "input_dq is set from the proxy's own DQ flags for an ETF class; an aggregate's and a sample variance's rows carry false: their inputs are screened by §3.2 and their members' flags are not carried."
+    },
+    {
+      "code": "dq_flags_today",
+      "text": "A backfilled run reads today's DQ queue with today's repaired bars: input_dq marks the flags open now on a bar in the fit window or at the origin, and flags from before the DQ framework existed cannot be reconstructed (fafnir ADR 0042 §1)."
+    }
+  ]
+}

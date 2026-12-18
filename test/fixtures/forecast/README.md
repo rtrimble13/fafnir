@@ -109,3 +109,31 @@ The tests make the other score runs they need (a later full scoring, a broken
 target, a tampered `norn_run`, an aggregate target norn does not write yet) from
 these with `forecast_artifact_fixture.rerun`.
 
+
+## The CMA run
+
+`golden_cma.1/` is norn's `tests/fixtures/golden/expected/golden_cma.1`, byte for
+byte: run `1fe5aba9-5517-53d5-83e0-dede463a00a5`, a backfill of `golden_cma@1` at the
+13 month-ends from 2024-01-31 to 2025-01-31. norn 0.25.0 wrote it at commit
+`5e244784268a88f9b9be377d03474b618c3be72f`. It holds only small tables:
+- `cma`;
+- `cma_implied`;
+- `asset_class_covariance`, one row per cell;
+- `aggregate_forecast`, the long horizons of the classes and of the six aggregates.
+
+`golden_cma-1.json` is the model file it was computed under. It is `us_cma_v1@1`'s
+configuration on the fixture's history, with three of the fixture's securities as the
+ETF proxies (1046, 1042, and 1043, which closes).
+
+`cma-registry.json` is `norn registry export` for that model file, from norn 0.32.0
+(rtrimble13/norn#90, commit `0330965ae64f44c99f5d432dde91ce0d3e8d7019`). This is the
+first export that states the aggregates and asset classes:
+
+```bash
+norn registry export --model-file tests/fixtures/golden/expected/golden_cma-1.json \
+    --out cma-registry.json
+```
+
+It holds `golden_cma` version `1` as `draft` (config hash `5c87bca70b8a…`), its 11
+series, the market and five size buckets, and eight asset classes. The tests sync it
+as `published` so that the backfill loads.

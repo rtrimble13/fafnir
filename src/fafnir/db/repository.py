@@ -11679,6 +11679,97 @@ def _insert_forecast_diagnostics(
     return sum(1 for d in diagnostics if d[-1])
 
 
+#: A compute run's small tables (migrations 0059 and 0068): the columns the loader
+#: supplies each row in, with their temporary types. ``model_id``, ``run_id`` and
+#: ``provenance`` are added on insert. A JSON column is copied as text and cast.
+FORECAST_SMALL_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "aggregate_forecast": (
+        ("series_id", "bigint"),
+        ("level", "text"),
+        ("entity_id", "bigint"),
+        ("origin_date", "date"),
+        ("horizon_sessions", "integer"),
+        ("variance", "float8"),
+        ("long_run_variance", "float8"),
+        ("blend_weight", "float8"),
+        ("input_dq", "boolean"),
+        ("flags", "integer"),
+    ),
+    "cma": (
+        ("series_id", "bigint"),
+        ("asset_class_id", "bigint"),
+        ("origin_date", "date"),
+        ("horizon_sessions", "integer"),
+        ("statistic", "text"),
+        ("value", "float8"),
+        ("assumptions", "jsonb"),
+    ),
+    "cma_implied": (
+        ("series_id", "bigint"),
+        ("asset_class_id", "bigint"),
+        ("origin_date", "date"),
+        ("reference_weight", "float8"),
+        ("in_matrix", "boolean"),
+        ("weight", "float8"),
+        ("implied_excess", "float8"),
+        ("delta", "float8"),
+    ),
+    "asset_class_covariance": (
+        ("series_id", "bigint"),
+        ("method", "text"),
+        ("origin_date", "date"),
+        ("n_classes", "integer"),
+        ("classes", "bigint[]"),
+        ("packed_upper", "float8[]"),
+        ("n_months", "integer"),
+        ("shrinkage", "float8"),
+        ("psd_min_eig", "float8"),
+    ),
+}
+
+
+def _replace_forecast_small(
+    db: Database, model_id: Optional[int], run_id: str, small: dict
+) -> dict[str, int]:
+    """Replace the model's small-table rows at the origins in ``_fd`` (the
+    designation just made) with this run's, each with its origin's provenance.
+    Returns the rows inserted per table."""
+    unknown = sorted(set(small) - set(FORECAST_SMALL_COLUMNS))
+    if unknown:
+        raise ValueError(f"not a forecast small table: {unknown[0]}")
+    counts = {}
+    for name, columns in FORECAST_SMALL_COLUMNS.items():
+        db.execute(
+            f"DELETE FROM forecast.{name} WHERE model_id IS NOT DISTINCT FROM %s "
+            "AND origin_date IN (SELECT origin_date FROM _fd)",
+            (model_id,),
+        )
+        rows = small.get(name) or []
+        if not rows:
+            counts[name] = 0
+            continue
+        temp = f"_fs_{name}"
+        db.execute(
+            f"CREATE TEMP TABLE {temp} ("
+            + ", ".join(f"{c} {'text' if t == 'jsonb' else t}" for c, t in columns)
+            + ") ON COMMIT DROP"
+        )
+        _copy_rows(db, temp, [c for c, _ in columns], rows)
+        names = ", ".join(c for c, _ in columns)
+        values = ", ".join(
+            f"s.{c}::jsonb" if t == "jsonb" else f"s.{c}" for c, t in columns
+        )
+        counts[name] = db.execute(
+            f"""
+            INSERT INTO forecast.{name} (model_id, {names}, run_id, provenance)
+            SELECT %s, {values}, %s, d.provenance
+              FROM {temp} s JOIN _fd d USING (origin_date)
+            """,
+            (model_id, run_id),
+        )
+    return counts
+
+
 def promote_forecast_run(
     db: Database,
     *,
@@ -11687,6 +11778,7 @@ def promote_forecast_run(
     origins: Sequence[tuple[date, str]],
     partitions: Sequence[dict],
     diagnostics: Sequence[tuple] = (),
+    small: Optional[dict[str, Sequence[tuple]]] = None,
 ) -> dict:
     """Step 4 of a forecast load (ADR 0039 §3), inside the caller's transaction,
     which holds the load's advisory lock.
@@ -11710,6 +11802,13 @@ def promote_forecast_run(
     caller commits, and renames the files only after the commit (ADR 0024 §3).
     ``diagnostics`` are the run's own (:func:`promote_forecast_score_run` states
     their columns).
+
+    ``small`` holds the run's small tables by name, each row in
+    :data:`FORECAST_SMALL_COLUMNS`' order. They hold the designated run's rows
+    only: for every origin this run is now designated for, the model's rows of
+    every small table are replaced by this run's, with the provenance the origin
+    was designated with. An origin it is not designated for (a live row kept, or
+    a research run) takes none of its rows.
     """
     _insert_forecast_run(db, run, model_id)
     _insert_forecast_partitions(db, run["run_id"], partitions)
@@ -11781,6 +11880,9 @@ def promote_forecast_run(
             """,
             (model_id, run_id, loaded_at),
         )
+        small_counts = _replace_forecast_small(db, model_id, run_id, small or {})
+    else:
+        small_counts = {name: 0 for name in FORECAST_SMALL_COLUMNS}
 
     affected = sorted(replaced | {run_id})
     db.execute(
@@ -11813,6 +11915,7 @@ def promote_forecast_run(
             "partition": len(partitions),
             "designated": sum(reasons.values()),
             "kept_live": len(kept),
+            **small_counts,
         },
         "reasons": dict(sorted(reasons.items())),
         "kept_live": kept,

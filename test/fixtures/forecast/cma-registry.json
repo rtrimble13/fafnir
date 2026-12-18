@@ -1,0 +1,867 @@
+{
+  "aggregates": [
+    {
+      "code": "us_market",
+      "definition": {
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "daily",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "market",
+      "name": "US market",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_1",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 1,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 1 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_2",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 2,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 2 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_3",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 3,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 3 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_4",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 4,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 4 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_5",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 5,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 5 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    }
+  ],
+  "asset_classes": [
+    {
+      "code": "us_equity",
+      "construction": "aggregate",
+      "curve_series": null,
+      "duration_bucket": null,
+      "first_origin": null,
+      "gap_note": null,
+      "inception_date": null,
+      "name": "US equity",
+      "proxy_aggregate": "us_market",
+      "proxy_security_id": null,
+      "status": "active"
+    },
+    {
+      "code": "ust_short",
+      "construction": "treasury_curve",
+      "curve_series": [
+        "DGS1",
+        "DGS2"
+      ],
+      "duration_bucket": "short",
+      "first_origin": null,
+      "gap_note": "Yields are linear in maturity between the DGS tenors present in the curve as known at t; these tenors bracket the key maturity and the one a year shorter when every tenor is present. A curve older than 7 calendar days is no curve (curve_missing).",
+      "inception_date": null,
+      "name": "US Treasuries, short (2-year)",
+      "proxy_aggregate": null,
+      "proxy_security_id": null,
+      "status": "active"
+    },
+    {
+      "code": "ust_intermediate",
+      "construction": "treasury_curve",
+      "curve_series": [
+        "DGS3",
+        "DGS5"
+      ],
+      "duration_bucket": "intermediate",
+      "first_origin": null,
+      "gap_note": "Yields are linear in maturity between the DGS tenors present in the curve as known at t; these tenors bracket the key maturity and the one a year shorter when every tenor is present. A curve older than 7 calendar days is no curve (curve_missing).",
+      "inception_date": null,
+      "name": "US Treasuries, intermediate (5-year)",
+      "proxy_aggregate": null,
+      "proxy_security_id": null,
+      "status": "active"
+    },
+    {
+      "code": "ust_long",
+      "construction": "treasury_curve",
+      "curve_series": [
+        "DGS10",
+        "DGS20"
+      ],
+      "duration_bucket": "long",
+      "first_origin": null,
+      "gap_note": "Yields are linear in maturity between the DGS tenors present in the curve as known at t; these tenors bracket the key maturity and the one a year shorter when every tenor is present. A curve older than 7 calendar days is no curve (curve_missing).",
+      "inception_date": null,
+      "name": "US Treasuries, long (20-year)",
+      "proxy_aggregate": null,
+      "proxy_security_id": null,
+      "status": "active"
+    },
+    {
+      "code": "cash",
+      "construction": "risk_free",
+      "curve_series": [
+        "DTB3"
+      ],
+      "duration_bucket": null,
+      "first_origin": null,
+      "gap_note": null,
+      "inception_date": null,
+      "name": "Cash (3-month bills)",
+      "proxy_aggregate": null,
+      "proxy_security_id": null,
+      "status": "active"
+    },
+    {
+      "code": "intl_developed",
+      "construction": "proxy_security",
+      "curve_series": null,
+      "duration_bucket": null,
+      "first_origin": null,
+      "gap_note": "Present from 504 sessions after INTL's first bar (class_warmup_sessions).",
+      "inception_date": null,
+      "name": "International developed equity",
+      "proxy_aggregate": null,
+      "proxy_security_id": 1046,
+      "status": "active"
+    },
+    {
+      "code": "ig_credit",
+      "construction": "proxy_security",
+      "curve_series": null,
+      "duration_bucket": null,
+      "first_origin": null,
+      "gap_note": "Present from 504 sessions after BOND's first bar (class_warmup_sessions).",
+      "inception_date": null,
+      "name": "US investment-grade credit",
+      "proxy_aggregate": null,
+      "proxy_security_id": 1042,
+      "status": "active"
+    },
+    {
+      "code": "reits",
+      "construction": "proxy_security",
+      "curve_series": null,
+      "duration_bucket": null,
+      "first_origin": null,
+      "gap_note": "Present from 504 sessions after SHUT's first bar (class_warmup_sessions).",
+      "inception_date": null,
+      "name": "US REITs",
+      "proxy_aggregate": null,
+      "proxy_security_id": 1043,
+      "status": "active"
+    }
+  ],
+  "generated_by": {
+    "git_sha": "0330965ae64f44c99f5d432dde91ce0d3e8d7019",
+    "tool": "norn",
+    "version": "0.32.0"
+  },
+  "models": [
+    {
+      "config": {
+        "asset_classes": {
+          "class_warmup_sessions": 504,
+          "classes": [
+            {
+              "code": "us_equity",
+              "maturity_years": null,
+              "name": "US equity",
+              "proxy": "market_aggregate",
+              "security_id": null,
+              "ticker": null
+            },
+            {
+              "code": "ust_short",
+              "maturity_years": 2,
+              "name": "US Treasuries, short (2-year)",
+              "proxy": "treasury_curve",
+              "security_id": null,
+              "ticker": null
+            },
+            {
+              "code": "ust_intermediate",
+              "maturity_years": 5,
+              "name": "US Treasuries, intermediate (5-year)",
+              "proxy": "treasury_curve",
+              "security_id": null,
+              "ticker": null
+            },
+            {
+              "code": "ust_long",
+              "maturity_years": 20,
+              "name": "US Treasuries, long (20-year)",
+              "proxy": "treasury_curve",
+              "security_id": null,
+              "ticker": null
+            },
+            {
+              "code": "cash",
+              "maturity_years": null,
+              "name": "Cash (3-month bills)",
+              "proxy": "dtb3",
+              "security_id": null,
+              "ticker": null
+            },
+            {
+              "code": "intl_developed",
+              "maturity_years": null,
+              "name": "International developed equity",
+              "proxy": "etf",
+              "security_id": 1046,
+              "ticker": "INTL"
+            },
+            {
+              "code": "ig_credit",
+              "maturity_years": null,
+              "name": "US investment-grade credit",
+              "proxy": "etf",
+              "security_id": 1042,
+              "ticker": "BOND"
+            },
+            {
+              "code": "reits",
+              "maturity_years": null,
+              "name": "US REITs",
+              "proxy": "etf",
+              "security_id": 1043,
+              "ticker": "SHUT"
+            }
+          ],
+          "curve_max_age_days": 7
+        },
+        "cma": {
+          "bill_basis_days": 360,
+          "bill_days": 91,
+          "cma_assumption_band": 0.01,
+          "cma_band_probs": [
+            0.05,
+            0.25,
+            0.75,
+            0.95
+          ],
+          "cma_cash_long_run": 0.03,
+          "cma_cash_tau_years": 2.0,
+          "cma_horizons": [
+            3,
+            5,
+            10
+          ],
+          "cma_inflation": 0.025,
+          "cma_min_cap_coverage": 0.9,
+          "cma_real_growth": 0.02,
+          "ey_lr_min_months": 60,
+          "ey_reversion_years": 10,
+          "ey_window_months": 120,
+          "ttm_max_age_months": 15
+        },
+        "covariance": {
+          "cov_ewma_lambda": 0.97,
+          "cov_min_months": 12,
+          "psd_tol": 1e-12
+        },
+        "forecast_origin_start": "2024-01-02",
+        "history_start": "2022-03-01",
+        "long_volatility": {
+          "source_model": "us_vol_v1@1",
+          "source_series": "sec_vol_gjr_skewt"
+        },
+        "reverse_optimization": {
+          "ro_delta": 2.5,
+          "ro_reference_weights": [
+            [
+              "us_equity",
+              0.45
+            ],
+            [
+              "ust_short",
+              0.05
+            ],
+            [
+              "ust_intermediate",
+              0.1
+            ],
+            [
+              "ust_long",
+              0.05
+            ],
+            [
+              "intl_developed",
+              0.2
+            ],
+            [
+              "ig_credit",
+              0.1
+            ],
+            [
+              "reits",
+              0.05
+            ]
+          ]
+        }
+      },
+      "config_hash": "5c87bca70b8a3d60922302568a6e835eb5945374b943ecf73d21c35b2c036f87",
+      "model_family": "cma",
+      "name": "golden_cma",
+      "series": [
+        {
+          "code": "ac_cma_trailing",
+          "definition_version": "1",
+          "position": 0,
+          "role": "benchmark"
+        },
+        {
+          "code": "ac_cma_building_block",
+          "definition_version": "1",
+          "position": 1,
+          "role": "challenger"
+        },
+        {
+          "code": "ac_cma_building_block_exval",
+          "definition_version": "1",
+          "position": 2,
+          "role": "challenger"
+        },
+        {
+          "code": "ac_cma_yield_rolldown",
+          "definition_version": "1",
+          "position": 3,
+          "role": "challenger"
+        },
+        {
+          "code": "ac_cma_cash",
+          "definition_version": "1",
+          "position": 4,
+          "role": "challenger"
+        },
+        {
+          "code": "ac_vol_long_gjr_skewt",
+          "definition_version": "1",
+          "position": 5,
+          "role": "challenger"
+        },
+        {
+          "code": "ac_vol_long_sample",
+          "definition_version": "1",
+          "position": 6,
+          "role": "challenger"
+        },
+        {
+          "code": "agg_vol_long_gjr_skewt",
+          "definition_version": "1",
+          "position": 7,
+          "role": "challenger"
+        },
+        {
+          "code": "ac_cov_lw",
+          "definition_version": "1",
+          "position": 8,
+          "role": "benchmark"
+        },
+        {
+          "code": "ac_cov_ewma",
+          "definition_version": "1",
+          "position": 9,
+          "role": "challenger"
+        },
+        {
+          "code": "ac_ro_implied",
+          "definition_version": "1",
+          "position": 10,
+          "role": "challenger"
+        }
+      ],
+      "start_date": "2024-01-02",
+      "status": "draft",
+      "version": "1"
+    }
+  ],
+  "registry_version": 1,
+  "series": [
+    {
+      "benchmark": null,
+      "cadence": "month_end",
+      "code": "ac_cma_trailing",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "Each class's annualized geometric return and volatility over its last 3, 5 or 10 years of monthly log total returns: the benchmark of the CMAs and the long horizons, a track record (ADR 0003; methodology §8.9).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates"
+        ]
+      },
+      "level": "asset_class",
+      "method": "trailing",
+      "min_history_sessions": null,
+      "name": "Asset class, trailing history",
+      "status": "candidate",
+      "stored_horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "target": "cma",
+      "unit": "annual_rate"
+    },
+    {
+      "benchmark": "ac_cma_trailing",
+      "cadence": "month_end",
+      "code": "ac_cma_building_block",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "Grinold-Kroner: dividend and net buyback yields, real earnings growth, inflation and the valuation term, the full total (methodology §8.2).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates",
+          "panel_statements"
+        ]
+      },
+      "level": "asset_class",
+      "method": "building_block",
+      "min_history_sessions": null,
+      "name": "US equity CMA, building blocks",
+      "status": "candidate",
+      "stored_horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "target": "cma",
+      "unit": "annual_rate"
+    },
+    {
+      "benchmark": "ac_cma_trailing",
+      "cadence": "month_end",
+      "code": "ac_cma_building_block_exval",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "The building blocks' total without the valuation term, which exists from about 2014: the definition the ERP uses over the whole backfill (methodology §8.2).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates",
+          "panel_statements"
+        ]
+      },
+      "level": "asset_class",
+      "method": "building_block_exval",
+      "min_history_sessions": null,
+      "name": "US equity CMA, building blocks without valuation",
+      "status": "candidate",
+      "stored_horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "target": "cma",
+      "unit": "annual_rate"
+    },
+    {
+      "benchmark": "ac_cma_trailing",
+      "cadence": "month_end",
+      "code": "ac_cma_yield_rolldown",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "A constant-maturity bucket's yield plus its roll-down along the curve as known at the origin, an approximation (methodology §8.3).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates"
+        ]
+      },
+      "level": "asset_class",
+      "method": "yield_rolldown",
+      "min_history_sessions": null,
+      "name": "Treasury CMA, yield and roll-down",
+      "status": "candidate",
+      "stored_horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "target": "cma",
+      "unit": "annual_rate"
+    },
+    {
+      "benchmark": "ac_cma_trailing",
+      "cadence": "month_end",
+      "code": "ac_cma_cash",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "The 3-month bill rate reverting exponentially to a stated long-run level (methodology §8.4).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates"
+        ]
+      },
+      "level": "asset_class",
+      "method": "cash_path",
+      "min_history_sessions": null,
+      "name": "Cash CMA, path to a long-run level",
+      "status": "candidate",
+      "stored_horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "target": "cma",
+      "unit": "annual_rate"
+    },
+    {
+      "benchmark": "ac_cma_trailing",
+      "cadence": "month_end",
+      "code": "ac_vol_long_gjr_skewt",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "US equity's and the ETF classes' variance at 3, 5 and 10 years from us_vol_v1@1's GJR-skew-t state, capped and blended toward an expanding V-bar (methodology §8.5).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates"
+        ]
+      },
+      "level": "asset_class",
+      "method": "gjr_skewt",
+      "min_history_sessions": null,
+      "name": "Asset class long-horizon volatility, GJR-skew-t",
+      "status": "candidate",
+      "stored_horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "target": "variance",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": "ac_cma_trailing",
+      "cadence": "month_end",
+      "code": "ac_vol_long_sample",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "A Treasury bucket's and cash's variance at 3, 5 and 10 years: 12 times the sample variance of the monthly log returns, expanding (methodology §8.5).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates"
+        ]
+      },
+      "level": "asset_class",
+      "method": "sample_monthly",
+      "min_history_sessions": null,
+      "name": "Asset class long-horizon volatility, monthly sample",
+      "status": "candidate",
+      "stored_horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "target": "variance",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "month_end",
+      "code": "agg_vol_long_gjr_skewt",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "The market's and the size buckets' variance at 3, 5 and 10 years from us_vol_v1@1's GJR-skew-t state, capped and blended toward an expanding V-bar (methodology §8.5).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots"
+        ]
+      },
+      "level": "aggregate",
+      "method": "gjr_skewt",
+      "min_history_sessions": null,
+      "name": "Aggregate long-horizon volatility, GJR-skew-t",
+      "status": "candidate",
+      "stored_horizons": [
+        756,
+        1260,
+        2520
+      ],
+      "target": "variance",
+      "unit": "variance_per_session"
+    },
+    {
+      "benchmark": null,
+      "cadence": "month_end",
+      "code": "ac_cov_lw",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "Ledoit and Wolf's constant-correlation shrinkage of the monthly sample covariance, positive semi-definite or refused: the covariance benchmark (methodology §8.7).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates"
+        ]
+      },
+      "level": "asset_class",
+      "method": "lw",
+      "min_history_sessions": null,
+      "name": "Asset-class covariance, Ledoit-Wolf",
+      "status": "candidate",
+      "stored_horizons": [],
+      "target": "covariance",
+      "unit": "monthly_covariance"
+    },
+    {
+      "benchmark": "ac_cov_lw",
+      "cadence": "month_end",
+      "code": "ac_cov_ewma",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "The finite-window normalized EWMA of monthly log returns, lambda 0.97 (methodology §8.7).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates"
+        ]
+      },
+      "level": "asset_class",
+      "method": "ewma",
+      "min_history_sessions": null,
+      "name": "Asset-class covariance, EWMA",
+      "status": "candidate",
+      "stored_horizons": [],
+      "target": "covariance",
+      "unit": "monthly_covariance"
+    },
+    {
+      "benchmark": null,
+      "cadence": "month_end",
+      "code": "ac_ro_implied",
+      "definition_ref": "norn.cma",
+      "definition_version": "1",
+      "description": "Pi = delta Sigma w: the annual arithmetic excess returns that make the stated reference weights mean-variance optimal, beside the CMAs and never in their place (methodology §8.8).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots",
+          "panel_treasury_rates"
+        ]
+      },
+      "level": "asset_class",
+      "method": "reverse_optimization",
+      "min_history_sessions": null,
+      "name": "Reverse-optimization implied returns",
+      "status": "candidate",
+      "stored_horizons": [],
+      "target": "cma",
+      "unit": "annual_rate"
+    }
+  ]
+}
