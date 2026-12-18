@@ -170,6 +170,7 @@ peer authentication apply.
 | the `fafnir-dba` skill | `.claude/skills/fafnir-dba/` in the checkout | the triage playbooks and standing rules |
 | the `fafnir-factors` skill | `.claude/skills/fafnir-factors/` in the checkout | the nightly factor step: the daily check, triage, and which commands are the operator's |
 | the `fafnir-forecasts` skill | `.claude/skills/fafnir-forecasts/` in the checkout | the nightly forecast step: the daily check, triage, the pending and dorq paths, and which commands are the operator's |
+| the `fafnir-stand-to` skill | `.claude/skills/fafnir-stand-to/` in the checkout | "run stand-to": the night, disk, DQ, deployed versus released, and the server work gating each project ([reports.md](reports.md)) |
 
 **Do not give the `claude` user a `~/.fafnirrc`.** The deployment's names
 `fafnir_ingest`, the write role; a copy would hand the agent the write identity

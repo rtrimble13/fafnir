@@ -39,6 +39,10 @@ read through the `duk` CLI.
   automation diagnosis and data questions: roles, MCP wiring, audit, revocation
 - [Nightly Report Email](nightly_report.md) — the agent's morning summary of the
   automations and the DQ queue: schedule, mail transport, what it can and cannot see
+- [Standard Reports](reports.md) — Stand-to on the host, Project update and
+  Housekeeping in the cloud: one project list
+  ([projects.toml](plans/projects.toml)), the `project:*` and `owner:operator`
+  label contract, and the collector behind all three
 - [Fundamentals](fundamentals.md) — the researcher's guide: SF1's statements on two
   timelines (ADR 0018), point-in-time reads, the look-ahead rules, the factor panel
 - [Releasing and Upgrading](releasing.md) — every version on main is a release:
