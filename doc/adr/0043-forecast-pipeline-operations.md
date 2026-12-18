@@ -171,9 +171,17 @@ security).
 The owner installed norn at `/opt/norn` on 2026-12-13 and, upgrading it to 0.31.0 on
 2026-12-18, kept it there rather than move it to `/mnt/fafnir-data/norn` (#355). §1
 is amended: the release checkout and its virtual environment sit at `/opt/norn`,
-beside `/opt/fafnir` and `/opt/fu`, owned by `fafnir`, mode 0750, and `[forecast]
-norn_bin` defaults to `/opt/norn/.venv/bin/norn`. What grows stays on the data
+beside `/opt/fafnir` and `/opt/fu`, owned by `fafnir`, mode 0755 as they are (0750
+until 2026-12-18), and `[forecast] norn_bin` defaults to `/opt/norn/.venv/bin/norn`. What grows stays on the data
 volume as §7 decides: norn's state and working files (`norn-state`, `norn-work`,
 also its `TMPDIR`), the store, the artifacts and the forecast DQ output. The
 checkout and its environment change size only with a release; the root disk had
 17 GB free that day, and the #331 tripwire (3 GB) still applies.
+
+The checkout was installed at mode 0750, which left it unreadable to every account
+but the service user's; nothing in it calls for that. It is norn's public repository
+and its virtual environment, as `/opt/fu` is fu's, and the keys stay in
+`/etc/fafnir/fafnir.env` (root:fafnir, 0640). On 2026-12-18 the owner opened it to
+0755, after checking it held no file outside the repository, so the agent reads norn's
+deployed version and code as it reads fu's. The directories on the data volume (§7)
+stay 0750.

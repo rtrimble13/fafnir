@@ -225,7 +225,7 @@ amended 2026-12-18: the owner kept the checkout at `/opt/norn`).
 
 ```bash
 # once
-sudo install -d -o fafnir -g fafnir -m 0750 /opt/norn
+sudo install -d -o fafnir -g fafnir -m 0755 /opt/norn
 sudo -u fafnir -H git clone https://github.com/rtrimble13/norn /opt/norn
 sudo -u fafnir -H env PREFIX=/opt/norn/.venv LINK_DIR= \
     /opt/norn/scripts/install.sh
