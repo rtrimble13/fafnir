@@ -29,6 +29,7 @@
       "Bash(duk -S db:*)",
       "Bash(fafnir-mcp --check:*)",
       "Bash(scripts/monitor.sh:*)",
+      "Bash(python3 /opt/fafnir/scripts/project_facts.py host:*)",
       "Bash(systemctl list-timers:*)",
       "Bash(systemctl status fafnir-:*)",
       "Bash(journalctl -u fafnir-:*)",

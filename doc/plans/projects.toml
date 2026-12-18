@@ -1,0 +1,131 @@
+# The active projects, and the repositories the standard reports read.
+#
+# One file that says what a "project" is, so that Stand-to, Project update and
+# Housekeeping agree (doc/reports.md). scripts/project_facts.py reads it; so do the
+# three skills. Change it in a pull request like any other document: adding a
+# project here is how a new piece of work gets into the reports.
+#
+# The label contract (doc/reports.md#the-label-contract):
+#   - every open issue and pull request in a repository below carries exactly one
+#     `project:<key>` label, for the project it moves forward;
+#   - an item that moves no active project forward carries `project:none`, so that
+#     "no project label" always means "not yet triaged";
+#   - work that has to happen on the host carries `owner:operator` as well.
+# `infer` is how project_facts.py guesses a project for an item that has no
+# project label yet. A guess is only ever reported, as a label to add: the label is
+# what the reports trust.
+
+owner = "rtrimble13"
+
+[[project]]
+key = "factors"
+name = "Operation Fafnir: factor expansion"
+state = "active"
+roadmap = "rtrimble13/fafnir:doc/plans/operation-fafnir-master-roadmap.md"
+repo_roadmaps = [
+    "rtrimble13/fafnir:doc/plans/factor-platform-roadmap.md",
+    "rtrimble13/fu:ROADMAP.md",
+    "rtrimble13/alpha-tango:docs/roadmap.md",
+]
+repos = ["fafnir", "fu", "alpha-tango", "portable"]
+[project.infer]
+milestone = '^(P1|M\d+[ab]?)\b'
+labels = []
+title = '^(\[?M\d+[ab]?\b|M\d+[ab]?[ .:-])'
+
+[[project]]
+key = "indicators"
+name = "Operation Fafnir: economic indicators"
+state = "active"
+roadmap = "rtrimble13/fafnir:doc/plans/operation-fafnir-indicators-master-roadmap.md"
+repo_roadmaps = [
+    "rtrimble13/fafnir:doc/plans/indicators-roadmap.md",
+    "rtrimble13/dismal:docs/roadmap.md",
+    "rtrimble13/fu:ROADMAP.md",
+]
+repos = ["fafnir", "dismal", "fu", "alpha-tango", "portable", "fit", "arima-garch"]
+[project.infer]
+milestone = '^EI-'
+labels = ["area:indicators"]
+title = '^EI-'
+
+[[project]]
+key = "forecasts"
+name = "Operation Fafnir: return and volatility forecasts"
+state = "active"
+roadmap = "rtrimble13/fafnir:doc/plans/operation-fafnir-forecasts-master-roadmap.md"
+repo_roadmaps = [
+    "rtrimble13/fafnir:doc/plans/forecast-platform-roadmap.md",
+    "rtrimble13/norn:ROADMAP.md",
+]
+repos = ["fafnir", "norn", "arima-garch", "alpha-tango", "portable", "fu", "dorq"]
+[project.infer]
+milestone = '^(VM-|VP\d)'
+labels = ["op-forecasts"]
+title = '(^(VM-|VP\d|A\d+[.-]\d+|D\d+ |F\d+ )|duk forecast)'
+
+[[project]]
+key = "dorq-efficacy"
+name = "dorq efficacy and the statements cutover"
+state = "active"
+roadmap = "rtrimble13/fafnir:doc/plans/dorq-efficacy.md"
+repo_roadmaps = []
+repos = ["fafnir", "dorq"]
+[project.infer]
+milestone = '^(DE-|DR-09)'
+labels = []
+title = '(\[DE[-\]]|\[DR-09|dorq efficacy|efficacy cycle|statements cutover|dorq shadow)'
+
+[[project]]
+key = "portable"
+name = "portable: portfolio tools"
+state = "active"
+roadmap = "rtrimble13/portable:docs/roadmap.md"
+repo_roadmaps = []
+repos = ["portable"]
+[project.infer]
+milestone = '^v\d'
+labels = []
+title = ''
+# portable's issues are all portable's own project unless another project claims
+# them first (its factor, indicator and forecast reads).
+default_for_repos = ["portable"]
+
+# The repositories, and how Stand-to reads the version deployed on the host.
+# `host_version` is the command the agent runs; the first X.Y.Z in its output is
+# the version. Repositories without one are not deployed to the host.
+
+[[repo]]
+name = "fafnir"
+host_version = ["sudo", "-n", "-u", "fafnir", "/opt/fafnir/.venv/bin/fafnir", "--version"]
+host_checkout = "/opt/fafnir"
+
+[[repo]]
+name = "fu"
+host_version = ["/opt/fu/.venv/bin/fu", "--version"]
+host_checkout = "/opt/fu"
+
+[[repo]]
+name = "norn"
+host_version = ["/opt/norn/.venv/bin/norn", "--version"]
+host_checkout = "/opt/norn"
+
+[[repo]]
+name = "dorq"
+host_version = ["/opt/dorq/bin/dorq", "--version"]
+
+[[repo]]
+name = "dismal"
+host_version = ["/opt/fafnir/.venv/bin/python", "-c", "import importlib.metadata as m; print(m.version('dismal'))"]
+
+[[repo]]
+name = "alpha-tango"
+
+[[repo]]
+name = "portable"
+
+[[repo]]
+name = "arima-garch"
+
+[[repo]]
+name = "fit"
