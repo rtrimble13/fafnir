@@ -1416,8 +1416,106 @@ anything is read when securities (6,000 when none are named) × origins × horiz
 exceeds 250,000 rows (ADR 0044 §5): read it over a database connection. The MCP
 read profile has `forecast_models`, `forecast_series`, `forecast_runs`,
 `forecast_realized`, `forecast_vol`, `forecast_var` (at most 5,000 rows each),
-`forecast_accuracy` (at most 5,000, with `truncated` set when it cut) and
-`forecast_diagnostics` ([agent.md](agent.md)); the HTTP API serves the same reads.
+`forecast_accuracy` (at most 5,000, with `truncated` set when it cut),
+`forecast_diagnostics`, `forecast_cma` and `forecast_covariance`
+([agent.md](agent.md)); the HTTP API serves the same reads.
+
+### Worked examples
+
+Seven reads a backtest, a report or `po` makes (ADR 0044 §7). CI runs every command
+and every Python block below against the forecast fixtures
+(`test/duk/test_forecast_worked_examples.py`), with the fixture's names for the
+models and tickers; a command marked `# exits 1` is a refusal the example shows.
+
+**1. A backtest reading as of each date.** For each month-end D, the 21-session
+volatility known at the close of D, with nothing from after it. `as_of` serves each
+key's latest origin on or before D, so calendar month-ends do. Keep the
+`provenance` column: a backtest reports its backfilled and live origins apart.
+
+```python
+import os
+
+import pandas as pd
+
+from duk.datasource import db, forecasts
+
+DSN = os.environ["FAFNIR_DSN"]  # or an ApiAddress, over the HTTP API
+ids = db.resolve_symbols(dsn=DSN, symbols=["AAPL", "MSFT"])
+frames = []
+for d in pd.date_range("2024-02-29", "2024-12-31", freq=pd.offsets.MonthEnd()):
+    panel = forecasts.forecast_vol(
+        dsn=DSN,
+        model="us_vol_v1",
+        security_ids=list(ids.values()),
+        as_of=d.date(),
+        horizon=[21],
+    )
+    frames.append(panel.table.to_pandas())
+vol = pd.concat(frames)
+by_provenance = vol.groupby("provenance")["volatility_ann"].describe()
+```
+
+The command-line form, one date at a time:
+
+```bash
+duk forecast vol AAPL MSFT --model us_vol_v1 --as-of 2024-08-30 --horizon 21 --csv
+```
+
+**2. The same, live only.** `--provenance live` keeps the origins made on their own
+night: the strict reading, with no backfilled row. Before the first production night
+there is none, and the read is refused, never empty.
+
+```bash
+duk forecast vol AAPL MSFT --model us_vol_v1 --as-of 2024-08-30 --horizon 21 --provenance live  # exits 1
+```
+
+**3. A pinned run.** A later backfill can change which backfilled row is designated
+for an origin, so an as-of read of a backfilled origin is not stable. To reproduce a
+read exactly, name its run: `duk forecast runs` lists them, and the provenance block
+of every read names the runs its rows came from (`run_ids`).
+
+```bash
+duk forecast runs --model us_vol_v1 --since 2024-01-01
+duk forecast vol AAPL MSFT --model us_vol_v1 --as-of 2024-08-30 --horizon 21 --run RUN_ID --csv
+```
+
+**4. A 252-session volatility and its blend.** Above 63 sessions the GARCH family is
+capped and blended toward the fit's V̄: `source` is `derived`, `blend_weight` is
+the weight on V̄ at the horizon's last session, and a note says the horizon is
+blended.
+
+```bash
+duk forecast vol AAPL --model us_vol_v1:gjr_skewt --date 2024-08-30 --horizon 252 --annualize --table
+```
+
+**5. An accuracy read.** Live and backfilled are separate rows, never pooled, and
+every value comes with `n`, `n_pending` and `n_refused`.
+
+```bash
+duk forecast accuracy --model us_vol_v1 --horizon 21 --level security
+```
+
+**6. Feeding `po` supplied μ and σ.** At a month-end, σ is `volatility_ann` from the
+252-session read below; μ will be `exp_return_ann` from `duk forecast returns --date
+D --horizon 252 --model us_ret_v1:capm --json` once `returns` is served (it waits on
+norn's `us_ret_v1`). Joined on `security_id`, the two make the "supplied" format of
+portable's ADR 0063. Both are simple and annual. No security covariance comes from
+here: that is fu's (`duk factor covariance`).
+
+```bash
+duk forecast vol --model us_vol_v1 --date 2024-08-30 --horizon 252 --annualize --json -o sigma.json
+```
+
+**7. A CMA table.** The ten-year CMAs at a month-end, each class served by its
+active method (the notes name them, and any class with no figure), then the
+correlations of the Ledoit–Wolf covariance and the long-horizon volatility of US
+equity. Every row states the inflation and real-growth assumptions it rests on.
+
+```bash
+duk forecast cma --model us_cma_v1 --date 2025-01-31 --horizon 10y --table
+duk forecast covariance --model us_cma_v1:lw --date 2025-01-31 --correlation --table
+duk forecast vol --model us_cma_v1 --class us_equity --date 2025-01-31 --horizon 2520 --annualize
+```
 
 ## `macro` — economic indicators
 
