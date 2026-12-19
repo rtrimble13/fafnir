@@ -130,6 +130,25 @@ def test_coverage_trips_on_a_session_without_rows(run):
     assert {c.severity for c in found if "security_id" in c.key} == {"warn"}
 
 
+def test_an_exit_row_is_counted_in_security_dates_not_per_day(run):
+    # fu's summary: security_dates counts every exposure row, securities_per_day
+    # the covered ones. An exit row (covered false) on the busiest day is in the
+    # first count and not the second (the M9 pilot's 1999 run, 2026-12-19).
+    e = run.exposure
+    per_day = e.groupby("date").size()
+    busiest = per_day.idxmax()
+    row = e[e["date"] == busiest].iloc[[0]].copy()
+    row["security_id"] = int(e["security_id"].max()) + 1
+    row["covered"] = False
+    run.exposure = pd.concat([e, row], ignore_index=True)
+    run.summary = dict(run.summary, security_dates=run.summary["security_dates"] + 1)
+    assert _checks(fc.check_coverage(run), "factor_coverage") == []
+    # Counted as covered, the same row is one the manifest does not describe.
+    run.exposure.loc[run.exposure.index[-1], "covered"] = True
+    keys = [c.key for c in fc.check_coverage(run) if c.severity == "error"]
+    assert keys == [{"run_id": run.run_id, "summary": "securities_per_day"}]
+
+
 def test_coverage_warns_of_a_hole_in_a_securitys_coverage(run):
     sid = int(run.exposure["security_id"].iloc[0])
     hole = (run.exposure["security_id"] == sid) & (

@@ -393,3 +393,18 @@ Every other small file, and every security-level file, still needs dated rows. f
 carries the factor returns forward in its state, so the next run gives matrices
 once 252 sessions are held, and `factor.factor_covariance` starts early in the
 model's second year.
+
+## Amendment (2026-12-19): the per-day coverage counts are of covered rows (M9)
+
+fu's manifest summary counts two things: `security_dates`, every exposure row, and
+`securities_per_day`, the size of each day's cross-section. An exit row (`covered`
+false: a security that left the coverage universe on a day it had a return, fu's ADR
+0002) is in the first and not the second. `factor_coverage` counted every exposure row
+per day, so any run with exit rows was refused: the 1999 pilot's dry run (manifest
+6,622–6,771 a day, files 6,627–6,774) and, checked afterwards, the 2025 timing
+artifact (5,320–5,430 against 5,322–5,432, from 348 exit rows on 180 days). The
+fixture runs have none, which is why it was not caught.
+
+The check now counts covered rows per day, and every row for `security_dates`, as fu
+does. A session with no covered rows is still an error, and a hole in a security's
+covered sessions is still a warning.
