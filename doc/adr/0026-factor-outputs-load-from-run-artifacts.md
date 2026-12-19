@@ -375,3 +375,21 @@ the factor that uses it is registered (`fu registry export`, then
 `fafnir factor registry sync`). fu's runs already satisfy it; the three fixture
 runs load unchanged.
 
+
+## Amendment (2026-12-19): a run that starts a model has no covariance (M9)
+
+fu gives its first factor covariance matrix once `factor_cov_min_sessions` (252)
+sessions of factor returns are held, so the run that starts a model has none to give.
+For `us_equity_v1` that is the 1999 pilot, the first chunk of the backfill. fu writes
+`factor_covariance.parquet` with no rows and the run's range in the manifest, and the
+reader refused it ("no dated rows"), so the backfill's first year could never load
+(found 2026-12-19 on the pilot's dry run; the 2025 timing artifact, started at its own
+first date, has the same shape).
+
+`factor_covariance.parquet` alone may now hold no rows (`EMPTY_ALLOWED` in
+`fafnir.factor.artifact`). An empty file takes its date range from the manifest, as a
+diagnostic file of whole-run rows does; a file with rows is held to the ordinary rule.
+Every other small file, and every security-level file, still needs dated rows. fu
+carries the factor returns forward in its state, so the next run gives matrices
+once 252 sessions are held, and `factor.factor_covariance` starts early in the
+model's second year.

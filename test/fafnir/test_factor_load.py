@@ -218,6 +218,47 @@ def test_a_tampered_file_is_refused_before_anything_is_staged(
     assert _count(fdb, "factor.run") == 0 and not store.root.exists()
 
 
+def _empty(art: Path, rel: str) -> None:
+    """Empty one small file, its manifest range the run's: what fu writes for a
+    dataset with nothing to give in the run's range."""
+    table = pq.read_table(art / rel).slice(0, 0)
+    _rewrite(art, rel, table)
+    manifest = json.loads((art / "manifest.json").read_text())
+    for out in manifest["outputs"]:
+        if out["path"] == rel:
+            out["date_from"], out["date_to"] = (
+                manifest["date_from"],
+                manifest["date_to"],
+            )
+    (art / "manifest.json").write_text(json.dumps(manifest))
+
+
+def test_a_run_that_starts_the_model_loads_without_a_covariance(
+    fdb, load, store, tmp_path
+):
+    # fu's first matrix needs factor_cov_min_sessions (252) sessions of factor
+    # returns, so the run that starts a model (us_equity_v1's 1999) has none.
+    _sync(fdb)
+    art = _copy(tmp_path, "run1")
+    _empty(art, "factor_covariance.parquet")
+    result = load(art)
+    assert (result.status, result.exit_code) == ("loaded", 0), result.message
+    assert _count(fdb, "factor.factor_covariance") == 0
+    assert _count(fdb, "factor.factor_return") > 0
+    assert _count(fdb, "factor.regression_stat") > 0
+
+
+@pytest.mark.parametrize("rel", ["regression_stat.parquet", "factor_return.parquet"])
+def test_any_other_small_file_without_rows_is_refused(fdb, load, tmp_path, rel):
+    _sync(fdb)
+    art = _copy(tmp_path, "run1")
+    _empty(art, rel)
+    result = load(art)
+    assert (result.status, result.exit_code) == ("invalid", 3)
+    assert f"{rel}: no dated rows" in result.message
+    assert _count(fdb, "factor.run") == 0
+
+
 def test_the_registry_decides_which_runs_load(fdb, load, tmp_path):
     unknown = load("run1")
     assert unknown.exit_code == 3 and "not in the registry" in unknown.message
