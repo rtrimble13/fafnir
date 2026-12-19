@@ -253,3 +253,23 @@ question is answered: the rule is needed.
 - The two remaining errors, a vintage of PAYEMS and one of UNRATE that ALFRED dates
   1961-08-29 for August 1961, are not surveys of this kind and are left to the owner.
 
+
+## Amendment 2026-12-19: a composite is known when a declared member is (3.74.1)
+
+The first `dq run` over the composites' derived vintages (night of 2026-12-18) gave
+`indicator_vintage_chain` 404 `available_before_period_end` errors on EI_LEADING,
+every month from 1998-08 to 2026-12. Each falls on the day UMCSENT or
+NOCDFSA066MSFRBPHI, the two declared leading members, published that month, and none
+before the month began. The composite was right: a derived series is available when
+its inputs are, which is why the inventory refuses `published_within_period` on one.
+The check only read the declaration on the series itself.
+
+- A derived series is judged as declared when one of its inputs is declared: a member
+  of the composite it computes (`composite_of`), or a series its `inputs` name. The
+  bound is the observation's own date, as for a survey; a vintage known before its
+  month began is still an error.
+- Every other series is judged as before. EI_COINCIDENT and EI_LAGGING have no
+  declared member, so EI_COINCIDENT's vintage for August 1961, which follows PAYEMS's
+  ALFRED date, stays an error beside PAYEMS's and UNRATE's.
+- One level of inputs is read. No composite member is itself derived from a declared
+  series today; one that is would need the rule to follow it.

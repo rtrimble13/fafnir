@@ -2552,16 +2552,33 @@ def detect_indicator_vintage_chain() -> str:
     month closes before it ends: UMCSENT, the Philadelphia Fed's) may be known
     before its period ends, but never before the observation's own date: such a
     vintage is ``available_before_period_end`` only if it precedes ``obs_date``
-    (ADR 0035, amendments of 2026-12-09 and 2026-12-15 (surveys)). The check is not loosened
-    for any other series.
+    (ADR 0035, amendments of 2026-12-09 and 2026-12-15 (surveys)). A derived series
+    is available when its inputs are, and the inventory refuses the declaration on
+    one, so a derived series is judged the same way when one of its inputs is
+    declared: a member of the composite it computes (``composite_of``), or one its
+    ``inputs`` name (amendment of 2026-12-19, composites). EI_LEADING's month is
+    known on the day the Michigan or Philadelphia Fed survey for it comes out. The
+    check is not loosened for any other series.
     """
     return f"""
-        WITH chained AS (
-            SELECT v.*, s.code, s.published_within_period,
+        WITH within_period AS (
+            SELECT s.indicator_id
+              FROM core.indicator_series s
+             WHERE s.published_within_period
+                OR (s.source = 'derived' AND EXISTS (
+                      SELECT 1 FROM core.indicator_series m
+                       WHERE m.published_within_period
+                         AND (m.composite = s.composite_of
+                              OR 'indicator:' || m.code = ANY (s.inputs))))
+        ),
+        chained AS (
+            SELECT v.*, s.code,
+                   (wp.indicator_id IS NOT NULL) AS published_within_period,
                    lag(v.available_on) OVER w AS prev_available_on,
                    lag(v.realtime_start) OVER w AS prev_realtime_start
               FROM core.indicator_vintage v
               JOIN core.indicator_series s USING (indicator_id)
+              LEFT JOIN within_period wp USING (indicator_id)
             WINDOW w AS (PARTITION BY v.indicator_id, v.obs_date, v.derivation_version
                          ORDER BY v.realtime_start)
         ),
