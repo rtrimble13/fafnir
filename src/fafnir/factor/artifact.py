@@ -167,10 +167,15 @@ class Artifact:
 #: The one dataset whose rows may have no date: ``diagnostic`` holds whole-run
 #: statistics (fu's M8, its ADR 0008 amendment), which describe no single session.
 UNDATED_ROWS_ALLOWED = ("diagnostic",)
+#: The one dataset that may hold no rows at all: ``factor_covariance``. fu's risk
+#: model gives its first matrix once ``factor_cov_min_sessions`` (252) sessions of
+#: factor returns are held, so a run that starts the model (its first year, 1999 for
+#: ``us_equity_v1``) has none to give. Its rows begin in the next run.
+EMPTY_ALLOWED = ("factor_covariance",)
 
 
 def _arrow_meta(
-    path: Path, *, undated_allowed: bool = False
+    path: Path, *, undated_allowed: bool = False, empty_allowed: bool = False
 ) -> tuple[int, tuple[tuple[str, str], ...], Optional[date], Optional[date]]:
     """Rows, (name, type) columns, and the min and max of ``date`` from the file.
 
@@ -178,7 +183,9 @@ def _arrow_meta(
     column itself: the footer's statistics are optional, and a range the loader
     trusts has to be the data's. With ``undated_allowed`` (a diagnostic file) a
     row without a date is a whole-run statistic, and a file of nothing else has no
-    date range: (None, None).
+    date range: (None, None). With ``empty_allowed`` (``factor_covariance`` while the
+    risk model warms up) a file of no rows has none either; a file with rows is held
+    to the ordinary rule.
     """
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
@@ -190,6 +197,8 @@ def _arrow_meta(
     if "date" not in schema.names:
         raise ArtifactInvalid(f"{path.name}: no date column")
     dates = pq.read_table(path, columns=["date"]).column("date")
+    if empty_allowed and rows == 0:
+        return rows, columns, None, None
     if undated_allowed:
         if rows == 0:
             raise ArtifactInvalid(f"{path.name}: no rows")
@@ -318,7 +327,9 @@ def open_artifact(directory: Path | str) -> Artifact:
         if digest != entry["sha256"]:
             raise ArtifactInvalid(f"{where}: sha256 {digest} is not the manifest's")
         rows, columns, lo, hi = _arrow_meta(
-            candidate, undated_allowed=entry["dataset"] in UNDATED_ROWS_ALLOWED
+            candidate,
+            undated_allowed=entry["dataset"] in UNDATED_ROWS_ALLOWED,
+            empty_allowed=entry["dataset"] in EMPTY_ALLOWED,
         )
         if rows != entry["row_count"]:
             raise ArtifactInvalid(
@@ -335,8 +346,9 @@ def open_artifact(directory: Path | str) -> Artifact:
             date.fromisoformat(entry["date_to"]),
         )
         if lo is None:
-            # A diagnostic file of whole-run statistics only: no date in it, so
-            # the manifest's range is the run's to hold it to.
+            # A diagnostic file of whole-run statistics only, or a covariance file
+            # of no rows: no date in it, so the manifest's range is the run's to
+            # hold it to.
             lo, hi = claimed
         elif (lo, hi) != claimed:
             raise ArtifactInvalid(
