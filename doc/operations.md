@@ -3446,11 +3446,18 @@ recompute. `fu backfill` computes it in chunks, resumable; each chunk's artifact
 loaded in date order. Use the nightly's `--state-dir`, so the nightly continues
 from where the backfill ends.
 
+Run it under a 4 GB memory cap, the backfill's budget since 2026-12-19 (fu's
+`docs/performance-budgets.md`; the nightly unit stays at 2 GB). The full year 2025
+peaked at 1,985 MiB under 2 GB on fu 0.22.0 (fu#45), too close to that cap for a
+longer range. `--chunk year` (fu's default) pays the year's reads once.
+
 ```bash
 FU=/opt/fu/.venv/bin/fu
-sudo -u fafnir $FU --format json backfill --from 2026-11-02 --to 2026-11-27 \
-    --chunk month --dsn "$FAFNIR_FU_DSN" --sic-map <file> --industry-map <file> \
-    --state-dir <fu_state_dir> --out <artifact_dir> > backfill.json
+sudo systemd-run --unit fu-backfill --uid fafnir --gid fafnir --collect --wait \
+    -p MemoryMax=4G -p MemorySwapMax=0 -p StandardOutput=truncate:$PWD/backfill.json \
+    $FU --format json backfill --from 2026-11-02 --to 2026-11-27 \
+    --chunk year --dsn "$FAFNIR_FU_DSN" --sic-map <file> --industry-map <file> \
+    --state-dir <fu_state_dir> --out <artifact_dir>
 # each chunk's "artifact", in date order:
 sudo -u fafnir $F factor load <artifact_dir>/<run_id> --dry-run
 sudo -u fafnir $F factor load <artifact_dir>/<run_id>
