@@ -226,6 +226,59 @@ def test_a_survey_published_within_its_period_is_not_known_too_early(indicator_d
 
 
 @pytest.mark.integration
+def test_a_composite_is_known_when_a_declared_member_is(indicator_db):
+    """ADR 0035, amendment of 2026-12-19 (composites): a derived series is available
+    when its inputs are (the inventory refuses the declaration on one). A composite
+    with a member declared published_within_period may be known before its month
+    ends, from the observation's own date; one whose members are all undeclared is
+    judged as before. EI_LEADING's 404 errors of the night of 2026-12-18 were each
+    a month known on the day its Michigan or Philadelphia Fed survey came out."""
+    b = Book(indicator_db)
+    b.series("SRVM")  # a survey member, declared
+    b.series("HRDM")  # a hard-data member, not
+    indicator_db.execute(
+        "UPDATE core.indicator_series SET published_within_period = true "
+        "WHERE code = 'SRVM'"
+    )
+    for code, panel in (("SRVM", "leading"), ("HRDM", "coincident")):
+        indicator_db.execute(
+            "UPDATE core.indicator_series SET composite = %s, "
+            "composite_basis = 'level', composite_change = 'sym_pct', sign = 1 "
+            "WHERE code = %s",
+            (panel, code),
+        )
+    for code, panel in (("EI_LEADX", "leading"), ("EI_COINX", "coincident")):
+        b.series(code, derived=True)
+        indicator_db.execute(
+            "UPDATE core.indicator_series SET derivation = 'cb_style_v1', "
+            "composite_of = %s, base_year = 2016, min_member_share = 0.5 "
+            "WHERE code = %s",
+            (panel, code),
+        )
+        for obs, known in (
+            ("2024-01-01", "2024-01-18"),  # the survey's day: inside the month
+            ("2024-02-01", "2024-01-31"),  # before the month began: never
+        ):
+            indicator_db.execute(
+                "INSERT INTO core.indicator_vintage (indicator_id, obs_date, "
+                "period_end, realtime_start, value_text, value, vintage_source, "
+                "available_on, derivation_version, ingestion_run_id, loaded_at) "
+                "SELECT indicator_id, %s::date, "
+                "(date_trunc('month', %s::date) + interval '1 month - 1 day')::date, "
+                "%s::date, '100', 100, 'derived', %s::date, 1, %s, now() "
+                "FROM core.indicator_series WHERE code = %s",
+                (obs, obs, known, known, b.run_id, code),
+            )
+    got = _keys(indicator_db, "indicator_vintage_chain")
+    assert [(k["series_code"], k["obs_date"]) for k, _ in got] == [
+        ("EI_COINX", "2024-01-01"),
+        ("EI_COINX", "2024-02-01"),
+        ("EI_LEADX", "2024-02-01"),
+    ]
+    assert {k["reason"] for k, _ in got} == {"available_before_period_end"}
+
+
+@pytest.mark.integration
 def test_published_within_period_defaults_to_false(indicator_db):
     b = Book(indicator_db)
     b.series("DFLX")
