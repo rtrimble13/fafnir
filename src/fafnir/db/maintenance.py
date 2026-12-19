@@ -220,3 +220,49 @@ def refresh_marts(
     if failures:
         raise MartRefreshError(failures)
     return done
+
+
+# ---------------------------------------------------------------------------
+# core.security_price_span (0072, #473)
+# ---------------------------------------------------------------------------
+
+#: Every security whose stored span differs from its bars: a row missing, a row
+#: left with no bar, or other dates. One grouped read of core.daily_price (minutes
+#: on the host: about 86 million bars).
+PRICE_SPAN_DRIFT_SQL = """
+    WITH bars AS (
+        SELECT p.security_id, min(p.trade_date) AS first_d, max(p.trade_date) AS last_d
+          FROM core.daily_price p
+         GROUP BY p.security_id
+    )
+    SELECT coalesce(b.security_id, sp.security_id) AS security_id,
+           b.first_d          AS bars_first, b.last_d          AS bars_last,
+           sp.first_trade_date AS span_first, sp.last_trade_date AS span_last
+      FROM bars b
+      FULL JOIN core.security_price_span sp ON sp.security_id = b.security_id
+     WHERE (b.first_d, b.last_d)
+           IS DISTINCT FROM (sp.first_trade_date, sp.last_trade_date)
+     ORDER BY 1
+"""
+
+
+def price_span_drift(db: Database) -> list[dict]:
+    """The securities whose ``core.security_price_span`` row disagrees with their
+    bars, each with both spans (``bars_*`` None: no bar left; ``span_*`` None: no
+    row). Empty when the triggers have kept it, as they do for every write through
+    ``core.daily_price``; a TRUNCATE or DETACH of one partition is what they miss."""
+    with db.conn.transaction():
+        db.execute("SET LOCAL enable_partitionwise_aggregate = on")
+        return db.fetchall(PRICE_SPAN_DRIFT_SQL)
+
+
+def repair_price_span(db: Database, security_ids: Sequence[int]) -> int:
+    """Recompute the spans of ``security_ids`` from their bars, as the triggers do
+    (``core.price_span_recompute``), and commit; the number asked for."""
+    ids = sorted({int(i) for i in security_ids})
+    if not ids:
+        return 0
+    with db.conn.transaction():
+        db.execute("SELECT core.price_span_recompute(%s::bigint[])", (ids,))
+    db.commit()
+    return len(ids)

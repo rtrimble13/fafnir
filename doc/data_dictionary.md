@@ -50,6 +50,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.symbol_change`](#coresymbol_change--applied-ticker-renames) | table | `symbol_change_id` | `ingest symbol-changes`, `ingest sharadar-universe` | 243 |
 | [`core.company_profile`](#corecompany_profile--long-form-description) | table | `security_id` | `ingest securities --enrich` | 20.6k |
 | [`core.daily_price`](#coredaily_price--raw-daily-ohlcv---primary-fact) | partitioned table | `(security_id, trade_date)` | price loaders, `prices shift\|rescale\|unadjust-fund` | ≈ 99M |
+| [`core.security_price_span`](#coresecurity_price_span--each-securitys-first-and-last-trade-date) | table | `security_id` | triggers on `core.daily_price` (0072) | ≈ 34.7k |
 | [`core.corporate_action`](#corecorporate_action--splits--cash-dividends) | table | `(security_id, action_type, ex_date, split_kind)` | action loaders, `actions add\|redate` | 931k |
 | [`core.adjustment_factor`](#coreadjustment_factor--derived-back-adjustment-factors) | table | `(security_id, effective_date)` | `fafnir adjust` | 894k |
 | [`core.vendor_security`](#corevendor_security--a-vendors-own-security-master-grain-vendor-vendor_table-vendor_key) | table | `(vendor, vendor_table, vendor_key)` | `ingest sharadar-master` | 61.2k |
@@ -318,6 +319,13 @@ primary key `(security_id, trade_date)`, created on every partition. A query tha
 not bound `trade_date` or name a `security_id` touches all 40 partitions. The table
 held about 99 million bars on 2026-10-31.
 
+**Triggers** (0072, #473). Four statement-level triggers on the partitioned table keep
+[`core.security_price_span`](#coresecurity_price_span--each-securitys-first-and-last-trade-date)
+in the same transaction as every write: `tr_daily_price_span_insert`, `_update`,
+`_delete` and `_truncate`. They fire for writes through `core.daily_price` (every
+writer in fafnir writes through it), not for a write, TRUNCATE or DETACH made on one
+partition directly.
+
 Because these are the prices as traded, the series contains split-sized jumps. That
 is correct: a 4:1 split shows a ~75% drop with no gap in the data.
 
@@ -349,6 +357,32 @@ the table: the loader quarantines it as a `price_*` flag instead.
 `sharadar` and `operator` bars in every yearly partition from 1997 on, and `fmp` and
 `operator` only in 1990–1996. The universe is survivorship-complete only from
 1998-01-01 (ADR 0016; `mart.v_security_lifecycle.survivorship_complete_from`).
+
+### `core.security_price_span` — each security's first and last trade date
+**Grain:** one row per `security_id` with at least one bar. **Source:** derived from
+`core.daily_price` by its triggers (migration 0072, #473); built by the migration
+from the bars. **Cadence:** with every write to `core.daily_price`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id` | BIGINT PK → core.security | |
+| `first_trade_date` | DATE NOT NULL | `min(trade_date)` of the security's bars. |
+| `last_trade_date` | DATE NOT NULL | `max(trade_date)`. `ck_security_price_span_order`: not before `first_trade_date`. |
+
+Why it exists: `mart.v_security_lifecycle` used to compute both dates with a `min()`
+and a `max()` over `core.daily_price` for each security. With a partition a year,
+each was a Merge Append over every partition's index, and on a cold cache that was
+56% of duk's universe read (EXPLAIN on the host, 2026-12-19).
+
+How the triggers keep it: an insert widens the span (one grouped aggregate a
+statement); an update widens it from the new rows, and recomputes a security whose
+first or last (security, date) the statement moved away from (a shift, a merge); a
+delete recomputes a security whose end bar it removed, or drops its row when no bar
+is left; a TRUNCATE of `core.daily_price` empties it. A recompute
+(`core.price_span_recompute(bigint[])`) locks the span rows in security order and
+then reads the bars. `fafnir db price-span` compares the table with the bars, and
+`--repair` rewrites what differs; the weekly reconcile runs it
+([operations.md](operations.md#the-stored-price-span)).
 
 ### `core.corporate_action` — splits & cash dividends
 **Grain:** `(security_id, action_type, ex_date, split_kind)` (0070). **Source:** Sharadar's ACTIONS for
@@ -1390,9 +1424,9 @@ the warehouse. Like every `mart` view it is a grant to every reader (ADR 0009), 
 it depends on the three numeric columns, so re-typing them means recreating it too.
 
 ### `mart.v_security_lifecycle` — when a security traded, and why it stopped (VIEW)
-**Grain:** one row per `security_id`. **Source:** `core.security`, `core.daily_price`,
-`core.security_vendor_xref`, `core.vendor_security_event`. Added by migration 0034
-(#79).
+**Grain:** one row per `security_id`. **Source:** `core.security`,
+`core.security_price_span`, `core.security_vendor_xref`, `core.vendor_security_event`.
+Added by migration 0034 (#79); the trade dates read the stored span since 0072 (#473).
 
 Columns: `security_id, symbol, company_name, minted_by, is_actively_trading,
 first_trade_date, last_trade_date, delisted_date, delist_reason, delist_event_date,
@@ -1414,8 +1448,9 @@ acquirer_ticker, acquirer_name, acquirer_security_id, survivorship_complete_from
 - `acquirer_*` comes from an `acquisitionby` or `mergerto` event: the other party's
   ticker and name as the vendor spells them. `acquirer_security_id` is filled when
   fafnir holds the acquirer under an open Sharadar link. The vendor's `N/A` is NULL.
-- `first_trade_date`, `last_trade_date` are per-security index probes, cheap on a
-  `security_id` filter.
+- `first_trade_date`, `last_trade_date` are the security's stored span
+  (`core.security_price_span`): the same dates a `min()` and `max()` over its bars
+  give, read with one index probe. NULL for a security with no bar.
 - `survivorship_complete_from` is `1998-01-01`
   ([ADR 0016](adr/0016-sharadar-identity-and-survivorship-floor.md)): from then on
   the universe holds the issuers that died as well as those that live.
@@ -2064,7 +2099,7 @@ the stored `NUMERIC`.
 | `mart.v_daily_price_lineage` (VIEW) | `(security_id, trade_date)` | `security_id`, `trade_date`, `close` and `volume` (**RAW**), `ingestion_run_id`, `loaded_at`: the load that wrote the bar. `mart.v_daily_price_raw` leaves the lineage columns out (0020); a bulk read reports the highest run among the bars it returns, so they are exposed here. No `source`: the vendor stays out of the marts (ADR 0009). |
 | `mart.fn_total_return_panel(start_date DATE, end_date DATE, security_ids BIGINT[] DEFAULT NULL)` (FUNCTION) | security and bar in the range | `security_id`, `trade_date`, `close_raw`, `close_adj` (= `close_raw × price_factor`), `price_factor`, `volume` (raw), `volume_factor`, `total_return` (`close_adj / close_adj of the previous bar − 1`, `double precision`), `prev_trade_date`, `sessions_spanned`, `currency`, `shares_outstanding`, `share_factor`, `market_cap`, `mcap_fiscal_date`, `mcap_known_from`, `ingestion_run_id`, `loaded_at`. See below. |
 | `mart.v_statement_item_versions` (VIEW) | version and line item: `(security_id, statement, period_type, fiscal_date, version_no, loaded_at, item)` | `security_id`, `statement` (`income`, `balance_sheet`, `cash_flow`), `period_type`, `fiscal_date`, `fiscal_year`, `fiscal_period`, `item` (a column of `ref.statement_line_item`, or `share_factor`: SF1's, from `extra`, as `mart.v_share_factor_versions`), `value` (`NUMERIC`; **NULL kept**), `version_no`, `known_from`, `known_to`, `knowledge_source`, `reported_currency`, `loaded_at`, `superseded_at`, `ingestion_run_id`. In force at D: `superseded_at IS NULL AND known_from <= D AND (known_to IS NULL OR D < known_to)`. Share counts in the share terms of `known_from` (ADR 0019). |
-| `mart.v_security_universe` (VIEW) | `security_id` | Events with their dates: `first_trade_date`, `last_trade_date`, `delisted_date`, `delist_reason`, `delist_event_date`, `acquirer_security_id`, `survivorship_complete_from` (from `mart.v_security_lifecycle`). `share_class_role`: `own` (holds income statements), `secondary` (exactly one other class with the same CIK holds them: `statements_security_id`), `none`; `minted_by`. **Today's state only**, each named `*_current`: `symbol_current`, `company_name_current`, `exchange_code_current`, `asset_type_current`, `is_etf_current`, `is_fund_current`, `is_actively_trading_current`, `country_current`, `trading_currency_current`, `reported_currency_current` (the latest income version's), `vendor_category_current` and `vendor_exchange_current` (Sharadar's `stocks` row, else `funds`), `cik_current`. Since 0067 the share class is found per security, not from a table of every holder built on each read: an `EXISTS` into `core.income_statement`, and the other classes of the CIK (normalised `ltrim(btrim(cik), '0')`; an empty one names no issuer) through `core.ix_security_cik_normalised` (0023). Same rows; 100 securities in about 0.2 s instead of 4 s on the host ([fafnir#428](https://github.com/rtrimble13/fafnir/issues/428)). |
+| `mart.v_security_universe` (VIEW) | `security_id` | Events with their dates: `first_trade_date`, `last_trade_date`, `delisted_date`, `delist_reason`, `delist_event_date`, `acquirer_security_id`, `survivorship_complete_from` (from `mart.v_security_lifecycle`). `share_class_role`: `own` (holds income statements), `secondary` (exactly one other class with the same CIK holds them: `statements_security_id`), `none`; `minted_by`. **Today's state only**, each named `*_current`: `symbol_current`, `company_name_current`, `exchange_code_current`, `asset_type_current`, `is_etf_current`, `is_fund_current`, `is_actively_trading_current`, `country_current`, `trading_currency_current`, `reported_currency_current` (the latest income version's), `vendor_category_current` and `vendor_exchange_current` (Sharadar's `stocks` row, else `funds`), `cik_current`. Since 0067 the share class is found per security, not from a table of every holder built on each read: an `EXISTS` into `core.income_statement`, and the other classes of the CIK (normalised `ltrim(btrim(cik), '0')`; an empty one names no issuer) through `core.ix_security_cik_normalised` (0023). Same rows; 100 securities in about 0.2 s instead of 4 s on the host ([fafnir#428](https://github.com/rtrimble13/fafnir/issues/428)), warm. Cold, a batch still took about 2 s (EXPLAIN, 2026-12-19): the trade-date probes and the reported currency's sort, which 0072 replaces with `core.security_price_span` and `core.ix_income_statement_latest_currency` (`(security_id, known_from DESC, fiscal_date DESC) INCLUDE (reported_currency) WHERE superseded_at IS NULL`), one index probe each ([fafnir#473](https://github.com/rtrimble13/fafnir/issues/473)). |
 | `mart.v_panel_input_state` (VIEW) | relation | `relation`, `max_ingestion_run_id` (NULL for a table that records none: `core.adjustment_factor`, `core.security`, `core.security_vendor_xref`), `latest_loaded_at` (`computed_at`, `updated_at` or `created_at` where that is the table's stamp), `row_count`. For `core.corporate_action`, `core.adjustment_factor`, the three statements, `core.security`, `core.security_vendor_xref`, `core.vendor_security` and `core.vendor_security_event`. What a bulk read's lineage block reports for a table it depends on as a whole. Since 0063 each aggregate is its own subquery: the maxima of the three statements and `core.corporate_action` (`ingestion_run_id`, `loaded_at`) and of `core.adjustment_factor` (`computed_at`) are an index probe each (indexes `ix_<table>_ingestion_run`, `ix_<table>_loaded_at`, `ix_corp_action_*`, `ix_adjustment_factor_computed_at`), and the counts an index-only scan, so a read no longer scans those tables' heaps. A read's `relation = ANY(...)` leaves the tables it does not name unread. |
 
 **`mart.fn_total_return_panel`.**

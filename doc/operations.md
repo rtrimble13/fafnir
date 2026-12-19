@@ -4364,6 +4364,23 @@ series are norn's lifecycle (`norn series add|retire`, `norn model new`; norn AD
       success, and outside autocommit the retry met an aborted transaction.
     - **When it fails,** read the error it names, fix the view's cause, and run it again.
       The marts it did refresh are current.
+- <a id="the-stored-price-span"></a>**The stored price span** — `core.security_price_span`
+  holds each security's first and last trade date, which `mart.v_security_lifecycle`
+  (and so `mart.v_security_universe`, duk's `panel universe` and fu's reads) give
+  (0072, [#473](https://github.com/rtrimble13/fafnir/issues/473)). Triggers on
+  `core.daily_price` keep it in the same transaction as every write, so nothing needs
+  doing after a load or a repair.
+  - **What they miss**: a TRUNCATE, DETACH or write made on one yearly partition
+    directly, rather than through `core.daily_price`. `fafnir db price-span` compares
+    the table with the bars and lists what differs (exit 1); `--repair` rewrites those
+    rows from the bars and checks again. It reads every bar once: minutes on the host.
+  - **The weekly reconcile** (`scripts/reconcile.sh`, `fafnir-reconcile.timer`) runs
+    `fafnir db price-span --repair` before it compares vendors. A difference it repairs
+    is printed in `reconcile.log`; one it finds after a TRUNCATE of the whole table
+    (`scripts/reset_data.sh`) is impossible, since the truncate trigger empties the span
+    too.
+  - **A write the span disagrees with** is a defect in a trigger, not in the data:
+    `--repair` mends the rows, and the issue should say which write it was.
 - **Re-run adjustments** — `fafnir adjust` (whole universe) or `fafnir adjust --symbol AAPL`.
   Run it after any price reload as well as after an actions load: dividend factors
   are valued against the prior raw close, so new prices can change them.
