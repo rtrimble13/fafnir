@@ -306,6 +306,56 @@ def db_refresh_marts(ctx):
     click.echo("Marts refreshed.")
 
 
+@db.command("price-span")
+@click.option(
+    "--repair",
+    is_flag=True,
+    help="Recompute the rows that differ from the bars (the triggers' own recompute).",
+)
+@click.pass_context
+def db_price_span(ctx, repair):
+    """Compare core.security_price_span with the bars; --repair rewrites what differs.
+
+    The span (each security's first and last trade date, which
+    mart.v_security_lifecycle reads) is kept by triggers on core.daily_price in the
+    same transaction as every write (0072, #473). What they cannot see -- a TRUNCATE
+    or DETACH of one partition -- leaves it behind the bars; this finds that. It
+    reads every bar once: minutes on the host. The weekly reconcile runs it with
+    --repair.
+
+    \b
+    Exit status:
+      0  the span agrees with the bars (or was repaired)
+      1  it differs, and --repair was not given
+    """
+    from fafnir.db import maintenance
+
+    with Database(ctx.obj["config"].dsn) as database:
+        drift = maintenance.price_span_drift(database)
+        for row in drift[:20]:
+            click.echo(
+                f"  security {row['security_id']}: bars "
+                f"{row['bars_first'] or '-'}..{row['bars_last'] or '-'}, span "
+                f"{row['span_first'] or '-'}..{row['span_last'] or '-'}"
+            )
+        if len(drift) > 20:
+            click.echo(f"  ... and {len(drift) - 20} more")
+        if not drift:
+            click.echo("Price span agrees with the bars.")
+            return
+        if not repair:
+            click.echo(f"Price span differs from the bars for {len(drift)} security(ies).")
+            ctx.exit(1)
+        n = maintenance.repair_price_span(database, [r["security_id"] for r in drift])
+        left = maintenance.price_span_drift(database)
+    if left:
+        raise click.ClickException(
+            f"Repaired {n} security(ies), but {len(left)} still differ: a write raced "
+            "the repair; run it again."
+        )
+    click.echo(f"Price span repaired for {n} security(ies); it agrees with the bars.")
+
+
 # ---------------------------------------------------------------------------
 # ingest group
 # ---------------------------------------------------------------------------

@@ -278,7 +278,7 @@ def export_context(
     doc/context.md):
 
     * ``first_trade_date`` and ``last_trade_date``, the bars the warehouse holds
-      (two index probes a security, as ``mart.v_security_lifecycle`` reads them);
+      (``mart.v_security_lifecycle``'s, the stored span since 0072);
     * ``active`` (``is_actively_trading``) and ``delisted_date``;
     * ``currency``, the trading currency DQ944 compares the reporting currency
       with;
@@ -313,10 +313,7 @@ def export_context(
     meta = db.fetchall(
         f"""
         SELECT s.security_id, s.asset_type, s.exchange_code, s.currency,
-               (SELECT min(p.trade_date) FROM core.daily_price p
-                 WHERE p.security_id = s.security_id) AS first_trade_date,
-               (SELECT max(p.trade_date) FROM core.daily_price p
-                 WHERE p.security_id = s.security_id) AS last_trade_date,
+               span.first_trade_date, span.last_trade_date,
                s.is_actively_trading, s.delisted_date,
                r.sector_name, i.industry_name,
                EXISTS (
@@ -327,6 +324,7 @@ def export_context(
                     WHERE x.security_id = s.security_id AND x.vendor = 'sharadar'
                       AND x.valid_to IS NULL) AS statements_expected
           FROM core.security s
+          LEFT JOIN core.security_price_span span ON span.security_id = s.security_id
           LEFT JOIN core.v_security_classification c ON c.security_id = s.security_id
           LEFT JOIN ref.sector r ON r.sector_id = c.sector_id
           LEFT JOIN ref.industry i ON i.industry_id = c.industry_id

@@ -11,10 +11,19 @@
 # expected. A symbol FMP serves nothing for is compared with Sharadar over its last
 # 5 stored sessions instead, when SHARADAR_API_KEY is set.
 #
+# First it checks core.security_price_span against the bars and repairs any
+# difference (fafnir db price-span --repair).
+#
 # Usage: scripts/reconcile.sh SYM1,SYM2,...  [FROM_DATE]
 set -euo pipefail
 
 SYMBOLS="${1:?usage: reconcile.sh SYM1,SYM2,... [FROM_DATE]}"
 FROM_DATE="${2:-$(date -u -d '30 days ago' +%Y-%m-%d 2>/dev/null || date -u +%Y-%m-%d)}"
 
+# The stored price span (0072, #473) against the bars: the triggers keep it, and
+# this repairs what they cannot see (a TRUNCATE or DETACH of one partition). A
+# failure is logged and does not stop the reconciliation.
+if ! fafnir db price-span --repair; then
+    echo "reconcile: fafnir db price-span --repair failed" >&2
+fi
 exec fafnir source reconcile "${SYMBOLS}" --from "${FROM_DATE}"

@@ -117,6 +117,19 @@ Check the timers survived it — `scripts/monitor.sh` — and that the next nigh
 
 ### Upgrade notes
 
+**v3.74.0** adds migration `0072_security_price_span` (#473). Apply it outside the
+nightly window, after the pull:
+`sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`.
+- It holds a SHARE ROW EXCLUSIVE lock on `core.daily_price` while it builds
+  `core.security_price_span` from every bar (about 86 million): reads go on, writes
+  wait. It also builds an index on `core.income_statement`, whose writes wait for it.
+  Expect minutes, not seconds.
+- Afterwards `mart.v_security_lifecycle` reads the stored span: same rows, and duk's
+  universe read no longer probes every price partition for each security. Check
+  with `sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir db price-span`, which should
+  print "Price span agrees with the bars." The views are read live, so the API needs
+  no restart for them.
+
 **v1.5.0** adds migration `0028_labels_and_override_reasons`: the operator applies it
 (`fafnir db migrate`) after the pull. It adds `ops.operator_override.reason`
 (existing rows become `data_error`), `ops.data_quality_flag.judgement_basis` (marking
