@@ -126,6 +126,11 @@ read through the `duk` CLI.
     [the Phase 3 validation and handover](indicators/validation.md);
     the inputs are the [current-state survey](plans/indicators-current-state.md) and
     the [decision brief](plans/indicators-decision-brief.md)
+  - [Operation Longevity Planning: master roadmap](plans/operation-longevity-master-roadmap.md)
+    — a retirement-income plan on the ARVA framework, across portable, beans, fit,
+    fafnir and alpha-tango: a TIPS ladder for essential spending, `po`'s risky sleeve
+    and a budget recalculated each year; decisions, milestones LP-0 to LP-10, gates
+    and known limitations (**decisions approved 2026-12-19**, build not started)
 - Architecture Decision Records:
   - [ADR 0001 — Raw prices + adjustment factors](adr/0001-raw-prices-plus-adjustment-factors.md)
   - [ADR 0002 — Surrogate security_id & bitemporal readiness](adr/0002-surrogate-security-id-and-bitemporal-readiness.md)

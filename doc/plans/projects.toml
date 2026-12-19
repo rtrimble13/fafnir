@@ -91,6 +91,22 @@ title = ''
 # them first (its factor, indicator and forecast reads).
 default_for_repos = ["portable"]
 
+[[project]]
+key = "longevity"
+name = "Operation Longevity Planning"
+state = "active"
+roadmap = "rtrimble13/fafnir:doc/plans/operation-longevity-master-roadmap.md"
+repo_roadmaps = [
+    "rtrimble13/portable:docs/roadmap.md",
+    "rtrimble13/fit:docs/ROADMAP.md",
+    "rtrimble13/alpha-tango:docs/roadmap.md",
+]
+repos = ["portable", "beans", "fit", "fafnir", "alpha-tango"]
+[project.infer]
+milestone = '^LP-'
+labels = []
+title = '^\[?LP-\d+'
+
 # The repositories, and how Stand-to reads the version deployed on the host.
 # `host_version` is the command the agent runs; the first X.Y.Z in its output is
 # the version. Repositories without one are not deployed to the host.
@@ -129,3 +145,6 @@ name = "arima-garch"
 
 [[repo]]
 name = "fit"
+
+[[repo]]
+name = "beans"
