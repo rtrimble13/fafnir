@@ -64,7 +64,8 @@ CREATE INDEX IF NOT EXISTS ix_income_statement_latest_currency
 
 -- 2. The span.
 CREATE TABLE IF NOT EXISTS core.security_price_span (
-    security_id      bigint PRIMARY KEY REFERENCES core.security (security_id),
+    security_id      bigint PRIMARY KEY
+                     REFERENCES core.security (security_id) ON DELETE CASCADE,
     first_trade_date date   NOT NULL,
     last_trade_date  date   NOT NULL,
     CONSTRAINT ck_security_price_span_order CHECK (first_trade_date <= last_trade_date)

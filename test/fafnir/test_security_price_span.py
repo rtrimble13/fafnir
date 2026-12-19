@@ -169,7 +169,9 @@ def test_drift_is_found_and_repaired(db):
     assert maintenance.price_span_drift(db) == []
     # What a TRUNCATE or DETACH of one partition would leave: rows the bars no
     # longer support, and rows missing.
-    db.execute("ALTER TABLE core.daily_price DISABLE TRIGGER tr_daily_price_span_delete")
+    db.execute(
+        "ALTER TABLE core.daily_price DISABLE TRIGGER tr_daily_price_span_delete"
+    )
     try:
         db.execute("DELETE FROM core.daily_price WHERE security_id = %s", (c,))
         db.execute(
@@ -177,7 +179,9 @@ def test_drift_is_found_and_repaired(db):
             (b, DAYS[3]),
         )
     finally:
-        db.execute("ALTER TABLE core.daily_price ENABLE TRIGGER tr_daily_price_span_delete")
+        db.execute(
+            "ALTER TABLE core.daily_price ENABLE TRIGGER tr_daily_price_span_delete"
+        )
     db.execute("DELETE FROM core.security_price_span WHERE security_id = %s", (a,))
     drift = {r["security_id"]: r for r in maintenance.price_span_drift(db)}
     assert set(drift) == {a, b, c}
@@ -213,10 +217,29 @@ def test_the_command_fails_on_drift_and_repairs_it(db, tmp_path, monkeypatch):
     )
     run = CliRunner().invoke(cli.main, ["--config", str(rc), "db", "price-span"])
     assert run.exit_code == 1
-    assert f"security {sid}: bars {DAYS[0]}..{DAYS[3]}, span {DAYS[0]}..{DAYS[1]}" in run.output
+    assert (
+        f"security {sid}: bars {DAYS[0]}..{DAYS[3]}, span {DAYS[0]}..{DAYS[1]}"
+        in run.output
+    )
     run = CliRunner().invoke(
         cli.main, ["--config", str(rc), "db", "price-span", "--repair"]
     )
     assert run.exit_code == 0, run.output
     assert "repaired for 1 security(ies)" in run.output
     assert _span(db, sid) == (DAYS[0], DAYS[3])
+
+
+def test_the_migration_builds_the_span_from_the_bars_already_held(db):
+    """On the host the bars are there before the table is: 0072 builds it under
+    its lock. Run its down and up again over bars written meanwhile."""
+    from pathlib import Path
+
+    migrations = Path(__file__).resolve().parents[2] / "sql" / "migrations"
+    a, b = _security(db, "PRE1"), _security(db, "PRE2")
+    _bars(db, a, DAYS)
+    db.execute_script((migrations / "0072_security_price_span.down.sql").read_text())
+    _bars(db, b, [D(1999, 3, 1), D(2024, 1, 2)])  # no trigger: not yet built
+    db.execute_script((migrations / "0072_security_price_span.up.sql").read_text())
+    assert _span(db, a) == (DAYS[0], DAYS[3])
+    assert _span(db, b) == (D(1999, 3, 1), D(2024, 1, 2))
+    assert maintenance.price_span_drift(db) == []

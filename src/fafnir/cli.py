@@ -344,7 +344,9 @@ def db_price_span(ctx, repair):
             click.echo("Price span agrees with the bars.")
             return
         if not repair:
-            click.echo(f"Price span differs from the bars for {len(drift)} security(ies).")
+            click.echo(
+                f"Price span differs from the bars for {len(drift)} security(ies)."
+            )
             ctx.exit(1)
         n = maintenance.repair_price_span(database, [r["security_id"] for r in drift])
         left = maintenance.price_span_drift(database)
