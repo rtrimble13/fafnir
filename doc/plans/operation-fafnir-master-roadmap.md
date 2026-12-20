@@ -20,6 +20,9 @@
 
 - Companions here: the [test strategy](factor-platform-test-strategy.md) and the
   [sizing report](factor-platform-sizing.md).
+- What follows this project: the [factor library expansion](factor-library-roadmap.md)
+  (approved 2026-12-20), which grows `us_equity_v1` beyond its 14 styles in batches
+  after M9 and M12. See [After this project](#after-this-project).
 
 ## Contents
 
@@ -32,6 +35,7 @@
 - [Known limitations](#known-limitations)
 - [Requirements traceability](#requirements-traceability)
 - [Definition of done](#definition-of-done)
+- [After this project](#after-this-project)
 
 ## Mission
 
@@ -136,7 +140,7 @@ Work stops at each of these until the owner approves.
 |---|---|---|
 | Planning approval | any build work (M1 on) | this roadmap, the per-repository roadmaps, the ADRs, the test strategy, the sizing report |
 | M0b review | M9 | classification coverage by year, unmatched and carried-back counts, a sample of changes checked by hand ([roadmap](factor-platform-roadmap.md#m0b--point-in-time-classification-history)) |
-| Pilot review | the full backfill | one year of `us_equity_v1`: diagnostics, DQ results, measured size and time against the estimates; and the ESTU attribute measurement (fu's `scripts/measure_estu_attributes.py`, [ADR 0030](../adr/0030-estimation-universe-attributes-point-in-time.md)): the ESTU-dates on which the SEC filer status and the current category disagree, and those on which today's attributes and the snapshot disagree. A material difference stops the backfill for a decision |
+| Pilot review | the full backfill | one year of `us_equity_v1`: diagnostics, DQ results, measured size and time against the estimates; and the ESTU attribute measurement (fu's `scripts/measure_estu_attributes.py`, [ADR 0030](../adr/0030-estimation-universe-attributes-point-in-time.md)): the ESTU-dates on which the SEC filer status and the current category disagree, and those on which today's attributes and the snapshot disagree. A material difference stops the backfill for a decision. Also a decision on pre-2004 NASDAQ volume, which double-counts dealer trades (Gao and Ritter 2010) and enters Liquidity unadjusted: whether the full backfill needs a rule first ([factor library roadmap](factor-library-roadmap.md#where-it-sits-among-the-active-projects)) |
 | Independent audit | the full backfill | a reviewer who did not write the estimation code checks it against the methodology and the point-in-time standard |
 | Production load | loading full history into production | explicit confirmation; also for any DROP, TRUNCATE or unscoped DELETE or UPDATE at any time |
 | Phase 4 sign-off | handover | full-history diagnostics; the comparison against Kenneth French's published factors; a run reproduced from its manifest; the traceability matrix |
@@ -225,3 +229,18 @@ milestones close; M12 completes it.
 - The traceability table above has evidence in every row.
 - Measured disk and memory use are reported against the
   [sizing report](factor-platform-sizing.md)'s estimates.
+
+## After this project
+
+The [factor library expansion](factor-library-roadmap.md), approved by the owner on
+2026-12-20 from its [research report](factor-library-research.md), is the next phase of
+factor work. It changes none of the milestones above. What it asks of this project:
+
+- **The pilot review** decides on pre-2004 NASDAQ volume (see [Gates](#gates)).
+- **R9's real factor** can be the expansion's first candidate, Earnings Quality, so
+  that the add-factor run the definition of done asks for also evaluates a factor the
+  model may adopt.
+- Its batches start after this project: FL-1 once M9's full history is loaded and M10
+  runs nightly, and the rest after M12. Its FL-0 (a FINRA short-interest archive)
+  can be built at any time, and its host step waits until the host no longer gates
+  this project.
