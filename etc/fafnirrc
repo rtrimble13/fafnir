@@ -299,7 +299,7 @@ default_output_type = "csv"
 # Treasury rates come from FRED through the dismal command (rtrimble13/dismal;
 # ADR 0027). A bare name is looked up on PATH. The FRED API key is dismal's: it
 # reads FRED_API_KEY from the environment (/etc/fafnir/fafnir.env on the host).
-# dismal_path = "/opt/dismal/bin/dismal"   # or FAFNIR_DISMAL_PATH
+# dismal_path = "/opt/dismal/.venv/bin/dismal"   # or FAFNIR_DISMAL_PATH
 
 [edgar]
 # Point-in-time industry classification is read from SEC EDGAR filing headers

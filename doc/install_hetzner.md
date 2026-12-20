@@ -648,13 +648,17 @@ rates` and the indicator loader (`fafnir ingest indicators`, `fafnir indicators
 backfill | measure-lags | calendar`) run the `dismal` command (rtrimble13/dismal,
 [ADR 0027](adr/0027-treasury-rates-from-fred.md),
 [ADR 0035](adr/0035-indicator-loading-dq-and-operations.md)); it is a separate tool
-with its own dependencies, so it gets its own venv:
+with its own dependencies, so it gets its own venv. It is installed in the same shape
+as fu and norn: a checkout of the pinned tag at `/opt/dismal`, owned by `fafnir`, with
+its own virtual environment and an editable install. Upgrades are in
+[Releasing and upgrading](releasing.md#deploying-dismal).
 
 ```bash
-sudo install -d -o fafnir -g fafnir /opt/dismal
+sudo install -d -o fafnir -g fafnir -m 0755 /opt/dismal
+sudo -u fafnir -H git clone https://github.com/rtrimble13/dismal /opt/dismal
+sudo -u fafnir -H git -C /opt/dismal checkout v0.2.1
 sudo -u fafnir -H python3 -m venv /opt/dismal/.venv
-sudo -u fafnir -H /opt/dismal/.venv/bin/pip install \
-    "git+https://github.com/rtrimble13/dismal@v0.2.1"
+sudo -u fafnir -H /opt/dismal/.venv/bin/pip install -e /opt/dismal
 sudo ln -sf /opt/dismal/.venv/bin/dismal /usr/local/bin/dismal
 sudo -u fafnir -H dismal --version
 ```

@@ -276,6 +276,53 @@ that changes no output keeps every hash, and deploying it is the whole step. The
 pinned `arch`, NumPy and SciPy are part of norn's release; upgrading them is a new
 model version and the owner's decision.
 
+## Deploying dismal
+
+The rates and indicator loads run `dismal` (rtrimble13/dismal; ADR 0027, ADR 0035),
+in the same shape as fu and norn: a checkout of the released tag at `/opt/dismal`,
+owned by `fafnir`, with its own virtual environment and an editable install.
+`/usr/local/bin/dismal` links to it, and `[fred] dismal_path` (or
+`FAFNIR_DISMAL_PATH`) can name it instead.
+
+**The tag is the one fafnir pins, not the newest.** fafnir is written against one
+dismal release (`fafnir.sources.dismal.DISMAL_RELEASE`). It validates dismal's
+contract documents against that release's schemas, vendored in
+`src/fafnir/indicators/schemas/`, and refuses a contract version it does not know
+before writing anything. A newer dismal waits for the fafnir release that names it;
+deploy that fafnir first, then this.
+
+```bash
+# once
+sudo install -d -o fafnir -g fafnir -m 0755 /opt/dismal
+sudo -u fafnir -H git clone https://github.com/rtrimble13/dismal /opt/dismal
+sudo -u fafnir -H python3 -m venv /opt/dismal/.venv
+sudo ln -sf /opt/dismal/.venv/bin/dismal /usr/local/bin/dismal
+
+# each release: the tag fafnir pins
+grep '^DISMAL_RELEASE' /opt/fafnir/src/fafnir/sources/dismal.py    # e.g. "0.2.1"
+sudo -u fafnir -H git -C /opt/dismal fetch --tags
+sudo -u fafnir -H git -C /opt/dismal checkout vX.Y.Z
+sudo -u fafnir -H /opt/dismal/.venv/bin/pip install -e /opt/dismal
+sudo -u fafnir -H dismal --version
+```
+
+dismal reads no warehouse, so unlike fu and norn its environment does not take
+`/opt/fafnir` when fafnir is upgraded.
+
+**A host installed before 2026-12-20** has dismal as a plain `pip install
+git+https://…@v0.2.1` into `/opt/dismal/.venv`, with no checkout. Turn it into the
+checkout once. This keeps the venv and the link; `.venv` is in dismal's
+`.gitignore`.
+
+```bash
+sudo -u fafnir -H git -C /opt/dismal init -q
+sudo -u fafnir -H git -C /opt/dismal remote add origin https://github.com/rtrimble13/dismal
+sudo -u fafnir -H git -C /opt/dismal fetch -q --tags origin
+sudo -u fafnir -H git -C /opt/dismal checkout -q v0.2.1
+sudo -u fafnir -H /opt/dismal/.venv/bin/pip install -e /opt/dismal
+sudo -u fafnir -H dismal --version
+```
+
 ## Which number to trust
 
 `fafnir --version` reads the source constant, so it is right the moment the pull
