@@ -372,6 +372,8 @@ def test_host_mode_reports_units_versions_and_the_operator_queue(
             return 0, "applied: 0072; pending: none"
         if "fu" in cmd[0]:
             return 0, "fu 0.14.0"
+        if cmd[0].endswith("/dorq"):
+            return 127, "FileNotFoundError: no such file"
         if "--version" in cmd:
             return 0, "fafnir 3.72.0"
         return 127, "FileNotFoundError: no such file"
@@ -405,7 +407,9 @@ def test_host_mode_reports_units_versions_and_the_operator_queue(
     assert "fafnir-daily" in text and "duration=22.5 min" in text
     assert "!! fu " in text and "BEHIND" in text
     assert re.search(r"fafnir\s+deployed 3\.72\.0\s+released v3\.72\.0.*current", text)
-    assert "unreadable" in text  # norn/dorq here: said so, not guessed
+    # a version that cannot be read is said so, not guessed
+    assert re.search(r"dorq\s+deployed unreadable", text)
+    assert re.search(r"dismal\s+deployed 3\.72\.0", text)  # its own binary
     assert "[factors] - fu#40 (issue, HOST)" in text
     assert "body: Run the install script" in text
     assert "applied: 0072" in text

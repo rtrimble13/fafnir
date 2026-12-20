@@ -132,7 +132,8 @@ host_version = ["/opt/dorq/bin/dorq", "--version"]
 
 [[repo]]
 name = "dismal"
-host_version = ["/opt/fafnir/.venv/bin/python", "-c", "import importlib.metadata as m; print(m.version('dismal'))"]
+# dismal has its own venv (/usr/local/bin/dismal links to it), not fafnir's.
+host_version = ["/opt/dismal/.venv/bin/dismal", "--version"]
 
 [[repo]]
 name = "alpha-tango"
