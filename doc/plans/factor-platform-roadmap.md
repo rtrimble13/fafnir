@@ -972,6 +972,7 @@ Not part of this project; recorded so they are not lost.
 |---|---|
 | Port the factor DQ checks to dorq | the outcome of dorq's validation ([dorq-efficacy.md](dorq-efficacy.md)), and dorq taking derived data into scope |
 | Make the fundamental panel's sector point-in-time | M0b |
+| A wider factor library: new styles and descriptors in batches, a data-layer extension, a FINRA short-interest archive ([factor library roadmap](factor-library-roadmap.md), approved 2026-12-20) | M9, M10, M12 |
 | Advanced risk adjustments: Newey-West, volatility regime, eigenfactor, Bayesian shrinkage | `fu` |
 | A statistical (principal-components) model family | `fu`; the `model_family` field exists |
 | Options data | the next expansion |
