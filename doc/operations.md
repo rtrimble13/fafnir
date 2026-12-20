@@ -3451,9 +3451,19 @@ Run it under a 4 GB memory cap, the backfill's budget since 2026-12-19 (fu's
 peaked at 1,985 MiB under 2 GB on fu 0.22.0 (fu#45), too close to that cap for a
 longer range. `--chunk year` (fu's default) pays the year's reads once.
 
+**Never at the same time as norn's forecast backfill** (ADR 0043 §6). Both take an
+exclusive `flock -n` on `/var/log/fafnir/backfill.lock`, so the second one to start
+refuses at once rather than competing for memory. `--wait` keeps `systemd-run` (and
+so the lock) held until `fu` exits. A range longer than a few weeks (a model
+version's history; M9's full history is about 7 hours) also runs wholly outside the
+nightly window: not between 22:00 and 01:00 ET (the nightly and its DQ run), nor
+between 03:45 and 05:30 ET (the dump and the offsite copy). For a 7-hour run, start
+between 05:30 and about 14:30 ET.
+
 ```bash
 FU=/opt/fu/.venv/bin/fu
-sudo systemd-run --unit fu-backfill --uid fafnir --gid fafnir --collect --wait \
+sudo flock -n /var/log/fafnir/backfill.lock \
+  systemd-run --unit fu-backfill --uid fafnir --gid fafnir --collect --wait \
     -p MemoryMax=4G -p MemorySwapMax=0 -p StandardOutput=truncate:$PWD/backfill.json \
     $FU --format json backfill --from 2026-11-02 --to 2026-11-27 \
     --chunk year --dsn "$FAFNIR_FU_DSN" --sic-map <file> --industry-map <file> \
