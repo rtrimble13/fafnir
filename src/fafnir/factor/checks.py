@@ -139,12 +139,19 @@ def check_coverage(run: RunData) -> list[Condition]:
     ``error`` (the run is incomplete or its manifest misdescribes it). A hole in a
     security's coverage is a ``warn``: a security can leave the coverage universe
     for a stretch (no market cap for a while) and come back.
+
+    The summary's ``security_dates`` counts every exposure row, and its
+    ``securities_per_day`` the day's cross-section: the covered rows. An exit row
+    (``covered`` false: a security that left the coverage universe on a day it had
+    a return, fu's ADR 0002) is in the first and not the second, so the per-day
+    counts are of covered rows (ADR 0026, amendment 2026-12-19).
     """
     if run.exposure is None:
         return []
     out: list[Condition] = []
     e = run.exposure
-    per_day = e.groupby("date").size()
+    covered = e[e["covered"]] if "covered" in e.columns else e
+    per_day = covered.groupby("date").size()
     missing = [d for d in run.sessions if d not in per_day.index]
     for d in missing:
         out.append(
@@ -173,7 +180,6 @@ def check_coverage(run: RunData) -> list[Condition]:
                 )
             )
     position = {d: i for i, d in enumerate(run.sessions)}
-    covered = e[e["covered"]] if "covered" in e.columns else e
     idx = covered["date"].map(position)
     span = idx.groupby(covered["security_id"]).agg(["min", "max", "count"])
     holes = span[(span["max"] - span["min"] + 1) > span["count"]]
