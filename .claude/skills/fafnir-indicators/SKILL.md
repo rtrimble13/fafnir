@@ -31,16 +31,23 @@ first, and verifying every effect in SQL. The indicator-specific rules:
    authorisation for that change, quoted word for word in `--authorised-by`, with
    `--pr` and `--reason` (ADR 0031 §2). Without it, prepare the command and its dry
    run and stop.
-3. **Backfills, calendar loads and purges are the operator's.** Prepare them: the
-   command, its dry run's output, the expected counts, what to check afterwards.
-   Never run them. A purge also needs a logical dump taken after the series' last
-   write; it is how a purge is undone.
-4. **The FRED key is not yours.** It is only in `/etc/fafnir/fafnir.env`, which
-   your sudo rule does not load and you must not read. Every command that asks
+3. **Who runs what goes by level** (ADR 0010, amendments 2026-12-21; fu#60;
+   [references/commands.md](references/commands.md) gives each command's level).
+   Routine recovery is yours with no prompt: what the nightly runs itself
+   (`indicators calendar`, `ingest indicators`, `indicators composite update`), and
+   so is every read, `measure-lags` included. A backfill (`indicators backfill`)
+   and an NBER sync are level B: prepare the command, its dry run's output, the
+   expected counts and what to check afterwards; the owner authorizes it; then you
+   run it (the command asks, and that prompt is where it is given). A purge is
+   level C, alone, after a logical dump taken after the series' last write: it is
+   how a purge is undone.
+4. **The FRED key reaches dismal, never you.** It is only in
+   `/etc/fafnir/fafnir.env`, which you must not read. Every command that asks
    dismal (`ingest indicators`, `indicators backfill`, `calendar`, `measure-lags`,
-   and their dry runs too) runs only with the key, so the operator runs it, using
-   the one-line form in [references/commands.md](references/commands.md). A failure
-   for want of the key in your own shell says nothing about the host.
+   and their dry runs too) runs through `/usr/local/sbin/fafnir-host fafnir …`,
+   which hands systemd that file for the run and shows you only the output; dismal
+   itself runs as `fafnir-host dismal fred|bls|bea …`. A failure for want of the
+   key in your own shell says nothing about the host.
 5. **Vintages are append-only.** A stored vintage is never edited or deleted to
    make a check pass. A value that is wrong is the source's: its vintage stays, its
    flag is accepted with the source's note, and a later revision does not close it.
@@ -83,7 +90,7 @@ short:
 ## Re-run a night, backfill, calendar
 
 [references/commands.md](references/commands.md): every command, whether it writes,
-whether it needs the key, and whether it is yours or the operator's. A night's
+whether it needs the key, and its level. A night's
 indicator steps cannot stop the nightly: a failed series reloads the next night
 from its watermark, so a re-run is rarely urgent.
 

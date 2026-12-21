@@ -110,10 +110,33 @@ more:
 - **Dependencies changed** (`pyproject.toml` gained or moved a requirement) —
   `sudo -u fafnir -H /opt/fafnir/.venv/bin/pip install -e /opt/fafnir` as well.
 - **Migrations were added** (`sql/migrations/` gained a file) — apply them:
-  `sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`. That is an operator
-  command, never the agent's (ADR 0010).
+  `sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`. The agent runs it
+  only on the owner's authorization, one migration, once a dump newer than the
+  last night exists (level B, ADR 0010).
 
 Check the timers survived it — `scripts/monitor.sh` — and that the next nightly ran.
+
+### The agent deploys a released tag
+
+The operations agent deploys through the root-owned wrapper (ADR 0010, amendment
+2026-12-21 (2); [agent.md](agent.md), step 4), on the owner's authorization for that
+deploy (its permission hook asks):
+
+```bash
+H=/usr/local/sbin/fafnir-host
+$H --show deploy fafnir v3.76.0       # the steps; runs nothing
+$H deploy fafnir v3.76.0              # fafnir | fu | norn | dismal
+```
+
+It installs a tag on `origin/main` and nothing else, refuses a checkout with
+uncommitted changes and waits while any `fafnir-*` unit runs (exit 75), holds the
+backfill lock, and stops at the first step that fails. For fafnir it fast-forwards
+the checkout to the tag, reinstalls it, and reinstalls it into fu's and norn's
+environments (their duk); for fu, norn and dismal it checks the tag out and
+installs it as the sections below do, and a dismal tag must be the one fafnir pins.
+It never migrates: a release with a migration is a second authorization, `fafnir db
+migrate`, after the deploy. The checks after a fu or norn deploy (the production
+version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 

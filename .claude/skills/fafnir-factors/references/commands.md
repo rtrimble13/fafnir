@@ -3,13 +3,17 @@
 `F=/opt/fafnir/.venv/bin/fafnir` as `sudo -u fafnir …` (the sudo rule names the
 absolute path; fafnir-dba, "Check the environment"). `H=/usr/local/sbin/fu-host`,
 called by that path **without** `sudo` (it runs itself again through its own
-sudoers line, so your permission settings can name its verbs). Never call
+sudoers line). It is `fafnir-host fu`: the same wrapper, which also runs norn,
+dismal, keyed fafnir commands, a night and a deploy (`/usr/local/sbin/fafnir-host`,
+`$G` below). Never call
 `/opt/fu/.venv/bin/fu` against the warehouse yourself: you have neither the DSN nor
 the folders, and `fu-host` holds the lock and the memory cap.
 
 The levels are rule 3's (ADR 0010, amendment 2026-12-21). **A** is yours; **B** runs
 once the owner has authorized that item after seeing its dry run; **C** likewise,
-one purge at a time and never inside a plan; **D** is the operator's.
+one purge at a time and never inside a plan; **D** is the operator's. Your
+permission hook sorts them (ADR 0010, amendment 2026-12-21 (2)): A runs, B and C
+ask, and that prompt is where the owner gives the authorization.
 
 | Command | Changes | Level |
 |---|---|---|
@@ -19,7 +23,7 @@ one purge at a time and never inside a plan; **D** is the operator's.
 | `$F factor verify` | nothing (reads every byte) | A |
 | `duk factor models \| returns \| diagnostics …` | nothing | A |
 | `$H --show VERB …` | nothing: prints the command it would run, and whether the clock or the lock would stop it | A |
-| `scripts/factor_update.sh` (re-run a night) | computes and loads the missing sessions | A, after `factor nightly --dry-run` shows the plan |
+| `$G night factors` (re-run a night) | computes and loads the missing sessions | A, after `factor nightly --dry-run` shows the plan |
 | `$H compute --model-file M --from D --to D` | a research run in `<artifact_dir>/research/` (never loaded) | A, at most 2 calendar years |
 | `$H backfill --model-file M --from D --to D [--chunk C]` | artifacts: a published version's in `<artifact_dir>`, a draft's in `research/` | A, at most 2 calendar years |
 | `$H diagnose RUN_ID [--research]` | nothing in the warehouse | A |
@@ -36,8 +40,9 @@ one purge at a time and never inside a plan; **D** is the operator's.
 | `$F factor promote … --yes` | makes a version production; undone by promoting the previous version | **B** |
 | `$F db migrate` | the schema | **B**, one migration, once a dump newer than the last night exists; **D** if it needs a superuser |
 | `$F factor purge … --yes` | deletes a version's files; cannot be undone | **C** |
-| deploying a fu or fafnir release; editing `[factor]` settings or the maps | what the nightly computes | **D** |
-| installing or changing `fu-host`, `/etc/fafnir/fu-host.toml`, sudoers, your settings | your own access | **D** |
+| `$G deploy fu\|fafnir vX.Y.Z` (a released tag; `$G --show deploy …` first) | what the nightly computes | **B**; a migration it needs is a second B |
+| editing `[factor]` settings or the maps | what the nightly computes | **D** |
+| installing or changing `fafnir-host`, `fu-host`, the hook, `/etc/fafnir/fafnir-host.toml`, sudoers, your settings | your own access | **D** |
 
 ## Publishing a version (level B)
 

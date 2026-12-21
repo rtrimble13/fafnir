@@ -3476,7 +3476,7 @@ sudo -u fafnir $F factor load <artifact_dir>/<run_id>
 ```
 
 **The agent runs the same thing through `fu-host`** (fu#60; [agent.md](agent.md),
-step 4), which supplies the lock, the cap, the paths and the DSN itself and
+step 4; it is `fafnir-host fu`), which supplies the lock, the cap, the paths and the DSN itself and
 refuses to start in the windows above:
 
 ```bash
@@ -4285,7 +4285,24 @@ python3 -c 'import json; [print(c["artifact"]) for c in json.load(open("backfill
   while read -r art; do sudo -u fafnir $F forecast load "$art" || break; done
 ```
 
-The realized set is backfilled the same way with `--realized` in place of `--model`.
+**The agent runs it through `fafnir-host norn`** (fu#60; [agent.md](agent.md), step
+4), which supplies the lock, the cap, the paths and the DSN, and refuses the windows
+above:
+
+```bash
+H=/usr/local/sbin/fafnir-host                    # as the agent, without sudo
+$H --show norn backfill --model us_vol_v1@1 --from 2025-01-02 --to 2025-12-31
+$H norn backfill --model us_vol_v1@1 --from 2025-01-02 --to 2025-12-31 --workers 4
+$H norn backfill-history --model us_vol_v1@1 --from 2000-01-03 --to 2026-12-18
+$H norn score --from 2025-01 --to 2025-12      # months the night did not reach
+```
+
+`backfill` takes at most 2 calendar years and is the agent's; `backfill-history`
+is a model's history, which the owner authorizes in advance (VM-A11; level B, [ADR
+0010](adr/0010-on-host-operations-agent.md), amendment 2026-12-21 (2)).
+
+The realized set is backfilled the same way with `--realized` in place of `--model`
+(`--model realized` through the wrapper).
 A backfill's origins are stored `backfilled`; one the nightly already holds `live`
 keeps its live row (ADR 0040 §3, §4). Then `fafnir forecast nightly --dry-run`
 shows the nightly continuing from the backfill's last origin.
@@ -4302,13 +4319,14 @@ A change that alters outputs is a new version (norn ADR 0008), never an edit:
 3. Compare: `norn report` over the overlap with the production version, and the
    challenger series' evaluation runs loaded, `duk forecast accuracy` beside the
    production version's.
-4. Promote, the owner's decision and an `owner:operator` issue that starts with a
-   dump (ADR 0043 §8): `fafnir forecast promote --model NAME --version V
+4. Promote, the owner's decision, with an issue that starts with a dump (ADR 0043
+   §8); the agent runs it once the owner authorizes it (level B, ADR 0010,
+   amendment 2026-12-21 (2)): `fafnir forecast promote --model NAME --version V
    --evaluation SERIES=RUN_ID ... --dry-run`, then `--yes`. The next night computes the new version,
    after its `norn registry export` agrees ([releasing.md](releasing.md#deploying-norn)).
 
-The previous version's files stay (ADR 0038 §5) until `fafnir forecast purge`, also
-the operator's.
+The previous version's files stay (ADR 0038 §5) until `fafnir forecast purge`, the
+owner's decision one purge at a time (level C).
 
 ### Pending targets after fu's backfill
 

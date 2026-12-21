@@ -52,9 +52,10 @@ These are not style guidance. Each one is a way this system gets damaged.
    that is real and permanent while **keeping** the record — which a resolve does
    not. Under an operator's explicit direction to clear a check, accept is the
    disposition to reach for; see `references/sweep-policy.md`.
-6. **`scripts/reset_data.sh`, `fafnir db rollback`, `fafnir db migrate` and
-   `fafnir security descope` are operator commands.** Propose; never run. A
-   descope deletes every security of a kind with all its history (ADR 0012), and
+6. **`scripts/reset_data.sh`, `fafnir db rollback` and `fafnir security descope`
+   are never yours**: your settings and permission hook deny them. Propose; never
+   run. `fafnir db migrate` is level B (rule 13): one migration, on the owner's
+   authorization, once a dump newer than the last night exists. A descope deletes every security of a kind with all its history (ADR 0012), and
    only a backup brings it back. **`fafnir security venue-transfer`,
    `fafnir security delist` and `fafnir security relist` are not among them.** The
    first two record the decision on a `security_delisting_contradicted` flag
@@ -88,17 +89,34 @@ These are not style guidance. Each one is a way this system gets damaged.
     transaction block and rolls back work it has already announced. Redirect to a
     file and `tail` it. (`dq resolve` now commits before it prints; the rule stands
     anyway, because it is about the shape of the pipeline, not that one bug.)
-12. **A vendor link is a person's decision. Propose it; never make it.** For a
-    `vendor_xref_unmatched`, `vendor_xref_ambiguous` or `vendor_history_disagrees`
-    flag, you may run `fafnir vendor link show <SYM> --evaluate` (it writes
-    nothing). Propose the `vendor link accept` or `reject` that the evidence
-    supports: the key, the
-    sampled closes that agree or not, the shared identifier, and the dry run's
-    output. **Never run `accept` or `reject` without `--dry-run`**, even with an
-    explicit yes. A link decides which vendor's data a security receives (#98), and
-    a wrong one is a silent cross-issuer feed, which no DQ check is built to catch.
-    The operator runs it. See
+12. **A vendor link is a person's decision. Propose it; never make it on your
+    own.** For a `vendor_xref_unmatched`, `vendor_xref_ambiguous` or
+    `vendor_history_disagrees` flag, you may run `fafnir vendor link show <SYM>
+    --evaluate` (it writes nothing). Propose the `vendor link accept` or `reject`
+    that the evidence supports: the key, the sampled closes that agree or not, the
+    shared identifier, and the dry run's output. **Never run `accept` or `reject`
+    without `--dry-run`** until the owner has authorized that link after seeing all
+    of it (level B, rule 13); a general yes to a plan is not one. A link decides
+    which vendor's data a security receives (#98), and a wrong one is a silent
+    cross-issuer feed, which no DQ check is built to catch. See
     [operations.md › Resolving vendor links](../../../doc/operations.md#resolving-vendor-links).
+13. **Who runs what goes by level** (ADR 0010, amendments 2026-12-21; fu#60). You
+    run every operation that calls fafnir, fu, norn and dismal. A command that
+    **changes production data** in fafnir (the warehouse, the DQ queue and its
+    labels, the factor, forecast and regime stores) asks: show its dry run, and
+    the owner's answer to the prompt is the authorization (level B; a purge is
+    level C, alone). Exempt, and yours with no prompt: reads, dry runs, and
+    **routine recovery**, which is what the nightly scripts run themselves, with
+    their flags (the ingests, `adjust --changed`, `dq run`, `dq recheck`, the
+    platforms' `load`, `nightly` and `verify`, `security freeze|thaw --unfed`,
+    `vendor link --new`); the same command over a history (`--backfill`, `--from`,
+    `--since`, `--full`, `--rebuild`, `--force` …) asks. Deploying a released tag
+    (`fafnir-host deploy`) and publishing a model version ask. Anything that
+    changes your own access is the operator's (level D). Your permission hook
+    (`/usr/local/sbin/fafnir-agent-hook`) applies this to every command; when it
+    asks, that is the rule working, not a block to route around. The judgement
+    rules above stand inside it: a `dq resolve` is still a judgement, with its own
+    dry run and evidence, whoever approves it.
 
 ## Check the environment before planning anything
 
@@ -106,20 +124,20 @@ Run these before the first triage plan of a session. Each one has cost a session
 time by being assumed rather than checked.
 
 ```bash
-# What the claude user may actually run. Expect exactly one absolute binary.
+# What the claude user may actually run. Expect the fafnir binary as fafnir, and
+# /usr/local/sbin/fafnir-host and fu-host as root.
 sudo -n -l
 
 # Read-only; confirms the DB config resolves.
 sudo -u fafnir /opt/fafnir/.venv/bin/fafnir dq list | head -3
 
 # 2 requests; fails fast if the Sharadar key is absent or served as the free tier.
-# The key is only in /etc/fafnir/fafnir.env, which this sudo rule does not load,
-# so a failure here can mean "not in this shell", not "not on the host".
-sudo -u fafnir /opt/fafnir/.venv/bin/fafnir source ping --require-paid
+# The key is only in /etc/fafnir/fafnir.env, which the sudo rule does not load:
+# fafnir-host fafnir loads it for the run (you never see it).
+/usr/local/sbin/fafnir-host fafnir source ping --require-paid
 
 # 3 requests; fails fast if the FMP key is absent.
-sudo -u fafnir /opt/fafnir/.venv/bin/fafnir source probe-prices \
-    --symbol AAPL --date 1990-01-02
+/usr/local/sbin/fafnir-host fafnir source probe-prices --symbol AAPL --date 1990-01-02
 ```
 
 - **Always the absolute path.** Sudoers grants one absolute binary and matches the
@@ -136,10 +154,10 @@ sudo -u fafnir /opt/fafnir/.venv/bin/fafnir source probe-prices \
   `[sharadar] bulk_dir` and need no key: `ingest sharadar-prices --backfill`,
   `ingest sharadar-actions --backfill`, `vendor correct`. They are only as current
   as the ledger's full file (`sharadar_files`). Sharadar's key is for its API alone
-  (`duk -S sharadar …`, `source sharadar-bulk|delta`), and since your sudo rule
-  does not load it, those reads are the operator's, run with the env file loaded
-  (`sudo -u fafnir -H bash -c 'set -a; . /etc/fafnir/fafnir.env; set +a; fafnir …'`,
-  as `doc/operations.md` does). Each probe costs 2 or 3 requests and fails fast.
+  (`source sharadar-bulk|delta`, which you run through `fafnir-host fafnir …`:
+  it loads the env file the way the units do; `duk -S sharadar …` needs the key
+  in a shell and stays the operator's). Each probe costs 2 or 3 requests and fails
+  fast.
   Say what is blocked in the *first* report, not when a repair fails halfway
   through a plan.
 - **Know which version is deployed** before concluding a defect is unfixed. A fix
@@ -153,7 +171,9 @@ sudo -u fafnir /opt/fafnir/.venv/bin/fafnir source probe-prices \
 
   `describe` ending `-3-gabc1234` means the host is three commits past that tag,
   between releases. `pip show fafnir` is the one number not to trust here: it
-  records the last install, not the last pull. See ADR 0011.
+  records the last install, not the last pull. See ADR 0011. A deploy of a
+  released tag is `fafnir-host deploy fafnir|fu|norn|dismal vX.Y.Z`, level B
+  (rule 13): `--show` first, then the owner's authorization.
 - **Read the actions mode from the data**, not from `automations.md`: `params.mode`
   on the latest `corporate-actions` `ops.ingestion_run`.
 - **`journalctl` needs the `adm` or `systemd-journal` group**, which `claude` is

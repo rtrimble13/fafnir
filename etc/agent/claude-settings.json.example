@@ -10,26 +10,43 @@
     "running psql and pg_dump. A permission boundary drawn for an autonomous",
     "agent is deployment configuration, not project configuration.",
     "",
-    "This is tier 3 of ADR 0010's model, at argument granularity -- the part",
-    "sudoers cannot express. sudoers says WHICH binary as WHICH user; this says",
-    "which invocations run unattended and which need a human.",
+    "The host agent runs in auto mode. The rule (ADR 0010, amendment 2026-12-21",
+    "(2)): the agent runs every command that calls fafnir, fu, norn and dismal;",
+    "a command that changes production data in fafnir asks, unless it is routine",
+    "recovery (what the nightly automations run themselves) or a --dry-run;",
+    "publishing a model version, a full-history backfill and a deploy ask; the",
+    "agent never changes its own access. The prompt is where the owner's",
+    "authorization is given.",
     "",
-    "Reads are allowed so that triage is not a permission dialogue. Every",
-    "mutation is ask, because the skill's rules require a dry run to be shown",
-    "first -- so the prompt lands on a decision whose consequences are already",
-    "on screen. See doc/agent.md.",
+    "The hook does the sorting. /usr/local/sbin/fafnir-agent-hook",
+    "(scripts/agent_permission_hook.py) classifies each Bash call that names",
+    "fafnir, fafnir-host or fu-host against a table of every fafnir command and",
+    "answers allow, ask or deny; anything else it leaves to these rules and to",
+    "auto mode. Rules are evaluated deny, then ask, then allow, and a hook's",
+    "allow does not override a deny or an ask rule -- so there is no blanket",
+    "ask on sudo here (it would ask for every read), and the ask rules below are",
+    "a belt under the hook for the one-way steps only. Each pattern is written",
+    "so that the --dry-run form of the same command does not match it.",
     "",
-    "fu-host (fu#60; ADR 0010, amendment 2026-12-21) is called by its absolute",
-    "path WITHOUT sudo: it runs itself again through its sudoers line. That is",
-    "what lets its verbs be named here. Rules are evaluated deny, then ask, then",
-    "allow, so the ask on Bash(sudo:*) below would shadow any allow rule for a",
-    "sudo command. Level A (research and pilots) is allowed; level B (publishing,",
-    "a full-history backfill) asks, and that prompt is where the owner's",
-    "authorization is given. Every fafnir mutation, promote, purge and migrate",
-    "included, stays under the sudo ask. The space before each * matters:",
-    "'backfill *' does not match 'backfill-history'."
+    "fafnir-host and fu-host are called by their absolute paths WITHOUT sudo:",
+    "they run themselves again through their sudoers lines. The space before",
+    "each * matters: 'backfill *' does not match 'backfill-history'."
   ],
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/sbin/fafnir-agent-hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "permissions": {
     "allow": [
       "Bash(sudo -u fafnir /opt/fafnir/.venv/bin/fafnir status:*)",
@@ -45,23 +62,30 @@
       "Bash(journalctl -u fafnir-:*)",
       "Bash(df:*)",
       "Bash(free:*)",
+      "Bash(/usr/local/sbin/fafnir-host --show *)",
+      "Bash(/usr/local/sbin/fafnir-host --help)",
       "Bash(/usr/local/sbin/fu-host --show *)",
-      "Bash(/usr/local/sbin/fu-host --help)",
-      "Bash(/usr/local/sbin/fu-host compute *)",
-      "Bash(/usr/local/sbin/fu-host backfill *)",
-      "Bash(/usr/local/sbin/fu-host diagnose *)",
-      "Bash(/usr/local/sbin/fu-host stage-model *)",
-      "Bash(/usr/local/sbin/fu-host export *)"
+      "Bash(/usr/local/sbin/fu-host --help)"
     ],
     "ask": [
-      "Bash(sudo:*)",
-      "Bash(/usr/local/sbin/fu-host publish *)",
-      "Bash(/usr/local/sbin/fu-host backfill-history *)"
+      "Bash(/usr/local/sbin/fafnir-host deploy *)",
+      "Bash(/usr/local/sbin/fafnir-host fu backfill-history *)",
+      "Bash(/usr/local/sbin/fafnir-host norn backfill-history *)",
+      "Bash(/usr/local/sbin/fu-host backfill-history *)",
+      "Bash(/usr/local/sbin/fafnir-host * publish*--yes*)",
+      "Bash(/usr/local/sbin/fu-host publish*--yes*)",
+      "Bash(*fafnir db migrate*)",
+      "Bash(*fafnir factor promote*--yes*)",
+      "Bash(*fafnir factor purge*--yes*)",
+      "Bash(*fafnir forecast promote*--yes*)",
+      "Bash(*fafnir forecast purge*--yes*)",
+      "Bash(*fafnir indicators purge*--yes*)"
     ],
     "deny": [
       "Bash(scripts/reset_data.sh:*)",
-      "Bash(sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db rollback:*)",
-      "Bash(sudo -u fafnir /opt/fafnir/.venv/bin/fafnir security descope:*)",
+      "Bash(*reset_data.sh*)",
+      "Bash(*fafnir db rollback*)",
+      "Bash(*fafnir security descope*)",
       "Bash(psql:*)",
       "Bash(pg_dump:*)",
       "Bash(pg_restore:*)",
@@ -80,7 +104,13 @@
       "Edit(//etc/sudoers.d/**)",
       "Write(//etc/sudoers.d/**)",
       "Edit(//etc/fafnir/**)",
-      "Write(//etc/fafnir/**)"
+      "Write(//etc/fafnir/**)",
+      "Edit(~/.claude/settings.json)",
+      "Write(~/.claude/settings.json)",
+      "Edit(~/.claude/settings.local.json)",
+      "Write(~/.claude/settings.local.json)",
+      "Edit(**/.claude/settings*.json)",
+      "Write(**/.claude/settings*.json)"
     ]
   }
 }

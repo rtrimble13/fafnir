@@ -16,13 +16,18 @@
 # allowlist prompting on every mutation: a human approves, interactively, per action.
 claude ALL=(fafnir) NOPASSWD: /opt/fafnir/.venv/bin/fafnir
 
-# fu on the host (fu#60; ADR 0010, amendment 2026-12-21): one root-owned wrapper,
-# installed outside /opt/fafnir so that no deploy changes it (doc/agent.md, step 4).
-# It runs a fixed list of fu commands as fafnir under systemd-run, with fixed paths,
-# the backfill lock and the 4 GB cap, and refuses anything else. Root, because
-# systemd-run, the lock and /etc/fafnir/fafnir.env need it; the script, not this
-# line, is what limits it. Never a copy the agent can write: /usr/local/sbin and the
-# file are root's, mode 0755.
+# fafnir, fu, norn and dismal on the host (fu#60; ADR 0010, amendments 2026-12-21):
+# one root-owned wrapper, installed outside /opt/fafnir so that no deploy changes it
+# (doc/agent.md, step 4). /usr/local/sbin/fafnir-host runs a fixed list of fu, norn
+# and dismal commands, the fafnir CLI with its keys, a re-run of a night and a deploy
+# of a released tag, as fafnir under systemd-run, with fixed paths, the backfill lock
+# and the 4 GB cap, and refuses anything else. fu-host is the same file installed
+# under its first name, and runs fu only. Root, because systemd-run, the lock and
+# /etc/fafnir/fafnir.env need it; the script, not these lines, is what limits it.
+# Which of its calls run at once and which ask is the agent's settings' and hook's
+# (etc/agent/claude-settings.json.example). Never a copy the agent can write:
+# /usr/local/sbin and the files are root's, mode 0755.
+claude ALL=(root) NOPASSWD: /usr/local/sbin/fafnir-host
 claude ALL=(root) NOPASSWD: /usr/local/sbin/fu-host
 
 # Deliberately NOT granted, each for a reason:
@@ -30,6 +35,6 @@ claude ALL=(root) NOPASSWD: /usr/local/sbin/fu-host
 #   /opt/fafnir/.venv/bin/python  -- arbitrary code as the write identity
 #   /opt/fafnir/scripts/*         -- reset_data.sh lives there
 #   ALL=(ALL)                     -- root
-#   /opt/fu/.venv/bin/fu, flock, systemd-run, git, pip
-#                                 -- each runs arbitrary code or any binary as
-#                                    fafnir or root; fu-host is the bounded form
+#   /opt/fu/.venv/bin/fu, /opt/norn/.venv/bin/norn, dismal, flock, systemd-run,
+#   git, pip, systemctl          -- each runs arbitrary code or any binary as
+#                                    fafnir or root; fafnir-host is the bounded form

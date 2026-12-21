@@ -1,9 +1,12 @@
 # Indicator commands, and who runs them
 
 `F=/opt/fafnir/.venv/bin/fafnir`, run as `sudo -u fafnir $F …` (fafnir-dba: the
-absolute path, never the bare name).
+absolute path, never the bare name). A command that needs the FRED key runs as
+`$H fafnir …`, `H=/usr/local/sbin/fafnir-host`, called **without** sudo: it runs
+the same CLI as `fafnir` with `/etc/fafnir/fafnir.env` loaded by systemd, the way
+the units run it. Levels: ADR 0010, amendments 2026-12-21 (SKILL.md rule 3).
 
-| Command | Writes | Needs the FRED key | Whose |
+| Command | Writes | Needs the FRED key | Level |
 |---|---|---|---|
 | `indicators report [--night D] [--format json]` | nothing | no | yours |
 | `indicators status [--format json]` | nothing | no | yours |
@@ -11,35 +14,27 @@ absolute path, never the bare name).
 | `indicators replay [--series …]` | nothing | no | yours |
 | `indicators pilot-review [--series …]` | nothing | no | yours |
 | `indicators catalogue --check` | nothing | no | yours |
-| `dq run --indicators-only` | dorq's shadow file and its run row | no | yours (shadow) |
-| `dq recheck --check indicator_… [--dry-run]` | closes flags that no longer hold | no | yours, dry run first |
-| `dq accept … --check indicator_…` | closes with a note, keeps the record | no | yours, dry run first, evidence in the note |
-| `ingest indicators [--series …] [--dry-run]` | vintages, landing, a run row | **yes** | operator (a dry run too: it asks dismal) |
-| `indicators calendar --start D --end D [--dry-run]` | release dates | **yes** | operator |
-| `indicators measure-lags --series …` | nothing | **yes** | operator (writes nothing, but asks dismal) |
-| `indicators backfill --series … [--dry-run]` | vintages, landing, a run row | **yes** | operator, always |
-| `indicators sync --yes --pr N --reason … --authorised-by "…"` | registry, events | no | yours **only** with the owner's authorisation for that change |
+| `dq run --indicators-only` | dorq's shadow file and its run row | no | yours (routine) |
+| `dq recheck --check indicator_… [--dry-run]` | closes flags that no longer hold | no | yours (routine), dry run first |
+| `dq accept … --check indicator_…` | closes with a note, keeps the record | no | **B** (the owner authorizes it after the dry run; evidence in the note) |
+| `$H fafnir ingest indicators [--series …] [--dry-run]` | vintages, landing, a run row | **yes** | yours (routine), dry run first |
+| `$H fafnir indicators calendar --start D --end D [--dry-run]` | release dates | **yes** | yours (routine) |
+| `$H fafnir indicators measure-lags --series …` | nothing | **yes** | yours |
+| `$H fafnir indicators backfill --series … [--dry-run]` | vintages, landing, a run row | **yes** | the dry run yours; the run **B** |
+| `indicators sync --yes --pr N --reason … --authorised-by "…"` | registry, events | no | **B**: the owner's authorisation for that change, quoted (rule 2) |
 | `indicators add / retire / reclassify … --yes` | registry, events | no | as sync |
-| `indicators nber-sync --yes --pr N --reason …` | NBER turn dates | no | operator, or yours with the owner's authorisation |
-| `indicators purge CODE --confirm CODE --yes` | deletes a retired series' data | no | operator, after a fresh dump |
+| `indicators nber-sync --yes --pr N --reason …` | NBER turn dates | no | **B** |
+| `indicators purge CODE --confirm CODE --yes` | deletes a retired series' data | no | **C**, alone, after a fresh dump |
+| `$H dismal fred\|bls\|bea …` | nothing (dismal reads the source) | **yes** | yours |
 
-## The keyed one-line form
-
-The fafnir CLI does not load `/etc/fafnir/fafnir.env`, and the `claude` user cannot
-read it. The operator runs a keyed command with the key exported to the `fafnir`
-user and nothing else, writing to a directory you can read:
+Write each keyed command's output to a file you can read and `tail` it; never pipe
+it through `head` (fafnir-dba rule 11):
 
 ```bash
-sudo bash -c 'set -a; . /etc/fafnir/fafnir.env; set +a; export FRED_TIMEOUT=300; cd /;
-  F="sudo -u fafnir -H --preserve-env=FRED_API_KEY,FRED_TIMEOUT /opt/fafnir/.venv/bin/fafnir";
-  O=<a directory you can read>;
-  $F ingest indicators --series PAYEMS --dry-run > $O/ingest.dry.txt 2>&1; echo "exit $? $(date -u +%FT%TZ)" >> $O/exits.txt'
+H=/usr/local/sbin/fafnir-host; O=~/runs/$(date -u +%F)
+mkdir -p $O; $H fafnir ingest indicators --series PAYEMS --dry-run > $O/ingest.dry.txt 2>&1
+echo "exit $?" >> $O/ingest.dry.txt
 ```
-
-Give it to the operator on one line, with the output file names. Read the files and
-`exits.txt` when they say it ran.
-- Never ask for a wrapper script or a sudoers change to run it yourself.
-- Never pipe it through `head`: fafnir-dba rule 11.
 
 ## Exit codes
 
@@ -68,23 +63,21 @@ fafnir indicators composite update                                        # the 
 ```
 
 Neither can stop the night. A failed series reloads the next night from its
-watermark, so a re-run by hand is for a failure the operator wants closed today.
-Prepare it:
-1. the two commands in the keyed form, with `--dry-run` first;
-2. what the dry run should show: the series that failed, the new vintages expected
-   from the calendar's releases;
-3. then the real run.
+watermark, so a re-run by hand is for a failure the owner wants closed today. It is
+routine recovery and yours: the commands above through `$H fafnir`, `--dry-run`
+first, with what it should show (the series that failed, the new vintages expected
+from the calendar's releases), then the real run.
 
 Afterwards, check `indicators report --night <today>` and the run rows
 (`ops.ingestion_run`, `source = 'dismal'`).
 
 ## A backfill
 
-Prepared, never run (rule 3). Give the operator:
-1. `indicators backfill --series … --dry-run` in the keyed form;
+Level B (rule 3). Prepare it and show the owner:
+1. `$H fafnir indicators backfill --series … --dry-run`;
 2. the expected rows: the dry run's count, checked against the full-vintage
    documents if any are saved;
-3. the real command;
+3. the real command, which you run once the owner authorizes it;
 4. what follows it:
    - a second `ingest indicators --series …` that must add 0;
    - `indicators replay --series …` that must match;
