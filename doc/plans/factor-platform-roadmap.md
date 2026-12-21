@@ -10,8 +10,9 @@
   cap with `--chunk year` (#476); a pilot loads with an empty first-year covariance
   and counts only covered rows per day (#478, #479, 3.74.2 and 3.74.3); and the
   runbook takes the shared lock in the 05:30 to 14:30 ET window (#482).
-  `us_equity_v1` version 1's 1999 pilot loaded and was reviewed, and version 2 was
-  published and synced on 2026-12-20 (fu#58); its 1999 pilot is next. Each milestone
+  `us_equity_v1` versions 1 and 2's 1999 pilots loaded and were reviewed; version 3
+  (the dividend yield capped) was published and synced on 2026-12-21 (fu#61), and its
+  1999 pilot loaded the same day; its review is next. Each milestone
   ends with a reviewed pull request and an update to the status column here.
 - Project: Operation Fafnir, the factor expansion. The whole project, across four
   repositories, is in the [master roadmap](operation-fafnir-master-roadmap.md).
@@ -96,7 +97,7 @@ The project's requirements, cited by ID in every milestone:
 | M6 | Loader, store and DQ checks | M2; the artifact contract from `fu` M5 | R2, R3, R4, R6, R11, R12 | built 3.19.0; not run on the host |
 | M7 | The duk factor API | M6 | R7, R10 | built 3.21.0; not run on the host |
 | M8 | Diagnostics storage (fafnir's part) | M6; `fu` M8 | R8 | built with M6 (`factor.diagnostic`, 3.19.0) |
-| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | in progress (2026-12-21): the neighbour order approved 2026-12-16 and the map built; the universe read (#474), the 4 GB backfill cap (#476), the pilot load fixes (#478, #479) and the runbook's lock and window (#482); version 1's 1999 pilot loaded and reviewed; version 2 published 2026-12-20 (fu#58), its 1999 pilot next; then the audit and the full history from 1999 |
+| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | in progress (2026-12-21): the neighbour order approved 2026-12-16 and the map built; the universe read (#474), the 4 GB backfill cap (#476), the pilot load fixes (#478, #479) and the runbook's lock and window (#482); versions 1 and 2's 1999 pilots loaded and reviewed; version 3 published and its 1999 pilot loaded 2026-12-21 (fu#61), its review next; then the audit and the full history from 1999 |
 | M10 | Daily automation and the operations skill | M9 | R11, R15 | fafnir's side built 3.22.0; timer not installed |
 | M12 | Documentation and handover (fafnir's part) | all | R10, R13 | not started |
 
