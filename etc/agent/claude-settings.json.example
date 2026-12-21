@@ -17,7 +17,17 @@
     "Reads are allowed so that triage is not a permission dialogue. Every",
     "mutation is ask, because the skill's rules require a dry run to be shown",
     "first -- so the prompt lands on a decision whose consequences are already",
-    "on screen. See doc/agent.md."
+    "on screen. See doc/agent.md.",
+    "",
+    "fu-host (fu#60; ADR 0010, amendment 2026-12-21) is called by its absolute",
+    "path WITHOUT sudo: it runs itself again through its sudoers line. That is",
+    "what lets its verbs be named here. Rules are evaluated deny, then ask, then",
+    "allow, so the ask on Bash(sudo:*) below would shadow any allow rule for a",
+    "sudo command. Level A (research and pilots) is allowed; level B (publishing,",
+    "a full-history backfill) asks, and that prompt is where the owner's",
+    "authorization is given. Every fafnir mutation, promote, purge and migrate",
+    "included, stays under the sudo ask. The space before each * matters:",
+    "'backfill *' does not match 'backfill-history'."
   ],
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
@@ -34,14 +44,22 @@
       "Bash(systemctl status fafnir-:*)",
       "Bash(journalctl -u fafnir-:*)",
       "Bash(df:*)",
-      "Bash(free:*)"
+      "Bash(free:*)",
+      "Bash(/usr/local/sbin/fu-host --show *)",
+      "Bash(/usr/local/sbin/fu-host --help)",
+      "Bash(/usr/local/sbin/fu-host compute *)",
+      "Bash(/usr/local/sbin/fu-host backfill *)",
+      "Bash(/usr/local/sbin/fu-host diagnose *)",
+      "Bash(/usr/local/sbin/fu-host stage-model *)",
+      "Bash(/usr/local/sbin/fu-host export *)"
     ],
     "ask": [
-      "Bash(sudo:*)"
+      "Bash(sudo:*)",
+      "Bash(/usr/local/sbin/fu-host publish *)",
+      "Bash(/usr/local/sbin/fu-host backfill-history *)"
     ],
     "deny": [
       "Bash(scripts/reset_data.sh:*)",
-      "Bash(sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db migrate:*)",
       "Bash(sudo -u fafnir /opt/fafnir/.venv/bin/fafnir db rollback:*)",
       "Bash(sudo -u fafnir /opt/fafnir/.venv/bin/fafnir security descope:*)",
       "Bash(psql:*)",
@@ -56,7 +74,13 @@
       "Read(//home/**/.fafnirrc)",
       "Read(//root/**)",
       "Edit(//opt/fafnir/**)",
-      "Write(//opt/fafnir/**)"
+      "Write(//opt/fafnir/**)",
+      "Edit(//usr/local/sbin/**)",
+      "Write(//usr/local/sbin/**)",
+      "Edit(//etc/sudoers.d/**)",
+      "Write(//etc/sudoers.d/**)",
+      "Edit(//etc/fafnir/**)",
+      "Write(//etc/fafnir/**)"
     ]
   }
 }

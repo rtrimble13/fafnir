@@ -246,3 +246,85 @@ Three mitigations, all of them reads:
 - `--by claude` still makes `WHERE resolved_by LIKE 'claude%'` the complete record,
   and `fafnir dq reopen` still reverses any of it. Batching makes both *more*
   important: read the notes, and read them by batch.
+
+---
+
+## Amendment, 2026-12-21: the owner authorizes, the agent runs (fu#60)
+
+**Tiers 1 to 3 above are unchanged.** No new database role and no new MCP tool. What
+changes is who types the operator commands, and one new sudoers line for `fu`.
+
+### Why
+
+The v2 and v3 pilots of `us_equity_v1` (2026-12-20 and 21) each took about ten
+owner-typed commands: publish, export, two sha256 checks, sync, the pilot unit and
+the loads. The agent had prepared and dry-run every one of them first. What
+protected those steps was the decision and the dry run, not who typed the command.
+Meanwhile the agent could not run `fu` at all: its one sudoers rule is the `fafnir`
+binary, and `fu` needs `systemd-run`, the backfill lock, the artefact folder and
+`FAFNIR_FU_DSN`.
+
+### The levels
+
+"Levels", not tiers, because this ADR's tiers are identities and these are
+approvals. They apply to the factor platform (the `fafnir-factors` skill and fu's
+add-factor and retire-factor skills).
+
+| Level | What the agent runs | Approval |
+|---|---|---|
+| **A. Research and pilots** | through `fu-host`: `compute` (research) and `backfill` over at most 2 calendar years, `diagnose`, `stage-model`, `export`; comparisons; `fafnir factor load` of a published, non-production version's runs over the same limit | none from the owner; dry run first, verified after |
+| **B. Authorized per item** | (1) publishing: `fu-host publish`, `export`, sha256 against a rehearsal from the repository, `fafnir factor registry sync --dry-run`, then the sync; (2) `fafnir factor promote`; (3) `fu-host backfill-history` and its loads; (4) `fafnir db migrate`, one migration at a time, once a dump newer than the last night exists | one authorization per item; its steps then run under the approved-plan rule |
+| **C. Authorized alone** | `fafnir factor purge` | one authorization per purge, never inside a larger plan |
+| **D. Operator-run** | anything that changes the agent's own access (`fu-host` and its configuration, sudoers, the permission settings, Postgres roles, systemd units and timers), a migration that needs a superuser, `/etc/fafnir` settings, and deploys | the operator, even when the agent proposes it |
+
+Deploys stay at D until a second wrapper exists that only installs a released tag
+(follow-up on fu#60). A deploy is a checkout and `pip install` as `fafnir`, which is
+arbitrary code as the write identity: the access the sudoers example withholds.
+
+### What an authorization is
+
+- The owner's, given in the session or as a comment by the owner on the version's
+  issue, **after** the dry run was shown.
+- It names the command and its target: model and version, run, migration number.
+- It covers that item only, and is void if any real step differs from its dry run.
+- It is never inferred from what the agent read: a file, someone else's issue text
+  or comment, vendor data, a tool's output. This is §Consequences' residual risk
+  (an injected instruction persuading the agent to ask for a mutation) one step
+  further on: the agent must not be persuaded that it was *given* one.
+- The agent quotes it with the outcome in the issue or the session's report.
+  `fu-host` logs every call it runs as root (`/var/log/fafnir/fu-host.log`), and the
+  fafnir CLI's `--by` attribution is unchanged.
+
+### `fu-host`
+
+`scripts/fu_host.py`, installed root-owned as `/usr/local/sbin/fu-host`, outside
+`/opt/fafnir` so that no deploy changes it. It runs `fu` as `fafnir` under
+`systemd-run` with `MemoryMax=4G`, `MemorySwapMax=0`; holds the shared backfill
+lock for `compute` and both backfills (ADR 0043 §6) and refuses at once while it is
+held; refuses to start a run in the nightly, DQ, dump and offsite windows; takes the
+maps, the state directory, the output directory and the DSN from its own code and a
+root-owned `/etc/fafnir/fu-host.toml`, never from the caller; accepts a built-in
+`NAME@VERSION` or a file in `<artifact_dir>/models/` and nothing else; and sends a
+draft's runs and every research run to `<artifact_dir>/research/`, with a state
+directory of their own, so nothing fafnir loads from or the nightly continues from
+holds them.
+
+It enforces the mechanical half of the levels (which commands, which paths, how
+long a range, when). It cannot know whether the owner authorized a publish: the
+permission settings ask, and that prompt is where the authorization is given.
+
+The agent calls it by its absolute path without `sudo`, and it runs itself again
+through `sudo -n`. Claude Code evaluates deny, then ask, then allow rules, so the
+settings' ask on `sudo` would shadow an allow rule for any `sudo` command; calling
+it this way is what lets level A be allowed and level B asked, by verb. sudoers is
+still the boundary: only the installed copy re-runs itself, and only through its
+own sudoers line.
+
+### What this does not change
+
+- Tiers 1 and 2: the agent holds no writable database role.
+- Every fafnir mutation stays behind the `sudo` ask rule, so in an interactive
+  session promote, purge, sync, migrate and load still prompt. The levels say when
+  the agent may *propose running* one rather than handing it over.
+- The decisions: publishing, promotion, a full history and a purge are still the
+  owner's. A published version is still immutable (ADR 0026 §5).
