@@ -1,8 +1,12 @@
 # Plan: dorq efficacy
 
-- Status: **in progress** (approved 2026-11-23). Phase 0's code is merged; its
-  baseline audit (DE-05) is open. Tracking:
-  [#267](https://github.com/rtrimble13/fafnir/issues/267).
+- Status (2026-12-21): **in progress** (approved 2026-11-23). Phase 1 was closed by
+  the owner on 2026-12-16. Phase 2's items are built (fafnir DE-24 to DE-26; dorq
+  through 0.24.0, whose DQ403 rework for thin names is rtrimble13/dorq#78), and its
+  measurement is under way: one bars cycle so far (`2026-12-17-bars`, dorq 0.23.1).
+  dorq 0.24.0 starts a new pool, so it should be deployed before the next cycle.
+  Phase 3 (DE-31 to DE-35) has not started. The log is under [Status](#status).
+  Tracking: [#267](https://github.com/rtrimble13/fafnir/issues/267).
 - dorq's side of the plan, with the code-level findings, is in the dorq repository at
   `doc/plans/dorq-efficacy-plan.md` (tracked in
   [rtrimble13/dorq#40](https://github.com/rtrimble13/dorq/issues/40)). This file is fafnir's side: the success bar, the

@@ -1,10 +1,14 @@
 # Operation Fafnir: Economic Indicators — master roadmap
 
-- Status (2026-12-16): **Approved at Gate B on 2026-12-06. In build; EI-12, the
+- Status (2026-12-21): **Approved at Gate B on 2026-12-06. In build; EI-12, the
   close-out, in progress.** fafnir's EI-2 to EI-6, EI-13 and EI-14's code are built and
   their migrations applied (0057 to 0069); the full core load ran on 2026-12-12 (EI-8,
-  run 2027); EI-9's nightly step runs (runs 2049 and 2079, 2026-12-15 and 12-16). No
-  composite is computed yet and no regime version is published. Each milestone's
+  run 2027); EI-9's nightly step runs (runs 2049 and 2079, 2026-12-15 and 12-16). The
+  composites are computed on the host: the 2026-12-18 night's DQ run was the first to
+  check their vintages, and a composite now counts as known when a declared member
+  is (#475, 3.74.1; the recheck on the host is the operator's). No regime version is
+  published: the regime backfill, `fu regime evaluate` and the owner's review come
+  first (fu#22, #350). Each milestone's
   status is in [indicators-roadmap.md](indicators-roadmap.md#milestones). Gate A was
   decided on 2026-12-05 and 2026-12-06. Every ADR below is Accepted, and its number was
   claimed when its planning pull request merged. The milestones and issues are on

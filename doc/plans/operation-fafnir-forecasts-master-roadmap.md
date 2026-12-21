@@ -1,9 +1,19 @@
 # Operation Fafnir — Forecasts: master roadmap
 
-- Status: **G1 passed 2026-12-06; Phase 3 (build) started; G2 passed 2026-12-07.**
-  Decisions approved at G0 and the planning set at G1, both on 2026-12-06; the ADRs
-  below are *Accepted*. G2: arima-garch v1.4.0 released, and norn's two-layer
-  cross-check passing in CI on its committed series (rtrimble13/norn#50).
+- Status (2026-12-21): **G1 passed 2026-12-06; Phase 3 (build) started; G2 passed
+  2026-12-07; G3, the pilot, is next.** Decisions approved at G0 and the planning set
+  at G1, both on 2026-12-06; the ADRs below are *Accepted*. G2: arima-garch v1.4.0
+  released, and norn's two-layer cross-check passing in CI on its committed series
+  (rtrimble13/norn#50). Since then: VP1's host steps are done (2026-12-19:
+  [fafnir#354](https://github.com/rtrimble13/fafnir/issues/354),
+  [#355](https://github.com/rtrimble13/fafnir/issues/355)); VM-A0's issues are all
+  closed in arima-garch, though none of its fixes since v1.4.0 is released yet; norn
+  is at 0.32.0 and fafnir at 3.74.4. The pilot (VM-A11) waits on `returns` in
+  `duk forecast` (fafnir#364, after norn's `us_ret_v1`), norn's A8-6 (norn#88),
+  `duk forecast` live on the host (fafnir#365) and the dorq forecast profile
+  (fafnir#368). The status of each milestone is in
+  [forecast-platform-roadmap.md](forecast-platform-roadmap.md) and each repository's
+  roadmap.
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
 
