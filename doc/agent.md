@@ -127,6 +127,36 @@ Contents in [`etc/agent/sudoers.example`](../etc/agent/sudoers.example): one
 target user, one absolute binary. Not the venv's `python` (arbitrary code as the
 write identity), not `scripts/*` (`reset_data.sh` lives there), not `postgres`.
 
+**`fu` on the host: `fu-host`** (fu#60; [ADR 0010](adr/0010-on-host-operations-agent.md),
+amendment 2026-12-21). The second line of the sudoers example lets the agent run
+`/usr/local/sbin/fu-host` as root, and nothing else of `fu`. The wrapper runs a
+fixed list of `fu` commands as `fafnir` under `systemd-run` (4 GB, no swap), holds
+the shared backfill lock, refuses the nightly, DQ, dump and offsite windows, and
+takes every path and the DSN from itself, never from the agent. Install it as a
+**root-owned copy**, outside `/opt/fafnir`, so a deploy never changes it; re-install
+it whenever a release changes `scripts/fu_host.py`
+(`sudo diff /opt/fafnir/scripts/fu_host.py /usr/local/sbin/fu-host` prints nothing
+when the installed copy is current):
+
+```bash
+sudo install -o root -g root -m 0755 /opt/fafnir/scripts/fu_host.py /usr/local/sbin/fu-host
+sudo usermod -aG fafnir claude        # read the artefact folder (0750) for checksums
+# only if a path differs from the defaults at the top of scripts/fu_host.py, for
+# example the maps the nightly's [factor] settings name:
+sudo tee /etc/fafnir/fu-host.toml > /dev/null <<'TOML'      # root's, mode 0644
+sic_map = "/opt/fu/maps/siccodes49.txt"
+industry_map = "/opt/fu/maps/industry_map.csv"
+TOML
+sudo -u claude /usr/local/sbin/fu-host --show backfill --model-file us_equity_v1@3 \
+     --from 2025-01-02 --to 2025-12-31    # prints the command; runs nothing
+```
+
+`fu-host` refuses a configuration file that root does not own or that anyone else
+can write. It logs every call it runs to `/var/log/fafnir/fu-host.log`, one JSON
+line each, with the DSN replaced by `<dsn>`. The agent calls it without `sudo`
+(it re-runs itself through this sudoers line), so that the permission settings
+(step 6) can allow level A's verbs and ask for level B's by name.
+
 ### 5. The MCP server
 
 ```bash
@@ -168,7 +198,7 @@ peer authentication apply.
 | `~claude/.claude/settings.json` | [`etc/agent/claude-settings.json.example`](../etc/agent/claude-settings.json.example) | the permission boundary |
 | `~claude/.dukrc` | [`etc/agent/dukrc.example`](../etc/agent/dukrc.example) | `duk -S db` spot checks as `claude_app` |
 | the `fafnir-dba` skill | `.claude/skills/fafnir-dba/` in the checkout | the triage playbooks and standing rules |
-| the `fafnir-factors` skill | `.claude/skills/fafnir-factors/` in the checkout | the nightly factor step: the daily check, triage, and which commands are the operator's |
+| the `fafnir-factors` skill | `.claude/skills/fafnir-factors/` in the checkout | the nightly factor step: the daily check, triage, and each model-version command's level (what the agent runs, what needs the owner's authorization, what is the operator's) |
 | the `fafnir-forecasts` skill | `.claude/skills/fafnir-forecasts/` in the checkout | the nightly forecast step: the daily check, triage, the pending and dorq paths, and which commands are the operator's |
 | the `fafnir-stand-to` skill | `.claude/skills/fafnir-stand-to/` in the checkout | "run stand-to": the night, disk, DQ, deployed versus released, and the server work gating each project ([reports.md](reports.md)) |
 

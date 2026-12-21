@@ -3327,7 +3327,9 @@ checksums), as upkeep. The run records and manifests are never removed.
 
 ### Model versions: `fafnir factor promote` and `fafnir factor purge`
 
-Both are operator commands: run the dry run, read it, then `--yes`.
+Both are the owner's decisions: run the dry run, read it, then `--yes`. The agent
+may run either once the owner has authorized it (ADR 0010, amendment 2026-12-21):
+`promote` as one item of a plan (level B), `purge` alone, one at a time (level C).
 
 ```bash
 sudo -u fafnir $F factor promote --model us_equity_v1 --version 2 --dry-run
@@ -3473,8 +3475,27 @@ sudo -u fafnir $F factor load <artifact_dir>/<run_id> --dry-run
 sudo -u fafnir $F factor load <artifact_dir>/<run_id>
 ```
 
+**The agent runs the same thing through `fu-host`** (fu#60; [agent.md](agent.md),
+step 4), which supplies the lock, the cap, the paths and the DSN itself and
+refuses to start in the windows above:
+
+```bash
+H=/usr/local/sbin/fu-host                        # as the agent, without sudo
+$H --show backfill --model-file us_equity_v1@3 --from 2026-11-02 --to 2026-11-27
+$H backfill --model-file us_equity_v1@3 --from 2026-11-02 --to 2026-11-27
+$H backfill-history --model-file us_equity_v1@3 --from 1999-01-04 --to 2026-12-18
+```
+
+`backfill` takes at most 2 calendar years; `backfill-history` takes any range and
+starts only between 05:30 and 14:30 ET. A draft version's runs, and every
+`fu-host compute` (research), go to `<artifact_dir>/research/` with a state
+directory of their own and are never loaded. Exit 75 means the lock was held or
+the clock was in a window: try later.
+
 **A full-history load into production is the owner's decision in advance**
-(milestone M9); a range of days or weeks is routine. A recomputed range supersedes
+(milestone M9); a range of days or weeks is routine. Since fu#60 the owner
+authorizes it and the agent may run it (level B, [ADR 0010](adr/0010-on-host-operations-agent.md),
+amendment 2026-12-21). A recomputed range supersedes
 the runs it covers (ADR 0026 §6): the earlier runs' records stay and their files go
 after the retention period.
 
@@ -3484,12 +3505,15 @@ A change that alters any output is a new version (ADR 0026 §5). The order:
 
 1. **Publish.** `fu registry export` with the new configuration;
    `fafnir factor registry sync <file> --dry-run`, then without; the version is a
-   draft until the file says `published`.
+   draft until the file says `published`. The agent's form of this step, with
+   `fu-host stage-model`, `publish` and `export` and the sha256 rehearsal, is in the
+   `fafnir-factors` skill (`references/commands.md`, "Publishing a version").
 2. **Backfill** its history (above), into the same store under its own `model_id`.
 3. **Compare** with production: `duk factor returns --model NAME@NEW` against the
    production version, `fu diagnose` on its runs, and the factor DQ flags. The
    owner reviews.
-4. **Promote** (an operator command): `fafnir factor promote --model NAME --version
+4. **Promote** (the owner's decision; the agent runs it once authorized, level B):
+   `fafnir factor promote --model NAME --version
    NEW --dry-run`, then `--yes`. The previous version becomes superseded; its files
    stay under the retention rule. Deploy the matching `fu_config` and maps the same
    day, or the next night stops at `fu_config_mismatch`.
@@ -3514,7 +3538,7 @@ size and its filesystem's use; it warns at 85%. In order:
 2. Lower `[factor] artifact_retention_days` for loaded artifacts, if they are what
    fills it (`du -sh <artifact_dir>`).
 3. Purge a version that is neither production nor the one before it
-   (`fafnir factor purge`, an operator command).
+   (`fafnir factor purge`, the owner's decision: level C).
 4. Grow the volume (Hetzner volumes grow online; install_hetzner.md).
 
 Never delete a published file by hand: the register would still name it, and
