@@ -1,9 +1,11 @@
 # Forecast platform: fafnir's roadmap
 
-- Status (2026-12-16): **in build.** The decisions were approved at G0 on
+- Status (2026-12-21): **in build.** The decisions were approved at G0 on
   2026-12-06; G1 passed on 2026-12-06 and G2 on 2026-12-07
   ([master roadmap](operation-fafnir-forecasts-master-roadmap.md)). VM-A2, VM-A3 and
-  VM-A7 are built; see the milestone table. Each milestone ends with a reviewed pull
+  VM-A7 are built, and so is VM-A8's fafnir part (A8.1, 3.60.0); VM-A9, VM-A10 and
+  VM-A12 are in progress; VP1's host steps were done on 2026-12-19 (#354, #355). The
+  pilot (VM-A11, G3) is next; see the milestone table. Each milestone ends with a reviewed pull
   request and updates the status column here.
 - Project: Operation Fafnir — Forecasts. The whole project, across six
   repositories, is in the [master roadmap](operation-fafnir-forecasts-master-roadmap.md);
@@ -99,7 +101,7 @@ platform's R1–R16:
 
 | ID | Milestone (fafnir's part) | Depends on | RV-IDs | ADRs | Status |
 |---|---|---|---|---|---|
-| VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | in part (2026-12-16): backup volume 158 GB and data volume 157 GB (VP1.1, #354); `/opt/norn` and the `norn_app` role exist, no `norn` account yet (VP1.2, #355) |
+| VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | done 2026-12-19: both volumes at 160 GB (VP1.1, #354); norn 0.32.0 installed at `/opt/norn` with its role, directories and DSN, and the forecast dry run passed (VP1.2, #355) |
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); migration 0059 applied on the host 2026-12-09 (A2.3) |
 | VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); migrations 0056 and 0066 applied on the host (2026-12-09, 12-14); the host's timing (A3.2) open |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the CMA run's small tables (3.70.0); `param` and `aggregate_state` wait on a run that writes them |

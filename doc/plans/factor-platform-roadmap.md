@@ -1,15 +1,18 @@
 # Factor platform: fafnir's roadmap
 
-- Status (2026-12-16): **built through M10's fafnir side; the backfill (M9) waits
-  for the M0b sign-off.** Every milestone before M9 is built and released (3.13.0 to
-  3.23.0). Treasury rates and the classification history are loaded and kept
-  current nightly. The industry map `ff49-v1` is loaded (2026-12-11). `fu`'s
-  industry census (fu 0.14.0, on the host since 2026-12-13) passed the M0b coverage
-  gate on 2026-12-16: 335 of 335 month-ends from 1999, lowest 99.88%. Left for M0b:
-  nightly sessions 4 and 5 (2026-12-17 and 12-18) and the owner's sign-off. The
-  `factor` schema holds no model and no run yet. Each milestone ends with a
-  reviewed pull request and an
-  update to the status column here.
+- Status (2026-12-21): **built through M10's fafnir side; the backfill (M9) is
+  under way.** Every milestone before M9 is built and released (3.13.0 to 3.23.0).
+  Treasury rates and the classification history are loaded and kept current
+  nightly. `fu`'s industry census passed the M0b coverage gate on 2026-12-16 (335 of
+  335 month-ends from 1999, lowest 99.88%); the owner's M0b sign-off is not recorded.
+  For M9, fafnir stores each security's price span, so the universe read fell from
+  246 s to about 30 s (#474, 3.74.0, migration 0072); the backfill runs under a 4 GB
+  cap with `--chunk year` (#476); a pilot loads with an empty first-year covariance
+  and counts only covered rows per day (#478, #479, 3.74.2 and 3.74.3); and the
+  runbook takes the shared lock in the 05:30 to 14:30 ET window (#482).
+  `us_equity_v1` version 1's 1999 pilot loaded and was reviewed, and version 2 was
+  published and synced on 2026-12-20 (fu#58); its 1999 pilot is next. Each milestone
+  ends with a reviewed pull request and an update to the status column here.
 - Project: Operation Fafnir, the factor expansion. The whole project, across four
   repositories, is in the [master roadmap](operation-fafnir-master-roadmap.md).
   This document is fafnir's part.
@@ -86,14 +89,14 @@ The project's requirements, cited by ID in every milestone:
 |---|---|---|---|---|
 | P1 | Host readiness (operator) | — | R11 | done: 4 vCPU / 7.6 GiB; FRED and EDGAR reached from the host; backup volume 158 GB and data volume 157 GB (`/var/lib/fafnir` on `/mnt/fafnir-data` since 2026-12-11), root disk 47% used; the API service restarted after each release |
 | M0a | Treasury rates in fafnir | P1 | R1, R6, R10 | built 3.14.0; loaded, nightly (FRED through `dismal`) |
-| M0b | Point-in-time classification history | P1 | R1, R2, R6, R10 | built 3.17.0 (fixes to 3.33.1); backfill complete 2026-12-11; map `ff49-v1` loaded; coverage gate passed 2026-12-16 (`fu industries census`, lowest 99.88%); 3 of 5 nightly sessions; sign-off open |
+| M0b | Point-in-time classification history | P1 | R1, R2, R6, R10 | built 3.17.0 (fixes to 3.33.1); backfill complete 2026-12-11; map `ff49-v1` loaded; coverage gate passed 2026-12-16 (`fu industries census`, lowest 99.88%); 3 of 5 nightly sessions; the pilots have run on it; the sign-off is not recorded |
 | M2 | Factor schema foundations | — | R2, R3, R4, R6, R9 | built 3.13.0 (0049); applied; no model registered |
 | M3 | Bulk point-in-time panel reads | M0a, M0b | R5, R6, R7 | built 3.18.0 (`panel_bars` 3.23.0) |
 | M4b | The estimation universe's attributes (fafnir's half) | M0b, M3 | R1, R2, R6, R7, R11 | built 3.20.0 |
 | M6 | Loader, store and DQ checks | M2; the artifact contract from `fu` M5 | R2, R3, R4, R6, R11, R12 | built 3.19.0; not run on the host |
 | M7 | The duk factor API | M6 | R7, R10 | built 3.21.0; not run on the host |
 | M8 | Diagnostics storage (fafnir's part) | M6; `fu` M8 | R8 | built with M6 (`factor.diagnostic`, 3.19.0) |
-| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | not started: waits for the M0b sign-off and the owner's approval of `fu`'s industry neighbour order (the industry map); `fu` is on the host (0.14.0, since 2026-12-13) |
+| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | in progress (2026-12-21): the neighbour order approved 2026-12-16 and the map built; the universe read (#474), the 4 GB backfill cap (#476), the pilot load fixes (#478, #479) and the runbook's lock and window (#482); version 1's 1999 pilot loaded and reviewed; version 2 published 2026-12-20 (fu#58), its 1999 pilot next; then the audit and the full history from 1999 |
 | M10 | Daily automation and the operations skill | M9 | R11, R15 | fafnir's side built 3.22.0; timer not installed |
 | M12 | Documentation and handover (fafnir's part) | all | R10, R13 | not started |
 
