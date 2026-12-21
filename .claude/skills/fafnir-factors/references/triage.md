@@ -14,7 +14,7 @@ Runbooks are in [operations.md › The nightly factor step](../../../../doc/oper
 | `misconfigured` (2) | `alerts` names the setting | A `[factor]` setting missing | Propose the setting to the operator (the rc file is theirs). |
 | `fu_config_mismatch` (3) | `alerts`: the deployed model and hash vs production's | fu upgraded with output changes, or maps/config files changed | Operator: deploy the matching fu tag and files (releasing.md, "Deploying fu"). Never re-publish to match. |
 | `fu_failed` (1-4) | `alerts` | `fu_bin` missing, a map file unreadable | Check the paths; operator if a file must be restored. |
-| `compute_failed` (3) | `alerts`; `factors.log` | A read failed (duk, the database), the state for the session before is missing, a map | Fix the input; re-run with `factor_update.sh` (dry run first: `factor nightly --dry-run`). |
+| `compute_failed` (3) | `alerts`; `factors.log` | A read failed (duk, the database), the state for the session before is missing, a map | Fix the input; re-run with `fafnir-host night factors` (dry run first: `factor nightly --dry-run`). |
 | `compute_failed` (4) | `alerts` | An output invariant did not hold | A fu defect on this data: escalate with the run's range; do not re-run until it is understood. |
 | `load_failed` (3) | `load.message` | The artifact failed validation (registry, checksum, sessions, the transformed rule) | Usually a fu/registry mismatch; read the message, escalate if it names the contract. |
 | `load_failed` (4) | `load.conditions`; the load's `ops.ingestion_run.params.conditions` | A factor DQ check failed on the staged data; nothing was promoted | Read the conditions with fafnir-dba's factor playbooks; a defect in fu or its inputs, not a flag to accept. |

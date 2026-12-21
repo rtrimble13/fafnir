@@ -11,8 +11,8 @@ rest of the session. The report's shape and the reasons behind it are in
 [doc/reports.md](../../../doc/reports.md).
 
 Everything in [fafnir-dba](../fafnir-dba/SKILL.md)'s standing rules applies. In
-particular: facts come from SQL through the MCP tools, never `psql`; the operator's
-commands are written up, never run; and nothing here changes anything. Stand-to is
+particular: facts come from SQL through the MCP tools, never `psql`; and nothing
+here changes anything, not even a step that would be yours. Stand-to is
 a report. The plan it ends with is a proposal.
 
 ## The rules
@@ -98,10 +98,14 @@ each undeployed release, with State: still to do | looks done (<evidence>), clos
 
 Order it by what unblocks the most: a failed night first, then a release that a
 project waits on, then operator issues a milestone is gated on, then the DQ queue.
-For each step say whether it is yours (under fafnir-dba, factors, forecasts or
-indicators skills, with their dry-run rules) or the operator's (a migrate, a deploy,
-a backfill, a publication). For an operator step, give the command and where its
-runbook is. Do not start any step until the owner picks one.
+For each step give its level (fafnir-dba rule 13; ADR 0010, amendments
+2026-12-21): yours outright (reads, routine recovery, research and short backfills,
+under the fafnir-dba, factors, forecasts or indicators skills with their dry-run
+rules), yours on the owner's authorization (level B or C: a migrate, a deploy of a
+released tag, a full history, a publication, a promotion, a purge), or the
+operator's (level D: anything that changes your own access, a superuser step). For
+a B, C or D step, give the command and where its runbook is. Do not start any step
+until the owner picks one.
 
 ## References
 

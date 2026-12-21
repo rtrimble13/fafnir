@@ -124,38 +124,58 @@ sudo visudo -f /etc/sudoers.d/claude-fafnir
 ```
 
 Contents in [`etc/agent/sudoers.example`](../etc/agent/sudoers.example): one
-target user, one absolute binary. Not the venv's `python` (arbitrary code as the
+absolute binary as `fafnir`, and two root-owned wrappers. Not the venv's `python` (arbitrary code as the
 write identity), not `scripts/*` (`reset_data.sh` lives there), not `postgres`.
 
-**`fu` on the host: `fu-host`** (fu#60; [ADR 0010](adr/0010-on-host-operations-agent.md),
-amendment 2026-12-21). The second line of the sudoers example lets the agent run
-`/usr/local/sbin/fu-host` as root, and nothing else of `fu`. The wrapper runs a
-fixed list of `fu` commands as `fafnir` under `systemd-run` (4 GB, no swap), holds
-the shared backfill lock, refuses the nightly, DQ, dump and offsite windows, and
-takes every path and the DSN from itself, never from the agent. Install it as a
-**root-owned copy**, outside `/opt/fafnir`, so a deploy never changes it; re-install
-it whenever a release changes `scripts/fu_host.py`
-(`sudo diff /opt/fafnir/scripts/fu_host.py /usr/local/sbin/fu-host` prints nothing
-when the installed copy is current):
+**fu, norn, dismal and keyed fafnir commands: `fafnir-host`** (fu#60;
+[ADR 0010](adr/0010-on-host-operations-agent.md), amendments 2026-12-21). The other
+lines of the sudoers example let the agent run `/usr/local/sbin/fafnir-host` and
+`/usr/local/sbin/fu-host` as root, and nothing else of `fu`, norn or dismal. They
+are one file, `scripts/agent_host.py`; under its second name it runs `fu` only. It
+runs a fixed list of commands as `fafnir` under `systemd-run` (4 GB, no swap), holds
+the shared backfill lock, refuses the nightly, DQ, dump and offsite windows, hands
+systemd `/etc/fafnir/fafnir.env` for the commands that need a key, starts a night's
+unit again, deploys a released tag and nothing else, and takes every path and DSN
+from itself, never from the agent. Install it as **root-owned copies**, outside
+`/opt/fafnir`, so a deploy never changes them; re-install them whenever a release
+changes `scripts/agent_host.py` (`sudo diff /opt/fafnir/scripts/agent_host.py
+/usr/local/sbin/fafnir-host` prints nothing when the installed copy is current):
 
 ```bash
-sudo install -o root -g root -m 0755 /opt/fafnir/scripts/fu_host.py /usr/local/sbin/fu-host
-sudo usermod -aG fafnir claude        # read the artefact folder (0750) for checksums
-# only if a path differs from the defaults at the top of scripts/fu_host.py, for
-# example the maps the nightly's [factor] settings name:
-sudo tee /etc/fafnir/fu-host.toml > /dev/null <<'TOML'      # root's, mode 0644
+for name in fafnir-host fu-host; do
+  sudo install -o root -g root -m 0755 /opt/fafnir/scripts/agent_host.py /usr/local/sbin/$name
+done
+sudo usermod -aG fafnir claude        # read the artefact folders (0750) for checksums
+# only if a path differs from the defaults at the top of scripts/agent_host.py, for
+# example the maps the nightly's [factor] settings name (fu-host.toml is still read):
+sudo tee /etc/fafnir/fafnir-host.toml > /dev/null <<'TOML'      # root's, mode 0644
 sic_map = "/opt/fu/maps/siccodes49.txt"
 industry_map = "/opt/fu/maps/industry_map.csv"
 TOML
-sudo -u claude /usr/local/sbin/fu-host --show backfill --model-file us_equity_v1@3 \
+sudo -u claude /usr/local/sbin/fafnir-host --show fu backfill --model-file us_equity_v1@3 \
      --from 2025-01-02 --to 2025-12-31    # prints the command; runs nothing
+sudo -u claude /usr/local/sbin/fafnir-host --show deploy norn v0.9.0
 ```
 
-`fu-host` refuses a configuration file that root does not own or that anyone else
-can write. It logs every call it runs to `/var/log/fafnir/fu-host.log`, one JSON
-line each, with the DSN replaced by `<dsn>`. The agent calls it without `sudo`
-(it re-runs itself through this sudoers line), so that the permission settings
-(step 6) can allow level A's verbs and ask for level B's by name.
+`fafnir-host` refuses a configuration file that root does not own or that anyone
+else can write. It logs every call it runs to `/var/log/fafnir/fafnir-host.log`, one
+JSON line each, with the DSN replaced by `<dsn>`. The agent calls it without `sudo`
+(it re-runs itself through its sudoers line), so that the permission hook (step 6)
+can sort its calls by tool and verb.
+
+**The permission hook.** `scripts/agent_permission_hook.py`, installed the same way,
+is what the agent's settings run before every Bash call (step 6). It allows reads,
+dry runs, routine recovery and research runs, asks for a change to production data,
+a publication, a full history and a deploy, and denies `db rollback` and `security
+descope` (ADR 0010, amendment 2026-12-21 (2)). Re-install it whenever a release
+changes it, like the wrapper:
+
+```bash
+sudo install -o root -g root -m 0755 /opt/fafnir/scripts/agent_permission_hook.py \
+     /usr/local/sbin/fafnir-agent-hook
+echo '{"tool_name":"Bash","tool_input":{"command":"sudo -u fafnir /opt/fafnir/.venv/bin/fafnir factor purge --yes"}}' \
+  | /usr/local/sbin/fafnir-agent-hook     # prints "permissionDecision": "ask"
+```
 
 ### 5. The MCP server
 
@@ -195,11 +215,12 @@ peer authentication apply.
 
 | File | From | Why |
 |---|---|---|
-| `~claude/.claude/settings.json` | [`etc/agent/claude-settings.json.example`](../etc/agent/claude-settings.json.example) | the permission boundary |
+| `~claude/.claude/settings.json` | [`etc/agent/claude-settings.json.example`](../etc/agent/claude-settings.json.example) | the permission boundary: the hook (step 4), the deny list, and ask rules for the one-way steps. The agent runs in auto mode; the hook's ask is where the owner authorizes |
 | `~claude/.dukrc` | [`etc/agent/dukrc.example`](../etc/agent/dukrc.example) | `duk -S db` spot checks as `claude_app` |
 | the `fafnir-dba` skill | `.claude/skills/fafnir-dba/` in the checkout | the triage playbooks and standing rules |
 | the `fafnir-factors` skill | `.claude/skills/fafnir-factors/` in the checkout | the nightly factor step: the daily check, triage, and each model-version command's level (what the agent runs, what needs the owner's authorization, what is the operator's) |
-| the `fafnir-forecasts` skill | `.claude/skills/fafnir-forecasts/` in the checkout | the nightly forecast step: the daily check, triage, the pending and dorq paths, and which commands are the operator's |
+| the `fafnir-forecasts` skill | `.claude/skills/fafnir-forecasts/` in the checkout | the nightly forecast step: the daily check, triage, the pending and dorq paths, and each command's level |
+| the `fafnir-indicators` skill | `.claude/skills/fafnir-indicators/` in the checkout | the indicator loads, their flags, the registry and each command's level |
 | the `fafnir-stand-to` skill | `.claude/skills/fafnir-stand-to/` in the checkout | "run stand-to": the night, disk, DQ, deployed versus released, and the server work gating each project ([reports.md](reports.md)) |
 
 **Do not give the `claude` user a `~/.fafnirrc`.** The deployment's names
@@ -211,9 +232,10 @@ absent, for exactly this reason.
 
 | | |
 |---|---|
-| **Reads, unattended** | every MCP tool; `scripts/monitor.sh`; `systemctl status`/`list-timers`; `journalctl -u fafnir-*`; `sudo -u fafnir /opt/fafnir/.venv/bin/fafnir status`/`dq list`/`db status`/`config get`/`vendor corrections list`; `duk -S db …` |
-| **Changes, on approval** | `ingest prices\|actions\|delisted\|symbol-changes`, `adjust`, `db refresh-marts`, `dq resolve`/`reopen`, `track rm`, `security merge-rename`/`dismiss-rename`/`split-history`, `actions add`/`delete`/`redate`, `prices delete`/`shift`/`rescale`, `override revoke`, `vendor corrections revert` — each after showing its `--dry-run` |
-| **Refused outright** | `psql`, `pg_dump`, `sudo -u postgres`, `reset_data.sh`, `db migrate`/`rollback`, `security descope`, `systemctl restart`/`stop`, reading `fafnir.env` / `.pgpass` / `.fafnirrc`, editing `/opt/fafnir` |
+| **Reads, unattended** | every MCP tool; `scripts/monitor.sh`; `systemctl status`/`list-timers`; `journalctl -u fafnir-*`; every fafnir command that writes nothing (`status`, `dq list`, `factor status`, `config get`, …); `duk -S db …` |
+| **Runs, unattended** | any `--dry-run`; routine recovery, which is what the nightly scripts run themselves with their flags (the ingests, `adjust --changed`, `dq run`/`recheck`, the platforms' `load`/`nightly`/`verify`, `security freeze\|thaw --unfed`, `vendor link --new`, a night again through `fafnir-host night`); fu and norn research runs and backfills of at most 2 years, `score`, `diagnose`, `export`, through `fafnir-host`; dismal through `fafnir-host dismal` |
+| **Changes, on the owner's authorization** (the hook asks) | every other fafnir command that writes: `dq resolve`/`accept`/`reopen`, `security merge`, `actions …`, `prices …`, `vendor link accept\|reject`, a routine command over a history (`--backfill`, `--from`, `--since`, …), `factor\|forecast promote`, `registry sync`, `db migrate`, a purge (alone), `indicators backfill`; `fafnir-host … publish --yes`, `backfill-history`, `deploy` — each after showing its dry run |
+| **Refused outright** | `psql`, `pg_dump`, `sudo -u postgres`, `reset_data.sh`, `db rollback`, `security descope`, `systemctl restart`/`stop`, reading `fafnir.env` / `.pgpass` / `.fafnirrc`, editing `/opt/fafnir`, `/usr/local/sbin`, `/etc/fafnir`, sudoers or its own settings |
 
 ### The tools
 
@@ -348,7 +370,7 @@ works it in bulk under
 [`references/sweep-policy.md`](../.claude/skills/fafnir-dba/references/sweep-policy.md):
 it investigates and groups on its own initiative, then proposes **one batched
 `dq resolve` per condition**, each preceded by its own `--dry-run` output. The
-approval model is unchanged — every effect is still an interactive prompt, so
+approval model is unchanged — every resolve is still an interactive prompt, so
 what the sweep removes is the per-flag tedium, not the human.
 
 Three things bound it, and they are worth knowing because they are what you will
@@ -413,6 +435,7 @@ ALTER ROLE claude_app NOLOGIN;
 
 ```bash
 sudo rm /etc/sudoers.d/claude-fafnir   # effects: it can no longer change anything
+                                       # (fafnir-host and fu-host go with it)
 ```
 
 Neither disturbs the nightly job, any other person's access, or the other tier.

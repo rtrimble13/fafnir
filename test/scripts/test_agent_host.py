@@ -1,6 +1,8 @@
 """
-`scripts/fu_host.py`, the wrapper through which the operations agent runs `fu` on
-the host (fu#60; ADR 0010, amendment 2026-12-21).
+`scripts/agent_host.py`, the wrapper through which the operations agent runs `fu`,
+`norn`, `dismal`, keyed fafnir commands, a night's re-run and a deploy on the host
+(fu#60; ADR 0010, amendments 2026-12-21). Its fu verbs are the first release's
+`fu-host`, which is still installed under that name.
 
 What is tested is what the wrapper refuses and what it would run: the range limit,
 the model files it accepts, where outputs go (a draft's and a research run's never
@@ -24,15 +26,15 @@ from zoneinfo import ZoneInfo
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "fu_host.py"
+SCRIPT = REPO_ROOT / "scripts" / "agent_host.py"
 
-spec = importlib.util.spec_from_file_location("fu_host", SCRIPT)
-fu_host = importlib.util.module_from_spec(spec)
-sys.modules["fu_host"] = fu_host  # dataclasses look their module up
-spec.loader.exec_module(fu_host)
+spec = importlib.util.spec_from_file_location("agent_host", SCRIPT)
+ah = importlib.util.module_from_spec(spec)
+sys.modules["agent_host"] = ah  # dataclasses look their module up
+spec.loader.exec_module(ah)
 
 ET = ZoneInfo("America/New_York")
-TRUSTED = fu_host.trusted  # the real check; the host fixture replaces it
+TRUSTED = ah.trusted  # the real check; the host fixture replaces it
 
 
 def _model(path: Path, status: str) -> Path:
@@ -47,6 +49,13 @@ def host(tmp_path, monkeypatch):
     (art / "models").mkdir(parents=True)
     fu_models = tmp_path / "opt-fu-models"
     fu_models.mkdir()
+    norn_art = tmp_path / "forecast-artifacts"
+    (norn_art / "models").mkdir(parents=True)
+    norn_models = tmp_path / "opt-norn-models"
+    norn_models.mkdir()
+    pin = tmp_path / "opt-fafnir" / "src" / "fafnir" / "sources"
+    pin.mkdir(parents=True)
+    (pin / "dismal.py").write_text('DISMAL_RELEASE = "0.2.1"\n')
     env = tmp_path / "fafnir.env"
     env.write_text(
         "FAFNIR_API_KEY=k\n"
@@ -62,16 +71,29 @@ def host(tmp_path, monkeypatch):
                 f'env_file = "{env}"',
                 f'lock_file = "{tmp_path / "backfill.lock"}"',
                 f'log_file = "{tmp_path / "fu-host.log"}"',
+                f'norn_artifact_dir = "{norn_art}"',
+                f'norn_state_dir = "{tmp_path / "norn-state"}"',
+                f'norn_models_dir = "{norn_models}"',
+                f'fafnir_home = "{tmp_path / "opt-fafnir"}"',
+                f'fu_home = "{tmp_path / "opt-fu"}"',
+                f'norn_home = "{tmp_path / "opt-norn"}"',
             ]
         )
     )
     # CI does not run as root, so the file it wrote is not root's.
-    monkeypatch.setattr(fu_host, "trusted", lambda p: True)
-    return SimpleNamespace(tmp=tmp_path, art=art, fu_models=fu_models, cfg=cfg)
+    monkeypatch.setattr(ah, "trusted", lambda p: True)
+    return SimpleNamespace(
+        tmp=tmp_path,
+        art=art,
+        fu_models=fu_models,
+        norn_art=norn_art,
+        norn_models=norn_models,
+        cfg=cfg,
+    )
 
 
-def show(host, capsys, *argv):
-    code = fu_host.main(["--show", *argv], config_path=host.cfg)
+def show(host, capsys, *argv, tool="fu"):
+    code = ah.main(["--show", *argv], config_path=host.cfg, tool=tool)
     return code, json.loads(capsys.readouterr().out)
 
 
@@ -100,7 +122,7 @@ def test_two_calendar_years_run_and_three_are_refused(host, capsys):
         "--to",
         "2001-01-02",
     )
-    assert code == fu_host.EXIT_REFUSED
+    assert code == ah.EXIT_REFUSED
     assert "3 calendar years" in out["error"] and "backfill-history" in out["error"]
 
 
@@ -134,7 +156,7 @@ def test_a_backwards_or_malformed_range_is_refused(host, capsys, a, b):
         "--to",
         b,
     )
-    assert code == fu_host.EXIT_REFUSED
+    assert code == ah.EXIT_REFUSED
 
 
 # --- model files --------------------------------------------------------------
@@ -161,14 +183,14 @@ def test_only_a_staged_file_by_its_bare_name(host, capsys, name):
         "--to",
         "2025-12-31",
     )
-    assert code == fu_host.EXIT_REFUSED, out
+    assert code == ah.EXIT_REFUSED, out
 
 
 def test_a_symlink_in_the_models_folder_is_refused(host, capsys):
     target = _model(host.tmp / "elsewhere.json", "published")
     (host.art / "models" / "link.json").symlink_to(target)
     code, _ = show(host, capsys, "export", "link.json")
-    assert code == fu_host.EXIT_REFUSED
+    assert code == ah.EXIT_REFUSED
 
 
 def test_a_published_version_backfills_into_the_folder_fafnir_loads(host, capsys):
@@ -260,21 +282,19 @@ def test_fu_runs_as_fafnir_under_the_backfill_budget_and_the_dsn_is_not_printed(
 
 def test_the_dsn_falls_back_to_the_setting_without_the_env_file(host):
     cfg = dict(
-        fu_host.DEFAULTS,
+        ah.DEFAULTS,
         env_file=str(host.tmp / "absent.env"),
         dsn="host=/run user=fu_app",
     )
-    assert fu_host.dsn(cfg) == "host=/run user=fu_app"
+    assert ah.dsn(cfg) == "host=/run user=fu_app"
 
 
 def test_publish_takes_exactly_one_of_dry_run_and_yes(host, capsys):
     _model(host.art / "models" / "us_equity_v1-4.json", "draft")
-    assert (
-        show(host, capsys, "publish", "us_equity_v1-4.json")[0] == fu_host.EXIT_REFUSED
-    )
+    assert show(host, capsys, "publish", "us_equity_v1-4.json")[0] == ah.EXIT_REFUSED
     assert (
         show(host, capsys, "publish", "us_equity_v1-4.json", "--dry-run", "--yes")[0]
-        == fu_host.EXIT_REFUSED
+        == ah.EXIT_REFUSED
     )
     code, out = show(host, capsys, "publish", "us_equity_v1-4.json", "--dry-run")
     assert code == 0 and out["run"].endswith("--dry-run") and out["lock"] is False
@@ -289,9 +309,9 @@ def test_export_writes_the_registry_file_beside_the_model_file(host, capsys):
 
 def test_diagnose_takes_a_run_id_in_the_folder(host, capsys):
     run_id = "0b9c3c5e-7f7a-4d1e-9a51-2f6c0d9e8a11"
-    assert show(host, capsys, "diagnose", "../etc")[0] == fu_host.EXIT_REFUSED
+    assert show(host, capsys, "diagnose", "../etc")[0] == ah.EXIT_REFUSED
     assert (
-        show(host, capsys, "diagnose", run_id)[0] == fu_host.EXIT_REFUSED
+        show(host, capsys, "diagnose", run_id)[0] == ah.EXIT_REFUSED
     )  # no artifact yet
     (host.art / run_id).mkdir()
     (host.art / run_id / "manifest.json").write_text("{}")
@@ -308,16 +328,14 @@ def test_stage_model_never_replaces_a_staged_file(host, capsys, monkeypatch):
         src.read_text().replace("draft", "published")
     )
     code, out = show(host, capsys, "stage-model", "us_equity_v1-4.json")
-    assert code == fu_host.EXIT_REFUSED and "never replaced" in out["error"]
+    assert code == ah.EXIT_REFUSED and "never replaced" in out["error"]
 
 
 def test_stage_model_copies_with_the_service_users_ownership(host, monkeypatch):
     src = _model(host.fu_models / "m.json", "draft")
     dst = host.art / "models" / "new" / "m.json"
     owners = []
-    monkeypatch.setattr(
-        fu_host.os, "chown", lambda p, u, g: owners.append(Path(p).parent)
-    )
+    monkeypatch.setattr(ah.os, "chown", lambda p, u, g: owners.append(Path(p).parent))
     monkeypatch.setitem(
         sys.modules,
         "pwd",
@@ -328,7 +346,7 @@ def test_stage_model_copies_with_the_service_users_ownership(host, monkeypatch):
         "grp",
         SimpleNamespace(getgrnam=lambda n: SimpleNamespace(gr_gid=999)),
     )
-    fu_host.stage(dict(fu_host.DEFAULTS), src, dst)
+    ah.stage(dict(ah.DEFAULTS), src, dst)
     assert dst.read_bytes() == src.read_bytes()
     assert oct(dst.stat().st_mode & 0o777) == "0o640"
     assert not list(dst.parent.glob(".*"))  # no temporary file left
@@ -353,32 +371,32 @@ def test_the_clock(hhmm, history, refused):
     h, m = map(int, hhmm.split(":"))
     now = dt.datetime(2026, 12, 21, h, m, tzinfo=ET)
     if refused:
-        with pytest.raises(fu_host.TryLater):
-            fu_host.check_clock(now, history)
+        with pytest.raises(ah.TryLater):
+            ah.check_clock(now, history)
     else:
-        fu_host.check_clock(now, history)
+        ah.check_clock(now, history)
 
 
 def test_a_held_backfill_lock_refuses_at_once(host, monkeypatch):
-    cfg = fu_host.load_config(host.cfg)
-    p = fu_host.Plan("backfill", ["backfill"], lock=True)
+    cfg = ah.load_config(host.cfg)
+    p = ah.Plan("backfill", ["backfill"], lock=True)
     monkeypatch.setattr(
-        fu_host.subprocess, "run", lambda *a, **k: pytest.fail("ran while locked")
+        ah.subprocess, "run", lambda *a, **k: pytest.fail("ran while locked")
     )
     noon = dt.datetime(2026, 12, 21, 12, 0, tzinfo=ET)
     with open(
         cfg["lock_file"], "a"
     ) as other:  # as `flock -n` around norn's backfill holds it
         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with pytest.raises(fu_host.TryLater) as exc:
-            fu_host.execute(p, cfg, noon)
-    assert exc.value.exit_code == fu_host.EXIT_TEMPFAIL
+        with pytest.raises(ah.TryLater) as exc:
+            ah.execute(p, cfg, noon)
+    assert exc.value.exit_code == ah.EXIT_TEMPFAIL
 
 
 def test_the_lock_is_held_while_fu_runs_and_its_exit_code_passes_through(
     host, monkeypatch
 ):
-    cfg = fu_host.load_config(host.cfg)
+    cfg = ah.load_config(host.cfg)
     seen = {}
 
     def run(cmd):
@@ -390,12 +408,9 @@ def test_the_lock_is_held_while_fu_runs_and_its_exit_code_passes_through(
                 seen["held"] = True
         return SimpleNamespace(returncode=5)
 
-    monkeypatch.setattr(fu_host.subprocess, "run", run)
+    monkeypatch.setattr(ah.subprocess, "run", run)
     noon = dt.datetime(2026, 12, 21, 12, 0, tzinfo=ET)
-    assert (
-        fu_host.execute(fu_host.Plan("backfill", ["backfill"], lock=True), cfg, noon)
-        == 5
-    )
+    assert ah.execute(ah.Plan("backfill", ["backfill"], lock=True), cfg, noon) == 5
     assert seen["held"] is True
 
 
@@ -414,14 +429,14 @@ def test_configuration_must_be_roots_and_unwritable_by_others(tmp_path, monkeypa
 
 def test_an_unknown_setting_is_refused(host):
     host.cfg.write_text(host.cfg.read_text() + '\nfu_bin_extra = "/bin/sh"\n')
-    with pytest.raises(fu_host.Refused):
-        fu_host.load_config(host.cfg)
+    with pytest.raises(ah.Refused):
+        ah.load_config(host.cfg)
 
 
 def test_without_sudo_nothing_runs(host, capsys, monkeypatch):
-    monkeypatch.setattr(fu_host.os, "geteuid", lambda: 1000)
-    monkeypatch.setattr(fu_host.subprocess, "run", lambda *a, **k: pytest.fail("ran"))
-    code = fu_host.main(
+    monkeypatch.setattr(ah.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(ah.subprocess, "run", lambda *a, **k: pytest.fail("ran"))
+    code = ah.main(
         [
             "backfill",
             "--model-file",
@@ -432,23 +447,22 @@ def test_without_sudo_nothing_runs(host, capsys, monkeypatch):
             "2025-12-31",
         ],
         config_path=host.cfg,
+        tool="fu",
     )
     assert (
-        code == fu_host.EXIT_REFUSED
+        code == ah.EXIT_REFUSED
         and "sudo" in json.loads(capsys.readouterr().out)["error"]
     )
 
 
 def test_every_call_as_root_is_logged_without_the_dsn(host, capsys, monkeypatch):
-    monkeypatch.setattr(fu_host.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(ah.os, "geteuid", lambda: 0)
     monkeypatch.setattr(
-        fu_host, "now_local", lambda cfg: dt.datetime(2026, 12, 21, 12, 0, tzinfo=ET)
+        ah, "now_local", lambda cfg: dt.datetime(2026, 12, 21, 12, 0, tzinfo=ET)
     )
-    monkeypatch.setattr(
-        fu_host.subprocess, "run", lambda cmd: SimpleNamespace(returncode=0)
-    )
+    monkeypatch.setattr(ah.subprocess, "run", lambda cmd: SimpleNamespace(returncode=0))
     monkeypatch.setenv("SUDO_USER", "claude")
-    code = fu_host.main(
+    code = ah.main(
         [
             "backfill",
             "--model-file",
@@ -459,6 +473,7 @@ def test_every_call_as_root_is_logged_without_the_dsn(host, capsys, monkeypatch)
             "2025-12-31",
         ],
         config_path=host.cfg,
+        tool="fu",
     )
     assert code == 0
     line = json.loads((host.tmp / "fu-host.log").read_text().splitlines()[-1])
@@ -466,8 +481,237 @@ def test_every_call_as_root_is_logged_without_the_dsn(host, capsys, monkeypatch)
     assert "<dsn>" in line["run"] and "dsn-marker" not in json.dumps(line)
 
 
-def test_only_the_installed_copy_runs_itself_again_under_sudo(monkeypatch):
-    monkeypatch.setattr(fu_host.sys, "argv", [str(SCRIPT), "--show", "compute"])
-    assert fu_host.reexec_allowed() is False
-    monkeypatch.setattr(fu_host.os.path, "realpath", lambda p: fu_host.INSTALLED)
-    assert fu_host.reexec_allowed() is True
+def test_only_the_installed_copies_run_themselves_again_under_sudo(monkeypatch):
+    monkeypatch.setattr(ah.sys, "argv", [str(SCRIPT), "--show", "fu", "compute"])
+    assert ah.reexec_allowed() is False
+    for path, tool in ah.INSTALLED.items():
+        monkeypatch.setattr(ah.os.path, "realpath", lambda p, path=path: path)
+        assert ah.reexec_allowed() is True and ah.invoked_as() == path
+    assert ah.INSTALLED["/usr/local/sbin/fu-host"] == "fu"
+
+
+# --- fafnir-host: norn ------------------------------------------------------------
+def test_norn_takes_its_models_by_flag_and_the_realized_set(host, capsys):
+    code, out = show(
+        host,
+        capsys,
+        "norn",
+        "backfill",
+        "--model",
+        "us_vol_v1@1",
+        "--from",
+        "2025-01-02",
+        "--to",
+        "2025-12-31",
+        "--workers",
+        "4",
+        tool=None,
+    )
+    assert code == 0
+    run = out["run"]
+    assert "/opt/norn/.venv/bin/norn --format json backfill" in run
+    assert "--model us_vol_v1@1" in run and "--workers 4" in run
+    assert f"--out {host.norn_art}" in run and "dsn-marker" not in run
+    code, out = show(
+        host,
+        capsys,
+        "norn",
+        "backfill",
+        "--model",
+        "realized",
+        "--from",
+        "2025-01-02",
+        "--to",
+        "2025-12-31",
+        tool=None,
+    )
+    assert code == 0 and "--realized" in out["run"]
+
+
+def test_norn_keeps_fus_limits(host, capsys):
+    long = ("--from", "1999-01-04", "--to", "2001-12-31")
+    code, _ = show(
+        host, capsys, "norn", "backfill", "--model", "us_vol_v1@1", *long, tool=None
+    )
+    assert code == ah.EXIT_REFUSED
+    code, _ = show(
+        host,
+        capsys,
+        "norn",
+        "backfill-history",
+        "--model",
+        "us_vol_v1@1",
+        *long,
+        tool=None,
+    )
+    assert code == 0
+    code, _ = show(
+        host,
+        capsys,
+        "norn",
+        "backfill",
+        "--model",
+        "us_vol_v1@1",
+        "--from",
+        "2025-01-02",
+        "--to",
+        "2025-12-31",
+        "--workers",
+        "64",
+        tool=None,
+    )
+    assert code == ah.EXIT_REFUSED
+
+
+def test_norn_score_takes_run_ids_in_its_folder_and_months(host, capsys):
+    run_id = "0b9c3c5e-7f7a-4d1e-9a51-2f6c0d9e8a11"
+    (host.norn_art / run_id).mkdir()
+    (host.norn_art / run_id / "manifest.json").write_text("{}")
+    code, out = show(
+        host,
+        capsys,
+        "norn",
+        "score",
+        "--as-of",
+        "2026-12-18",
+        "--artifact",
+        run_id,
+        "--from",
+        "2026-10",
+        "--to",
+        "2026-11",
+        tool=None,
+    )
+    assert code == 0
+    assert f"--artifact {host.norn_art / run_id}" in out["run"]
+    assert "--from 2026-10 --to 2026-11" in out["run"]
+    code, _ = show(
+        host,
+        capsys,
+        "norn",
+        "score",
+        "--as-of",
+        "2026-12-18",
+        "--from",
+        "2026-13",
+        tool=None,
+    )
+    assert code == ah.EXIT_REFUSED
+
+
+def test_norn_stages_and_publishes_from_its_own_folders(host, capsys):
+    _model(host.norn_models / "us_vol_v1-2.json", "draft")
+    code, out = show(host, capsys, "norn", "stage-model", "us_vol_v1-2.json", tool=None)
+    assert (
+        code == 0 and str(host.norn_art / "models" / "us_vol_v1-2.json") in out["run"]
+    )
+    _model(host.norn_art / "models" / "us_vol_v1-2.json", "draft")
+    code, out = show(
+        host, capsys, "norn", "publish", "us_vol_v1-2.json", "--yes", tool=None
+    )
+    assert code == 0 and out["run"].endswith(
+        "model publish " + str(host.norn_art / "models" / "us_vol_v1-2.json") + " --yes"
+    )
+    code, out = show(host, capsys, "norn", "export", "us_vol_v1-2.json", tool=None)
+    assert "--sic-map" not in out["run"]
+
+
+# --- fafnir-host: dismal and fafnir -------------------------------------------------
+def test_dismal_runs_with_the_keys_file_and_never_its_config(host, capsys):
+    code, out = show(host, capsys, "dismal", "fred", "data", "UNRATE", tool=None)
+    assert code == 0
+    assert "EnvironmentFile=" in out["run"] and out["run"].endswith(
+        "dismal fred data UNRATE"
+    )
+    for bad in (
+        ["config"],
+        ["fred", "config"],
+        ["bls", "doctor"],
+        ["fred", "cache", "clear"],
+    ):
+        assert show(host, capsys, "dismal", *bad, tool=None)[0] == ah.EXIT_REFUSED
+
+
+def test_fafnir_runs_with_the_env_file_in_its_checkout(host, capsys):
+    code, out = show(
+        host, capsys, "fafnir", "ingest", "prices", "--symbols", "AAPL", tool=None
+    )
+    assert code == 0
+    run = out["run"]
+    assert "EnvironmentFile=" in run and "--uid=fafnir" in run
+    assert run.endswith("/opt/fafnir/.venv/bin/fafnir ingest prices --symbols AAPL")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["db", "rollback"],
+        ["security", "descope", "--kind", "x"],
+        ["config", "get", "x"],
+    ],
+)
+def test_fafnir_never_runs_what_is_denied(host, capsys, argv):
+    code, out = show(host, capsys, "fafnir", *argv, tool=None)
+    assert code == ah.EXIT_REFUSED and "never" in out["error"]
+
+
+# --- fafnir-host: night and deploy ---------------------------------------------------
+def test_night_starts_the_unit_and_only_the_nights(host, capsys):
+    code, out = show(host, capsys, "night", "factors", tool=None)
+    assert (
+        code == 0 and out["run"] == "systemctl start --no-block fafnir-factors.service"
+    )
+    with pytest.raises(SystemExit):
+        ah.main(["--show", "night", "dump"], config_path=host.cfg, tool=None)
+
+
+def test_deploy_installs_only_a_released_tag(host, capsys):
+    code, out = show(host, capsys, "deploy", "fu", "v0.27.0", tool=None)
+    assert code == 0 and out["lock"] is True
+    run = out["run"]
+    assert "merge-base --is-ancestor refs/tags/v0.27.0 FETCH_HEAD" in run
+    assert run.index("diff --quiet HEAD") < run.index("checkout --quiet v0.27.0")
+    assert show(host, capsys, "deploy", "fu", "main", tool=None)[0] == ah.EXIT_REFUSED
+    assert show(host, capsys, "deploy", "fu", "v1.2", tool=None)[0] == ah.EXIT_REFUSED
+
+
+def test_deploy_of_fafnir_fast_forwards_and_dismal_follows_the_pin(host, capsys):
+    code, out = show(host, capsys, "deploy", "fafnir", "v3.76.0", tool=None)
+    assert code == 0 and "merge --ff-only --quiet refs/tags/v3.76.0" in out["run"]
+    assert show(host, capsys, "deploy", "dismal", "v0.2.1", tool=None)[0] == 0
+    code, out = show(host, capsys, "deploy", "dismal", "v0.3.0", tool=None)
+    assert code == ah.EXIT_REFUSED and "pins dismal 0.2.1" in out["error"]
+
+
+def test_a_fafnir_deploy_reaches_the_duk_of_fu_and_norn(host, capsys):
+    for tool in ("fu", "norn"):
+        venv = host.tmp / f"opt-{tool}" / ".venv" / "bin"
+        venv.mkdir(parents=True)
+        (venv / "pip").write_text("")
+    code, out = show(host, capsys, "deploy", "fafnir", "v3.76.0", tool=None)
+    run = out["run"]
+    fafnir = str(host.tmp / "opt-fafnir")
+    for tool in ("fu", "norn"):
+        assert f"{host.tmp}/opt-{tool}/.venv/bin/pip install --quiet -e {fafnir}" in run
+    assert run.index("merge --ff-only") < run.index("opt-norn/.venv/bin/pip")
+
+
+def test_deploy_waits_for_a_running_night(host, monkeypatch):
+    cfg = ah.load_config(host.cfg)
+    p = ah.plan(ah.parser().parse_args(["deploy", "fu", "v0.27.0"]), cfg)
+    monkeypatch.setattr(ah, "units_running", lambda: ["fafnir-factors"])
+    monkeypatch.setattr(ah, "run_steps", lambda steps: pytest.fail("deployed"))
+    with pytest.raises(ah.TryLater):
+        ah.execute(p, cfg, dt.datetime(2026, 12, 21, 12, 0, tzinfo=ET))
+
+
+def test_a_failed_step_stops_the_deploy(monkeypatch, capsys):
+    ran = []
+
+    def run(cmd):
+        ran.append(cmd)
+        return SimpleNamespace(returncode=1 if len(ran) == 2 else 0)
+
+    monkeypatch.setattr(ah.subprocess, "run", run)
+    assert ah.run_steps([["a"], ["b"], ["c"]]) == 1
+    assert ran == [["a"], ["b"]]

@@ -26,7 +26,9 @@ factor-specific ones:
    a night; `fafnir factor load … --dry-run` before a load; `verify` before
    `verify --repair`. Show the dry run's output; outside an approved plan, never run
    the effect in the same turn as its dry run (as fafnir-dba rule 2).
-3. **Model-version steps go by level** (ADR 0010, amendment 2026-12-21; fu#60).
+3. **Model-version steps go by level** (ADR 0010, amendments 2026-12-21; fu#60).
+   Your permission hook enforces them: A runs, B and C ask, and that prompt is
+   where the owner's authorization is given.
    [references/commands.md](references/commands.md) gives each command's level.
    - **A, yours:** `fu` through `/usr/local/sbin/fu-host` (research `compute`,
      `backfill` of at most 2 calendar years, `diagnose`, `stage-model`, `export`),
@@ -41,11 +43,13 @@ factor-specific ones:
      plan: stop at any step whose dry run differs from what you said it would be.
    - **C, authorized alone:** `fafnir factor purge`, one at a time, never inside a
      larger plan.
+     Deploying a released fu or fafnir tag (`fafnir-host deploy`) is level B too.
    - **D, the operator's, even when authorized:** anything that changes your own
-     access (`fu-host` and `/etc/fafnir/fu-host.toml`, sudoers, your permission
-     settings, roles, units and timers), a migration that needs a superuser,
-     `/etc/fafnir` settings (`[factor] fu_config`, the maps), and deploying fu or
-     fafnir. Propose it with its command; never ask for a wider rule to run it.
+     access (`fafnir-host`, `fu-host`, the permission hook,
+     `/etc/fafnir/fafnir-host.toml`, sudoers, your permission settings, roles,
+     units and timers), a migration that needs a superuser, and `/etc/fafnir`
+     settings (`[factor] fu_config`, the maps). Propose it with its command; never
+     ask for a wider rule to run it.
 
    **An authorization** is the owner's, in this session or as the owner's comment
    on the version's issue, given **after** you showed the dry run, naming the

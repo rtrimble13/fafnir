@@ -328,3 +328,95 @@ own sudoers line.
   the agent may *propose running* one rather than handing it over.
 - The decisions: publishing, promotion, a full history and a purge are still the
   owner's. A published version is still immutable (ADR 0026 §5).
+
+## Amendment, 2026-12-21 (2): every platform, one wrapper, one hook (fu#60)
+
+The amendment above covered the factor platform. The owner extended it the same day
+to everything the agent does with fafnir, fu, norn and dismal: **the agent runs
+every operation that calls them; a command that changes production data in fafnir
+asks; routine recovery is exempt; nothing else asks.** The host agent runs in auto
+mode.
+
+### The rule
+
+| | What | How it is enforced |
+|---|---|---|
+| **Runs at once** | reads; any `--dry-run`; routine recovery (below); fu and norn research and pilot runs (`compute`, `backfill` over at most 2 years, `score`, `diagnose`, `stage-model`, `export`, `publish --dry-run`); dismal; a re-run of a night | the hook allows |
+| **Asks** (levels B and C above) | a fafnir command that changes production data and is not routine recovery; publishing a model version (`fu` or `norn`, `publish --yes`); a full-history backfill (`backfill-history`); a deploy; a fafnir command the hook does not know | the hook asks; the one-way steps also by the settings' ask rules |
+| **Never** | `fafnir db rollback`, `fafnir security descope`, `scripts/reset_data.sh`, `psql`, `pg_dump`, `systemctl restart\|stop\|disable` | the hook and the settings deny |
+| **Operator** (level D) | anything that changes the agent's own access: the wrapper, the hook, sudoers, the permission settings, `/etc/fafnir`, Postgres roles, systemd units and timers | not reachable: sudoers grants none of it and the settings deny the edits |
+
+**Production data** is any write to the warehouse: prices, actions, the security
+master, the DQ queue and its labels, statements, indicators, and the factor,
+forecast and regime stores. **Routine recovery** is what the nightly automations run
+themselves, with the flags they run it with (`scripts/daily_update.sh`,
+`factor_update.sh`, `forecast_update.sh`, `regime_update.sh`, `run_dq_checks.sh`):
+the ingests, `adjust --changed`, `dq run` and `recheck`, the factor, forecast and
+regime `load`, `nightly` and `verify`, `security freeze|thaw --unfed`, `vendor link
+--new`, the partition and mart upkeep. Such a command over a history (`--backfill`,
+`--from`, `--since`, `--full`, `--rebuild`, `--gap-fill`, `--force`, …) is not
+routine and asks. The nights already run these unattended, so asking the owner
+before the agent re-runs one would add a prompt and protect nothing.
+
+A level B or C prompt is where the owner's authorization is given (§What an
+authorization is, unchanged). A purge stays one authorization per purge.
+
+### `fafnir-host`
+
+`scripts/agent_host.py`, installed root-owned as `/usr/local/sbin/fafnir-host`, and
+the same file as `/usr/local/sbin/fu-host`, which runs `fu` only and keeps every
+call the amendment above documents. It replaces `scripts/fu_host.py`.
+
+- `fafnir-host fu|norn VERB …`: `fu-host`'s verbs for both. norn's DSN is
+  `FAFNIR_NORN_DSN`, its artefacts `/mnt/fafnir-data/forecast-artifacts`, its models
+  `/opt/norn/models`; `score` and `--workers` (at most 4) are norn's.
+- `fafnir-host dismal fred|bls|bea|version …`: dismal with its API keys, loaded by
+  systemd from `/etc/fafnir/fafnir.env`; `config`, `doctor` and `cache` are refused.
+- `fafnir-host fafnir …`: the fafnir CLI with the same environment and working
+  directory as the units, for the commands that need a vendor key. `db rollback`,
+  `security descope` and `config` are refused.
+- `fafnir-host night daily|factors|forecasts|regime|dq`: starts that night's unit
+  (`systemctl start --no-block`); the unit's own lock and windows apply.
+- `fafnir-host deploy fafnir|fu|norn|dismal vX.Y.Z`: installs a **released tag**
+  only: the tag must be on `origin/main`, the checkout clean, dismal's tag the one
+  fafnir pins (`DISMAL_RELEASE`), and no `fafnir-*` unit running; it holds the
+  backfill lock, stops at the first failing step and prints the installed version.
+  fafnir fast-forwards its checkout to the tag; fu, norn and dismal check it out.
+  Deploys therefore move from level D to level B. A deploy that needs a migration is
+  two authorizations: the deploy, then `fafnir db migrate`.
+
+Keys and DSNs never reach the agent: the wrapper hands systemd the environment file
+or reads the DSN itself, and `--show` prints `<dsn>`. Every call it runs is logged
+to `/var/log/fafnir/fafnir-host.log`. Its configuration is
+`/etc/fafnir/fafnir-host.toml` (`fu-host.toml` is still read).
+
+### The hook
+
+Claude Code evaluates deny, then ask, then allow rules, and a hook's allow does not
+override an ask rule. A blanket ask on `sudo` therefore made every fafnir read a
+prompt, or every fafnir write a silent allow: neither is the rule above. So the
+sorting is done by a PreToolUse hook, `scripts/agent_permission_hook.py`, installed
+root-owned as `/usr/local/sbin/fafnir-agent-hook`. It classifies each Bash call that
+names the fafnir CLI, `fafnir-host` or `fu-host` against a table of every fafnir
+command (read, routine, write, never) and answers allow, ask or deny; a line is
+judged by its most cautious part, and a fafnir command inside a substitution, run
+through another program (`xargs`, `bash -c`, `timeout`, …) or writing a file asks or
+gets no answer. Everything else it leaves to the settings and to auto mode. On any
+error it gives no answer.
+
+Two tests keep the table honest: every command of the CLI is in it, and every
+fafnir command the nightly scripts run is one it allows. A pull request that adds a
+command therefore classifies it. The settings example
+(`etc/agent/claude-settings.json.example`) keeps its reads, its deny list, and ask
+rules for the one-way steps as a belt under the hook, each written so that the
+same command's `--dry-run` does not match; a test holds that.
+
+### What this does not change
+
+- Tiers 1 and 2: the agent holds no writable database role. The sudoers example
+  gains one line, `fafnir-host`, and grants nothing else.
+- The decisions are the owner's: a publication, a promotion, a full history, a
+  migration, a purge, a deploy. What changed is that the prompt is where they are
+  given, and that reads and routine recovery no longer prompt.
+- The amendment above's statement that every fafnir mutation stays behind the
+  `sudo` ask rule is superseded by the hook: a non-routine mutation still asks.

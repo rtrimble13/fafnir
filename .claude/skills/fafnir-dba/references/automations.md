@@ -417,7 +417,8 @@ three roles.
 Roles are cluster-global, so if another database on the same cluster already has
 `fafnir_ops` the migration just works and the statement below is a no-op — "role
 already exists" is not a problem to report. One statement, as a superuser, then
-migrate normally (both are operator commands: propose, do not run):
+migrate normally (the role is the operator's, as a superuser; the migrate is
+level B, on the owner's authorization: fafnir-dba rule 13):
 
 ```bash
 sudo -u postgres psql -d fafnir -c 'CREATE ROLE fafnir_ops NOLOGIN;'
