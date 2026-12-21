@@ -420,3 +420,50 @@ same command's `--dry-run` does not match; a test holds that.
   given, and that reads and routine recovery no longer prompt.
 - The amendment above's statement that every fafnir mutation stays behind the
   `sudo` ask rule is superseded by the hook: a non-routine mutation still asks.
+
+## Amendment, 2026-12-21 (3): an approved plan is the authorization (fu#60)
+
+The owner's intention behind the rule above, stated the same evening: **once the
+owner approves a plan of action, the agent executes the commands in direct support
+of that plan without asking command by command.** The prompt per write that
+amendment (2) installed made a nine-step repair nine prompts after the owner had
+already said yes to the plan, which is what `sweep-policy.md`'s "Approved plans"
+(2026-11-10) had been written to stop. And the hook did not in fact reach most
+writes: the skills tell the agent to redirect a mutating command's output to a file
+(dba rule 11) and to run a plan's steps from a script, and the hook gave both shapes
+no answer.
+
+### The rule, as amended
+
+| | What | How it is enforced |
+|---|---|---|
+| **Runs at once** | unchanged: reads, dry runs, routine recovery, research and pilot runs, dismal, a night again | the hook allows |
+| **Runs under an approved plan** | every other change to production data: `dq resolve`/`accept`, `security merge`, `actions …`, `prices …`, a routine command over a history, `promote`, `registry sync`, `indicators backfill`, publishing a model version, a full-history backfill | the hook gives no answer, so it adds no prompt; auto mode judges each command against the approved plan; the skills' judgement rules (a dry run that differs from the plan stops it) stand |
+| **Asks, even inside a plan** | the one-way steps: `fafnir db migrate`, a purge (alone), `fafnir-host deploy`; `vendor link accept\|reject` (owner per link, dba rule 12); a fafnir command the hook does not know | the hook asks, and the settings' ask rules as a belt |
+| **Never**, **Operator** | unchanged | unchanged |
+
+What makes a plan approvable, what the approval covers and what it never covers
+are `sweep-policy.md`'s "Approved plans", unchanged: the plan names its steps, their
+targets and predicted dry runs; a step the plan did not name, or a dry run that
+differs from it, stops and asks.
+
+### What the hook now sees
+
+- **A redirection is judged as the command.** A write with its output in a file is
+  a write; a one-way or denied step so written still asks or is denied. A read that
+  writes a file still gets no answer, so that a read never becomes a way to write a
+  file the settings would refuse.
+- **`nice`, `ionice`, `nohup`, `setsid`, `stdbuf`, `timeout`, `time`** run the
+  rest of the line as it stands, and are looked through. `bash -c '…'` is judged by
+  its command. `xargs`, `eval`, `su`, `systemd-run` and the like still ask: the
+  hook cannot see what they will run.
+- **A script the line runs** (`./go.sh yes`, `bash run.sh`, after a `cd` or from
+  the session's working directory) is read. Its lines are judged where the hook
+  can parse them, with simple `VAR=value` assignments resolved, and any one-way or
+  denied step it names asks. A script of ordinary writes adds no prompt.
+- **A `$(…)` with no fafnir command in it** (`$(cat ids.txt)`, `$(date +%F)`) no
+  longer asks; one that holds a fafnir command still does.
+
+The hook is a guard for the one-way steps, not the plan's enforcement. What keeps
+a plan's writes to the plan is the skills' rules and auto mode, as before amendment
+(2); the hook's no answer hands them the decision rather than taking it.

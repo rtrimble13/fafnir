@@ -145,7 +145,13 @@ changes `scripts/agent_host.py` (`sudo diff /opt/fafnir/scripts/agent_host.py
 for name in fafnir-host fu-host; do
   sudo install -o root -g root -m 0755 /opt/fafnir/scripts/agent_host.py /usr/local/sbin/$name
 done
-sudo usermod -aG fafnir claude        # read the artefact folders (0750) for checksums
+# read the artefact folders (fafnir:fafnir 0750) for checksums: an ACL for claude
+# alone, inherited by new runs. NOT `usermod -aG fafnir claude`: the fafnir group
+# also reads /etc/fafnir/fafnir.env (root:fafnir 0640), the keys and DSNs the
+# wrapper exists to keep from the agent.
+for d in /mnt/fafnir-data/factor-artifacts /mnt/fafnir-data/forecast-artifacts; do
+  sudo setfacl -R -m u:claude:rX -m d:u:claude:rX "$d"
+done
 # only if a path differs from the defaults at the top of scripts/agent_host.py, for
 # example the maps the nightly's [factor] settings name (fu-host.toml is still read):
 sudo tee /etc/fafnir/fafnir-host.toml > /dev/null <<'TOML'      # root's, mode 0644
@@ -165,10 +171,13 @@ can sort its calls by tool and verb.
 
 **The permission hook.** `scripts/agent_permission_hook.py`, installed the same way,
 is what the agent's settings run before every Bash call (step 6). It allows reads,
-dry runs, routine recovery and research runs, asks for a change to production data,
-a publication, a full history and a deploy, and denies `db rollback` and `security
-descope` (ADR 0010, amendment 2026-12-21 (2)). Re-install it whenever a release
-changes it, like the wrapper:
+dry runs, routine recovery and research runs; gives every other change to
+production data no answer, so that a plan the owner approved runs without a prompt
+per command and auto mode judges each against the plan; asks for the one-way steps
+(a migration, a purge, a deploy) and a vendor link's decision however they are
+written; and denies `db rollback` and `security descope` (ADR 0010, amendments
+2026-12-21 (2) and (3)). Re-install it whenever a release changes it, like the
+wrapper:
 
 ```bash
 sudo install -o root -g root -m 0755 /opt/fafnir/scripts/agent_permission_hook.py \
@@ -215,7 +224,7 @@ peer authentication apply.
 
 | File | From | Why |
 |---|---|---|
-| `~claude/.claude/settings.json` | [`etc/agent/claude-settings.json.example`](../etc/agent/claude-settings.json.example) | the permission boundary: the hook (step 4), the deny list, and ask rules for the one-way steps. The agent runs in auto mode; the hook's ask is where the owner authorizes |
+| `~claude/.claude/settings.json` | [`etc/agent/claude-settings.json.example`](../etc/agent/claude-settings.json.example) | the permission boundary: the hook (step 4), the deny list, and ask rules for the one-way steps. The agent runs in auto mode; an approved plan authorizes its writes, and the hook's ask is where the owner authorizes a one-way step |
 | `~claude/.dukrc` | [`etc/agent/dukrc.example`](../etc/agent/dukrc.example) | `duk -S db` spot checks as `claude_app` |
 | the `fafnir-dba` skill | `.claude/skills/fafnir-dba/` in the checkout | the triage playbooks and standing rules |
 | the `fafnir-factors` skill | `.claude/skills/fafnir-factors/` in the checkout | the nightly factor step: the daily check, triage, and each model-version command's level (what the agent runs, what needs the owner's authorization, what is the operator's) |
@@ -234,7 +243,8 @@ absent, for exactly this reason.
 |---|---|
 | **Reads, unattended** | every MCP tool; `scripts/monitor.sh`; `systemctl status`/`list-timers`; `journalctl -u fafnir-*`; every fafnir command that writes nothing (`status`, `dq list`, `factor status`, `config get`, …); `duk -S db …` |
 | **Runs, unattended** | any `--dry-run`; routine recovery, which is what the nightly scripts run themselves with their flags (the ingests, `adjust --changed`, `dq run`/`recheck`, the platforms' `load`/`nightly`/`verify`, `security freeze\|thaw --unfed`, `vendor link --new`, a night again through `fafnir-host night`); fu and norn research runs and backfills of at most 2 years, `score`, `diagnose`, `export`, through `fafnir-host`; dismal through `fafnir-host dismal` |
-| **Changes, on the owner's authorization** (the hook asks) | every other fafnir command that writes: `dq resolve`/`accept`/`reopen`, `security merge`, `actions …`, `prices …`, `vendor link accept\|reject`, a routine command over a history (`--backfill`, `--from`, `--since`, …), `factor\|forecast promote`, `registry sync`, `db migrate`, a purge (alone), `indicators backfill`; `fafnir-host … publish --yes`, `backfill-history`, `deploy` — each after showing its dry run |
+| **Changes, under a plan the owner approved** (no prompt from the hook; auto mode judges each command against the plan) | every other fafnir command that writes: `dq resolve`/`accept`/`reopen`, `security merge`, `actions …`, `prices …`, a routine command over a history (`--backfill`, `--from`, `--since`, …), `factor\|forecast promote`, `registry sync`, `indicators backfill`; `fafnir-host … publish --yes`, `backfill-history` — each a step the plan names, run when its dry run matches what the plan predicted, however it is written (output redirected to a file, under `nice`, from a script) |
+| **Asks, even inside a plan** (the prompt is the authorization) | the one-way steps, `db migrate`, a purge (alone) and `fafnir-host deploy`; `vendor link accept\|reject`, which the owner decides link by link; a fafnir command the hook does not know |
 | **Refused outright** | `psql`, `pg_dump`, `sudo -u postgres`, `reset_data.sh`, `db rollback`, `security descope`, `systemctl restart`/`stop`, reading `fafnir.env` / `.pgpass` / `.fafnirrc`, editing `/opt/fafnir`, `/usr/local/sbin`, `/etc/fafnir`, sudoers or its own settings |
 
 ### The tools

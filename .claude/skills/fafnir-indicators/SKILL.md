@@ -38,7 +38,8 @@ first, and verifying every effect in SQL. The indicator-specific rules:
    so is every read, `measure-lags` included. A backfill (`indicators backfill`)
    and an NBER sync are level B: prepare the command, its dry run's output, the
    expected counts and what to check afterwards; the owner authorizes it; then you
-   run it (the command asks, and that prompt is where it is given). A purge is
+   run it (a yes to the plan that names it is the authorization, and the hook adds
+   no prompt; fafnir-dba rule 13). A purge is
    level C, alone, after a logical dump taken after the series' last write: it is
    how a purge is undone.
 4. **The FRED key reaches dismal, never you.** It is only in

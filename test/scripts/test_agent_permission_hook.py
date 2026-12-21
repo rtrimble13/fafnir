@@ -1,13 +1,18 @@
 """
 `scripts/agent_permission_hook.py`, the operations agent's PreToolUse hook (ADR
-0010, amendment 2026-12-21 (2); fu#60): reads, dry runs and routine recovery run at
-once; a change to production data in fafnir, a publication, a full history and a
-deploy ask; `db rollback` and `security descope` never run.
+0010, amendments 2026-12-21 (2) and (3); fu#60): reads, dry runs and routine
+recovery run at once; any other change to production data gets no answer, because
+the owner's approval of the plan it carries out is the authorization and auto mode
+judges the command against that plan; the one-way steps (a migration, a purge, a
+deploy) and a vendor link's decision ask; `db rollback` and `security descope`
+never run.
 
-What can silently go wrong is a command that writes being let through, so the
-tests hold the table to the CLI: every fafnir command is classified, and every
-command the nightly scripts run is one the hook allows (routine recovery is exempt
-because the nights already run it unattended).
+What can silently go wrong is a command that writes being let through, or a one-way
+step reaching no prompt because of how it was written. So the tests hold the table
+to the CLI (every fafnir command is classified, and every command the nightly
+scripts run is one the hook allows), and hold the one-way steps to a prompt however
+they are run: redirected to a file, under `nice` or `timeout`, in `bash -c`, or
+from a script.
 """
 
 from __future__ import annotations
@@ -127,12 +132,12 @@ def test_allowed(command):
     assert hook.decide(command)[0] == hook.ALLOW, hook.decide(command)
 
 
-ASKED = [
+# Changes to production data that an approved plan authorizes: the hook gives no
+# answer, so it adds no prompt, and auto mode judges each against the plan.
+PLAN = [
     f"{F} dq resolve --check gap --symbol AAPL --note x --yes",
     f"{F} factor promote --model us_equity_v1 --version 3 --yes",
-    f"{F} factor purge --model us_equity_v1 --version 1 --yes",
     f"{F} factor registry sync models/x.registry.json",
-    f"{F} db migrate",
     f"{F} prices set --security-id 1 --date 2025-01-02 --close 1 --yes",
     f"{F} security merge --from 1 --into 2 --yes",
     f"{F} security thaw --yes",  # not the nightly's --unfed form
@@ -143,23 +148,49 @@ ASKED = [
     f"{F} indicators backfill --series PAYEMS",
     f"{F} track add NVDA",
     f"{F} dq resolve --dry-run --yes",
-    f"{F} nonsense verb",  # unknown: asks
     f"{H} fu backfill-history --model-file us_equity_v1@3 --from 1999-01-04 --to 2026-12-18",
-    f"{H} norn publish us_vol_v1-2.json --yes",
-    "/usr/local/sbin/fu-host publish us_equity_v1-4.json --yes",
-    f"{H} deploy fu v0.27.0",
     f"{H} norn backfill-history --model us_vol_v1@2 --from 2000-01 --to 2026-11",
     "/usr/local/sbin/fu-host backfill-history --model-file m@3 --from D --to D",
+    f"{H} norn publish us_vol_v1-2.json --yes",
+    "/usr/local/sbin/fu-host publish us_equity_v1-4.json --yes",
     f"{F} forecast promote --model us_vol_v1 --version 2 --yes",
+    f"{H} fafnir dq resolve --check gap --yes",
+    f"{F} status && {F} factor promote --model m --version 2 --yes",
+    # the shapes the skills prescribe: a mutation's output goes to a file (dba
+    # rule 11), long ones run under nice, a plan's steps run from a script
+    f"{F} actions delete 4454090 -m x --by claude --yes > R1.yes.txt 2>&1",
+    f"{F} dq recheck --check gap --yes > r.txt 2>&1",
+    f"nice -n 10 {F} vendor correct --symbols ROK --yes > vc.txt 2>&1",
+    f"timeout 3600 {F} dq accept 1 2 --by claude --note x --yes >> log.txt",
+    f"bash -c '{F} dq accept 1 --by claude --note x --yes > a.txt'",
+]
+
+
+@pytest.mark.parametrize("command", PLAN)
+def test_a_plans_writes_get_no_prompt_from_the_hook(command):
+    assert hook.decide(command)[0] is None, hook.decide(command)
+
+
+ASKED = [
+    f"{F} factor purge --model us_equity_v1 --version 1 --yes",
+    f"{F} db migrate",
+    f"{F} nonsense verb",  # unknown: asks
+    f"{H} deploy fu v0.27.0",
     f"{F} forecast purge --model us_vol_v1 --version 1 --yes",
     f"{F} indicators purge --series OLD --yes",
-    f"{H} fafnir dq resolve --check gap --yes",
+    f"{F} vendor link accept FOO 123 --by claude --yes",
+    f"{F} vendor link reject FOO 123 --by claude --yes",
     f"{H} something-new",
-    f"{F} status && {F} factor promote --model m --version 2 --yes",
     f"echo $({F} factor purge --model m --version 1 --yes)",
     "fafnir-host night factors",  # not by its absolute path
     f"echo 1 | xargs {F} dq resolve --check gap --yes",
     f"bash -c '{F} factor purge --model m --version 1 --yes'",
+    # a one-way step asks however it is written
+    f"{F} db migrate > migrate.txt 2>&1",
+    f"nice -n 10 {F} db migrate",
+    f"timeout -s INT 600 {F} factor purge --model m --version 1 --yes > p.txt",
+    f"nohup {H} deploy fafnir v3.76.0 > d.txt 2>&1",
+    f"{F} vendor link accept FOO 123 --by claude --yes > link.txt 2>&1",
 ]
 
 
@@ -173,6 +204,8 @@ DENIED = [
     f"{F} security descope --kind fund --yes",
     f"{F} status; {F} db rollback",
     f"{F} status\n{F} db rollback",  # a newline separates commands too
+    f"{F} db rollback > rb.txt 2>&1",
+    f"nice {F} security descope --kind fund --yes",
 ]
 
 
@@ -204,7 +237,72 @@ def test_the_answer_on_stdout_is_claude_codes_shape():
     body = json.loads(out.getvalue())["hookSpecificOutput"]
     assert body["hookEventName"] == "PreToolUse"
     assert body["permissionDecision"] == "ask"
-    assert "production data" in body["permissionDecisionReason"]
+    assert "one-way" in body["permissionDecisionReason"]
+
+
+# -- scripts: a plan's steps are often a script the line runs -----------------------
+
+
+def _script(tmp_path, name, body):
+    path = tmp_path / name
+    path.write_text("#!/bin/bash\nset -euo pipefail\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+def test_a_script_of_writes_adds_no_prompt(tmp_path):
+    _script(
+        tmp_path,
+        "go.sh",
+        f'F="{F}"\nFLAG=--dry-run; [ "${{1:-}}" = yes ] && FLAG=--yes\n'
+        f"$F actions delete 1 -m x --by claude $FLAG > R1.$1.txt 2>&1\n"
+        f"{F} dq recheck --check gap --yes > r.txt 2>&1\n",
+    )
+    for command in (
+        f"cd {tmp_path} && ./go.sh yes",
+        f"{tmp_path}/go.sh yes > out.txt 2>&1",
+        f"bash {tmp_path}/go.sh yes",
+    ):
+        assert hook.decide(command, cwd="/")[0] is None, command
+    # the session's working directory, as Claude Code passes it
+    assert hook.decide("./go.sh yes", cwd=str(tmp_path))[0] is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"{F} db migrate",
+        f"nice {F} factor purge --model m --version 1 --yes > p.txt",
+        f"{H} deploy fu v0.28.0",
+        f"{F} vendor link accept FOO 1 --by claude --yes",
+        # through a variable the hook cannot resolve: the words still ask
+        'F="sudo -u fafnir /opt/fafnir/.venv/bin/fafnir"\n$F db migrate',
+        "X=forecast\n$F $X purge --model m --version 1 --yes  # fafnir",
+    ],
+)
+def test_a_script_with_a_one_way_step_asks(tmp_path, line):
+    _script(tmp_path, "go.sh", f"{F} status\n{line}\n")
+    assert hook.decide(f"cd {tmp_path} && ./go.sh yes", cwd="/")[0] == hook.ASK
+
+
+def test_a_script_with_a_denied_step_asks_and_names_it(tmp_path):
+    _script(tmp_path, "go.sh", f"{F} db rollback --steps 1\n")
+    decision, reason = hook.decide(f"bash {tmp_path}/go.sh", cwd="/")
+    assert decision == hook.ASK and "rollback" in reason
+
+
+def test_scripts_without_fafnir_and_programs_get_no_answer(tmp_path):
+    _script(tmp_path, "build.sh", "make -j1\n")
+    assert hook.decide(f"{tmp_path}/build.sh", cwd="/")[0] is None
+    assert hook.decide("/usr/bin/python3 -c 'print(1)'", cwd="/")[0] is None
+    assert hook.decide("./missing.sh yes", cwd=str(tmp_path))[0] is None
+
+
+def test_a_substitution_without_fafnir_does_not_ask():
+    assert hook.decide(f"{F} dq list --since $(date +%F)")[0] == hook.ALLOW
+    line = f"{F} dq accept $(cat ids.txt) --by claude --note x --yes > a.txt"
+    assert hook.decide(line)[0] is None
+    assert hook.decide(f"{F} db migrate --to $(cat v)")[0] == hook.ASK
 
 
 def test_other_tools_and_bad_input_get_no_answer():

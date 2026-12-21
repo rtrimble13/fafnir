@@ -395,7 +395,9 @@ both.
 - a security, check or date the plan did not name;
 - anything in the **Never** tier (report only), and `vendor link accept` or
   `reject` (standing rule 12), the commands never yours (standing rule 6), and
-  a level B or C step the plan did not name (standing rule 13);
+  a level B or C step the plan did not name (standing rule 13). A migration, a
+  purge and a deploy ask even when the plan names them: the hook asks, and the
+  answer to that prompt is their authorization;
 - a dry run whose count differs from the prediction, or whose shape differs from
   what the plan described (blockers, a different security, an unexpected
   `No stored bar`): that stops the step and every step after it, and the report

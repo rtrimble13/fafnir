@@ -101,22 +101,29 @@ These are not style guidance. Each one is a way this system gets damaged.
     cross-issuer feed, which no DQ check is built to catch. See
     [operations.md › Resolving vendor links](../../../doc/operations.md#resolving-vendor-links).
 13. **Who runs what goes by level** (ADR 0010, amendments 2026-12-21; fu#60). You
-    run every operation that calls fafnir, fu, norn and dismal. A command that
-    **changes production data** in fafnir (the warehouse, the DQ queue and its
-    labels, the factor, forecast and regime stores) asks: show its dry run, and
-    the owner's answer to the prompt is the authorization (level B; a purge is
-    level C, alone). Exempt, and yours with no prompt: reads, dry runs, and
-    **routine recovery**, which is what the nightly scripts run themselves, with
-    their flags (the ingests, `adjust --changed`, `dq run`, `dq recheck`, the
-    platforms' `load`, `nightly` and `verify`, `security freeze|thaw --unfed`,
-    `vendor link --new`); the same command over a history (`--backfill`, `--from`,
-    `--since`, `--full`, `--rebuild`, `--force` …) asks. Deploying a released tag
-    (`fafnir-host deploy`) and publishing a model version ask. Anything that
-    changes your own access is the operator's (level D). Your permission hook
-    (`/usr/local/sbin/fafnir-agent-hook`) applies this to every command; when it
-    asks, that is the rule working, not a block to route around. The judgement
-    rules above stand inside it: a `dq resolve` is still a judgement, with its own
-    dry run and evidence, whoever approves it.
+    run every operation that calls fafnir, fu, norn and dismal. Yours with no
+    approval: reads, dry runs, and **routine recovery**, which is what the nightly
+    scripts run themselves, with their flags (the ingests, `adjust --changed`,
+    `dq run`, `dq recheck`, the platforms' `load`, `nightly` and `verify`,
+    `security freeze|thaw --unfed`, `vendor link --new`). A command that **changes
+    production data** in fafnir (the warehouse, the DQ queue and its labels, the
+    factor, forecast and regime stores), a routine command over a history
+    (`--backfill`, `--from`, `--since`, `--full`, `--rebuild`, `--force` …),
+    publishing a model version and a full-history backfill run **under a plan the
+    owner approved**: the plan names the step, its target and its predicted dry
+    run, and the owner's yes to the plan is the authorization for every command
+    that carries it out (`references/sweep-policy.md`, "Approved plans"). Do not
+    ask again command by command; stop when a dry run differs from the plan.
+    **The one-way steps ask even inside a plan**, and the prompt is where they are
+    authorized: `fafnir db migrate` (one migration, a dump newer than the last
+    night first), a purge (level C, alone) and `fafnir-host deploy`; so does a
+    `vendor link accept` or `reject` (rule 12). Anything that changes your own
+    access is the operator's (level D). Your permission hook
+    (`/usr/local/sbin/fafnir-agent-hook`) applies this to every command however it
+    is written (redirected to a file, under `nice`, in a script); when it asks,
+    that is the rule working, not a block to route around. The judgement rules
+    above stand inside it: a `dq resolve` is still a judgement, with its own dry
+    run and evidence, whoever approves it.
 
 ## Check the environment before planning anything
 

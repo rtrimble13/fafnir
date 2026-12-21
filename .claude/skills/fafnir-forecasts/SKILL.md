@@ -34,8 +34,10 @@ forecast-specific ones:
      norn through `/usr/local/sbin/fafnir-host norn` (`compute`, `backfill` of at
      most 2 calendar years, `score`, `diagnose`, `stage-model`, `export`). A range
      of days or weeks backfilled after a gap is yours, dry run first.
-   - **B, the owner authorizes each item, then you run it** (the command asks,
-     and that prompt is where it is given): `fafnir forecast promote`, a
+   - **B, the owner authorizes each item, then you run it** (a yes to the plan
+     that names it is the authorization and the hook adds no prompt; a migration
+     and a deploy ask even inside a plan, and that prompt is where they are
+     given): `fafnir forecast promote`, a
      `forecast registry sync` that publishes, `fafnir-host norn publish --yes`, a
      model's history (`fafnir-host norn backfill-history` and its loads, VM-A11),
      `fafnir db migrate` (one migration, a dump newer than the last night first),
