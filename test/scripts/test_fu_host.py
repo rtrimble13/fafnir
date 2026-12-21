@@ -49,7 +49,8 @@ def host(tmp_path, monkeypatch):
     fu_models.mkdir()
     env = tmp_path / "fafnir.env"
     env.write_text(
-        "FAFNIR_API_KEY=k\nexport FAFNIR_FU_DSN='host=/run dbname=fafnir application_name=dsn-marker'\n"
+        "FAFNIR_API_KEY=k\n"
+        "export FAFNIR_FU_DSN='host=/run dbname=fafnir application_name=dsn-marker'\n"
     )
     cfg = tmp_path / "fu-host.toml"
     cfg.write_text(
