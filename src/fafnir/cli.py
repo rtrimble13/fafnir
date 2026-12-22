@@ -897,9 +897,20 @@ def _echo_sharadar_prices(result) -> None:
     help="Retire the periods SF1 re-dated that earlier loads kept twice; reads no "
     "file.",
 )
+@click.option(
+    "--zero-shares",
+    is_flag=True,
+    help="Restore the share counts loads before #491 stored as 0 under a deep "
+    "reverse split; reads the ACTIONS file only.",
+)
 @click.option("--dry-run", is_flag=True, help="Read and print counts; write nothing.")
+@click.option(
+    "--yes", "-y", is_flag=True, help="Skip the confirmation (--zero-shares)."
+)
 @click.pass_context
-def ingest_fundamentals(ctx, backfill, symbols, period, limit, redated, dry_run):
+def ingest_fundamentals(
+    ctx, backfill, symbols, period, limit, redated, zero_shares, dry_run, yes
+):
     """Load SF1's statements into the three statement tables (#90; ADR 0018).
 
     \b
@@ -930,6 +941,16 @@ def ingest_fundamentals(ctx, backfill, symbols, period, limit, redated, dry_run)
     \b
       fafnir ingest fundamentals --redated --dry-run
 
+    SF1's counts are whole shares in today's terms, so under a deep reverse split
+    a period's count can round to 0; the loader keeps the count it holds, or stores
+    NULL on a first load (#491). Loads before it stored the 0: --zero-shares
+    restores each from the row a vendor correction replaced, else from the
+    previous version, else sets NULL (not recoverable), and prints every count.
+
+    \b
+      fafnir ingest fundamentals --zero-shares --dry-run
+      fafnir ingest fundamentals --zero-shares --yes
+
     A run for some securities, periods or keys leaves the delta files pending for
     the rest. A security linked after the backfill gets its history from
     --backfill --symbols. Until a backfill has loaded the statements, the nightly
@@ -941,10 +962,19 @@ def ingest_fundamentals(ctx, backfill, symbols, period, limit, redated, dry_run)
 
     if limit is not None and limit < 1:
         raise click.ClickException("--limit is a positive number of keys.")
+    if redated and zero_shares:
+        raise click.ClickException("--redated and --zero-shares are separate runs.")
     if redated and (backfill or limit is not None or period != "both"):
         raise click.ClickException(
             "--redated reads no file: it takes --symbols and --dry-run only."
         )
+    if zero_shares and (backfill or limit is not None or period != "both"):
+        raise click.ClickException(
+            "--zero-shares reads no SF1 file: it takes --symbols, --dry-run and "
+            "--yes only."
+        )
+    if yes and not zero_shares:
+        raise click.ClickException("--yes is for --zero-shares.")
     cfg = ctx.obj["config"]
     with Database(cfg.dsn) as database:
         ids = None
@@ -959,6 +989,27 @@ def ingest_fundamentals(ctx, backfill, symbols, period, limit, redated, dry_run)
             _echo_redated(
                 fu.retire_redated(database, security_ids=ids, dry_run=dry_run)
             )
+            return
+        if zero_shares:
+            bulk = cfg.sharadar_bulk_dir
+            try:
+                plan = fu.restore_zero_shares(
+                    database, bulk, security_ids=ids, dry_run=True
+                )
+                if dry_run or not plan.repairs:
+                    _echo_zero_shares(plan)
+                    return
+                _echo_zero_shares(plan, heading=False)
+                if not yes:
+                    click.confirm(
+                        f"Restore {len(plan.repairs)} share counts in {plan.rows} "
+                        f"rows of {plan.securities} securities?",
+                        abort=True,
+                    )
+                done = fu.restore_zero_shares(database, bulk, security_ids=ids)
+            except (SharadarFileError, FileNotFoundError) as exc:
+                raise click.ClickException(str(exc)) from exc
+            _echo_zero_shares(done, rows=False)
             return
         try:
             result = fu.load(
@@ -991,6 +1042,35 @@ def _echo_redated(result) -> None:
         click.echo(f"  {table:<26} {sid:>8} {period_type:<8} {old} -> {new}")
     if result.ambiguous:
         click.echo(f"  left alone, matched to more than one period: {result.ambiguous}")
+
+
+def _echo_zero_shares(result, *, heading: bool = True, rows: bool = True) -> None:
+    from collections import Counter
+
+    n = len(result.repairs)
+    where = f"in {result.rows} rows of {result.securities} securities"
+    if result.dry_run and heading:
+        click.echo(f"Dry run: {n} share counts stored as 0 would be restored, {where}.")
+    elif result.dry_run:
+        click.echo(f"{n} share counts stored as 0 to restore, {where}:")
+    elif result.run_id is not None:
+        click.echo(f"Run {result.run_id}: {n} share counts restored, {where}.")
+    else:
+        click.echo("No share counts stored as 0 to restore.")
+    by = Counter(r.source for r in result.repairs)
+    if by:
+        click.echo("  " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
+    for reason, k in sorted(result.left.items()):
+        click.echo(f"  left as 0, {reason}: {k}")
+    if not rows:
+        return
+    for r in result.repairs:
+        value = "NULL" if r.value is None else f"{r.value}"
+        click.echo(
+            f"  {r.table:<22} {r.security_id:>8} {r.period_type:<7} {r.fiscal_date} "
+            f"v{r.version_no} known {r.known_from} {r.column:<32} 0 -> {value} "
+            f"({r.source})"
+        )
 
 
 def _echo_fundamentals(result) -> None:

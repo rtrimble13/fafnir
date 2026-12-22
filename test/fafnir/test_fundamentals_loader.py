@@ -572,3 +572,139 @@ def test_extra_is_json_with_the_vendors_numbers_exact():
     import json
 
     assert json.loads(text)["vendor_metric"]["pe"] == 12.345
+
+
+# ---------------------------------------------------------------------------
+# A deep reverse split: SF1's whole shares in today's terms (#491)
+# ---------------------------------------------------------------------------
+
+#: APVO's shape: reverse splits worth 8,205,120 after its 2020 filing, then a 1:9.
+DEEP = [(date(2022, 1, 3), Fraction(1, 8205120))]
+NINE = DEEP + [(date(2026, 12, 21), Fraction(1, 9))]
+BEFORE, AFTER = date(2026, 12, 1), date(2026, 12, 22)
+#: SF1's counts in today's terms before the 1:9: 2 shares.
+TWO = {"shareswa": D("2"), "shareswadil": D("2"), "sharesbas": D("2")}
+ZERO = {"shareswa": D("0"), "shareswadil": D("0"), "sharesbas": D("0")}
+
+
+def _deep_book(**values):
+    rows = [sf1(**{**TWO, **values}), sf1("MRQ", **{**TWO, **values})]
+    return _held_from(rows, splits=DEEP, as_of=BEFORE)
+
+
+def _held(book, statement="income", version_no=1):
+    return book.versions(statement, ("quarter", date(2020, 3, 31)))[version_no]
+
+
+def test_the_resolution_is_the_period_shares_one_of_sf1s_stands_for():
+    assert fu.resolution(fu.split_product(DEEP, date(2020, 5, 1))) == 8205120
+    assert fu.resolution(fu.split_product(NINE, date(2020, 5, 1))) == 73846080
+    assert fu.resolution(Fraction(2)) == Fraction(1, 2)  # a forward split: finer
+
+
+def test_a_count_of_2_that_rounds_to_0_after_a_1_for_9_is_left_alone():
+    book = _deep_book()
+    assert _held(book).values["weighted_average_shares"] == D("16410240")
+    assert _held(book, "balance_sheet").values["shares_outstanding"] == D("16410240")
+    ops, events, _ = run(
+        [sf1(**ZERO), sf1("MRQ", **ZERO)], book, splits=NINE, as_of=AFTER
+    )
+    assert ops == []  # no version, no correction: so no flag
+    kinds = {e.kind for e in events}
+    assert not kinds & {"corrected", "restated", "refused"}
+    kept = [e for e in events if e.kind == "shares_kept"]
+    assert {(e.statement, tuple(e.moved)) for e in kept} == {
+        ("income", ("weighted_average_shares", "weighted_average_shares_diluted")),
+        ("balance_sheet", ("shares_outstanding",)),
+    }
+
+
+def test_a_move_within_the_resolution_is_the_vendors_rounding():
+    # SF1's 1 share is 73,846,080 of 2020's: 57M from the held 16M, within one.
+    one = {k: D("1") for k in ZERO}
+    ops, events, _ = run(
+        [sf1(**one), sf1("MRQ", **one)], _deep_book(), splits=NINE, as_of=AFTER
+    )
+    assert ops == []
+    # Without the deep split the same move is a correction (the 1,000-share rule).
+    held = _income(weighted_average_shares=D("16410240"))
+    assert (
+        fu.settle(
+            "income",
+            {**held, "weighted_average_shares": D("73846080")},
+            held,
+            Fraction(1),
+        )[1]
+        == set()
+    )
+
+
+def test_a_restatement_of_shares_beyond_the_resolution_is_written():
+    three = {"shareswa": D("3"), "shareswadil": D("3")}
+    ops, events, _ = run([sf1("MRQ", **three)], _deep_book(), splits=NINE, as_of=AFTER)
+    (e,) = [e for e in events if e.kind == "restated"]
+    assert e.statement == "income"
+    assert e.moved["weighted_average_shares"] == (D("16410240"), D("221538240"))
+    (v2,) = [v for v in inserted(ops) if v.version_no == 2]
+    assert v2.known_from == AFTER and v2.values["weighted_average_shares"] == D("3")
+
+
+def test_a_restatement_for_another_column_keeps_the_counts_in_the_new_terms():
+    ops, events, _ = run(
+        [sf1("MRQ", revenue=D("990"), **ZERO)], _deep_book(), splits=NINE, as_of=AFTER
+    )
+    (e,) = [e for e in events if e.kind == "restated"]
+    assert e.moved == {"revenue": (D("1000.00"), D("990.00"))}
+    (v2,) = [v for v in inserted(ops) if v.version_no == 2]
+    # 16,410,240 of 2020's shares are 0.2222 of today's: carried, not rounded to 0.
+    assert v2.values["weighted_average_shares"] == D("0.2222")
+    assert v2.values["weighted_average_shares_diluted"] == D("0.2222")
+
+
+def test_a_correction_for_another_column_keeps_the_counts():
+    ops, events, _ = run(
+        [sf1(netinc=D("101"), **ZERO)], _deep_book(), splits=NINE, as_of=AFTER
+    )
+    (e,) = [e for e in events if e.kind == "corrected" and e.statement == "income"]
+    assert e.moved == {"net_income": (D("100.00"), D("101.00"))}
+    (v,) = [o.version for o in ops if o.kind == "insert"]
+    assert v.values["weighted_average_shares"] == D("16410240")
+    assert not [o for o in ops if o.version.statement == "balance_sheet"]
+
+
+def test_a_first_load_under_a_huge_divisor_stores_null_for_a_0():
+    ops, events, book = run(
+        [sf1(**ZERO), sf1("MRQ", date(2019, 12, 31), fiscalperiod="2019-Q4", **ZERO)],
+        splits=NINE,
+        as_of=AFTER,
+    )
+    for v in inserted(ops) + inserted(ops, "balance_sheet"):
+        for c in ("weighted_average_shares", "shares_outstanding"):
+            assert v.values.get(c) is None
+    assert {e.kind for e in events if e.kind.startswith("shares")} == {
+        "shares_unrecoverable"
+    }
+    # Without a reverse split SF1's 0 is a 0, as before.
+    ops, _, _ = run([sf1(**ZERO)])
+    assert inserted(ops)[0].values["weighted_average_shares"] == D("0")
+
+
+def test_a_null_or_0_held_stays_against_a_0_and_gives_way_to_a_count():
+    rows = [sf1(**ZERO), sf1("MRQ", **ZERO)]
+    unrecoverable = _held_from(rows, splits=NINE, as_of=AFTER)
+    assert run(rows, unrecoverable, splits=NINE, as_of=AFTER)[0] == []
+    # A 0 an earlier loader stored is left by a 0 and healed by a count.
+    zero = _held_from(rows)  # no split: stored as 0
+    assert run(rows, zero, splits=NINE, as_of=AFTER)[0] == []
+    two = [sf1(**TWO), sf1("MRQ", **TWO)]
+    ops, events, _ = run(two, zero, splits=NINE, as_of=AFTER)
+    (e,) = [e for e in events if e.kind == "corrected" and e.statement == "income"]
+    assert e.moved["weighted_average_shares"] == (D("0"), D("147692160"))
+
+
+def test_a_carried_count_keeps_its_fraction_and_is_never_0():
+    assert fu._carried(D("16410240"), Fraction(1, 73846080)) == D("0.2222")
+    assert fu._carried(D("1000000"), Fraction(10)) == D("10000000")
+    assert fu._carried(D("16410240"), Fraction(1, 4800000000000)) is None
+    assert fu._carried(D("0"), Fraction(1, 9)) == D("0")
+    assert fu._carried(None, Fraction(1, 9)) is None

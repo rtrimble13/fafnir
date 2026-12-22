@@ -400,6 +400,35 @@ fafnir ingest fundamentals                         # the SF1 deltas since the la
   `known_from`, so a later split writes nothing.
 - **No-ops.** A re-run writes nothing: equal hash, or equal values, with share counts
   equal within a recovery's rounding (1,000 shares, or a millionth).
+- **Coarse counts under a deep reverse split** (#491). SF1's counts are whole shares in
+  today's terms, so where reverse splits outweigh forward ones since a period, one of
+  SF1's shares stands for many of the period's (the *resolution*, the inverse of the
+  divisor), and a recovered count is a multiple of it: APVO's 16,410,240 shares of
+  2016 is SF1's 2 × 8,205,120. One more reverse split and SF1's count is 0. Where the
+  resolution exceeds 1:
+  - a count that moved by no more than the resolution is unchanged: the held count
+    stands, and no version or correction is written for it;
+  - SF1's 0 is never written over a held count, and a first load (nothing held for the
+    period) stores it as NULL, not recoverable, not 0;
+  - a count where 0 or NULL was held is written, as is any move beyond the resolution.
+
+  A count kept stays the held one when another column is corrected or restated (in a
+  restated version, carried into its terms to 4 decimals: a 2016 count of APVO's is
+  0.2222 of today's shares; NULL, never 0, if even that rounds away). The run counts
+  them, `<statement>:shares_kept` and `shares_unrecoverable`.
+- **Zeros stored before 3.80.0.** `fafnir ingest fundamentals --zero-shares
+  [--symbols ...] [--dry-run] [--yes]` repairs a current row's share count stored as 0
+  under such a split, reading only the ledger's ACTIONS file for Sharadar's splits.
+  Each count takes, in order: the count of the row a vendor correction replaced (same
+  version and `known_from`, the latest superseded row that held one,
+  `earlier_load`); else version n−1's count, as repaired, carried into the version's
+  terms (`previous_version`: a restatement, and the cover count it carried); else NULL
+  (`not_recoverable`: a 0 written on a period's first load has no earlier value
+  anywhere). A 0 with no reverse split since is left, and counted. The dry run prints
+  every count; the run asks unless `--yes`. Each row repaired is superseded and a copy
+  inserted with the counts set and its hash recomputed, under one
+  `sharadar/fundamentals:shares` run whose params count the repairs by source and
+  table. No flag: the zeros were the loader's, not the vendor's.
 - **Quarantine.** These rows are set aside, the rest load, and each is flagged once
   with its `fundamentals_*` check (`warn`):
   - a malformed period label;

@@ -1818,13 +1818,24 @@ nightly, a restatement is news, so `warn`. What it means, and what to check, is 
 operations.md › *What a restatement flag means*. Resolve once read: the version is
 the record.
 
+**A share count moving to 0** (`weighted_average_shares`, `..._diluted` or
+`shares_outstanding` from non-zero to `0` in `detail.largest`, here or in a
+correction) is not SF1's restatement but its rounding: under a deep reverse split
+SF1's whole shares in today's terms round the old count away (#491). Since 3.80.0 the
+loader never writes it, so a new flag of this kind is a bug: hold it and report. A flag
+from before then: run `fafnir ingest fundamentals --zero-shares --symbols <SYM>
+--dry-run`, then (an approved plan) without `--dry-run`, check the counts are back,
+and resolve the flag naming the `fundamentals:shares` run. The flag lists only its
+largest moves; the repair finds every zero.
+
 ### `fundamentals_vendor_correction` — SF1 changed a first-reported row
 
 The filing did not change; Sharadar fixed its own record. The old row is
 `superseded_at`, and the new one has the same `version_no` and knowledge dates. A read
 with `load_as_of` before the run reproduces what fafnir held. Resolve once read. A
 correction that moves `known_from` (a corrected filing date) moves what a backtest
-could know, so say so in the note.
+could know, so say so in the note. A share count corrected to 0 is the case above
+(*A share count moving to 0*), and the superseded row is what the repair restores.
 
 An entry whose `moved` is `fiscal_date` is a **re-dated period**: SF1 moved the
 period's end by days, the filing unchanged, and the loader moved its versions to the

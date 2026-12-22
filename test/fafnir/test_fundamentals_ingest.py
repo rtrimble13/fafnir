@@ -995,3 +995,305 @@ def test_the_redated_command(db, tmp_path, monkeypatch):
     out = run("--redated", "--backfill")
     assert out.exit_code != 0
     assert "--redated reads no file" in out.output
+
+
+# ---------------------------------------------------------------------------
+# Share counts stored as 0 under a deep reverse split, and their repair (#491)
+# ---------------------------------------------------------------------------
+
+DEEP_SPLITS = (
+    ACTIONS
+    + "2022-01-03,split,ZZA,ZZA Co,0.001,,\n"
+    + "2023-01-03,split,ZZA,ZZA Co,0.001,,\n"
+)
+NINE_SPLITS = DEEP_SPLITS + "2026-12-21,split,ZZA,ZZA Co,0.1111,,\n"
+BEFORE_NINE, AFTER_NINE = Y(2026, 12, 1), Y(2026, 12, 22)
+TWO = {"shareswa": 2, "shareswadil": 2, "sharesbas": 2}
+NONE_LEFT = {"shareswa": 0, "shareswadil": 0, "sharesbas": 0}
+
+
+def _old_loader(monkeypatch):
+    """The loader before #491: every recovered count written, carried counts rounded
+    to the share."""
+    monkeypatch.setattr(
+        fu, "settle", lambda statement, values, held, res: (values, set())
+    )
+    monkeypatch.setattr(
+        fu, "_carried", lambda v, ratio: None if v is None else fu._shares(v, 1 / ratio)
+    )
+
+
+def _zeroed(db, tmp_path, monkeypatch):
+    """ZZA under reverse splits worth 1,000,000 since its 2020 filings, loaded and then
+    damaged by the loader before #491 after a further 1:9: 2020-Q1 corrected to 0
+    (version 1) and restated with 0 (version 3, over version 2's 2 shares of
+    2026-12-01), and 2019-Q4 filed as 0 on its first load."""
+    sid = _security(db, "ZZA", KEY)
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(
+            _row("ARQ", "2020-03-31", "2020-05-01", "2020-Q1", **TWO),
+            _row("MRQ", "2020-03-31", "", "2020-Q1", revenue=990, **TWO),
+            _row("ARQ", "2019-12-31", "2020-02-20", "2019-Q4", **NONE_LEFT),
+        ),
+    )
+    _record(db, tmp_path, "actions", DEEP_SPLITS)
+    _old_loader(monkeypatch)
+    fu.load(db, tmp_path, backfill=True, as_of=BEFORE_NINE)
+    _record(db, tmp_path, "actions", NINE_SPLITS)
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(
+            _row(
+                "ARQ",
+                "2020-03-31",
+                "2020-05-01",
+                "2020-Q1",
+                stamp="2026-12-22",
+                **NONE_LEFT,
+            ),
+            _row(
+                "MRQ",
+                "2020-03-31",
+                "",
+                "2020-Q1",
+                stamp="2026-12-22",
+                revenue=980,
+                **NONE_LEFT,
+            ),
+        ),
+        kind="delta",
+        since="2026-12-22",
+    )
+    fu.load(db, tmp_path, backfill=False, as_of=AFTER_NINE)
+    monkeypatch.undo()
+    return sid
+
+
+def _current_shares(db, sid):
+    out = {}
+    for table, cols in (
+        ("core.income_statement", ("weighted_average_shares",)),
+        ("core.balance_sheet", ("shares_outstanding",)),
+    ):
+        for r in _rows(db, table, sid):
+            if r["superseded_at"] is None:
+                out[(table, r["fiscal_date"], r["version_no"])] = r[cols[0]]
+    return out
+
+
+def test_the_nightly_leaves_a_count_sf1_rounded_to_0(db, tmp_path):
+    sid = _security(db, "ZZA", KEY)
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(
+            _row("ARQ", "2020-03-31", "2020-05-01", "2020-Q1", **TWO),
+            _row("ARQ", "2019-12-31", "2020-02-20", "2019-Q4", **NONE_LEFT),
+        ),
+    )
+    _record(db, tmp_path, "actions", DEEP_SPLITS)
+    fu.load(db, tmp_path, backfill=True, as_of=BEFORE_NINE)
+    shares = _current_shares(db, sid)
+    assert shares[("core.income_statement", Y(2020, 3, 31), 1)] == D("2000000")
+    # A first load's 0 under the deep split: not recoverable, NULL.
+    assert shares[("core.income_statement", Y(2019, 12, 31), 1)] is None
+    assert shares[("core.balance_sheet", Y(2019, 12, 31), 1)] is None
+    before = {t: _rows(db, t) for t in repo.STATEMENT_TABLES}
+    flags = len(_flags(db))
+    _record(db, tmp_path, "actions", NINE_SPLITS)
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(
+            _row(
+                "ARQ",
+                "2020-03-31",
+                "2020-05-01",
+                "2020-Q1",
+                stamp="2026-12-22",
+                **NONE_LEFT,
+            ),
+            _row(
+                "ARQ",
+                "2019-12-31",
+                "2020-02-20",
+                "2019-Q4",
+                stamp="2026-12-22",
+                **NONE_LEFT,
+            ),
+        ),
+        kind="delta",
+        since="2026-12-22",
+    )
+    result = fu.load(db, tmp_path, backfill=False, as_of=AFTER_NINE)
+    assert result.written == 0
+    assert result.counts["income:shares_kept"] == 2
+    assert {t: _rows(db, t) for t in repo.STATEMENT_TABLES} == before
+    assert len(_flags(db)) == flags
+
+
+def test_restore_zero_shares_dry_run_then_run(db, tmp_path, monkeypatch):
+    sid = _zeroed(db, tmp_path, monkeypatch)
+    q1, q4 = Y(2020, 3, 31), Y(2019, 12, 31)
+    inc, bal = "core.income_statement", "core.balance_sheet"
+    damaged = _current_shares(db, sid)
+    assert damaged == {
+        (inc, q1, 1): D("0"),  # corrected to 0
+        (inc, q1, 2): D("2"),  # 2026-12-01's terms
+        (inc, q1, 3): D("0"),  # restated with 0
+        (inc, q4, 1): D("0"),  # filed as 0
+        (bal, q1, 1): D("0"),
+        (bal, q4, 1): D("0"),
+    }
+    before = {t: _rows(db, t) for t in repo.STATEMENT_TABLES}
+
+    dry = fu.restore_zero_shares(db, tmp_path, dry_run=True, as_of=AFTER_NINE)
+    assert {t: _rows(db, t) for t in repo.STATEMENT_TABLES} == before
+    got = {
+        (r.table, r.fiscal_date, r.version_no, r.column): (r.value, r.source)
+        for r in dry.repairs
+    }
+    wa, dil, so = (
+        "weighted_average_shares",
+        "weighted_average_shares_diluted",
+        "shares_outstanding",
+    )
+    assert got == {
+        (inc, q1, 1, wa): (D("2000000"), fu.EARLIER_LOAD),
+        (inc, q1, 1, dil): (D("2000000"), fu.EARLIER_LOAD),
+        # Version 2's 2 shares of 2026-12-01 in tonight's terms, after the 1:9.
+        (inc, q1, 3, wa): (D("0.2222"), fu.PREVIOUS_VERSION),
+        (inc, q1, 3, dil): (D("0.2222"), fu.PREVIOUS_VERSION),
+        (inc, q4, 1, wa): (None, fu.UNRECOVERABLE),
+        (inc, q4, 1, dil): (None, fu.UNRECOVERABLE),
+        (bal, q1, 1, so): (D("2000000"), fu.EARLIER_LOAD),
+        (bal, q4, 1, so): (None, fu.UNRECOVERABLE),
+    }
+    assert (dry.rows, dry.securities, dry.run_id) == (5, 1, None)
+
+    done = fu.restore_zero_shares(db, tmp_path, as_of=AFTER_NINE)
+    assert len(done.repairs) == 8 and done.run_id is not None
+    assert _current_shares(db, sid) == {
+        (inc, q1, 1): D("2000000"),
+        (inc, q1, 2): D("2"),
+        (inc, q1, 3): D("0.2222"),
+        (inc, q4, 1): None,
+        (bal, q1, 1): D("2000000"),
+        (bal, q4, 1): None,
+    }
+    # Each repaired row replaced as a correction is: the 0 stays on the load
+    # timeline, the knowledge interval and the rest of the row as they were.
+    for table in (inc, bal):
+        for r in _rows(db, table, sid):
+            if r["ingestion_run_id"] != done.run_id:
+                continue
+            old = max(
+                (
+                    o
+                    for o in _rows(db, table, sid)
+                    if o["superseded_at"] is not None
+                    and (o["fiscal_date"], o["version_no"])
+                    == (r["fiscal_date"], r["version_no"])
+                ),
+                key=lambda o: o["superseded_at"],
+            )
+            assert old["superseded_at"] <= r["loaded_at"]
+            assert (old["known_from"], old["known_to"], old["extra"]) == (
+                r["known_from"],
+                r["known_to"],
+                r["extra"],
+            )
+            statement = "income" if table == inc else "balance_sheet"
+            assert r["content_hash"] == fu.content_hash(
+                statement,
+                fu.Version.from_row(statement, r).values,
+                r["filing_date"],
+            )
+    run = db.fetchone(
+        "SELECT endpoint, params FROM ops.ingestion_run WHERE ingestion_run_id = %s",
+        (done.run_id,),
+    )
+    assert run["endpoint"] == fu.SHARES_ENDPOINT
+    assert run["params"]["by_source"] == {
+        fu.EARLIER_LOAD: 3,
+        fu.PREVIOUS_VERSION: 2,
+        fu.UNRECOVERABLE: 3,
+    }
+    _invariants(db)
+    # Nothing left to repair, and SF1's zeros again write nothing.
+    assert fu.restore_zero_shares(db, tmp_path, as_of=AFTER_NINE).repairs == []
+    after = {t: _rows(db, t) for t in repo.STATEMENT_TABLES}
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(
+            _row(
+                "ARQ",
+                "2020-03-31",
+                "2020-05-01",
+                "2020-Q1",
+                stamp="2026-12-23",
+                **NONE_LEFT,
+            ),
+            _row(
+                "MRQ",
+                "2020-03-31",
+                "",
+                "2020-Q1",
+                stamp="2026-12-23",
+                revenue=980,
+                **NONE_LEFT,
+            ),
+            _row(
+                "ARQ",
+                "2019-12-31",
+                "2020-02-20",
+                "2019-Q4",
+                stamp="2026-12-23",
+                **NONE_LEFT,
+            ),
+        ),
+        kind="delta",
+        since="2026-12-23",
+    )
+    again = fu.load(db, tmp_path, backfill=False, as_of=Y(2026, 12, 23))
+    assert again.written == 0
+    assert {t: _rows(db, t) for t in repo.STATEMENT_TABLES} == after
+
+
+def test_the_zero_shares_command(db, tmp_path, monkeypatch):
+    _zeroed(db, tmp_path, monkeypatch)
+    monkeypatch.setenv("FAFNIR_DSN", db.dsn)
+    rc = tmp_path / "fafnirrc"
+    rc.write_text(f'[sharadar]\nbulk_dir = "{tmp_path}"\n')
+
+    def run(*args, **kw):
+        return CliRunner().invoke(
+            cli.main, ["--config", str(rc), "ingest", "fundamentals", *args], **kw
+        )
+
+    out = run("--zero-shares", "--dry-run")
+    assert out.exit_code == 0, out.output
+    assert (
+        "Dry run: 8 share counts stored as 0 would be restored, in 5 rows of 1 "
+        "securities." in out.output
+    )
+    assert "0 -> NULL (not_recoverable)" in out.output
+    assert len([line for line in out.output.splitlines() if " 0 -> " in line]) == 8
+    out = run("--zero-shares", input="n\n")
+    assert out.exit_code != 0 and "Aborted" in out.output
+    assert run("--zero-shares", "--backfill").exit_code != 0
+    assert run("--yes").exit_code != 0
+    out = run("--zero-shares", "--yes")
+    assert out.exit_code == 0, out.output
+    assert "share counts restored, in 5 rows of 1 securities." in out.output
+    out = run("--zero-shares", "--dry-run")
+    assert "Dry run: 0 share counts" in out.output or "No share counts" in out.output

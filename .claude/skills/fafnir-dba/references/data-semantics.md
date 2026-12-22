@@ -41,7 +41,20 @@ the daily market cap below):
   can.**
   - **Market cap:** the last raw close × SF1's `shares_outstanding` in force that day,
     put in that day's share terms, × SF1's share factor (ADR 0019 §5; the factor since
-    0042), for USD-traded securities.
+    0042), for USD-traded securities. A count of 0 or NULL is no count: the cap
+    falls back to the latest earlier balance sheet within 730 days, else NULL
+    (`mart.fn_daily_market_cap` reads `shares_outstanding > 0`).
+  - **Share counts under a deep reverse split** (#491). SF1's counts are whole shares
+    in today's terms, so an old period's recovered count is a multiple of the splits
+    since (APVO's 16,410,240 of 2016 = SF1's 2 × 8,205,120), coarse, and after one
+    more reverse split SF1 says 0. Since 3.80.0 the loader keeps the held count
+    against such a 0 or any move within that multiple, and a first load stores NULL
+    (not recoverable), never 0. Loads before it stored the 0s (54 securities, all with
+    cumulative reverse factors of 1,000x or more, 2026-12-22): `ingest fundamentals
+    --zero-shares` restores them from the row a correction replaced or the previous
+    version, else sets NULL. A 0 still in a share column means SF1 gave 0 with no
+    reverse split since. In the panel a NULL count gives NULL market cap, EPS and
+    issuance; a 0 gave a market cap of 0.
   - **Beta:** the slope of a year of daily adjusted returns on SPY's, from at least
     120 of them.
   - **Where neither can be derived** (no SF1 shares: funds, ETFs, secondary classes,

@@ -35,6 +35,12 @@ An agent reads the same rows through `statements_as_of` and `factor_row` (#107).
 - **Share terms.** A share count is stored in the share terms of the day its version became
   known. A later split therefore changes nothing stored, and the panel puts every count in its
   own date's terms with the warehouse's splits (ADR 0019 §3).
+- **Coarse and unknown counts.** SF1 gives whole shares in today's terms, so under a deep
+  reverse split an old period's count is a multiple of the splits since (APVO's 2016 count is
+  SF1's 2 × 8,205,120 shares), and can round to 0. The loader never stores that 0: it keeps the
+  count it held, or stores NULL on a first load (#491; [ingestion.md](ingestion.md), *Coarse
+  counts under a deep reverse split*). A NULL count reads as no count: no market cap from that
+  balance sheet, and NULL EPS.
 
 **Versions, on two timelines** (ADR 0018). A row describes a period (`fiscal_date`), is one
 version of it (`version_no`), and holds over a knowledge interval, `known_from` to `known_to`,

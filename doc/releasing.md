@@ -140,6 +140,21 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.80.0** (#491) changes how the SF1 loader treats share counts under a deep reverse
+split: it never writes SF1's 0 over a count, keeps a count within the recovery's
+resolution, and stores NULL for a 0 on a first load. No migration. The counts loads
+before it stored as 0 stay until the repair, by hand and once, on an approved plan
+(dry run first; it prints every count):
+
+```bash
+sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir ingest fundamentals --zero-shares --dry-run
+sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir ingest fundamentals --zero-shares --yes
+```
+
+The materialized marts (`mart.fundamental_panel`, `security_fundamentals_latest`,
+`security_latest`) take the restored counts at the next `fafnir db refresh-marts`, which
+the nightly runs; `mart.fn_daily_market_cap` reads the statements live.
+
 **v3.74.0** adds migration `0072_security_price_span` (#473). Apply it outside the
 nightly window, after the pull:
 `sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`.
