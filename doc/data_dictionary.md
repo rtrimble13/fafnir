@@ -653,7 +653,10 @@ flow. Money is `NUMERIC(24,2)`; share counts (`weighted_average_shares`,
 `weighted_average_shares_diluted`, `shares_outstanding`) are `NUMERIC(24,4)`, in the
 version's share terms, recovered to the nearest share. `shares_outstanding` is the
 first-reported row's cover count: a restated version carries its predecessor's, in
-its own terms, and an estimated version has none. Each column's SF1 indicator, class
+its own terms (to 4 decimals since 3.80.0), and an estimated version has none. Under a
+deep reverse split SF1's whole shares in today's terms are coarse, and the loader
+stores NULL rather than a 0 it cannot recover (#491): a NULL count is unknown, a 0 is
+what SF1 gave where no reverse split lies between. Each column's SF1 indicator, class
 and sign are in `ref.statement_line_item`. Two conventions are SF1's own:
 - **Absent and inapplicable.** An item the filing does not carry is **0** for 41
   indicators. An item that does not apply is NULL: for example, the current and

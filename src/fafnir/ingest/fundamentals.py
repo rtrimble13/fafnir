@@ -68,7 +68,30 @@ counts come out as stored, and nothing is written. A count that moved by no more
 than a recovery's rounding (1,000 shares, or a millionth of it) is unchanged, as the
 price nightly leaves a bar recovered again after a split. ``shares_outstanding`` (the
 cover count) comes from first-reported rows only: a restated version carries its
-predecessor's, in its own terms, and an estimated one has none.
+predecessor's, in its own terms (to the column's precision, a fraction of a share
+where a deep reverse split lies between; None, never 0, where even that rounds
+away), and an estimated one has none.
+
+SF1's counts are whole shares, so where reverse splits outweigh forward ones since the
+period, one of SF1's shares stands for many of the period's (:func:`resolution`, the
+inverse of the divisor), and a recovered count is a multiple of it: APVO's 2016
+count was SF1's 2 x 8,205,120. After one more reverse split SF1's count rounds to 0
+(#491). So, where the resolution exceeds 1 (:func:`settle`, before any comparison,
+hash or write):
+
+- a count that moved by no more than the resolution is the vendor's rounding: the
+  held count stands;
+- SF1's 0 is never written: over a held count it is kept (a 0 or None held stays as
+  it is); on a first load (a period with nothing held) it is stored as None, not
+  recoverable;
+- a count where a 0 or None was held is written, as is any move beyond the
+  resolution.
+
+A count kept stays the held version's when a correction or restatement is written
+for another column (carried into a restated version's terms), and the run counts
+it (``<statement>:shares_kept``; ``shares_unrecoverable`` for a first load's
+None). ``--zero-shares`` (:func:`restore_zero_shares`) repairs the zeros loads before
+the rule stored.
 
 **The content hash** is SHA-256 over one table's typed values, quantized to their
 columns, share counts to 1,000 shares, with ``None`` told from ``0``, and the filing
@@ -355,7 +378,9 @@ def content_hash(statement: str, values: dict, filing_date: Optional[date]) -> s
 
 def moved(statement: str, held: dict, new: dict, *, skip: Iterable[str] = ()) -> dict:
     """``{column: (held, new)}`` for the columns whose values differ: money at the
-    cent, share counts beyond a recovery's rounding, ``None`` told from ``0``."""
+    cent, share counts beyond a recovery's rounding (1,000 shares or a millionth;
+    the callers first :func:`settle` a count within a coarse recovery's
+    resolution), ``None`` told from ``0``."""
     skip = set(skip)
     out = {}
     for item in fm.STATEMENTS[statement]:
@@ -367,18 +392,81 @@ def moved(statement: str, held: dict, new: dict, *, skip: Iterable[str] = ()) ->
             if (a is None) != (b is None):
                 out[c] = (a, b)
         elif item.item_class == "share_count":
-            if abs(a - b) > max(SHARE_TOLERANCE, SHARE_RELATIVE * max(abs(a), abs(b))):
+            if _beyond_rounding(a, b):
                 out[c] = (a, b)
         elif a != b:
             out[c] = (a, b)
     return out
 
 
+def resolution(divisor: Fraction) -> Fraction:
+    """How many of the period's shares one of SF1's (today's) shares stands for, where
+    ``divisor`` takes SF1's counts to the period's terms: above 1 only where reverse
+    splits outweigh forward ones since. SF1's counts are whole shares, so a recovered
+    count is a multiple of it and carries up to half of it in the vendor's rounding:
+    APVO's 16,410,240 shares of 2016 was SF1's 2 x 8,205,120 (#491)."""
+    return 1 / divisor
+
+
+def _beyond_rounding(a: Decimal, b: Decimal) -> bool:
+    return abs(a - b) > max(SHARE_TOLERANCE, SHARE_RELATIVE * max(abs(a), abs(b)))
+
+
+def _kept(held: Optional[Decimal], new: Optional[Decimal], res: Fraction) -> bool:
+    """Whether a recovered share count ``new`` leaves the count held, ``held`` (None for
+    a first load or none held), standing where the 1,000-share rule would write it
+    (#491). Only where one of SF1's shares stands for more than one of the period's
+    (``res`` > 1): a 0 is never written, since it says only that the count rounded
+    away in today's terms (over a count it is kept; on a first load, None: not
+    recoverable); and a move within ``res`` is the vendor's rounding."""
+    if res <= 1 or new is None or new == held:
+        return False
+    if new == 0:
+        return True
+    if held is None or held == 0:
+        return False  # a count where none was, or where a 0 was: written
+    return _beyond_rounding(held, new) and abs(held - new) <= res
+
+
+def settle(
+    statement: str, values: dict, held: Optional[dict], res: Fraction
+) -> tuple[dict, set]:
+    """``values`` (recovered, in some version's terms) with each share count
+    :func:`_kept` keeps put back to the held count (``held``: the held version's
+    values in the same terms, or None for a first load), and the columns put back."""
+    out, kept = dict(values), set()
+    for item in fm.STATEMENTS[statement]:
+        if item.item_class != "share_count" or item.column not in values:
+            continue
+        c = item.column
+        a = None if held is None else held.get(c)
+        if _kept(a, values[c], res):
+            out[c] = a
+            kept.add(c)
+    return out, kept
+
+
 def _carried(value: Optional[Decimal], ratio: Fraction) -> Optional[Decimal]:
-    """A stored share count taken into later terms: × the splits between."""
-    if value is None:
-        return None
-    return _shares(value, 1 / ratio)
+    """A stored share count taken into other terms: x ``ratio``, the splits between, to
+    the column's precision. A count with a deep reverse split between can be a fraction
+    of a share in later terms (APVO's 2016 count is 0.2222 of today's shares), so it
+    is not rounded to the share; one too small for the column is None, never 0."""
+    if value is None or ratio == 1:
+        return value
+    out = Decimal(_round_half_up(Fraction(value) * ratio / Fraction(SHARE_QUANTUM)))
+    out = (out * SHARE_QUANTUM).quantize(SHARE_QUANTUM)
+    return None if out == 0 and value != 0 else out
+
+
+def _carry_values(statement: str, values: dict, ratio: Fraction) -> dict:
+    """A version's values with its share counts taken into other terms."""
+    if ratio == 1:
+        return values
+    out = dict(values)
+    for item in fm.STATEMENTS[statement]:
+        if item.item_class == "share_count":
+            out[item.column] = _carried(values.get(item.column), ratio)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -670,9 +758,18 @@ def _redate(statement, rows, book, ops, events, vendor_key, file_time) -> set[tu
 
 
 def _first_reported(statement, row, book, ops, events, vendor_key, currency, splits):
-    values = in_terms(
-        statement, row.values[statement], split_product(splits, row.filing_date)
-    )
+    divisor = split_product(splits, row.filing_date)
+    values = in_terms(statement, row.values[statement], divisor)
+    held = book.versions(statement, row.period).get(1)
+    there = None
+    if held is not None and held.vendor_key == vendor_key:
+        # The held version in these terms (a corrected filing date can move them).
+        there = _carry_values(
+            statement, held.values, split_product(splits, held.known_from) / divisor
+        )
+    values, kept = settle(statement, values, there, resolution(divisor))
+    if held is None or there is not None:
+        _note_kept(events, statement, row.period, kept, first=held is None)
     new = _version(
         statement,
         row,
@@ -683,7 +780,6 @@ def _first_reported(statement, row, book, ops, events, vendor_key, currency, spl
         vendor_key=vendor_key,
         currency=currency,
     )
-    held = book.versions(statement, row.period).get(1)
     if held is None:
         ops.append(Op("insert", new))
         book.put(new)
@@ -714,6 +810,14 @@ def _first_reported(statement, row, book, ops, events, vendor_key, currency, spl
     events.append(Event("corrected", statement, row.period, new, change))
 
 
+def _note_kept(events, statement, period, kept, *, first=False) -> None:
+    """An event for the share counts :func:`settle` kept: ``shares_kept`` over a held
+    count, ``shares_unrecoverable`` for a 0 a first load stores as None (#491)."""
+    if kept:
+        kind = "shares_unrecoverable" if first else "shares_kept"
+        events.append(Event(kind, statement, period, moved=dict.fromkeys(sorted(kept))))
+
+
 def _restated(
     statement,
     row,
@@ -733,9 +837,10 @@ def _restated(
             known_from, source = estimated_from, ESTIMATED
         else:
             known_from, source = as_of, OBSERVED
-        values = in_terms(
-            statement, row.values[statement], split_product(splits, known_from)
-        )
+        divisor = split_product(splits, known_from)
+        values = in_terms(statement, row.values[statement], divisor)
+        values, kept = settle(statement, values, None, resolution(divisor))
+        _note_kept(events, statement, row.period, kept - {COVER_COUNT}, first=True)
         if COVER_COUNT in values:
             values[COVER_COUNT] = None  # first-reported rows only
         new = _version(
@@ -756,9 +861,12 @@ def _restated(
     if force is None or force.vendor_key != vendor_key:
         events.append(Event("other_key", statement, row.period))
         return
-    compared = in_terms(
-        statement, row.values[statement], split_product(splits, force.known_from)
-    )
+    then = split_product(splits, force.known_from)
+    compared = in_terms(statement, row.values[statement], then)
+    # Compared in the version's terms, where a count SF1 rounded away is kept.
+    compared, kept = settle(statement, compared, force.values, resolution(then))
+    kept.discard(COVER_COUNT)
+    _note_kept(events, statement, row.period, kept)
     change = moved(statement, force.values, compared, skip=(COVER_COUNT,))
     if not change:
         events.append(Event("unchanged", statement, row.period))
@@ -767,11 +875,10 @@ def _restated(
     values = in_terms(
         statement, row.values[statement], split_product(splits, known_from)
     )
-    if COVER_COUNT in values:
-        values[COVER_COUNT] = _carried(
-            force.values.get(COVER_COUNT),
-            split_product(splits, force.known_from) / split_product(splits, known_from),
-        )
+    ratio = then / split_product(splits, known_from)
+    # A count kept, and the cover count, are the predecessor's in the new terms.
+    for c in kept | ({COVER_COUNT} & set(values)):
+        values[c] = _carried(force.values.get(c), ratio)
     new = _version(
         statement,
         row,
@@ -1346,6 +1453,223 @@ def retire_redated(
             ambiguous=result.ambiguous,
             securities=result.securities,
             by_table=dict(Counter(t for _, t, _ in plan_)),
+        )
+        db.commit()
+    return result
+
+
+#: The run of :func:`restore_zero_shares`.
+SHARES_ENDPOINT = "fundamentals:shares"
+#: Securities whose statement rows :func:`restore_zero_shares` reads at once.
+SHARES_CHUNK = 200
+#: Where a restored count came from.
+EARLIER_LOAD, PREVIOUS_VERSION, UNRECOVERABLE = (
+    "earlier_load",
+    "previous_version",
+    "not_recoverable",
+)
+
+
+@dataclass(frozen=True)
+class ShareRepair:
+    """One share count stored as 0 and what :func:`restore_zero_shares` puts there:
+    ``value`` (None: NULL, not recoverable) and ``source``."""
+
+    table: str
+    security_id: int
+    period_type: str
+    fiscal_date: date
+    version_no: int
+    known_from: date
+    column: str
+    value: Optional[Decimal]
+    source: str
+
+
+@dataclass
+class SharesResult:
+    dry_run: bool
+    run_id: Optional[int] = None
+    repairs: list[ShareRepair] = field(default_factory=list)
+    #: Zeros left as they are, by reason.
+    left: Counter = field(default_factory=Counter)
+    securities: int = 0
+    rows: int = 0
+
+
+def _share_columns(statement: str) -> list[str]:
+    return [i.column for i in fm.STATEMENTS[statement] if i.item_class == "share_count"]
+
+
+def _plan_zero_shares(
+    statement: str,
+    table: str,
+    current: Sequence[dict],
+    superseded: Sequence[dict],
+    splits: dict[str, list],
+    result: SharesResult,
+) -> list[tuple[dict, dict]]:
+    """``(row, {column: value})`` for the current rows of one table whose share counts
+    stored as 0 the loader's rule (#491) would have kept: in version order per period,
+    so a version restored from its predecessor reads the predecessor as restored."""
+    columns = _share_columns(statement)
+    earlier: dict[tuple, list[dict]] = defaultdict(list)
+    for r in superseded:  # newest load first
+        earlier[
+            (r["security_id"], r["period_type"], r["fiscal_date"], r["version_no"])
+        ].append(r)
+    chains: dict[tuple, list[dict]] = defaultdict(list)
+    for r in current:
+        chains[(r["security_id"], r["period_type"], r["fiscal_date"])].append(r)
+    out = []
+    for (sid, period_type, fiscal_date), chain in sorted(chains.items()):
+        prev: Optional[tuple[dict, dict]] = None  # (row, values as restored)
+        for row in sorted(chain, key=lambda r: r["version_no"]):
+            values = {c: row[c] for c in columns}
+            sp = splits.get(row["vendor_key"], [])
+            own = split_product(sp, row["known_from"])
+            changes = {}
+            for c in columns:
+                if values[c] is None or values[c] != 0:
+                    continue
+                source, value = None, None
+                if resolution(own) > 1:
+                    for e in earlier.get(
+                        (sid, period_type, fiscal_date, row["version_no"]), ()
+                    ):
+                        if e["known_from"] == row["known_from"] and e[c]:
+                            source, value = EARLIER_LOAD, e[c]
+                            break
+                if source is None and prev is not None:
+                    p_row, p_values = prev
+                    then = split_product(sp, p_row["known_from"])
+                    if resolution(then) > 1:
+                        value = _carried(p_values[c], then / own)
+                        source = (
+                            PREVIOUS_VERSION if value is not None else UNRECOVERABLE
+                        )
+                if source is None and resolution(own) > 1:
+                    source = UNRECOVERABLE
+                if source is None:
+                    result.left["no_reverse_split_since"] += 1
+                    continue
+                changes[c] = value
+                values[c] = value
+                result.repairs.append(
+                    ShareRepair(
+                        table,
+                        sid,
+                        period_type,
+                        fiscal_date,
+                        row["version_no"],
+                        row["known_from"],
+                        c,
+                        value,
+                        source,
+                    )
+                )
+            if changes:
+                out.append((row, changes))
+            prev = (row, values)
+    return out
+
+
+def restore_zero_shares(
+    db: Database,
+    bulk_dir: str | Path,
+    *,
+    security_ids: Optional[Sequence[int]] = None,
+    dry_run: bool = False,
+    as_of: Optional[date] = None,
+) -> SharesResult:
+    """Repair the share counts loads before #491 stored as 0 where the loader's rule
+    now keeps or refuses them (the module's *Share terms*): a current row's
+    ``shares_outstanding``, ``weighted_average_shares`` or
+    ``weighted_average_shares_diluted`` of 0, in terms where one of SF1's shares
+    stands for more than one of the period's (Sharadar's splits since, from the
+    ledger's ACTIONS file, as the loader reads them). Each takes, in order:
+
+    1. ``earlier_load``: the count of the latest superseded row of the same version
+       and knowledge date that held one (the row a vendor correction replaced);
+    2. ``previous_version``: version n-1's count, as restored, carried into the
+       version's terms (a restatement, and the cover count it carried), where the
+       loader would have kept it;
+    3. ``not_recoverable``: NULL, as a first load now stores a 0 under such terms.
+
+    A 0 with no reverse split since is left (``left``). Each row repaired is
+    superseded and a corrected copy inserted with its hash recomputed: the zero stays
+    on the load timeline. One run (``fundamentals:shares``) unless ``dry_run``; no
+    flag (the counts were the loader's, not the vendor's)."""
+    as_of = as_of or date.today()
+    result = SharesResult(dry_run=dry_run)
+    tables = [
+        (statement, table)
+        for statement, table in fm.TABLES.items()
+        if _share_columns(statement)
+    ]
+    sids = sorted(
+        {
+            sid
+            for statement, table in tables
+            for sid in repo.zero_share_security_ids(
+                db, table, _share_columns(statement), security_ids
+            )
+        }
+    )
+    if not sids:
+        return result
+    keys = {k for _, t in tables for k in repo.statement_vendor_keys(db, t, sids)}
+    splits = _splits_by_key(db, bulk_dir, keys, as_of)
+    planned = []
+    for i in range(0, len(sids), SHARES_CHUNK):  # a few securities' rows at a time
+        chunk = sids[i : i + SHARES_CHUNK]
+        for statement, table in tables:
+            planned += [
+                (statement, table, row, changes)
+                for row, changes in _plan_zero_shares(
+                    statement,
+                    table,
+                    repo.statement_rows(db, table, chunk),
+                    repo.superseded_statement_rows(db, table, chunk),
+                    splits,
+                    result,
+                )
+            ]
+    result.securities = len({row["security_id"] for _, _, row, _ in planned})
+    result.rows = len(planned)
+    if dry_run or not planned:
+        return result
+    run = RunLog(
+        db,
+        source=VENDOR,
+        endpoint=SHARES_ENDPOINT,
+        params={"security_ids": list(security_ids) if security_ids else None},
+    )
+    with run:
+        result.run_id = run.run_id
+        for statement, table, row, changes in planned:
+            values = Version.from_row(statement, row).values
+            values.update(changes)
+            repo.replace_statement_row(
+                db,
+                table,
+                security_id=row["security_id"],
+                period_type=row["period_type"],
+                fiscal_date=row["fiscal_date"],
+                version_no=row["version_no"],
+                loaded_at=row["loaded_at"],
+                values=changes,
+                content_hash=content_hash(statement, values, row["filing_date"]),
+                run_id=run.run_id,
+            )
+        run.rows_inserted = len(planned)
+        run.params.update(
+            rows=len(planned),
+            counts=len(result.repairs),
+            securities=result.securities,
+            by_source=dict(Counter(r.source for r in result.repairs)),
+            by_table=dict(Counter(t for _, t, _, _ in planned)),
+            left=dict(result.left),
         )
         db.commit()
     return result

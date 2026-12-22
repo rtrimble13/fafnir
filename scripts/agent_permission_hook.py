@@ -83,6 +83,7 @@ ESCALATE = frozenset(
         "--estimate-vintage",
         "--include-inactive",
         "--force",
+        "--zero-shares",  # a repair of stored share counts (#491)
     }
 )
 

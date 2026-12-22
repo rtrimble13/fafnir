@@ -145,6 +145,7 @@ PLAN = [
     f"{F} db price-span --repair",
     f"{F} ingest prices --from 1999-01-04",  # a history, not recovery
     f"{F} ingest fundamentals --backfill",
+    f"{F} ingest fundamentals --zero-shares --yes",  # a repair (#491)
     f"{F} indicators backfill --series PAYEMS",
     f"{F} track add NVDA",
     f"{F} dq resolve --dry-run --yes",

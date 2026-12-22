@@ -8871,6 +8871,130 @@ def retire_statement_period(
     )
 
 
+def zero_share_security_ids(
+    db: Database,
+    table: str,
+    columns: Sequence[str],
+    security_ids: Optional[Sequence[int]] = None,
+) -> list[int]:
+    """The securities with a current row of ``table`` holding 0 in any of ``columns``
+    (share counts, #491)."""
+    if table not in STATEMENT_TABLES:
+        raise ValueError(f"not a statement table: {table}")
+    if not columns:
+        return []
+    ids = list(security_ids) if security_ids is not None else None
+    zero = " OR ".join(f"{c} = 0" for c in columns)
+    return [
+        int(r["security_id"])
+        for r in db.fetchall(
+            f"""
+            SELECT DISTINCT security_id FROM {table}
+             WHERE superseded_at IS NULL AND ({zero})
+               AND (%s::bigint[] IS NULL OR security_id = ANY(%s::bigint[]))
+             ORDER BY security_id
+            """,
+            (ids, ids),
+        )
+    ]
+
+
+def statement_vendor_keys(
+    db: Database, table: str, security_ids: Sequence[int]
+) -> set[str]:
+    """The vendor keys of these securities' current rows in a statement table."""
+    if table not in STATEMENT_TABLES:
+        raise ValueError(f"not a statement table: {table}")
+    return {
+        r["vendor_key"]
+        for r in db.fetchall(
+            f"SELECT DISTINCT vendor_key FROM {table}"
+            " WHERE security_id = ANY(%s) AND superseded_at IS NULL",
+            (list(security_ids),),
+        )
+    }
+
+
+def superseded_statement_rows(
+    db: Database, table: str, security_ids: Sequence[int]
+) -> list[dict]:
+    """The superseded rows (the load timeline's history: what a vendor correction
+    replaced) of a statement table for these securities, newest load first within a
+    version."""
+    if table not in STATEMENT_TABLES:
+        raise ValueError(f"not a statement table: {table}")
+    return db.fetchall(
+        f"""
+        SELECT * FROM {table}
+         WHERE security_id = ANY(%s) AND superseded_at IS NOT NULL
+         ORDER BY security_id, period_type, fiscal_date, version_no, loaded_at DESC
+        """,
+        (list(security_ids),),
+    )
+
+
+#: The columns :func:`replace_statement_row` sets rather than copies.
+_REPLACE_SET = ("loaded_at", "superseded_at", "ingestion_run_id", "content_hash")
+
+
+def replace_statement_row(
+    db: Database,
+    table: str,
+    *,
+    security_id: int,
+    period_type: str,
+    fiscal_date: date,
+    version_no: int,
+    loaded_at: datetime,
+    values: dict,
+    content_hash: str,
+    run_id: Optional[int],
+) -> int:
+    """Correct a current row as a vendor correction does, for an operator repair:
+    supersede it (the one load that wrote it, by ``loaded_at``) and insert a copy with
+    ``values`` set and the rest as they were (``extra`` byte for byte), loaded now
+    under ``run_id``. A value is never updated in place: the row replaced stays on the
+    load timeline. Returns 1, or 0 when the row is no longer current."""
+    if table not in STATEMENT_TABLES:
+        raise ValueError(f"not a statement table: {table}")
+    schema, name = table.split(".")
+    cols = [
+        r["column_name"]
+        for r in db.fetchall(
+            """
+            SELECT column_name FROM information_schema.columns
+             WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position
+            """,
+            (schema, name),
+        )
+        if r["column_name"] not in _REPLACE_SET and r["column_name"] not in values
+    ]
+    where = (security_id, period_type, fiscal_date, version_no, loaded_at)
+    done = db.execute(
+        f"""
+        UPDATE {table} SET superseded_at = now()
+         WHERE security_id = %s AND period_type = %s AND fiscal_date = %s
+           AND version_no = %s AND loaded_at = %s AND superseded_at IS NULL
+        """,
+        where,
+    )
+    if not done:
+        return 0
+    kept = ", ".join(cols)
+    set_cols = list(values)
+    db.execute(
+        f"""
+        INSERT INTO {table}
+               ({kept}, {", ".join(set_cols)}, content_hash, ingestion_run_id)
+        SELECT {kept}, {", ".join("%s" for _ in set_cols)}, %s, %s FROM {table}
+         WHERE security_id = %s AND period_type = %s AND fiscal_date = %s
+           AND version_no = %s AND loaded_at = %s
+        """,
+        (*[values[c] for c in set_cols], content_hash, run_id, *where),
+    )
+    return 1
+
+
 def _move_statements(db: Database, *, from_id: int, to_id: int) -> int:
     """Move a security's statements to the one that survives a merge. A period both
     hold keeps the survivor's versions, as bars do: the victim's are dropped, every
