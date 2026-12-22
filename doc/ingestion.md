@@ -973,6 +973,38 @@ fafnir vendor correct --symbols ADS --volume sharadar --dry-run   # one held-bac
 fafnir vendor corrections list --limit 20
 ```
 
+**The ratio report** (`--report FILE`, `-` for stdout with the summary on stderr)
+says what kind of difference the counts are. The counts above cannot tell FMP's
+harmless cent rounding from an event FMP applied to a whole stretch of its history:
+on 2026-12-21 the full dry run found 19.9% of the 1990s bars differing, IBM and WMT
+within rounding, ROK at 0.364× Sharadar until 2003 and ARGO at about 0.15×. The
+report gives, as JSON lines, written one security at a time:
+
+- **`kind: year`**, per security and calendar year with a compared bar:
+  `security_id`, `symbol`, `asset_type`, `exchange`, `pair` (`fmp/sharadar`),
+  `year`, `compared`, `differ`, FMP's close over Sharadar's (`close_ratio_median`,
+  `close_ratio_p05`, `close_ratio_p95`, `max_abs_log_ratio`), `first_differ` and
+  `last_differ`, `volume_ratio_median`, and `shape`:
+  - `agree`: no bar differs;
+  - `rounding`: the median within 0.5% of 1 and no bar beyond 2%, which is FMP's
+    split-adjusted close rounded to the cent and multiplied back;
+  - `scale`: the median more than 0.5% from 1 and the 5th to 95th percentile within
+    1% of each other, a constant multiple, which is an event in FMP's level;
+  - `mixed`: anything else, usually a year with a step in it.
+- **`kind: span`**, per run of at least 5 consecutive compared bars whose log ratio
+  stays within 0.005 of the run's mean, the mean more than that from 1: `from`,
+  `to`, `bars`, `close_ratio` (and its min and max). A span's end is the session
+  a scale stops, to the day, which is where a repair's event row goes.
+
+A year says which years of a history a scale reaches (what a factor backfill reads
+by year); a span says where it starts and stops. The report covers the plain
+comparison, not `--split-bearing`, and it writes nothing to the warehouse.
+
+```bash
+sudo -u fafnir /opt/fafnir/.venv/bin/fafnir vendor correct --dry-run --report - \
+    > ratios.jsonl 2> summary.txt        # ~75 minutes over every linked security
+```
+
 **The split-bearing securities** (`--split-bearing`) are what the first correction
 left out: the FMP-minted securities linked to Sharadar, fed or not, that hold
 Sharadar's splits. Those are the splits FMP never listed, which `sharadar-actions`

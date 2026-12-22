@@ -226,6 +226,7 @@ a revoke that in fact left the security with none.
 | Which securities pass a factor screen, as known on a date | `factor_screen` (`duk sc`) |
 | Live names FMP stopped serving (FMP-fed only) | `fafnir source vendor-gaps` (reads only) |
 | dorq against the SQL checks and the labels | `fafnir dq compare --labels-from-db` (reads only) |
+| Whether FMP's history differs from Sharadar's by cent rounding or by a scale (an event in FMP's level), per security, year and span | `fafnir vendor correct --dry-run --report - > ratios.jsonl` (reads only; [ingestion.md](../../../doc/ingestion.md#correcting-fmps-bars-from-sharadar-75)) |
 | Timers, journal, disk, backups | `scripts/monitor.sh` (changes nothing) |
 | To change something | the `fafnir` CLI, under `sudo -u fafnir` |
 

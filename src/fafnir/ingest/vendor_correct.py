@@ -58,6 +58,28 @@ pre-adjusted with its prices.
 bars that would be replaced, by asset type, exchange and decade, and the volume
 ratio (FMP over Sharadar) on the bars whose prices agree. Counts only, safe to post.
 
+**``--report FILE``** (JSON lines; ``-`` for stdout) adds, per security, the ratio of
+FMP's stored close to Sharadar's recovered close, so that a difference can be told
+apart by its shape (:class:`RatioReport`): FMP's cent-rounded split-adjusted history
+scatters around 1 by a fraction of a percent, while an event FMP applied to its whole
+history before a date (a spin-off, a pre-adjusted split) is a constant ratio away
+from 1 until that date (ROK: 0.364 to 2003). Two kinds of line:
+
+- ``year``: one per security and calendar year with a compared bar: the counts, the
+  ratio's median, 5th and 95th percentiles, the largest ``|log ratio|``, the first
+  and last differing dates, the volume ratio's median, and a ``shape``: ``agree``,
+  ``rounding`` (within 0.5% at the median and 2% at worst), ``scale`` (constant:
+  the 5th to 95th percentile within 1%, the median more than 0.5% from 1) or
+  ``mixed`` (anything else, typically a year with a step in it);
+- ``span``: one per run of at least ``SPAN_MIN_BARS`` consecutive compared bars whose
+  ratio stays within ``SPAN_TOLERANCE`` of the run's mean and away from 1 by more
+  than that: the dates a scale holds, to the session, which is where a repair's
+  event row goes.
+
+It is built one security at a time, written as each security is done, and holds
+nothing across securities. It covers the plain comparison; ``--split-bearing`` has
+its own listing.
+
 One ``ops.ingestion_run`` (``sharadar`` / ``correct``), a commit per security: the
 files are grouped by ticker on disk first, as ``ingest sharadar-prices`` reads them,
 and the progress is written to the open run as it goes. The factors of the
@@ -66,6 +88,8 @@ corrected securities that hold actions are recomputed.
 
 from __future__ import annotations
 
+import json
+import math
 import random
 import time
 from collections import Counter, defaultdict
@@ -74,7 +98,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from statistics import median, quantiles
-from typing import Mapping, Optional, Sequence
+from typing import IO, Mapping, Optional, Sequence
 
 from fafnir.db import repository as repo
 from fafnir.db.connection import Database
@@ -108,6 +132,148 @@ SPLIT_TOLERANCE = Decimal("0.005")
 SEGMENT_SHARE = Decimal("0.9")
 #: A stored price's unit (NUMERIC(20, 6)): FMP's pre-adjusted close is rounded to it.
 PRICE_QUANTUM = Decimal("0.000001")
+
+
+#: --report: a year's ratio is ``rounding`` within these of 1 (median, worst bar)...
+ROUNDING_MEDIAN = 0.005
+ROUNDING_WORST = 0.02
+#: ...``scale`` when its 5th to 95th percentile stay within this of each other and its
+#: median is more than ROUNDING_MEDIAN from 1...
+SCALE_SPREAD = 0.01
+#: ...and a ``span`` is at least this many consecutive bars within this (in log) of
+#: their mean, the mean more than that from 1.
+SPAN_MIN_BARS = 5
+SPAN_TOLERANCE = 0.005
+
+
+def _pct(values: Sequence[float], q: int) -> float:
+    """The q-th percentile (inclusive) of sorted ``values``."""
+    if len(values) == 1:
+        return values[0]
+    return quantiles(values, n=100, method="inclusive")[q - 1]
+
+
+def ratio_shape(compared: int, differ: int, med: float, p05: float, p95: float,
+                worst: float) -> str:  # fmt: skip
+    """How a year's close ratios look: agree, rounding, scale or mixed."""
+    if differ == 0:
+        return "agree"
+    off = abs(math.log(med))
+    if off <= math.log1p(ROUNDING_MEDIAN) and worst <= math.log1p(ROUNDING_WORST):
+        return "rounding"
+    if off > math.log1p(ROUNDING_MEDIAN) and p95 / p05 - 1 <= SCALE_SPREAD:
+        return "scale"
+    return "mixed"
+
+
+def ratio_spans(points: Sequence[tuple[date, float]]) -> list[dict]:
+    """The runs of consecutive bars (in date order) whose log ratio stays within
+    SPAN_TOLERANCE of the run's mean, kept when at least SPAN_MIN_BARS long and
+    away from 1: where FMP's history holds a constant scale."""
+    out: list[dict] = []
+    run: list[tuple[date, float]] = []
+    total = 0.0
+
+    def close() -> None:
+        if len(run) >= SPAN_MIN_BARS:
+            mean = total / len(run)
+            if abs(mean) > SPAN_TOLERANCE:
+                logs = [x for _, x in run]
+                out.append(
+                    {
+                        "from": run[0][0].isoformat(),
+                        "to": run[-1][0].isoformat(),
+                        "bars": len(run),
+                        "close_ratio": round(math.exp(mean), 6),
+                        "close_ratio_min": round(math.exp(min(logs)), 6),
+                        "close_ratio_max": round(math.exp(max(logs)), 6),
+                    }
+                )
+
+    for day, ratio in points:
+        x = math.log(ratio)
+        if run and abs(x - total / len(run)) > SPAN_TOLERANCE:
+            close()
+            run, total = [], 0.0
+        run.append((day, x))
+        total += x
+    close()
+    return out
+
+
+class RatioReport:
+    """``--report``: per security, its FMP/Sharadar close ratios by year and the spans
+    of a constant scale, as JSON lines. Holds one security's bars at a time."""
+
+    def __init__(self, out: IO[str]):
+        self.out = out
+        self.lines = 0
+        self._sid: Optional[int] = None
+        self._meta: dict = {}
+        self._bars: list[tuple[date, float, bool, Optional[float]]] = []
+
+    def add(self, t: sp._Target, asset: str, venue: str, day: date, old: dict,
+            new: dict, differ: bool) -> None:  # fmt: skip
+        if new["close"] is None or new["close"] <= 0 or old["close"] is None:
+            return
+        if old["close"] <= 0:
+            return
+        if self._sid != t.security_id:
+            self.flush()
+            self._sid = t.security_id
+            self._meta = {
+                "security_id": t.security_id,
+                "symbol": t.symbol,
+                "asset_type": asset,
+                "exchange": venue,
+                "pair": "fmp/sharadar",
+            }
+        vol = None
+        if old.get("volume") and new.get("volume"):
+            vol = float(old["volume"]) / float(new["volume"])
+        self._bars.append((day, float(old["close"] / new["close"]), differ, vol))
+
+    def _write(self, line: dict) -> None:
+        self.out.write(json.dumps(line, sort_keys=True) + "\n")
+        self.lines += 1
+
+    def flush(self) -> None:
+        """Write the current security's lines and forget its bars."""
+        if not self._bars:
+            self._sid = None
+            return
+        bars = sorted(self._bars)
+        by_year: dict[int, list] = defaultdict(list)
+        for b in bars:
+            by_year[b[0].year].append(b)
+        for year, rows in sorted(by_year.items()):
+            ratios = sorted(r for _, r, _, _ in rows)
+            differing = [d for d, _, diff, _ in rows if diff]
+            vols = sorted(v for *_, v in rows if v is not None)
+            med = median(ratios)
+            p05, p95 = _pct(ratios, 5), _pct(ratios, 95)
+            worst = max(abs(math.log(r)) for r in ratios)
+            self._write(
+                dict(
+                    self._meta,
+                    kind="year",
+                    year=year,
+                    compared=len(rows),
+                    differ=len(differing),
+                    close_ratio_median=round(med, 6),
+                    close_ratio_p05=round(p05, 6),
+                    close_ratio_p95=round(p95, 6),
+                    max_abs_log_ratio=round(worst, 6),
+                    first_differ=differing[0].isoformat() if differing else None,
+                    last_differ=differing[-1].isoformat() if differing else None,
+                    volume_ratio_median=round(median(vols), 6) if vols else None,
+                    shape=ratio_shape(len(rows), len(differing), med, p05, p95, worst),
+                )
+            )
+        for span in ratio_spans([(d, r) for d, r, _, _ in bars]):
+            self._write(dict(self._meta, kind="span", **span))
+        self._bars = []
+        self._sid = None
 
 
 def _tolerance(price: Decimal) -> Decimal:
@@ -160,6 +326,8 @@ class CorrectResult:
     #: --split-bearing: per symbol, ``explained`` (bars replaced), ``rescaled`` and
     #: ``left_differ``: what the dry run lists for review.
     split_bearing_by: dict = field(default_factory=lambda: defaultdict(Counter))
+    #: --report: the lines written.
+    report_lines: int = 0
 
     def add_volume_ratio(self, ratio: float) -> None:
         """Count one FMP/Sharadar volume ratio; keep a reservoir sample of them."""
@@ -203,10 +371,11 @@ def _compare_run(
     result: CorrectResult,
     agreed: dict,
     sampled: Mapping[int, frozenset],
+    report: Optional[RatioReport] = None,
 ) -> None:
     """Compare one run of a security's rows with its FMP bars; correct the ones
     that differ. Records in ``agreed`` the dates that agree or were corrected,
-    of those in ``sampled`` only."""
+    of those in ``sampled`` only, and in ``report`` every compared bar's ratio."""
     samples = sampled.get(t.security_id, frozenset())
     rows = [r for r in rows if t.valid_from <= r["date"] <= as_of]
     stored = repo.stored_bars_on(db, t.security_id, [r["date"] for r in rows])
@@ -233,7 +402,10 @@ def _compare_run(
                  result.by["decade"][decade])  # fmt: skip
         for b in cells:
             b.compared += 1
-        if not differs(old, new, factor):
+        differ = differs(old, new, factor)
+        if report is not None:
+            report.add(t, asset, venue, r["date"], old, new, differ)
+        if not differ:
             if r["date"] in samples:
                 agreed[t.security_id].add(r["date"])
             if old["volume"] and new["volume"]:
@@ -454,9 +626,14 @@ def correct(
     adjust: bool = True,
     as_of: Optional[date] = None,
     split_bearing: bool = False,
+    report: Optional[IO[str]] = None,
 ) -> CorrectResult:
     """Compare and, unless ``dry_run``, correct (one run). ``volume`` defaults to
-    ``keep``; ``split_bearing`` takes the vendor's, and refuses ``keep``."""
+    ``keep``; ``split_bearing`` takes the vendor's, and refuses ``keep``. ``report``,
+    a text stream, receives :class:`RatioReport`'s lines (the plain comparison only).
+    """
+    if split_bearing and report is not None:
+        raise ValueError("--report covers the plain comparison, not --split-bearing")
     if split_bearing and volume == "keep":
         raise ValueError(
             "--split-bearing takes the vendor's volume: FMP's is pre-adjusted with its "
@@ -484,6 +661,7 @@ def correct(
     by_file, files, keys = sp.prepare(db, bulk_dir, targets, result.counts)
     sampled = _sampled_dates(db, list(keys.values()))
     agreed: dict[int, set] = defaultdict(set)
+    ratios = RatioReport(report) if report is not None else None
 
     def scan(run: Optional[RunLog]) -> None:
         last = time.monotonic()
@@ -516,7 +694,10 @@ def correct(
                         result=result,
                         agreed=agreed,
                         sampled=sampled,
+                        report=ratios,
                     )
+                    if ratios is not None:
+                        ratios.flush()
                 if run is not None:
                     run.rows_inserted = result.corrected
                 last = sp.report_progress(
@@ -532,6 +713,8 @@ def correct(
 
     if dry_run:
         scan(None)
+        if ratios is not None:
+            result.report_lines = ratios.lines
         return result
     run = RunLog(
         db,
@@ -542,6 +725,8 @@ def correct(
     with run:
         result.run_id = run.run_id
         scan(run)
+        if ratios is not None:
+            result.report_lines = ratios.lines
         result.flags_resolved = _resolve_history_flags(
             db, list(keys.values()), agreed, run
         )

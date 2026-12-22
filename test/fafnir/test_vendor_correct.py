@@ -554,3 +554,150 @@ def test_a_rescaled_stretch_reverts_with_its_edit(db, tmp_path, monkeypatch):
     assert out.exit_code == 0, out.output
     bar = _bars(db, zzs)[Y(2014, 6, 20)]
     assert (bar["close"], bar["source"], bar["volume"]) == (D("49"), "fmp", 400)
+
+
+# -- --report: the ratio of FMP's close to Sharadar's, by shape -----------------------
+
+
+def _target(sid=7, symbol="ZZR"):
+    from fafnir.ingest import sharadar_prices as sp
+
+    return sp._Target(
+        security_id=sid,
+        symbol=symbol,
+        vendor_key="1",
+        is_feed=True,
+        valid_from=Y(1997, 12, 31),
+        source="fmp",
+    )
+
+
+def _report(points, sid=7):
+    """Feed (date, fmp close, sharadar close) bars through a RatioReport."""
+    import io
+
+    out = io.StringIO()
+    rep = vc.RatioReport(out)
+    t = _target(sid)
+    for day, fmp, shd in points:
+        old = {"close": D(fmp), "volume": 100}
+        new = {"close": D(shd), "volume": 50}
+        diff = abs(D(fmp) - D(shd)) > vc._tolerance(D(shd))
+        rep.add(t, "stock", "NYSE", day, old, new, diff)
+    rep.flush()
+    import json
+
+    return [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+def _days(year, n):
+    from datetime import timedelta
+
+    return [Y(year, 1, 5) + timedelta(days=i) for i in range(n)]
+
+
+def test_cent_rounding_is_rounding_and_writes_no_span():
+    # WMT-like: a split-adjusted close rounded to the cent, times the factor (6)
+    pts = []
+    for i, d in enumerate(_days(1999, 20)):
+        shd = D("80.64") + D(i) / 10
+        fmp = (shd / 6).quantize(D("0.01")) * 6
+        pts.append((d, str(fmp), str(shd)))
+    (line,) = _report(pts)
+    assert line["kind"] == "year" and line["year"] == 1999
+    assert line["shape"] == "rounding" and line["compared"] == 20
+    assert 0.995 < line["close_ratio_median"] < 1.005
+    assert line["volume_ratio_median"] == 2.0
+
+
+def test_an_event_baked_into_fmps_history_is_a_scale_with_its_span():
+    # ROK-like: FMP 0.364x Sharadar until a date, then agrees
+    pts = [(d, str(D("52.25") * D("0.364")), "52.25") for d in _days(2000, 30)]
+    pts += [(d, "40.00", "40.00") for d in _days(2003, 10)]
+    lines = _report(pts)
+    years = {ln["year"]: ln for ln in lines if ln["kind"] == "year"}
+    assert years[2000]["shape"] == "scale"
+    assert years[2000]["close_ratio_median"] == 0.364
+    assert years[2000]["differ"] == 30
+    assert years[2000]["first_differ"] == "2000-01-05"
+    assert years[2003]["shape"] == "agree" and years[2003]["first_differ"] is None
+    (span,) = [ln for ln in lines if ln["kind"] == "span"]
+    assert (span["from"], span["to"], span["bars"]) == ("2000-01-05", "2000-02-03", 30)
+    assert span["close_ratio"] == 0.364 and span["pair"] == "fmp/sharadar"
+
+
+def test_a_step_inside_a_year_is_mixed_and_short_runs_are_no_span():
+    pts = [(d, "10", "10") for d in _days(2001, 10)]
+    pts += [(d, "5", "10") for d in _days(2001, 40)[10:]]  # the second part halves
+    pts += [(Y(2002, 3, d), "13", "10") for d in (1, 4, 5)]  # 3 bars: too short
+    lines = _report(pts)
+    years = {ln["year"]: ln for ln in lines if ln["kind"] == "year"}
+    assert years[2001]["shape"] == "mixed"
+    spans = [ln for ln in lines if ln["kind"] == "span"]
+    assert [(s["bars"], s["close_ratio"]) for s in spans] == [(30, 0.5)]
+
+
+def test_the_report_holds_one_security_at_a_time():
+    import io
+
+    out = io.StringIO()
+    rep = vc.RatioReport(out)
+    bar = {"close": D("10"), "volume": 1}
+    rep.add(_target(1), "stock", "NYSE", Y(2000, 1, 3), bar, bar, False)
+    rep.add(_target(2), "stock", "NYSE", Y(2000, 1, 3), bar, bar, False)
+    assert len(rep._bars) == 1 and out.getvalue().count("\n") == 1  # 1 flushed
+    rep.add(_target(2), "stock", "NYSE", Y(2000, 1, 4), dict(bar, close=D("0")), bar,
+            True)  # fmt: skip
+    rep.flush()
+    assert rep.lines == 2 and rep._bars == []  # a zero close is not a ratio
+
+
+@integration
+def test_the_report_from_a_dry_run(db, tmp_path):
+    import io
+    import json
+
+    sid = _setup(db, tmp_path)
+    out = io.StringIO()
+    result = vc.correct(db, tmp_path, dry_run=True, as_of=Y(2026, 1, 2), report=out)
+    lines = [json.loads(line) for line in out.getvalue().splitlines()]
+    (year,) = lines
+    assert result.report_lines == 1
+    assert (year["security_id"], year["symbol"], year["year"]) == (sid, "ZZK", 2010)
+    assert (year["compared"], year["differ"]) == (4, 2)
+    assert (year["first_differ"], year["last_differ"]) == ("2010-01-06", "2010-01-07")
+    assert year["shape"] == "mixed"
+    assert _bars(db, sid)[Y(2010, 1, 6)]["close"] == D("30")  # nothing written
+    with pytest.raises(ValueError, match="plain comparison"):
+        vc.correct(db, tmp_path, dry_run=True, split_bearing=True, report=out)
+
+
+@integration
+def test_the_report_on_stdout_moves_the_summary_to_stderr(db, tmp_path, monkeypatch):
+    import json
+
+    _setup(db, tmp_path)
+    monkeypatch.setenv("FAFNIR_DSN", db.dsn)
+    rc = tmp_path / "fafnirrc"
+    rc.write_text(f'[sharadar]\nbulk_dir = "{tmp_path}"\n')
+    out = CliRunner().invoke(
+        cli.main,
+        ["--config", str(rc), "vendor", "correct", "--dry-run", "--report", "-"],
+    )
+    assert out.exit_code == 0, out.output
+    (line,) = out.stdout.splitlines()
+    assert json.loads(line)["kind"] == "year"
+    assert "Dry run: nothing written." in out.stderr
+    assert "Report: 1 lines" in out.stderr
+    path = tmp_path / "ratios.jsonl"
+    out = CliRunner().invoke(
+        cli.main,
+        ["--config", str(rc), "vendor", "correct", "--dry-run", "--report", str(path)],
+    )
+    assert out.exit_code == 0 and "Report: 1 lines" in out.stdout
+    assert len(path.read_text().splitlines()) == 1
+    out = CliRunner().invoke(
+        cli.main,
+        ["--config", str(rc), "vendor", "correct", "--split-bearing", "--report", "-"],
+    )
+    assert out.exit_code != 0 and "plain comparison" in out.output
