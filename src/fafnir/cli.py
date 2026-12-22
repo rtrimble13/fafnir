@@ -7242,14 +7242,23 @@ def vendor_link_reject(ctx, symbol, security_id, vendor_key, note, by, dry_run):
     is_flag=True,
     help="Do not recompute the factors of the corrected securities.",
 )
+@click.option(
+    "--report",
+    type=click.Path(dir_okay=False, allow_dash=True),
+    default=None,
+    help="Write each security's FMP/Sharadar close ratios by year, and its spans of a "
+    "constant scale, as JSON lines to this file ('-' for stdout: the summary then "
+    "goes to stderr). Not with --split-bearing.",
+)
 @click.pass_context
-def vendor_correct(ctx, symbols, dry_run, volume, split_bearing, no_adjust):
+def vendor_correct(ctx, symbols, dry_run, volume, split_bearing, no_adjust, report):
     """Replace the FMP bars that disagree with Sharadar's, audited (#75).
 
     \b
       fafnir vendor correct --dry-run       # the comparison report (#69's)
       fafnir vendor correct
       fafnir vendor correct --split-bearing --dry-run
+      fafnir vendor correct --dry-run --report - > ratios.jsonl 2> summary.txt
       fafnir vendor corrections list        # what it replaced; `revert` undoes one
 
     For every FMP-minted security linked to Sharadar, fed or not, compares the bars
@@ -7276,13 +7285,37 @@ def vendor_correct(ctx, symbols, dry_run, volume, split_bearing, no_adjust):
     bars on dates the vendor lacks rescaled by the same factor, as one revertible
     edit (`fafnir override revoke`). Other stretches are counted and left; the dry
     run lists the securities whose left bars differ from the vendor's.
+
+    --report tells the differences apart by shape. Per security and year: bars
+    compared and differing, FMP's close over Sharadar's (median, 5th and 95th
+    percentile, the largest |log ratio|), the first and last differing date, the
+    volume ratio, and a shape: agree, rounding (FMP's cent-rounded split-adjusted
+    history), scale (a constant ratio: an event FMP applied to its history) or
+    mixed (a step inside the year). Per run of 5 or more bars at a constant ratio
+    away from 1, a span with its dates. It writes nothing to the warehouse.
     """
+    import contextlib
+    import functools
+
     from fafnir.db import repository as repo
     from fafnir.ingest import sharadar_prices as sp
     from fafnir.ingest import vendor_correct as vc
 
+    if report is not None and split_bearing:
+        raise click.ClickException(
+            "--report covers the plain comparison, not --split-bearing"
+        )
+    to_stdout = report == "-"
+    echo = functools.partial(click.echo, err=to_stdout)
     cfg = ctx.obj["config"]
-    with Database(cfg.dsn) as database:
+    with contextlib.ExitStack() as stack, Database(cfg.dsn) as database:
+        out = None
+        if report is not None:
+            out = (
+                click.get_text_stream("stdout")
+                if to_stdout
+                else stack.enter_context(open(report, "w", encoding="utf-8"))
+            )
         ids = None
         if symbols:
             ids, missing = [], []
@@ -7300,12 +7333,15 @@ def vendor_correct(ctx, symbols, dry_run, volume, split_bearing, no_adjust):
                 volume=volume,
                 adjust=not no_adjust,
                 split_bearing=split_bearing,
+                report=out,
             )
         except (sp.PricesError, FileNotFoundError, ValueError) as exc:
             raise click.ClickException(str(exc)) from exc
+        if out is not None:
+            out.flush()
 
     head = "Dry run: nothing written." if dry_run else f"Run {result.run_id}."
-    click.echo(
+    echo(
         f"{head} {result.securities} linked securities; {result.read} vendor rows "
         f"read; {result.counts['differ']} bars differ"
         + (
@@ -7317,19 +7353,19 @@ def vendor_correct(ctx, symbols, dry_run, volume, split_bearing, no_adjust):
     )
     for reason, n in sorted(result.counts.items()):
         if n and reason != "differ":
-            click.echo(f"  {reason:<40} {n}")
+            echo(f"  {reason:<40} {n}")
     for what in ("asset_type", "exchange", "decade"):
         cells = result.by.get(what) or {}
         if not cells:
             continue
-        click.echo(f"By {what.replace('_', ' ')}:  compared  differ")
+        echo(f"By {what.replace('_', ' ')}:  compared  differ")
         for key in sorted(cells):
             b = cells[key]
             share = f"{100 * b.differ / b.compared:.2f}%" if b.compared else "-"
-            click.echo(f"  {key:<12} {b.compared:>10} {b.differ:>8}  {share}")
+            echo(f"  {key:<12} {b.compared:>10} {b.differ:>8}  {share}")
     summary = result.volume_summary()
     if summary:
-        click.echo(
+        echo(
             "Volume, FMP / Sharadar, on agreeing-price bars: "
             f"{summary['bars']} bars, median {summary['median']}, "
             f"p10 {summary['p10']}, p90 {summary['p90']}, "
@@ -7341,16 +7377,18 @@ def vendor_correct(ctx, symbols, dry_run, volume, split_bearing, no_adjust):
         key=lambda x: (-x[1]["left_differ"], x[0]),
     )
     if left:
-        click.echo(
+        echo(
             f"Left, differing from the vendor ({len(left)} securities; the first 25): "
             "symbol, bars left, bars corrected, bars rescaled"
         )
         for sym, c in left[:25]:
-            click.echo(
+            echo(
                 f"  {sym:<8} {c['left_differ']:>8} {c['explained']:>8} {c['rescaled']:>8}"
             )
     if not dry_run and result.corrected_security_ids:
-        click.echo(f"  factors recomputed for {result.adjusted} securities")
+        echo(f"  factors recomputed for {result.adjusted} securities")
+    if report is not None:
+        echo(f"Report: {result.report_lines} lines")
 
 
 @vendor.command("overlap")
