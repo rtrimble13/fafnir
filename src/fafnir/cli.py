@@ -8606,6 +8606,7 @@ def _dq_run_bars(
             outlier_threshold=outlier_threshold,
             factor_store_dir=cfg.factor_store_dir,
             forecast_store_dir=cfg.forecast_store_dir,
+            market=cfg.dorq_market,
         )
         # Durable before dorq runs: a dorq failure must not cost the SQL flags.
         database.commit()
@@ -11208,7 +11209,9 @@ def dq_recheck(ctx, checks, note, resolved_by, dry_run, yes):
         with Database(cfg.dsn) as database:
             results = []
             if sql_checks or not named:
-                results += rc.recheck(database, checks=sql_checks or None)
+                results += rc.recheck(
+                    database, checks=sql_checks or None, market=cfg.dorq_market
+                )
             if dorq_checks or (not named and rc.open_dorq_checks(database)):
                 try:
                     results += rc.recheck_dorq(

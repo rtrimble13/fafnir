@@ -1331,6 +1331,77 @@ A `fits: no_dividend` row is a distribution the shares did not go ex on: usually
 filed twice, at its pre-announced date as well as its real one. Delete it, citing
 the filing. Both commands recompute the factors.
 
+### A dividend the close does not fall by
+
+**The convention (owner, 2026-12-22, #490): fafnir keeps its own dividend factor,
+not CRSP's.** `fafnir adjust` multiplies every close before an ex-date by
+(P0 − D) / P0, P0 the raw close before the ex-date (on the post-split basis when a
+split shares the date, above). So the adjusted series' ex-date return, and
+`mart.fn_total_return_panel`'s `total_return`, is
+
+    P1 / (P0 − D) − 1          fafnir
+    (P1 + D) / P0 − 1          CRSP, a holder's
+
+The two differ by D · (P1 − (P0 − D)) / (P0 · (P0 − D)). That is zero when the price
+falls by exactly D, and second order when it falls by about D, so on correct data
+they agree. They part only when the price does not move as the dividend says, and
+then fafnir's return is larger by about the yield. That is almost always a dividend
+that is misdated or spurious. QUIP's $7.00 special, redated to 1999-05-11, shows
+14.00 / (19.375 − 7.00) − 1 = +13.1% here against (14.00 + 7.00) / 19.375 − 1 = +8.4%.
+The 1999 phantom distributions repaired on 2026-12-21 (JEF, NRT, APT, ONIT, SHEN)
+were found by these returns. Switching would rewrite every stored adjusted price and
+hide that signal. A distribution worth most of the price magnifies the rest of the
+day's move the same way (AVZO above).
+
+**`dividend_no_drop`** (`dq run`, warn, one flag per dividend keyed by its
+`ex_date`, `table_name = core.corporate_action`) flags the cash dividends where the
+two part. For each dividend of a security that is not a fund or an ETF:
+
+- P0 is the last raw close within 10 days before the ex-date, times the den/num of
+  any split rows on the ex-date. P1 is the first close on or within 10 days after
+  it. m is the market's raw return over the same two dates, from `[dq] dorq_market`
+  (SPY, the reference dorq uses; 0 before SPY's first bar, or with none).
+- The **drop share** is (P0 · (1 + m) − P1) / D: 1 when the close fell by the
+  dividend net of the market, 0 when it did not fall at all.
+- **Flagged** when the drop share is below 0.5 (the midpoint of those two readings),
+  D / P0 is at least 3%, and D / P0 is at least 6 times the security's noise: 1.4826
+  times the median absolute raw close-to-close return of its last 20 returns before
+  the ex-date (at least 10 of them, or it is not judged).
+
+The two size rules keep ordinary dividends out. A 1% quarterly dividend on a stock
+that moves 2% a day fails the midpoint on noise alone about two ex-dates in five,
+and its phantom return, if it were one, is inside that day's move. Six times the
+noise puts the midpoint three standard deviations out. The 3% floor stands in for
+the noise rule on a series whose closes barely move, whose measured noise is zero.
+
+Tuned on the 2026-12-21 classification of the 55 1999 distributions over 10% of the
+price with no ex-date drop. From the classification's own closes (12 to 14 returns
+each, the market taken as flat):
+
+| Class | Rows | Flagged | Not flagged |
+|---|---|---|---|
+| A misdated (JEF, QUIP, FAJ) | 3 | 3 | — |
+| B spurious (NRT, SHEN, APT, NHYDY, ONIT) | 8 | 7 | APT 1999-04-13, 5.8 × noise: one tick is 4% of a $0.75 price |
+| C price not on the traded scale | 19 | 14 | 5 inside their noise (ARGO ×2, CXW, NMR, UL) |
+| D probably real | 9 | 6 | CFKY, CKCRQ (noise); WTS: its same-day split row offsets the dividend, so the expected close is the close (drop share 1.0) |
+| F funds | 16 | — | 16 skipped |
+
+Each flagged row would need the market to have risen at least 4.7% that session to
+clear, and an A or B row at least 7.0%.
+
+The check reads one bounded index probe per dividend for its prior close, a second
+only for a dividend of 3% or more, and the noise window only for those that did not
+drop. On a synthetic warehouse (3.1M bars, 36,000 dividends) it took about 2.7
+seconds, as long as the `outlier` scan over the same bars. `dq recheck --check
+dividend_no_drop` re-runs it, and `ingest sharadar-actions --prune-outside-span`
+closes the flag of a dividend it removes.
+
+**Working one** is the playbook's (`.claude/skills/fafnir-dba/references/dq-playbooks.md`,
+`dividend_no_drop`): find the session the close does fall by D (`actions redate`),
+or show that the dividend is not the security's (`actions delete`), or accept it with
+the filing when it is real and the price is what it is. A flag on a price series that
+is off the traded scale (class C) is a price repair first.
+
 ### Separating two issuers held on one security
 
 A reused ticker arrives from the vendor as one continuous history — Sotheby's to

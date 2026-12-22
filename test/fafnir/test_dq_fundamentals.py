@@ -130,7 +130,8 @@ def test_run_all_keeps_its_keys_and_adds_one_per_check(db):
     # The Treasury rate checks' keys follow the fundamentals' (0050), then the
     # classification checks' (0052), the attribute snapshot's (0054), the factor
     # checks' (0049, M6), the indicator checks' (0057, EI-5), and the regime check's
-    # comes after them (0065, EI-14), and the forecast checks come last (0059, VM-A10).
+    # comes after them (0065, EI-14), then the forecast checks (0059, VM-A10), and
+    # the corporate-action check comes last (#490).
     assert list(out) == (
         OLD_KEYS
         + list(checks.FUNDAMENTALS_CHECKS)
@@ -141,6 +142,7 @@ def test_run_all_keeps_its_keys_and_adds_one_per_check(db):
         + list(checks.INDICATOR_CHECKS)
         + list(checks.REGIME_CHECKS)
         + list(checks.FORECAST_CHECKS)
+        + list(checks.ACTION_CHECKS)
     )
     assert len(checks.FUNDAMENTALS_CHECKS) == 14
     assert all(isinstance(v, int) for v in out.values())

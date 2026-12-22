@@ -53,6 +53,7 @@ from typing import Iterable, Optional, Sequence
 
 from fafnir.db import repository as repo
 from fafnir.db.connection import Database
+from fafnir.dq.checks import DIVIDEND_DROP_CHECK
 from fafnir.ingest import adjustments
 from fafnir.ingest import sharadar_ledger as ledger
 from fafnir.ingest import sharadar_map
@@ -282,12 +283,14 @@ def load(
 
 
 PRUNE_ENDPOINT = "actions:prune"
-#: The flags `adjust` keys on a dividend's ex-date. A removed dividend's are closed
-#: with it: nothing will write them again.
+#: The flags keyed on a dividend's ex-date: `adjust`'s, and `dq run`'s
+#: dividend_no_drop (#490). A removed dividend's are closed with it: nothing will
+#: write them again.
 DIVIDEND_FLAGS = (
     "dividend_no_prior_close",
     "dividend_exceeds_price",
     adjustments.SPLIT_BASIS_CHECK,
+    DIVIDEND_DROP_CHECK,
 )
 
 

@@ -67,6 +67,7 @@ def test_every_rule_binds_the_settings_its_sql_asks_for():
             "delivery_lag_after_market",
             "stale_past_lag",
             "indicator_today",
+            "dividend_market",
         }
 
 
@@ -76,6 +77,14 @@ def test_the_fundamentals_negations_run_the_checks_own_queries():
     for name, detect in checks.FUNDAMENTALS_DETECTORS.items():
         assert detect() in rc.RECHECKABLE[name].sql, name
         assert name in checks.FUNDAMENTALS_CHECKS, name
+
+
+def test_the_dividend_negation_runs_the_checks_own_query():
+    """dividend_no_drop (#490) is re-evaluated by its own detection query."""
+    for name, detect in checks.ACTION_DETECTORS.items():
+        assert detect() in rc.RECHECKABLE[name].sql, name
+        assert rc.RECHECKABLE[name].params == ("dividend_market",), name
+        assert name in checks.ACTION_CHECKS, name
 
 
 def test_an_unknown_check_is_refused_by_name():
@@ -439,6 +448,8 @@ def test_classification_flag_clears_once_a_sector_lands(db):
 class _Cfg:
     def __init__(self, dsn):
         self.dsn = dsn
+        # [dq] dorq_market: the market dividend_no_drop judges against (#490).
+        self.dorq_market = "SPY"
 
 
 def _run(db, args, **kwargs):
