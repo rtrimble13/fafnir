@@ -1639,6 +1639,21 @@ filing's acceptance date), CUSIP and ISIN resolved to `security_id`, a
 shared with ADR 0028's client. From 2019. Additive migration. **Depends on:**
 VM-B0. **RV-IDs:** RV2, RV17. **ADR:** its own, at VM-B4.
 
+Two parts of it come before the full load (added 2026-12-22):
+
+- **A fund identity map.** A dated link from each ETF's `security_id` to its SEC
+  series and class IDs. N-PORT names a fund by its series ID, and a CIK names the
+  trust, not the fund: of the 5,907 ETFs priced in the week to 2026-12-21, 2,937
+  have a CIK in the warehouse, and they share 443 of them. The map keeps ETFs that
+  have stopped trading, so the SEC's ticker file, which is current only, is not
+  enough on its own; its yearly series and class lists are the candidate for the
+  rest. An ETF with no link is counted, never guessed.
+- **A one-quarter trial.** One quarterly N-PORT data set is loaded and measured
+  first: the ETFs linked to a filing, the weight resolved to a `security_id` for
+  each US-equity ETF, how many reach the 95% that VM-B5 needs, and the rows and
+  bytes stored. The owner reviews the result, recorded in the ADR, before the
+  other quarters load.
+
 ### VM-B5 — ETF look-through (fafnir side)
 
 **Scope.** Store look-through exposures and covered weight per ETF and origin
@@ -1907,6 +1922,8 @@ Labels: `op-forecasts`, `milestone:VM-B1`. RV1, RV3, RV13. Blocked by: B0.1.
 **B4.1 — SEC N-PORT holdings as a fafnir source**
 Labels: `op-forecasts`, `milestone:VM-B4`. RV2, RV17. Blocked by: B0.1.
 - [ ] Landing and core tables, point in time by acceptance date, CUSIP and ISIN resolved; `panel_holdings` with lineage; DQ checks; additive migration.
+- [ ] Fund identity map: each ETF's `security_id` linked to its SEC series and class IDs, with dates, ETFs that have stopped trading included; the unlinked counted.
+- [ ] One-quarter trial before the full load: ETFs linked, weight resolved per US-equity ETF and how many reach 95%, rows and bytes stored; recorded in the ADR and reviewed by the owner.
 
 **B5.1 — ETF look-through storage and reads**
 Labels: `op-forecasts`, `milestone:VM-B5`. RV1, RV13. Blocked by: B1.1, B4.1.
