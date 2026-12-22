@@ -1108,6 +1108,12 @@ that decide whether the merge is right:
   **delisted rows by normalised name** for the victim's ticker, so unless one
   remains under the victim's name, the next load re-mints it. Keep one retired row
   per ticker in that case.
+- **What else follows the history** (`repo.SECURITY_REFERENCES`, 3.80.1). The
+  victim's SIC classification moves only for a scheme the survivor has none of (the
+  survivor's run of intervals wins), and its attribute snapshots are dropped, like
+  its company profile. A victim named by the forecast store (a pending target, or
+  an asset class's proxy) is refused even with `--force`: a run is immutable (ADR
+  0039), so repointing it is the forecast owner's decision, not a merge's.
 
 Three shapes need more than the merge itself:
 

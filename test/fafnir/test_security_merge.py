@@ -1089,3 +1089,148 @@ def test_merge_closes_the_identity_flag_only_when_the_ticker_is_single(db):
     result = _run(db, cli.security_merge, [str(third), str(keeper), "--yes"])
     assert result.exit_code == 0, _text(result)
     assert not _flag_open()
+
+
+# ---------------------------------------------------------------------------
+# Every table that references core.security (IAC -> PPLI, 2026-12-22)
+# ---------------------------------------------------------------------------
+#
+# A merge deletes the victim row, so every row referencing it has to be moved or
+# dropped first. merge_security knew the tables of 2025; the classification
+# history (0052), the attribute snapshot (0054) and the forecast store (0059)
+# came later, and the first merge of a classified security failed on the
+# constraint at the very last statement.
+
+
+def test_every_table_referencing_security_has_a_merge_rule(db):
+    """A new foreign key to core.security must be given a merge rule.
+
+    Reads the catalog, so the next migration that adds one fails here rather than
+    in production at the end of a merge.
+    """
+    referencing = {r["tbl"] for r in db.fetchall("""
+            SELECT c.conrelid::regclass::text AS tbl
+              FROM pg_constraint c
+              JOIN pg_class t ON t.oid = c.conrelid
+             WHERE c.contype = 'f'
+               AND c.confrelid = 'core.security'::regclass
+               AND NOT t.relispartition
+            """)}
+    assert referencing == set(repo.SECURITY_REFERENCES)
+
+
+def _classification(db, sid, *, code, valid_from, valid_to=None):
+    db.execute(
+        """
+        INSERT INTO core.security_classification_history
+               (security_id, scheme, code, valid_from, valid_to,
+                knowledge_source, source)
+        VALUES (%s, 'sic', %s, %s, %s, 'filed', 'edgar')
+        """,
+        (sid, code, valid_from, valid_to),
+    )
+
+
+def _snapshot(db, sid, day):
+    db.execute(
+        "INSERT INTO core.security_attribute_snapshot "
+        "(security_id, snapshot_date, exchange_code, is_etf, is_fund) "
+        "VALUES (%s, %s, 'NASDAQ', false, false)",
+        (sid, day),
+    )
+
+
+def _classifications(db, sid):
+    return [
+        (r["code"], r["valid_from"])
+        for r in db.fetchall(
+            "SELECT code, valid_from FROM core.security_classification_history "
+            "WHERE security_id = %s ORDER BY valid_from",
+            (sid,),
+        )
+    ]
+
+
+def test_merge_of_a_classified_victim_keeps_the_survivors_history(db, duplicated):
+    """Both rows classified: the survivor's run of intervals wins, whole."""
+    survivor, victim = duplicated
+    _classification(db, survivor, code="7370", valid_from=dt.date(2020, 7, 1))
+    _classification(
+        db,
+        victim,
+        code="7370",
+        valid_from=dt.date(2020, 7, 1),
+        valid_to=dt.date(2021, 12, 31),
+    )
+    _classification(db, victim, code="7372", valid_from=dt.date(2022, 1, 1))
+    _snapshot(db, survivor, dt.date(2026, 6, 1))
+    _snapshot(db, victim, dt.date(2026, 6, 1))
+    _snapshot(db, victim, dt.date(2026, 7, 1))
+
+    repo.merge_security(db, victim_id=victim, survivor_id=survivor)
+
+    assert _classifications(db, survivor) == [("7370", dt.date(2020, 7, 1))]
+    assert _classifications(db, victim) == []
+    assert (
+        db.fetchval(
+            "SELECT count(*) FROM core.security_attribute_snapshot "
+            "WHERE security_id = %s",
+            (survivor,),
+        )
+        == 1
+    )
+    assert (
+        db.fetchval(
+            "SELECT count(*) FROM core.security WHERE security_id = %s", (victim,)
+        )
+        == 0
+    )
+
+
+def test_merge_moves_a_classification_the_survivor_lacks(db, duplicated):
+    survivor, victim = duplicated
+    _classification(db, victim, code="6798", valid_from=dt.date(2019, 3, 1))
+    repo.merge_security(db, victim_id=victim, survivor_id=survivor)
+    assert _classifications(db, survivor) == [("6798", dt.date(2019, 3, 1))]
+
+
+def test_fold_of_a_classified_stub_succeeds(db):
+    survivor = _mk_security(db, "GREE")
+    _bars(db, survivor, 5)
+    stub = _mk_security(db, "VIP")
+    _classification(db, stub, code="7370", valid_from=dt.date(2024, 1, 1))
+    _snapshot(db, stub, dt.date(2024, 6, 3))
+    assert repo.fold_empty_security(db, victim_id=stub, survivor_id=survivor)
+    assert _classifications(db, survivor) == [("7370", dt.date(2024, 1, 1))]
+
+
+def _proxy_asset_class(db, sid):
+    db.execute(
+        "INSERT INTO forecast.asset_class_def (code, name, construction, "
+        "proxy_security_id, status) "
+        "VALUES ('us_reit', 'US REITs', 'proxy_security', %s, 'active')",
+        (sid,),
+    )
+
+
+def test_merge_refuses_a_forecast_proxy_even_with_force(db, duplicated):
+    """An asset class's proxy is a model's definition: a person repoints it."""
+    survivor, victim = duplicated
+    _proxy_asset_class(db, victim)
+    with pytest.raises(repo.MergeRefused, match="proxy of asset class us_reit"):
+        repo.merge_security(db, victim_id=victim, survivor_id=survivor, force=True)
+    assert len(_bar_dates(db, victim)) == 14, "a refused merge must not move a row"
+
+
+def test_fold_leaves_a_forecast_proxy_alone(db):
+    survivor = _mk_security(db, "GREE")
+    _bars(db, survivor, 5)
+    stub = _mk_security(db, "VIP")
+    _proxy_asset_class(db, stub)
+    assert not repo.fold_empty_security(db, victim_id=stub, survivor_id=survivor)
+    assert (
+        db.fetchval(
+            "SELECT count(*) FROM core.security WHERE security_id = %s", (stub,)
+        )
+        == 1
+    )

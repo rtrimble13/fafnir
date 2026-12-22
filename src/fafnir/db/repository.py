@@ -645,6 +645,103 @@ def _move_vendor_links(db: Database, *, from_id: int, to_id: int) -> None:
     )
 
 
+#: Every table with a foreign key to core.security, and what deleting a security
+#: does with its rows. :func:`merge_security` and :func:`fold_empty_security` delete
+#: the victim row, so each of these must be emptied of it first or the delete fails
+#: on the constraint; a test reads the catalog and fails on a table missing here.
+#:
+#: - moved / survivor wins: the rows follow the history to the survivor;
+#: - dropped: the rows describe the victim row itself and are rewritten for the
+#:   survivor by the load that owns them;
+#: - refused: the forecast store names the security in runs that are immutable,
+#:   so the merge stops for a person instead of repointing them;
+#: - cascade: the constraint is ON DELETE CASCADE.
+SECURITY_REFERENCES = {
+    "core.daily_price": "moved, survivor wins",
+    "core.corporate_action": "moved, survivor wins",
+    "core.adjustment_factor": "dropped, recomputed",
+    "core.symbol_change": "moved",
+    "core.symbol_xref": "dropped, the caller opens the survivor's period",
+    "core.company_profile": "dropped, rewritten by the security-master load",
+    "core.security_vendor_xref": "moved (vendor_link_conflicts refuses a clash)",
+    "core.income_statement": "moved by _move_statements",
+    "core.balance_sheet": "moved by _move_statements",
+    "core.cash_flow_statement": "moved by _move_statements",
+    "core.security_classification_history": "moved, survivor's scheme wins",
+    "core.security_attribute_snapshot": "dropped, the victim row's own history",
+    "forecast.pending_target": "refused",
+    "forecast.asset_class_def": "refused (proxy_security_id)",
+    "core.security_vendor_rejection": "cascade",
+    "core.security_price_span": "cascade",
+}
+
+
+def forecast_references(db: Database, security_id: int) -> list[str]:
+    """Why the forecast store stops a merge or fold of ``security_id``, if it does.
+
+    A pending target is keyed by security in the register and in the run artifacts
+    it mirrors (ADR 0040 §8), and an asset class built on a proxy security is a
+    model's definition: repointing either would change what a stored run says. A
+    person decides, with the forecast runbooks; empty means nothing stops it.
+    """
+    reasons = []
+    pending = db.fetchval(
+        "SELECT count(*) FROM forecast.pending_target WHERE security_id = %s",
+        (security_id,),
+    )
+    if pending:
+        reasons.append(
+            f"security {security_id} has {pending} pending forecast target(s) "
+            "(forecast.pending_target), which name it in stored runs"
+        )
+    codes = [
+        r["code"]
+        for r in db.fetchall(
+            "SELECT code FROM forecast.asset_class_def WHERE proxy_security_id = %s "
+            "ORDER BY code",
+            (security_id,),
+        )
+    ]
+    if codes:
+        reasons.append(
+            f"security {security_id} is the proxy of asset class "
+            f"{', '.join(codes)} (forecast.asset_class_def)"
+        )
+    return reasons
+
+
+def _fold_security_descriptions(db: Database, *, from_id: int, to_id: int) -> None:
+    """Empty the victim of the rows that describe the security rather than its
+    history, before its row is deleted.
+
+    The classification history (ADR 0028) is one non-overlapping run of intervals
+    per security and scheme, read from EDGAR by CIK: two runs cannot be interleaved
+    without overlapping, so the survivor's wins for any scheme it already holds and
+    the victim's moves only where the survivor has none. The attribute snapshot
+    (ADR 0030) is the victim row's own change history -- its exchange, category and
+    flags as recorded each night -- and is dropped like the company profile; the
+    next nightly snapshot records the survivor's state.
+    """
+    db.execute(
+        """
+        DELETE FROM core.security_classification_history v
+         WHERE v.security_id = %s
+           AND EXISTS (SELECT 1 FROM core.security_classification_history s
+                        WHERE s.security_id = %s AND s.scheme = v.scheme)
+        """,
+        (from_id, to_id),
+    )
+    db.execute(
+        "UPDATE core.security_classification_history SET security_id = %s "
+        "WHERE security_id = %s",
+        (to_id, from_id),
+    )
+    db.execute(
+        "DELETE FROM core.security_attribute_snapshot WHERE security_id = %s",
+        (from_id,),
+    )
+
+
 def has_vendor_links(db: Database, security_id: int) -> bool:
     return bool(
         db.fetchval(
@@ -673,6 +770,9 @@ def fold_empty_security(db: Database, *, victim_id: int, survivor_id: int) -> bo
     # A stub linked to a vendor identity the survivor also holds is two identities,
     # not a duplicate: leave it for a person rather than fail the load.
     if vendor_link_conflicts(db, victim_id, survivor_id):
+        return False
+    # Nor one the forecast store names: that is a person's call (forecast_references).
+    if forecast_references(db, victim_id):
         return False
     # Soft references first (no FK, so nothing enforces this order but us).
     #
@@ -714,6 +814,7 @@ def fold_empty_security(db: Database, *, victim_id: int, survivor_id: int) -> bo
         (survivor_id, victim_id),
     )
     _move_vendor_links(db, from_id=victim_id, to_id=survivor_id)
+    _fold_security_descriptions(db, from_id=victim_id, to_id=survivor_id)
     db.execute("DELETE FROM core.symbol_xref WHERE security_id = %s", (victim_id,))
     db.execute("DELETE FROM core.company_profile WHERE security_id = %s", (victim_id,))
     db.execute("DELETE FROM core.security WHERE security_id = %s", (victim_id,))
@@ -1597,6 +1698,12 @@ def merge_security(
         raise MergeRefused(
             "refusing to merge, even with force: " + "; ".join(links), plan
         )
+    # Nor does it lift this one: the forecast store's runs are immutable (ADR 0039).
+    forecast_refs = forecast_references(db, victim_id)
+    if forecast_refs:
+        raise MergeRefused(
+            "refusing to merge, even with force: " + "; ".join(forecast_refs), plan
+        )
 
     # Bars first. ON CONFLICT DO NOTHING is the survivor-wins rule: a session both
     # rows hold keeps the survivor's copy, and the guard has already established
@@ -1767,6 +1874,7 @@ def merge_security(
     )
     statements_moved = _move_statements(db, from_id=victim_id, to_id=survivor_id)
     _move_vendor_links(db, from_id=victim_id, to_id=survivor_id)
+    _fold_security_descriptions(db, from_id=victim_id, to_id=survivor_id)
     # The victim's xref rows are dropped rather than repointed: the ticker they name
     # is the one the caller is about to open a fresh period for against the
     # survivor, with the rename's own effective date. Keeping them would leave two

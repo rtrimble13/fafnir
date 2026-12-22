@@ -140,6 +140,12 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.80.1** fixes `security merge`, which failed at its last statement on a victim
+with a SIC classification history (a foreign-key violation, nothing committed). It
+now moves the victim's classification where the survivor has none for the scheme,
+drops its attribute snapshots, and refuses a victim the forecast store names. No
+migration. A merge that failed this way can be run again as it was.
+
 **v3.80.0** (#491) changes how the SF1 loader treats share counts under a deep reverse
 split: it never writes SF1's 0 over a count, keeps a count within the recovery's
 resolution, and stores NULL for a 0 on a first load. No migration. The counts loads
