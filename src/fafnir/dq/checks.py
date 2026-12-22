@@ -10,6 +10,9 @@ corrupting research data.
   * freshness -- securities whose latest price lags the market's latest date
   * identity  -- one ticker carrying more than one security row
   * profile   -- actively-traded securities with no sector/industry
+  * dividends -- cash dividends whose ex-date close does not fall by them, net of
+                the market's move (#490): a misdated or spurious dividend, which
+                the adjusted series shows as a gain of about the yield
   * fundamentals -- the SF1 statements (#102): identities and ties, gaps and
                 staleness, coverage, impossible or suspicious values, the TTM's
                 quarterly series and the knowledge-interval chains. The loader
@@ -3492,6 +3495,242 @@ def run_forecast_checks(
     return out
 
 
+# ---------------------------------------------------------------------------
+# Cash dividends whose ex-date close does not drop (#490)
+#
+# fafnir's adjusted series multiplies every close before an ex-date by (P0 - D)/P0,
+# P0 the raw close before it, so the ex-date's adjusted return is P1/(P0 - D) - 1.
+# CRSP's is (P1 + D)/P0 - 1. The two differ by D(P1 - (P0 - D))/(P0(P0 - D)): nothing
+# when the price falls by the dividend, and about the yield when it does not fall at
+# all. A dividend the tape never went ex on is almost always misdated or spurious,
+# and the adjusted series then shows a gain of about D/P on a day the holder made
+# nothing: the 1999 phantom distributions (JEF, NRT, APT, ONIT, SHEN) were found by
+# exactly those returns. The owner kept the convention (2026-12-22) because it keeps
+# that signal; this check reads it.
+#
+# A pass over every cash dividend, as `outlier` is over every bar, but it reads far
+# less: one bounded index probe per dividend for its prior close, a second only for
+# a dividend of at least DIVIDEND_DROP_MIN_YIELD, and the noise window only for the
+# few of those whose close did not fall. Each probe is bounded in dates, so it reads
+# one or two of daily_price's yearly partitions.
+# ---------------------------------------------------------------------------
+DIVIDEND_DROP_CHECK = "dividend_no_drop"
+
+#: The share of the dividend the ex-date close must fall by, net of the market,
+#: for the dividend to have gone ex. The two readings it separates are "the whole
+#: dividend" (1) and "none of it" (0), so the test is the midpoint between them, as
+#: the fund NAV probe's is (``fmp_probe.NAV_DROP_MIN_SHARE``).
+DIVIDEND_DROP_MAX_SHARE = 0.5
+
+#: The smallest dividend judged, as a share of the prior close (the post-split
+#: one). Below it noise dominates: half of a 1% dividend is a quarter of a 2% daily
+#: move, and a stock moving 2% a day fails that midpoint on noise alone on about two
+#: ex-dates in five. It is also the floor under a series whose closes barely move (a
+#: stale or thinly traded one, whose measured noise is zero), where the next rule
+#: cannot help: 3% is DIVIDEND_DROP_NOISE_MULTIPLE times a 0.5% daily move.
+DIVIDEND_DROP_MIN_YIELD = 0.03
+
+#: How many times the security's own daily noise the dividend must be before its
+#: close can say anything. With the midpoint test the shortfall must then be at
+#: least three standard deviations of an ordinary day. An ordinary dividend (a
+#: fraction of a day's move) is never judged, and a special only when it is large
+#: against the stock's own moves: 10% on a stock moving 1.5% a day, not 2%. Tuned
+#: on the 1999 classification of 2026-12-21 (doc/operations.md, "A dividend the
+#: close does not fall by").
+DIVIDEND_DROP_NOISE_MULTIPLE = 6.0
+
+#: The noise is 1.4826 x the median absolute raw close-to-close return over the
+#: security's last DIVIDEND_DROP_NOISE_RETURNS returns up to the prior close: a
+#: robust standard deviation that one bad print or one earlier event does not move.
+#: Raw, so it carries the market's variance too, which only makes it larger.
+DIVIDEND_DROP_NOISE_RETURNS = 20
+#: Fewer returns than this (a new listing) and the noise is unknown: not judged.
+DIVIDEND_DROP_MIN_RETURNS = 10
+#: The calendar days before the prior close the noise's bars are read from: room
+#: for DIVIDEND_DROP_NOISE_RETURNS sessions and some missing ones, and a bound on
+#: the probe's partitions.
+DIVIDEND_DROP_NOISE_WINDOW_DAYS = 60
+
+#: The prior close and the ex-date's close are the security's bars within this
+#: many calendar days before, and on or after, the ex-date. A bar further out
+#: belongs to a halt, not to the dividend (as SPLIT_BASIS_OPEN_WITHIN_DAYS).
+DIVIDEND_DROP_WITHIN_DAYS = 10
+
+
+def market_security_id(db: Database, market: Optional[str] = None) -> Optional[int]:
+    """The security the market move is read from: ``market`` (a ticker), by
+    default dorq's reference (``fafnir.dq.dorq.DEFAULT_MARKET``, ``[dq]
+    dorq_market``: SPY). ``""`` names none, and so does a ticker no security holds:
+    the move is then taken as zero."""
+    from fafnir.db import repository as repo
+
+    if market is None:
+        from fafnir.dq.dorq import DEFAULT_MARKET
+
+        market = DEFAULT_MARKET
+    if not market:
+        return None
+    return repo.resolve_security_id(db, market)
+
+
+def detect_dividend_no_drop() -> str:
+    """Cash dividends of equities whose ex-date close did not fall by at least
+    :data:`DIVIDEND_DROP_MAX_SHARE` of the dividend, net of the market's move that
+    session, where the dividend is large enough against both
+    :data:`DIVIDEND_DROP_MIN_YIELD` and the security's own noise
+    (:data:`DIVIDEND_DROP_NOISE_MULTIPLE`) for the close to tell.
+
+    The arithmetic is the factor's (:mod:`fafnir.ingest.adjustments`): P0 is the raw
+    close before the ex-date, put on the post-split basis by the den/num of the split
+    rows on the ex-date. A spin factor's is included too, because the price falls by
+    it as well (the factor values the dividend without it, so the yield here is a
+    little larger on such a date). The close the dividend predicts is
+    P0 x (1 + m) - D, m the market's raw close-to-close return over the same two
+    dates, and the drop share is (P0 x (1 + m) - P1) / D. Funds and ETFs are skipped:
+    their NAV distributions are another question (ADR 0006, ``source probe-fund``).
+
+    Takes one parameter, the market's security_id (:func:`market_security_id`);
+    NULL reads the move as zero. One flag per dividend, keyed by its ex-date, as
+    `fafnir adjust` keys the dividend's own flags; ``warn``.
+    """
+    return f"""
+        WITH mkt AS MATERIALIZED (
+            SELECT p.trade_date, p.close::float8 AS close
+              FROM core.daily_price p
+             WHERE p.security_id = %s::bigint AND p.close > 0
+        ),
+        -- The price factor (den/num) of the split rows on each date: a share
+        -- split and a spin factor can share one (0070).
+        splits AS MATERIALIZED (
+            SELECT sp.security_id, sp.ex_date,
+                   exp(sum(ln(sp.split_denominator::float8
+                              / sp.split_numerator::float8))) AS split_price
+              FROM core.corporate_action sp
+             WHERE sp.action_type = 'split'
+             GROUP BY sp.security_id, sp.ex_date
+        ),
+        divs AS MATERIALIZED (
+            SELECT ca.corporate_action_id, ca.security_id, ca.ex_date, ca.source,
+                   ca.currency, ca.dividend_amount::float8 AS amount,
+                   coalesce(sp.split_price, 1.0) AS split_price
+              FROM core.corporate_action ca
+              JOIN core.security s ON s.security_id = ca.security_id
+              LEFT JOIN splits sp
+                ON sp.security_id = ca.security_id AND sp.ex_date = ca.ex_date
+             WHERE ca.action_type = 'dividend' AND ca.dividend_amount > 0
+               AND NOT (s.asset_type IN ('etf', 'fund') OR s.is_etf OR s.is_fund)
+        ),
+        prior AS MATERIALIZED (
+            SELECT d.*, b.trade_date AS prior_date, b.close::float8 AS prior_close
+              FROM divs d
+             CROSS JOIN LATERAL (
+                    SELECT p.trade_date, p.close
+                      FROM core.daily_price p
+                     WHERE p.security_id = d.security_id
+                       AND p.trade_date < d.ex_date
+                       AND p.trade_date >= d.ex_date - {DIVIDEND_DROP_WITHIN_DAYS}
+                     ORDER BY p.trade_date DESC
+                     LIMIT 1) b
+             WHERE b.close > 0
+        ),
+        sized AS MATERIALIZED (
+            SELECT pr.*, pr.prior_close * pr.split_price AS basis,
+                   pr.amount / (pr.prior_close * pr.split_price) AS yield
+              FROM prior pr
+             WHERE pr.amount / (pr.prior_close * pr.split_price)
+                   >= {DIVIDEND_DROP_MIN_YIELD}
+        ),
+        moved AS MATERIALIZED (
+            SELECT z.*, a.trade_date AS ex_close_date, a.close::float8 AS ex_close,
+                   CASE WHEN m0.close IS NOT NULL AND m1.close IS NOT NULL
+                        THEN m1.close / m0.close - 1 END AS market_move
+              FROM sized z
+             CROSS JOIN LATERAL (
+                    SELECT p.trade_date, p.close
+                      FROM core.daily_price p
+                     WHERE p.security_id = z.security_id
+                       AND p.trade_date >= z.ex_date
+                       AND p.trade_date <= z.ex_date + {DIVIDEND_DROP_WITHIN_DAYS}
+                     ORDER BY p.trade_date
+                     LIMIT 1) a
+              LEFT JOIN mkt m0 ON m0.trade_date = z.prior_date
+              LEFT JOIN mkt m1 ON m1.trade_date = a.trade_date
+        ),
+        shortfall AS MATERIALIZED (
+            SELECT v.*,
+                   v.basis * (1 + coalesce(v.market_move, 0)) - v.amount
+                       AS expected_close,
+                   (v.basis * (1 + coalesce(v.market_move, 0)) - v.ex_close)
+                       / v.amount AS drop_share
+              FROM moved v
+             WHERE (v.basis * (1 + coalesce(v.market_move, 0)) - v.ex_close)
+                   / v.amount < {DIVIDEND_DROP_MAX_SHARE}
+        ),
+        judged AS (
+            SELECT f.*, n.returns, n.noise
+              FROM shortfall f
+             CROSS JOIN LATERAL (
+                    SELECT count(x.r) AS returns,
+                           1.4826 * percentile_cont(0.5)
+                               WITHIN GROUP (ORDER BY abs(x.r)) AS noise
+                      FROM (
+                            SELECT w.close / nullif(lag(w.close)
+                                       OVER (ORDER BY w.trade_date), 0) - 1 AS r
+                              FROM (
+                                    SELECT p.trade_date, p.close::float8 AS close
+                                      FROM core.daily_price p
+                                     WHERE p.security_id = f.security_id
+                                       AND p.trade_date <= f.prior_date
+                                       AND p.trade_date > f.prior_date
+                                           - {DIVIDEND_DROP_NOISE_WINDOW_DAYS}
+                                     ORDER BY p.trade_date DESC
+                                     LIMIT {DIVIDEND_DROP_NOISE_RETURNS + 1}) w
+                           ) x
+                     WHERE x.r IS NOT NULL) n
+             WHERE n.returns >= {DIVIDEND_DROP_MIN_RETURNS}
+               AND f.yield >= {DIVIDEND_DROP_NOISE_MULTIPLE} * n.noise
+        )
+        SELECT j.security_id, 'core.corporate_action' AS table_name,
+               jsonb_build_object('ex_date', j.ex_date::text) AS record_key,
+               'warn' AS severity,
+               jsonb_build_object(
+                   'corporate_action_id', j.corporate_action_id,
+                   'dividend', j.amount, 'currency', j.currency, 'source', j.source,
+                   'prior_date', j.prior_date::text, 'prior_close', j.prior_close,
+                   'ex_close_date', j.ex_close_date::text, 'ex_close', j.ex_close,
+                   'market_move', j.market_move,
+                   'expected_close', round(j.expected_close::numeric, 6)::float8,
+                   'yield', round(j.yield::numeric, 6)::float8,
+                   'drop_share', round(j.drop_share::numeric, 4)::float8,
+                   'noise', round(j.noise::numeric, 6)::float8,
+                   'noise_returns', j.returns)
+               || CASE WHEN j.split_price = 1 THEN '{{}}'::jsonb
+                       ELSE jsonb_build_object('split_price_factor', j.split_price)
+                  END AS detail
+          FROM judged j
+        """
+
+
+def check_dividend_no_drop(db: Database, market_id: Optional[int] = None) -> int:
+    """:func:`detect_dividend_no_drop`, written once per open condition, against
+    the market security ``market_id`` (:func:`market_security_id`)."""
+    return _write_flags(
+        db,
+        DIVIDEND_DROP_CHECK,
+        detect_dividend_no_drop(),
+        (market_id,),
+        what="cash dividends the ex-date close does not fall by",
+    )
+
+
+#: The corporate-action checks that are queries, for ``dq recheck``. Each takes the
+#: market's security_id as its one parameter.
+ACTION_DETECTORS = {DIVIDEND_DROP_CHECK: detect_dividend_no_drop}
+
+#: The corporate-action checks, in the order ``run_all`` runs them: its last keys.
+ACTION_CHECKS = {DIVIDEND_DROP_CHECK: check_dividend_no_drop}
+
+
 def run_all(
     db: Database,
     exchange_code: str = "NASDAQ",
@@ -3507,6 +3746,8 @@ def run_all(
     today: Optional[_dt.date] = None,
     include_forecasts: bool = True,
     forecast_store_dir: Optional[str] = None,
+    include_actions: bool = True,
+    market: Optional[str] = None,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -3530,7 +3771,10 @@ def run_all(
     (``include_regime``, migration 0065, ADR 0036 §5; it needs the indicator tables
     too, and judges on the same date). The forecast checks' keys come after the
     regime check's (``include_forecasts``, migration 0059, ADR 0042 §3-§4;
-    ``forecast_store_dir`` is the store the checks over files read).
+    ``forecast_store_dir`` is the store the checks over files read). The
+    corporate-action check's key is the last (``include_actions``, #490; ``market``
+    is the ticker it reads the market's move from, dorq's ``[dq] dorq_market`` by
+    default, and ``""`` none).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -3578,4 +3822,8 @@ def run_all(
     )
     for key in FORECAST_CHECKS:
         out[key] = forecast.get(key, 0)
+    # The corporate-action check's key comes last (#490): it needs no new table.
+    market_id = market_security_id(db, market) if include_actions else None
+    for key, check in ACTION_CHECKS.items():
+        out[key] = check(db, market_id) if include_actions else 0
     return out

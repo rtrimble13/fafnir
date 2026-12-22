@@ -45,6 +45,7 @@ from typing import NamedTuple, Optional, Sequence
 
 from fafnir.db.connection import Database
 from fafnir.dq.checks import (
+    ACTION_DETECTORS,
     ATTRIBUTE_DETECTORS,
     CLASSIFICATION_DETECTORS,
     DEFAULT_OUTLIER_THRESHOLD,
@@ -66,6 +67,7 @@ from fafnir.dq.checks import (
     gap_exit_density,
     indicator_today,
     known_sparse_sql,
+    market_security_id,
     sparse_sql,
     stale_past_lag_sql,
     stale_sessions_required,
@@ -296,6 +298,7 @@ def _redetect_sql(check: str) -> str:
         **INDICATOR_DETECTORS,
         **REGIME_DETECTORS,
         **FORECAST_DETECTORS,
+        **ACTION_DETECTORS,
     }[check]
     return f"""
 WITH detected AS ({detect()})
@@ -605,6 +608,13 @@ SELECT f.dq_flag_id
         "(more revisions widened it), or its release date is now marked annual or "
         "benchmark",
     ),
+    "dividend_no_drop": _Rule(
+        _redetect_sql("dividend_no_drop"),
+        ("dividend_market",),
+        "the ex-date close now falls by at least half the dividend net of the "
+        "market, or the dividend is no longer on file at that ex-date (redated or "
+        "deleted), or it is too small against the security's noise to judge",
+    ),
     "fundamentals_coverage": _Rule(
         _FUNDAMENTALS_COVERAGE_SQL,
         (),
@@ -646,8 +656,12 @@ def recheck(
     min_sessions: int = GAP_MIN_SESSIONS_FOR_DENSITY,
     exit_density: Optional[float] = None,
     today: Optional[_dt.date] = None,
+    market: Optional[str] = None,
 ) -> list[RecheckResult]:
     """Re-evaluate each supported check against its own open flags.
+
+    ``market`` is the ticker ``dividend_no_drop`` reads the market's move from, as
+    ``dq run`` does (``checks.market_security_id``: dorq's reference by default).
 
     Returns one result per check, in a stable order, including checks with nothing
     stale -- "0 of 39,475 no longer hold" is an answer, and a caller that only sees
@@ -685,6 +699,10 @@ def recheck(
         # The date the dated indicator checks judge on: the check's own default,
         # US Eastern today (checks.indicator_today).
         "indicator_today": today or indicator_today(),
+        # The market dividend_no_drop judges against, resolved only when wanted.
+        "dividend_market": (
+            market_security_id(db, market) if "dividend_no_drop" in wanted else None
+        ),
     }
     out: list[RecheckResult] = []
     for name in wanted:

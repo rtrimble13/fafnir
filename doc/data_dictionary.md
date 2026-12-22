@@ -1325,6 +1325,12 @@ the factors are reproducible everywhere; ratios that terminate stay exact, and A
 112:1 carries a relative error of ~1×10⁻²⁸. Display rounding is duk's job
 (`duk.format_utils`), which never renders a non-zero price as zero.
 
+**A cash dividend's factor** is (P0 − D) / P0 on every price before its ex-date, P0
+the raw close before the ex-date (`fafnir.ingest.adjustments`). The adjusted
+ex-date return is therefore P1 / (P0 − D) − 1, not CRSP's (P1 + D) / P0 − 1; the two
+agree when the price falls by the dividend. fafnir keeps this convention (#490):
+[`mart.fn_total_return_panel`](#the-bulk-panel-reads-views-and-function) says when the two differ.
+
 ### `mart.v_daily_price_raw` — unadjusted OHLCV (VIEW)
 **Grain:** `(security_id, trade_date)`. **Source:** `core.daily_price`.
 **Adjustment status:** **RAW — as traded**; a split shows as a real jump.
@@ -2107,6 +2113,13 @@ the stored `NUMERIC`.
   split, a cash dividend or a spin factor between the two bars is in the ratio of
   their factors, so the return is total; a later action multiplies both by the same
   factor and does not move it.
+- **The dividend convention** is fafnir's, not CRSP's (owner, 2026-12-22, #490). The
+  closes before an ex-date carry the factor (P0 − D) / P0, P0 the raw close before
+  it, so the ex-date's return is P1 / (P0 − D) − 1; CRSP's, a holder's, is
+  (P1 + D) / P0 − 1. They differ by D · (P1 − (P0 − D)) / (P0 · (P0 − D)): zero when
+  the price falls by exactly D, about the yield when it does not fall at all, which
+  is almost always a misdated or spurious dividend (`dividend_no_drop` flags those;
+  [operations.md](operations.md#a-dividend-the-close-does-not-fall-by)).
 - **The previous bar** is the security's last bar before the row, even across a gap,
   found by an index probe per security for the range's first bar.
   `sessions_spanned` is the NYSE sessions between the two dates (1 for consecutive
@@ -2501,6 +2514,7 @@ A check marked † had written no row by 2026-10-31.
 | `corporate_action_drift` | `ingest actions` (the calendar reconciliation) | `core.corporate_action` | `symbol` |
 | `split_duplicate_suspect` | `fafnir adjust` | `core.corporate_action` | `ex_dates` (two) |
 | `dividend_no_prior_close`, `dividend_exceeds_price`, `dividend_split_basis_suspect` | `fafnir adjust` (`ingest sharadar-actions` closes those of a dividend it removes) | `core.adjustment_factor` | `ex_date` |
+| `dividend_no_drop` | `dq run` (#490; `ingest sharadar-actions` closes the flag of a dividend it removes) | `core.corporate_action` | `ex_date` |
 | `adjustment_factor_extreme` | `fafnir adjust` | `core.adjustment_factor` | `effective_date` |
 | `adjustment_failed`† | `fafnir adjust` | `core.adjustment_factor` | none; `detail.error` is the exception |
 | `security_company_name_drift`, `security_inactive_but_trading` | `ingest securities`; the second also `ingest sharadar-universe` | `core.security` | `symbol` |

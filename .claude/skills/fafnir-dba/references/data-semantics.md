@@ -514,3 +514,33 @@ ACTIONS stay events, and nothing converts them.
 > A ratio below 1 on a spin-off's date is a reverse split, not a spin factor (#384);
 > a reverse split and a spin-off on one date are two rows, a share split and a spin
 > factor (0070, #392).
+
+## 28. The adjusted ex-date return is fafnir's convention, not CRSP's
+
+`fafnir adjust` multiplies every close before an ex-date by (P0 − D) / P0, P0 the raw
+close before it (`ingest/adjustments.py`; on the post-split basis when a split shares
+the date, §19). So the ex-date's adjusted return, `mart.fn_total_return_panel`'s
+`total_return` and duk's `panel prices`, is **P1 / (P0 − D) − 1**. CRSP's, a holder's,
+is **(P1 + D) / P0 − 1**. They differ by
+
+    D · (P1 − (P0 − D)) / (P0 · (P0 − D))
+
+which is zero when the price falls by exactly D. On correct data the two agree to
+second order. They part when the price does not move as the dividend says, and then
+fafnir's is the larger by about the yield. The owner kept fafnir's convention on
+2026-12-22 (#490): switching would rewrite every stored adjusted price, and the gap
+is a signal. A dividend whose ex-date close does not fall is almost always misdated
+or spurious. QUIP's $7.00 special of 1999-05-11 reads +13.1% here and +8.4% under
+CRSP's. The 1999 phantom distributions (JEF, NRT, APT, ONIT, SHEN) were found by
+these returns.
+
+`dividend_no_drop` (`dq run`) flags the dividends where the price did not fall by at
+least half the dividend net of SPY's move that session, when the dividend is at least
+3% of the price and six times the stock's own daily noise (operations.md, "A dividend
+the close does not fall by"; the playbook says how to work one).
+
+> **Wrong answer:** reading a large ex-date `total_return` as the holder's, or
+> "fixing" it by switching to (P1 + D) / P0. A phantom gain of about the yield on an
+> ex-date is a dividend to redate or delete, not a convention to change. When a
+> distribution is real and large, the holder's return is (P1 + D) / P0 − 1: compute
+> it from the raw closes and the dividend, and say so.

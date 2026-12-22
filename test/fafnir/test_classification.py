@@ -1164,6 +1164,7 @@ def test_the_classification_checks_find_what_they_say_and_recheck_closes_them(db
         + len(checks.INDICATOR_CHECKS)
         + len(checks.REGIME_CHECKS)
         + len(checks.FORECAST_CHECKS)
+        + len(checks.ACTION_CHECKS)
     )
     n = len(checks.CLASSIFICATION_CHECKS)
     assert list(out)[-n - tail : -tail] == list(checks.CLASSIFICATION_CHECKS)

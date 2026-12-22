@@ -637,8 +637,12 @@ def test_run_all_runs_the_indicator_checks_last_and_only_when_asked(indicator_db
     assert all(off[k] == 0 for k in checks.INDICATOR_CHECKS)
     out = checks.run_all(indicator_db, today=D("2024-02-10"))
     # The regime check's key follows them (0065, EI-14), then the forecast
-    # checks' (0059, VM-A10).
+    # checks' (0059, VM-A10), then the corporate-action check's (#490).
     n = len(checks.INDICATOR_CHECKS)
-    r = len(checks.REGIME_CHECKS) + len(checks.FORECAST_CHECKS)
+    r = (
+        len(checks.REGIME_CHECKS)
+        + len(checks.FORECAST_CHECKS)
+        + len(checks.ACTION_CHECKS)
+    )
     assert list(out)[-n - r : -r] == list(checks.INDICATOR_CHECKS)
     assert out["indicator_out_of_range"] == 1

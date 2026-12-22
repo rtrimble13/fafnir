@@ -69,6 +69,7 @@ and they are not interchangeable:
 | `forecast_run_gap`, `forecast_pending_age`, `forecast_pending_resolvable` | as above | `dq.checks` (`repo.write_forecast_flags` for the last) | every run while the condition holds | yes | yes |
 | `forecast_dorq_*` (`forecast_dorq_bad_print`, `forecast_dorq_out_of_bounds`, `forecast_dorq_non_positive`, `forecast_dorq_scale_shift`, …) | the forecast nightly's `fafnir forecast dq` (dorq on the production models' daily volatility series; `[forecast] dorq_enabled`) | `dorq.ingest` (the open/accepted guards) | a later night that reports it again, from the watermark less five sessions | yes | **no**: `dq resolve` once the corrected run is loaded. Never drawn by the dorq efficacy study or the labels (ADR 0042 §5) |
 | `dividend_no_prior_close`, `dividend_exceeds_price`, `dividend_split_basis_suspect`, `adjustment_factor_extreme`, `adjustment_failed` | `adjust` | `add_dq_flag_once` | the next `adjust` of that security | yes | `dividend_no_prior_close` only |
+| `dividend_no_drop` | nightly `dq run` (#490) | `dq.checks` | the next `dq run`, if the dividend is still at that ex-date and the close still does not fall by it | yes | yes |
 | `price_scale_collapse` | price loader | `add_dq_flag_once` | a re-read of that bar | yes | no |
 | `price_restatement_conflict` | nightly price load (not `--from`) | `add_dq_flag_once` | a nightly re-read of that date while the vendor still restates it beyond the guard. An explicit `ingest prices --from` re-fetch of the date **resolves it itself** | yes | no |
 | `price_split_scale_mismatch` | price loader | `add_dq_flag` (**no dedupe**: a quarantine) | every re-read of that bar | **no** | no |
@@ -874,6 +875,52 @@ the evidence: once the row is gone or restated, nothing writes the flag again.
 `ingest sharadar-actions --prune-outside-span` closes it with the dividend it
 removes. **Accept** only a real distribution whose open is moved by something
 else, named in the note.
+
+---
+
+## `dividend_no_drop` — a cash dividend the ex-date close does not fall by
+
+Warn, once per dividend, keyed `{"ex_date": ...}` on `core.corporate_action`. Written
+by `dq run` (#490). The adjusted series values a dividend at (P0 − D)/P0, so a
+dividend the close never went ex on shows as a gain of about the yield on its
+ex-date: fafnir's P1/(P0 − D) − 1 against a holder's (P1 + D)/P0 − 1
+(data-semantics.md §28). Flagged when the close fell by less than half the dividend
+net of SPY's move, and the dividend is at least 3% of the price and at least six
+times the stock's own daily noise. Funds and ETFs are never flagged: their
+distributions are FMP's NAV question (#381, `source probe-fund`). The rule and its
+tuning are in operations.md, "A dividend the close does not fall by".
+
+`detail`: `corporate_action_id`, `dividend`, `currency`, `source`, `prior_date` and
+`prior_close` (raw), `ex_close_date` and `ex_close`, `market_move` (NULL: no market
+bar on one of the dates, read as 0), `expected_close` (P0·(1 + m) − D), `drop_share`
+(1 = fell by the dividend, 0 = did not fall), `yield`, `noise` and `noise_returns`,
+and `split_price_factor` when a split shares the date.
+
+**Diagnose.** The 1999 classification (2026-12-21) is the worked set. Read the
+closes around the ex-date (`price_history`, raw, about 20 sessions each side) and
+the security's other dividends (`actions list --symbol <SYM> --type dividend`):
+
+| What the tape and the action history show | Means | Disposition |
+|---|---|---|
+| The close falls by about D one or two sessions before or after (QUIP 1999-05-11, FAJ 06-28) | misdated | `actions redate <id> --ex-date <the drop's session>`, after the filing confirms the date |
+| The same amount is on file at another date where the close falls (JEF: Sharadar's 12.00 on 05-12, FMP's on 05-24) | a duplicate | `actions delete <id>` (the one with no drop) |
+| An amount out of line with the security's other dividends, no drop anywhere (NRT's 2.10 twice a year beside 0.25-0.42 quarterly; SHEN about 12×; an ADR's amount in the home currency) | spurious, or the wrong scale or currency | the filing first: `actions delete`, or a restated amount (`actions delete`, then `actions add`) |
+| The prices are not on the traded scale (off the tick grid, several times below the company's real price; FMP history with a merger or spin folded in: ROK, ARGO) | a price defect: the dividend may be right | repair the prices first (`vendor correct`, `prices rescale`); the flag then goes or stays on its own |
+| A real distribution the filing confirms, and the price did not fall (a partnership returning capital: AIJ, AIK) | a market fact | **accept**, citing the filing and the closes |
+| A split row on the same date the check did not offset (a spin factor of the wrong size) | the split row | fix the split (`actions kind`, or restate it), then recheck |
+
+A real special that did fall but closed up on news the same day is the false
+positive to expect: the next sessions hold the lower level, and an 8-K or the
+company's release explains the day. Accept it, naming both.
+
+**Never** change the convention to make one go away (data-semantics.md §28).
+
+**Close with:** `actions redate` or `actions delete` (each recomputes the factors in
+its transaction), then `dq recheck --check dividend_no_drop`, which closes the flag
+of a dividend no longer at that ex-date, or one whose close now falls by it. A
+resolve without a repair is written again by the next `dq run`. `dq accept` with the
+evidence is the only close for a real distribution. `ingest sharadar-actions
+--prune-outside-span` closes the flag of a dividend it removes.
 
 ---
 
