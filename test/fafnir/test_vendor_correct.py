@@ -701,3 +701,24 @@ def test_the_report_on_stdout_moves_the_summary_to_stderr(db, tmp_path, monkeypa
         ["--config", str(rc), "vendor", "correct", "--split-bearing", "--report", "-"],
     )
     assert out.exit_code != 0 and "plain comparison" in out.output
+
+
+@integration
+def test_security_id_names_a_row_its_ticker_no_longer_reaches(
+    db, tmp_path, monkeypatch
+):
+    sid = _setup(db, tmp_path)
+    monkeypatch.setenv("FAFNIR_DSN", db.dsn)
+    rc = tmp_path / "fafnirrc"
+    rc.write_text(f'[sharadar]\nbulk_dir = "{tmp_path}"\n')
+    args = ["--config", str(rc), "vendor", "correct", "--dry-run"]
+    out = CliRunner().invoke(cli.main, [*args, "--security-id", str(sid)])
+    assert out.exit_code == 0, out.output
+    assert "1 linked securities" in out.output
+    # the same row named twice, by ticker and by id, is compared once
+    out = CliRunner().invoke(
+        cli.main, [*args, "--symbols", "ZZK", "--security-id", str(sid)]
+    )
+    assert out.exit_code == 0 and "1 linked securities" in out.output
+    out = CliRunner().invoke(cli.main, [*args, "--security-id", "987654321"])
+    assert out.exit_code != 0 and "No security for: security 987654321" in out.output
