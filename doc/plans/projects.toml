@@ -107,6 +107,18 @@ milestone = '^LP-'
 labels = []
 title = '^\[?LP-\d+'
 
+[[project]]
+key = "sops"
+name = "RIA standard operating procedures"
+state = "active"
+roadmap = "rtrimble13/alpha-tango:docs/sop/roadmap.md"
+repo_roadmaps = []
+repos = ["alpha-tango", "beans", "portable", "fafnir"]
+[project.infer]
+milestone = '^SOP-'
+labels = []
+title = '(^\[?SOP-\d+|\bSOPs?\b|standard operating procedure)'
+
 # The repositories, and how Stand-to reads the version deployed on the host.
 # `host_version` is the command the agent runs; the first X.Y.Z in its output is
 # the version. Repositories without one are not deployed to the host.
