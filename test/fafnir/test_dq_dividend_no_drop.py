@@ -312,6 +312,51 @@ def test_a_flat_series_is_judged_from_the_floor(db):
     assert _run(db) == 1
 
 
+def _carried(db, sid, closes):
+    """Zero-volume bars: a vendor's carry of the last trade's close."""
+    repo.upsert_daily_prices(
+        db,
+        [
+            {
+                "security_id": sid,
+                "trade_date": d,
+                "open": c,
+                "high": c,
+                "low": c,
+                "close": c,
+                "volume": 0,
+            }
+            for d, c in closes.items()
+        ],
+    )
+
+
+def test_a_carried_ex_close_is_read_from_the_next_traded_bar(db):
+    # The ex-date bar is a zero-volume carry of the prior close; the first trade
+    # after it shows the whole $5.00 drop. Judged on that trade: not flagged.
+    sid = _mk(db, "CARRY")
+    _bars(db, sid, _history(20.0, 0.001, after=(20.0, 15.0, 15.1)))
+    _carried(db, sid, {EX: 20.0})
+    _dividend(db, sid, EX, 5.00)
+    assert _run(db) == 0
+    # Without the trade (the next bar carried too) the stale close would be read;
+    # with it traded and no drop, it is flagged on the traded bar's date.
+    _bars(db, sid, {DAYS[31]: 20.0})
+    assert _run(db) == 1
+    (flag,) = _flags(db, sid)
+    assert flag["detail"]["ex_close_date"] == DAYS[31].isoformat()
+
+
+def test_no_traded_bar_near_the_ex_date_is_not_judged(db):
+    # Every bar in the window after the ex-date is a carry: nothing traded, so
+    # nothing can say whether the dividend went ex.
+    sid = _mk(db, "HALTED")
+    _bars(db, sid, _history(20.0, 0.001))
+    _carried(db, sid, {d: 20.0 for d in DAYS[30:40]})
+    _dividend(db, sid, EX, 5.00)
+    assert _run(db) == 0
+
+
 def test_a_split_on_the_ex_date_is_part_of_the_expected_close(db):
     # WTS's shape (1999-10-19, the CIRCOR spin): a dividend of 38.8% of the price
     # and a split row on the same date whose price factor offsets it, so the close

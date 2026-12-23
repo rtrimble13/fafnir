@@ -3586,7 +3586,12 @@ def detect_dividend_no_drop() -> str:
     it as well (the factor values the dividend without it, so the yield here is a
     little larger on such a date). The close the dividend predicts is
     P0 x (1 + m) - D, m the market's raw close-to-close return over the same two
-    dates, and the drop share is (P0 x (1 + m) - P1) / D. Funds and ETFs are skipped:
+    dates, and the drop share is (P0 x (1 + m) - P1) / D. P1 is the first close on
+    or after the ex-date that traded: a zero-volume bar carries the last trade's
+    close, which cannot show a drop, so the next traded bar within
+    :data:`DIVIDEND_DROP_WITHIN_DAYS` is read instead, and with none the dividend is
+    not judged. A flat series that does trade is still judged from the floor.
+    Funds and ETFs are skipped:
     their NAV distributions are another question (ADR 0006, ``source probe-fund``).
 
     Takes one parameter, the market's security_id (:func:`market_security_id`);
@@ -3651,6 +3656,10 @@ def detect_dividend_no_drop() -> str:
                      WHERE p.security_id = z.security_id
                        AND p.trade_date >= z.ex_date
                        AND p.trade_date <= z.ex_date + {DIVIDEND_DROP_WITHIN_DAYS}
+                       -- A zero-volume bar's close is a carry, not a trade: the
+                       -- ex-date close is the first traded one (an unknown volume
+                       -- counts as traded).
+                       AND coalesce(p.volume, 1) > 0
                      ORDER BY p.trade_date
                      LIMIT 1) a
               LEFT JOIN mkt m0 ON m0.trade_date = z.prior_date

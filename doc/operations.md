@@ -1359,7 +1359,10 @@ two part. For each dividend of a security that is not a fund or an ETF:
 
 - P0 is the last raw close within 10 days before the ex-date, times the den/num of
   any split rows on the ex-date. P1 is the first close on or within 10 days after
-  it. m is the market's raw return over the same two dates, from `[dq] dorq_market`
+  it that traded: a zero-volume bar is the vendor carrying the last trade's close,
+  which cannot show a drop, so it is passed over, and a dividend with no traded bar
+  in those 10 days is not judged (#496; on the first night 93 of the 770 flags read
+  such a carry). m is the market's raw return over the same two dates, from `[dq] dorq_market`
   (SPY, the reference dorq uses; 0 before SPY's first bar, or with none).
 - The **drop share** is (P0 · (1 + m) − P1) / D: 1 when the close fell by the
   dividend net of the market, 0 when it did not fall at all.
