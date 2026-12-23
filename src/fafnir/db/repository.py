@@ -7552,6 +7552,7 @@ def revoke_flag_labels(
 def flags_for_labels(db: Database, flag_ids: Sequence[int]) -> list[dict]:
     """What a label stated with a flag's closure needs: its security, the date it
     is about (and a dorq report's end date), its check and dorq code. A flag on a
+    corporate action is about its ex-date. A flag on a
     statement (DR-0913) is about its fiscal date, and carries its statement, period
     type, version and item."""
     if not flag_ids:
@@ -7560,6 +7561,11 @@ def flags_for_labels(db: Database, flag_ids: Sequence[int]) -> list[dict]:
         f"""
         SELECT f.dq_flag_id, f.security_id, f.check_name, f.table_name,
                COALESCE({_FLAG_DATE_SQL},
+                        -- A corporate-action flag (dividend_no_drop, ...) is about
+                        -- its ex-date.
+                        CASE WHEN f.record_key->>'ex_date'
+                                  ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$'
+                             THEN (f.record_key->>'ex_date')::date END,
                         CASE WHEN f.record_key->>'fiscal_date'
                                   ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$'
                              THEN (f.record_key->>'fiscal_date')::date END) AS d,

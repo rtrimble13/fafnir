@@ -977,7 +977,8 @@ statement, period, version and item.
 
 Another kind is free text and needs `--class`. `dq accept|resolve --label CLASS
 [--kind K] [--expect X] [--codes X]` states one per closed flag, on its security and
-date, in the same transaction as the closure; a dorq flag's own code is the default.
+date (a corporate-action flag's ex-date, such as `dividend_no_drop`'s), in the same
+transaction as the closure; a dorq flag's own code is the default.
 `dq reopen` revokes it. `import` reads dorq's JSONL; its dry run counts by class and
 kind, and a series that is not a security refuses the file. In the export a stated
 label wins over a derived one on the same security, overlapping dates and class. An
