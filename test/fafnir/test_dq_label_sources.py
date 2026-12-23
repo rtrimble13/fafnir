@@ -495,6 +495,45 @@ def test_a_resolve_with_a_label_on_a_dorq_flag_takes_its_code(
     assert not db.fetchval("SELECT bool_or(verified) FROM ops.dq_label")
 
 
+def test_an_accept_with_a_label_on_a_dividend_flag_is_placed_on_its_ex_date(
+    db, tmp_path, monkeypatch
+):
+    # Corporate-action flags are keyed by ex_date, not trade_date: on 2026-12-23
+    # 69 dividend_no_drop accepts stated 0 labels ("could not be placed").
+    days = _days(db, 10)
+    sid = _mk(db, "LSDND")
+    _bars(db, sid, days)
+    fid = _flag(
+        db,
+        sid,
+        "dividend_no_drop",
+        {"ex_date": days[4].isoformat()},
+        {"dividend": 0.5},
+    )
+    rc = _rc(db, tmp_path, monkeypatch)
+    out = _cli(
+        rc,
+        "dq",
+        "accept",
+        str(fid),
+        "--per-flag",
+        "--label",
+        "market_fact",
+        "--kind",
+        "distribution",
+        "-m",
+        "Yahoo has the dividend on the same ex-date",
+        "--yes",
+    )
+    assert out.exit_code == 0, out.output
+    assert "could not be placed" not in out.output
+    rows = db.fetchall("SELECT security_id, first_date, last_date FROM ops.dq_label")
+    assert len(rows) == 2
+    assert {(r["security_id"], r["first_date"], r["last_date"]) for r in rows} == {
+        (sid, days[4], days[4])
+    }
+
+
 # ---------------------------------------------------------------------------
 # L6: ops.dq_label and `fafnir dq label`
 # ---------------------------------------------------------------------------
