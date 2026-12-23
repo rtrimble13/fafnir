@@ -7300,6 +7300,14 @@ def vendor_link_reject(ctx, symbol, security_id, vendor_key, note, by, dry_run):
 @vendor.command("correct")
 @click.option("--symbols", help="Comma-separated tickers: only these securities.")
 @click.option(
+    "--security-id",
+    "security_ids",
+    type=int,
+    multiple=True,
+    help="Only this security, by id. Repeatable; adds to --symbols. For a ticker "
+    "two securities share, which --symbols resolves to today's holder.",
+)
+@click.option(
     "--dry-run",
     is_flag=True,
     help="Compare and print the report; write nothing. Counts only: safe to post.",
@@ -7331,7 +7339,9 @@ def vendor_link_reject(ctx, symbol, security_id, vendor_key, note, by, dry_run):
     "goes to stderr). Not with --split-bearing.",
 )
 @click.pass_context
-def vendor_correct(ctx, symbols, dry_run, volume, split_bearing, no_adjust, report):
+def vendor_correct(
+    ctx, symbols, security_ids, dry_run, volume, split_bearing, no_adjust, report
+):
     """Replace the FMP bars that disagree with Sharadar's, audited (#75).
 
     \b
@@ -7345,7 +7355,8 @@ def vendor_correct(ctx, symbols, dry_run, volume, split_bearing, no_adjust, repo
     FMP supplied with Sharadar's, recovered raw as `ingest sharadar-prices` does, on
     the dates both hold from the link's start. Since the cutover fed every linked
     security, that is the whole linked universe: name the securities with --symbols
-    and read the dry run first. A bar whose close differs by more than
+    (or --security-id, for a ticker two securities share) and read the dry run
+    first. A bar whose close differs by more than
     max($0.01, 1 bp), or whose open, high or low differs by more than that and the
     recovery's rounding, is replaced through the correction path: the FMP row is
     kept in ops.vendor_correction. Operator-edited bars are never corrected. Volume
@@ -7397,13 +7408,21 @@ def vendor_correct(ctx, symbols, dry_run, volume, split_bearing, no_adjust, repo
                 else stack.enter_context(open(report, "w", encoding="utf-8"))
             )
         ids = None
-        if symbols:
+        if symbols or security_ids:
             ids, missing = [], []
-            for sym in _split_symbols(symbols):
+            for sym in _split_symbols(symbols or ""):
                 sid = repo.resolve_security_id(database, sym)
                 (ids.append(sid) if sid is not None else missing.append(sym))
+            for sid in security_ids:
+                if database.fetchone(
+                    "SELECT 1 FROM core.security WHERE security_id = %s", (sid,)
+                ):
+                    ids.append(sid)
+                else:
+                    missing.append(f"security {sid}")
             if missing:
                 raise click.ClickException(f"No security for: {', '.join(missing)}")
+            ids = list(dict.fromkeys(ids))
         try:
             result = vc.correct(
                 database,
