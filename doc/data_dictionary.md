@@ -97,6 +97,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`ops.load_watermark`](#opsload_watermark--incremental-marks-grain-source-endpoint-security_id) | table | `(source, endpoint, security_id)` | the loaders, dorq | 128k |
 | [`ops.operator_override`](#opsoperator_override--operator-corrections-grain-override_id) | table | `override_id` | `actions`, `prices`, `security split-history` | 343k |
 | [`ops.split_kind_change`](#opssplit_kind_change--split-kinds-changed-grain-change_id) | table | `change_id` | `actions kind\|mark-spins` | — |
+| [`ops.security_cik_change`](#opssecurity_cik_change--master-ciks-a-person-set-grain-change_id) | table | `change_id` | `security set-cik` | — |
 | [`ops.vendor_correction`](#opsvendor_correction--rows-one-vendor-replaced-grain-correction_id) | table | `correction_id` | `vendor correct` | 704k |
 | [`ops.dq_label`](#opsdq_label--labels-a-person-stated-grain-label_id) | table | `label_id` | `dq label`, `dq accept\|resolve --label` | 129 |
 | [`ops.api_key`](#opsapi_key--keys-of-the-http-api-grain-key_id) | table | `key_id` | `fafnir api key create\|revoke` | — |
@@ -177,7 +178,7 @@ fields on enrichment.
 | `industry_id` | INT → ref.industry | Set during profile enrichment. |
 | `currency` | TEXT | Default `USD`. |
 | `country` | TEXT | |
-| `cik` / `isin` / `cusip` | TEXT | External identifiers (nullable). Populated from the vendor profile, so a security never profiled carries none. A lookup key for `duk ph cik:51143` / `duk ls cusip:459200101`, matched on a normalised form (zero-padding, case and grouping ignored) and indexed as such by migration 0023. Not unique: one CIK covers every share class of an issuer. **`cik` and `company_name` keep the values the security was minted with**: for an FMP-minted security Sharadar now feeds, FMP's, which can name another registrant (355 on 2026-12-06; XTER's master CIK is Karman Line Acquisition Corp.'s). The CIK fafnir reads is the Sharadar row's, else this one (`repository.security_identities`, #319): classification, the audit worksheet and the statement sample use it, and `security_cik_conflict` flags where the two differ. |
+| `cik` / `isin` / `cusip` | TEXT | External identifiers (nullable). Populated from the vendor profile, so a security never profiled carries none. A lookup key for `duk ph cik:51143` / `duk ls cusip:459200101`, matched on a normalised form (zero-padding, case and grouping ignored) and indexed as such by migration 0023. Not unique: one CIK covers every share class of an issuer. **`cik` and `company_name` keep the values the security was minted with**: for an FMP-minted security Sharadar now feeds, FMP's, which can name another registrant (355 on 2026-12-06; XTER's master CIK is Karman Line Acquisition Corp.'s). The CIK fafnir reads is the Sharadar row's, else this one (`repository.security_identities`, #319): classification, the audit worksheet and the statement sample use it, and `security_cik_conflict` flags where the two differ. A person corrects it with `fafnir security set-cik` (0073), recorded in `ops.security_cik_change`; the security-master load and a cross-vendor merge then keep it. |
 | `is_actively_trading` | BOOLEAN NOT NULL | Default TRUE. False for delisted/inactive. The vendor's view, copied by the nightly load: it is not evidence that a listed security stopped trading (FMP called ET inactive the week it moved to TXSE), so the nightly universes also poll a listed row with a bar in the last 30 days (ADR 0014). |
 | `is_etf` / `is_fund` | BOOLEAN NOT NULL | The vendor's flags (default FALSE), independent of `asset_type`. **Every fund is stored `asset_type = 'equity'` with `is_fund = true`** (5,657 rows on 2026-10-31; none carries `asset_type = 'fund'`). The price loader treats a security as NAV-priced when `asset_type = 'fund'`, or `is_fund` and `asset_type <> 'etf'` (`daily_price._is_nav_priced`). It then reads a bar with no volume as a NAV strike: a closed-end fund with real volume is still a session. |
 | `ipo_date` | DATE | |
@@ -2664,6 +2665,25 @@ mark-spins`, in the transaction that changes the row; a row added as a spin fact
 | `note`, `created_by`, `created_at` | TEXT, TEXT, TIMESTAMPTZ | Not blank. |
 
 Indexed on `(security_id, ex_date)`.
+
+### `ops.security_cik_change` — master CIKs a person set. **Grain:** `change_id`.
+Every `core.security.cik` set by `fafnir security set-cik` (migration 0073), with the
+CIK it replaced, written in the transaction that changes the security. A row here
+is also a hold: the FMP security-master upsert and a cross-vendor merge's identity
+adoption (`repository.adopt_identity`) leave that security's CIK as set, where they
+otherwise write the vendor's over it. Made for a ticker another registrant took
+later, which leaves the old row with the new holder's CIK (old Healthcare Realty,
+13189: EDGAR CIK 899749, stored as today's HR's 1360604).
+
+| Column | Type | Notes |
+|---|---|---|
+| `change_id` | BIGINT IDENTITY PK | |
+| `security_id` | BIGINT | No FK, as `split_kind_change`: a merge is not blocked, and the record stays. |
+| `old_cik`, `new_cik` | TEXT, TEXT CHECK | As stored before; ten digits, zero-padded. Never equal. |
+| `ingestion_run_id` | BIGINT | The `security-set-cik` run (source `operator`). |
+| `note`, `created_by`, `created_at` | TEXT, TEXT, TIMESTAMPTZ | Not blank. The note is the evidence (the filing that names the registrant). |
+
+Indexed on `(security_id, change_id)`.
 
 ### `ops.vendor_correction` — rows one vendor replaced. **Grain:** `correction_id`.
 Every `core.daily_price` / `core.corporate_action` row a higher-ranked vendor
