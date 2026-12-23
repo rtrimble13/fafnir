@@ -169,6 +169,11 @@ def test_a_project_label_wins_over_every_guess(reg):
             ["portable"],
         ),
         ("portable", _issue(10, "core: something"), ["portable"]),
+        (
+            "beans",
+            _issue(11, "x", milestone="SOP-1 · Economic balance sheet"),
+            ["sops"],
+        ),
     ],
 )
 def test_the_inference_rules_find_the_project(reg, repo, raw, expected):
