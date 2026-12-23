@@ -105,6 +105,14 @@ _VENUE_OVERRIDE_HELD = (
     " OR EXCLUDED.exchange_code = core.security.venue_override_left))"
 )
 
+#: A CIK a person set (``fafnir security set-cik``, ops.security_cik_change, 0073):
+#: the FMP security-master upsert and a cross-vendor merge's identity adoption keep
+#: it rather than write the vendor's over it.
+_CIK_OPERATOR_HELD = (
+    "EXISTS (SELECT 1 FROM ops.security_cik_change h"
+    " WHERE h.security_id = core.security.security_id)"
+)
+
 
 def upsert_security(
     db: Database,
@@ -204,12 +212,16 @@ def upsert_security(
             beta                = COALESCE(EXCLUDED.beta, core.security.beta),
             ipo_date            = COALESCE(EXCLUDED.ipo_date, core.security.ipo_date),
             delisted_date       = EXCLUDED.delisted_date,
-            cik                 = COALESCE(EXCLUDED.cik, core.security.cik),
+            -- Held where a person set it (security set-cik, 0073).
+            cik                 = CASE WHEN {cik_held}
+                                       THEN core.security.cik
+                                       ELSE COALESCE(EXCLUDED.cik, core.security.cik)
+                                  END,
             isin                = COALESCE(EXCLUDED.isin, core.security.isin),
             cusip               = COALESCE(EXCLUDED.cusip, core.security.cusip),
             updated_at          = now()
         RETURNING security_id
-        """.format(held=_VENUE_OVERRIDE_HELD),
+        """.format(held=_VENUE_OVERRIDE_HELD, cik_held=_CIK_OPERATOR_HELD),
         (
             primary_symbol,
             company_name,
@@ -1321,7 +1333,8 @@ def adopt_identity(
     instrument as it trades today (a reverse split or redomicile issues a new
     CUSIP). The CIK too: the merge's guard lets one differ only where the vendor's
     master gives the fed key the victim's, a new registrant the vendor carries as
-    one security. Returns the row as it was."""
+    one security. A CIK a person set (``security set-cik``) is kept. Returns the row
+    as it was."""
     before = db.fetchone(
         "SELECT company_name, cusip, isin, cik FROM core.security "
         "WHERE security_id = %s",
@@ -1333,10 +1346,10 @@ def adopt_identity(
            SET company_name = COALESCE(%s, company_name),
                cusip = COALESCE(%s, cusip),
                isin = COALESCE(%s, isin),
-               cik = COALESCE(%s, cik),
+               cik = CASE WHEN {cik_held} THEN cik ELSE COALESCE(%s, cik) END,
                updated_at = now()
          WHERE security_id = %s
-        """,
+        """.format(cik_held=_CIK_OPERATOR_HELD),
         (company_name, cusip, isin, cik, security_id),
     )
     return before
@@ -3818,6 +3831,80 @@ def split_kind_changes(
           {where}
          ORDER BY change_id DESC
           {lim}
+        """,
+        [security_id] if security_id is not None else [],
+    )
+
+
+def normalize_cik(value: str) -> str:
+    """A CIK as core.security stores it: ten digits, zero-padded. Raises
+    :class:`OverrideRefused` on anything that is not one to ten digits (a leading
+    ``CIK`` and grouping spaces are allowed)."""
+    raw = (value or "").strip().upper().removeprefix("CIK").replace(" ", "")
+    if not raw.isdigit() or not 1 <= len(raw) <= 10 or int(raw) == 0:
+        raise OverrideRefused(f"Not a CIK: {value!r} (one to ten digits).")
+    return raw.zfill(10)
+
+
+def set_security_cik(
+    db: Database,
+    security_id: int,
+    cik: str,
+    *,
+    note: str,
+    created_by: str,
+    ingestion_run_id: Optional[int] = None,
+) -> Optional[int]:
+    """Set a security's master CIK and record it in ``ops.security_cik_change``
+    (0073). Returns the change id, or None when the security already has that CIK
+    (nothing changes, nothing is recorded).
+
+    The record is also the hold: from then on the FMP security-master load and a
+    cross-vendor merge keep this CIK (``_CIK_OPERATOR_HELD``). Only the CIK changes;
+    the name, CUSIP and ISIN stay as the vendor left them.
+    """
+    cik = normalize_cik(cik)
+    if not (note or "").strip():
+        raise OverrideRefused("A CIK change needs a note: it is the record.")
+    if not (created_by or "").strip():
+        raise OverrideRefused("A CIK change needs --by.")
+    row = db.fetchone(
+        "SELECT cik FROM core.security WHERE security_id = %s FOR UPDATE",
+        (security_id,),
+    )
+    if row is None:
+        raise OverrideRefused(f"No security {security_id}.")
+    if row["cik"] is not None and row["cik"].strip().lstrip("0") == cik.lstrip("0"):
+        return None
+    db.execute(
+        "UPDATE core.security SET cik = %s, updated_at = now() WHERE security_id = %s",
+        (cik, security_id),
+    )
+    return int(
+        db.fetchval(
+            """
+            INSERT INTO ops.security_cik_change
+                (security_id, old_cik, new_cik, ingestion_run_id, note, created_by)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING change_id
+            """,
+            (security_id, row["cik"], cik, ingestion_run_id, note, created_by),
+        )
+    )
+
+
+def security_cik_changes(
+    db: Database, *, security_id: Optional[int] = None
+) -> list[dict]:
+    """The record of CIKs a person set, newest first."""
+    where = "WHERE security_id = %s" if security_id is not None else ""
+    return db.fetchall(
+        f"""
+        SELECT change_id, security_id, old_cik, new_cik, ingestion_run_id, note,
+               created_by, created_at
+          FROM ops.security_cik_change
+          {where}
+         ORDER BY change_id DESC
         """,
         [security_id] if security_id is not None else [],
     )

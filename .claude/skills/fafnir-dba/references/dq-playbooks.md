@@ -2105,7 +2105,7 @@ it (`source_ref`); the filing itself is
 | `classification_flip` | `warn` | judgement on the two headers: `dq accept` with the evidence |
 | `classification_stale` | `warn` | **`dq recheck`** when a recent header lands; `dq accept` for a company that stopped filing |
 | `classification_disagrees` | `info` | **`dq recheck`** when they agree; else `dq accept`: disagreement is expected sometimes |
-| `security_cik_conflict` | `info` | **`dq recheck`** when they agree; else leave it open: it is the count of stale master CIKs (#319) |
+| `security_cik_conflict` | `info` | **`dq recheck`** when they agree (after `security set-cik` where the master's is wrong); else leave it open: it is the count of stale master CIKs (#319) |
 | `attribute_snapshot_stale` (0054) | `warn` | **`dq recheck`** once the snapshot has run again; never `dq accept`: a stopped snapshot is a defect |
 
 None is repaired by editing a row. A code is what the SEC's header gave; a wrong
@@ -2170,6 +2170,13 @@ statement sample all do, so a verifier is sent to Sharadar's registrant. The fla
 for any reader of `core.security.cik` itself (`duk ph cik:`, the MCP profile, a
 query by hand). Nothing to repair: leave it open as the count, or confirm the
 Sharadar row's registrant on EDGAR when it matters to a case.
+
+Where the master's CIK is plainly another registrant's (a ticker reused after a
+merger: old Healthcare Realty carried today's HR's), correct it with `fafnir security
+set-cik --security-id N --cik C -m "<the filing that names C>" --dry-run`, then the
+real run on a yes, then `dq recheck --check security_cik_conflict`. Confirm C on EDGAR
+first (the filer of the row's own 10-Ks), not only from the Sharadar row. The change is
+recorded in `ops.security_cik_change` and held against the security-master load.
 
 ### `classification_disagrees`
 

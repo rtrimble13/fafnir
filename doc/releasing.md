@@ -140,6 +140,14 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.82.0** adds migration `0073_security_cik_change` and `fafnir security set-cik`,
+which corrects a security's master CIK and records it; the FMP security-master load
+and a cross-vendor merge then keep it. Apply the migration after the pull, outside
+the nightly window: `sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`. It
+creates one empty table and takes no lock on an existing one, so it is quick.
+Until it is applied, `security set-cik` and the security-master load fail on the
+missing table, so migrate before the next night.
+
 **v3.80.1** fixes `security merge`, which failed at its last statement on a victim
 with a SIC classification history (a foreign-key violation, nothing committed). It
 now moves the victim's classification where the survivor has none for the scheme,

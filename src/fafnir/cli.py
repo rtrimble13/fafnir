@@ -3998,6 +3998,105 @@ def security_thaw(ctx, security_ids, unfed, thawed_by, dry_run, yes):
     )
 
 
+@security.command("set-cik")
+@click.option("--security-id", type=int, required=True, help="The security.")
+@click.option(
+    "--cik", required=True, help="Its EDGAR CIK: one to ten digits, zero-padded here."
+)
+@click.option(
+    "--note", "-m", required=True, help="The evidence (the filing that names it)."
+)
+@click.option("--by", "set_by", help="Who  [default: the OS user]")
+@click.option("--dry-run", is_flag=True, help="Show what would change; change nothing.")
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation.")
+@click.pass_context
+def security_set_cik(ctx, security_id, cik, note, set_by, dry_run, yes):
+    """Correct a security's master CIK, and keep the loaders from undoing it.
+
+    \b
+      fafnir security set-cik --security-id 13189 --cik 899749 \\
+          -m "old Healthcare Realty: 10-K 0000950144-04-001618 is CIK 899749" --dry-run
+
+    core.security.cik is what the vendor profile said; a ticker another registrant
+    took later can leave the old row with the new holder's CIK. This writes the
+    CIK and records it in ops.security_cik_change (0073), and from then on the FMP
+    security-master load and a cross-vendor merge keep it. fafnir already reads the
+    Sharadar row's CIK where one is linked (#319); this corrects the master's, which
+    `duk ph cik:`, the MCP profile and `security_cik_conflict` read. Run `dq recheck
+    --check security_cik_conflict` after it.
+    """
+    from fafnir.db import repository as repo
+    from fafnir.ingest.runlog import RunLog
+
+    cfg = ctx.obj["config"]
+    if set_by is None:
+        set_by = _os_user()
+    try:
+        new = repo.normalize_cik(cik)
+    except repo.OverrideRefused as e:
+        raise click.ClickException(str(e))
+    if not note.strip():
+        raise click.UsageError("--note must say what the CIK rests on.")
+
+    with Database(cfg.dsn) as database:
+        row = database.fetchone(
+            "SELECT primary_symbol, company_name, cik FROM core.security "
+            "WHERE security_id = %s",
+            (security_id,),
+        )
+        if row is None:
+            raise click.ClickException(f"No security {security_id}.")
+        ident = repo.security_identities(database, [security_id]).get(security_id, {})
+        click.echo(
+            f"Security {security_id} {row['primary_symbol']} "
+            f"({row['company_name']}): master CIK {row['cik'] or 'none'} -> {new}."
+        )
+        if ident.get("cik_source") == "sharadar":
+            agree = "agrees" if ident["cik"] == new else "DIFFERS"
+            click.echo(
+                f"  Its Sharadar row's CIK is {ident['cik']} "
+                f"({ident['company_name']}): {agree}."
+            )
+        held = repo.security_cik_changes(database, security_id=security_id)
+        if held:
+            h = held[0]
+            click.echo(
+                f"  Set before: {h['old_cik']} -> {h['new_cik']} by {h['created_by']} "
+                f"on {h['created_at']:%Y-%m-%d} (change {h['change_id']})."
+            )
+        if row["cik"] and row["cik"].lstrip("0") == new.lstrip("0"):
+            click.echo("Nothing to change: the security has that CIK.")
+            return
+        if dry_run:
+            click.echo("Dry run: 1 security's CIK would change. Nothing changed.")
+            return
+        if not yes:
+            click.confirm(f"Set security {security_id}'s CIK to {new}?", abort=True)
+        with RunLog(
+            database,
+            source="operator",
+            endpoint="security-set-cik",
+            params={"security_id": security_id, "cik": new, "by": set_by},
+        ) as run:
+            change_id = repo.set_security_cik(
+                database,
+                security_id,
+                new,
+                note=note,
+                created_by=set_by,
+                ingestion_run_id=run.run_id,
+            )
+            run.symbols_requested = 1
+            run_id = run.run_id
+
+    click.echo(
+        f"Set security {security_id}'s CIK to {new} as {set_by} "
+        f"(ops.security_cik_change {change_id}, ops.ingestion_run {run_id}). "
+        "Run `fafnir dq recheck --check security_cik_conflict` for the flag this "
+        "settles."
+    )
+
+
 @security.command("relist")
 @click.argument("security_id", type=int)
 @click.option(
