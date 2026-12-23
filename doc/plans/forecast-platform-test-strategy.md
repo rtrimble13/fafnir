@@ -173,7 +173,7 @@ A milestone does not close until its tests are merged and passing.
 | VM-B1 | norn, fafnir | F(h) against its closed form and simulation; positive semi-definite at every horizon; its `duk` read |
 | VM-B2 | norn, fafnir | Synthetic recovery for the specific-volatility models; x′F(h)x + s²(h) against a hand-computed case; promotion only on a passing comparison |
 | VM-B3 | norn, fafnir | Factor-implied returns from known premia and exposures; scored against Phase A's benchmarks by test 6's machinery |
-| VM-B4 | fafnir | N-PORT parsing on recorded filings; point in time by acceptance date (test 4 extended); landing to core idempotent |
+| VM-B4 | fafnir | N-PORT parsing on recorded filings; point in time by acceptance date (test 4 extended); landing to core idempotent; the fund identity map read as of a date, two funds of one trust kept apart, an unlinked ETF counted |
 | VM-B5 | norn, fafnir | Look-through refused below 95% covered weight; units carried between filings against hand-computed weights; the returns-based exposures on a simulated ETF |
 | VM-B6 | all | The golden fixture extended to Phase B; test 7 on a Phase B run |
 | VM-C1 to VM-C3 | norn | Each macro input read by vintage, added to test 4 |

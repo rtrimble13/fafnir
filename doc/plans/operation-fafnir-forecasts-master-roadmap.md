@@ -204,7 +204,7 @@ repository it binds.
 | VM-B1 | F(h): the factor covariance's horizon term structure from fu's factor returns | norn, fafnir | VM-B0 | RV1 |
 | VM-B2 | Specific-volatility models on fu's specific returns; the composed security variance; promotion over the univariate models only by beating them (QLIKE, Diebold–Mariano) | norn, fafnir | VM-B1 | RV1, RV3 |
 | VM-B3 | Factor-premia forecasts and factor-implied expected returns, scored against Phase A's benchmarks | norn, fafnir | VM-B0 | RV1, RV13 |
-| VM-B4 | SEC N-PORT holdings as a new fafnir source: landing → core, point in time by acceptance date, with its own ADR | fafnir | VM-B0 | RV2, RV17 |
+| VM-B4 | SEC N-PORT holdings as a new fafnir source: landing → core, point in time by acceptance date, with a dated map from each ETF to its SEC series and class IDs and a one-quarter trial before the full load; its own ADR | fafnir | VM-B0 | RV2, RV17 |
 | VM-B5 | ETF look-through: holdings carried as units, exposures and composed risk, refused below 95% covered weight; returns-based exposures as cross-check and pre-2019 method | norn, fafnir | VM-B2, VM-B4 | RV1, RV13 |
 | VM-B6 | Phase B backfill, review and handover | all | VM-B1 to VM-B5 | RV3, RV16 |
 | VM-C1 | Breakeven and survey inflation in the CMAs, read by vintage | norn | the macro effort | RV1 |
