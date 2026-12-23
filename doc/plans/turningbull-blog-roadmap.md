@@ -70,10 +70,9 @@ Working titles; each needs the owner's approval as a pitch.
 
 ## Open decisions
 
-- **Vendor data (FMP, Sharadar).** The owner's view (2026-12-23) is that proper
-  disclosure is enough for a blog that earns nothing. The terms as reported ask for
-  written permission. None of the first three articles needs vendor data, so this
-  does not hold them up. It has to be settled before one that does.
+- **Vendor data.** Confirm each vendor's display terms before an article shows its
+  data. None of the first three articles needs vendor data, so this does not hold
+  them up.
 - **Email service and analytics.** Both need an account in the owner's name (BLOG-2).
 
 ## Known limitations
