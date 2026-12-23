@@ -4046,6 +4046,13 @@ def security_set_cik(ctx, security_id, cik, note, set_by, dry_run, yes):
         )
         if row is None:
             raise click.ClickException(f"No security {security_id}.")
+        if not database.fetchval(
+            "SELECT to_regclass('ops.security_cik_change') IS NOT NULL"
+        ):
+            raise click.ClickException(
+                "ops.security_cik_change is missing: apply migration 0073 "
+                "(`fafnir db migrate`) first."
+            )
         ident = repo.security_identities(database, [security_id]).get(security_id, {})
         click.echo(
             f"Security {security_id} {row['primary_symbol']} "

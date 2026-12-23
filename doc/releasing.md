@@ -145,8 +145,9 @@ which corrects a security's master CIK and records it; the FMP security-master l
 and a cross-vendor merge then keep it. Apply the migration after the pull, outside
 the nightly window: `sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`. It
 creates one empty table and takes no lock on an existing one, so it is quick.
-Until it is applied, `security set-cik` and the security-master load fail on the
-missing table, so migrate before the next night.
+Until it is applied, `security set-cik` refuses and the loaders write the CIK as
+before. The permission hook (`scripts/agent_permission_hook.py`) classifies the new
+command as a write: reinstall it as [agent.md](agent.md) says.
 
 **v3.80.1** fixes `security merge`, which failed at its last statement on a victim
 with a SIC classification history (a foreign-key violation, nothing committed). It

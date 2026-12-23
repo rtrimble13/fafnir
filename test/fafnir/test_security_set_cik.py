@@ -14,6 +14,7 @@ from click.testing import CliRunner
 from fafnir import cli
 from fafnir.db import repository as repo
 
+
 def _security(db, *, symbol="HRX", cik="0001360604"):
     return repo.upsert_security(
         db, primary_symbol=symbol, company_name="Healthcare Realty", cik=cik

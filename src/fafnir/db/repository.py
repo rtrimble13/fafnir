@@ -114,6 +114,18 @@ _CIK_OPERATOR_HELD = (
 )
 
 
+def _cik_held_sql(db: Database) -> str:
+    """:data:`_CIK_OPERATOR_HELD`, or ``FALSE`` where 0073 is not applied (a deploy
+    before its migrate, a test of an older schema), so the loaders write as they
+    did. Only a table that exists is remembered, on the connection."""
+    if getattr(db, "_cik_change_table", False):
+        return _CIK_OPERATOR_HELD
+    if db.fetchval("SELECT to_regclass('ops.security_cik_change') IS NOT NULL"):
+        db._cik_change_table = True
+        return _CIK_OPERATOR_HELD
+    return "FALSE"
+
+
 def upsert_security(
     db: Database,
     *,
@@ -221,7 +233,7 @@ def upsert_security(
             cusip               = COALESCE(EXCLUDED.cusip, core.security.cusip),
             updated_at          = now()
         RETURNING security_id
-        """.format(held=_VENUE_OVERRIDE_HELD, cik_held=_CIK_OPERATOR_HELD),
+        """.format(held=_VENUE_OVERRIDE_HELD, cik_held=_cik_held_sql(db)),
         (
             primary_symbol,
             company_name,
@@ -1349,7 +1361,7 @@ def adopt_identity(
                cik = CASE WHEN {cik_held} THEN cik ELSE COALESCE(%s, cik) END,
                updated_at = now()
          WHERE security_id = %s
-        """.format(cik_held=_CIK_OPERATOR_HELD),
+        """.format(cik_held=_cik_held_sql(db)),
         (company_name, cusip, isin, cik, security_id),
     )
     return before

@@ -208,6 +208,7 @@ FAFNIR: dict[str, object] = {
     "security merge": WRITE,
     "security merge-rename": WRITE,
     "security relist": WRITE,
+    "security set-cik": WRITE,
     "security split-history": WRITE,
     "security thaw": (ROUTINE, "--unfed"),
     "security venue-transfer": WRITE,
