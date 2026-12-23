@@ -2574,6 +2574,10 @@ fails with `FMP returned no bars`. What repairs a wrong bar depends on whose it 
   sudo -u fafnir /opt/fafnir/.venv/bin/fafnir vendor correct --symbols <SYM> --dry-run
   ```
 
+  `--symbols` takes today's holder of a ticker. For a delisted row whose ticker was
+  reused, name it with `--security-id <ID>` instead, and check the dry run's
+  `linked securities` count is the row you meant.
+
   It is not a one-bar re-fetch. It compares every FMP bar from `valid_from` on,
   replaces each that differs by more than max($0.01, 1 bp), and keeps FMP's volume
   unless `--volume sharadar`. Read `differ` against the bars you meant, then propose

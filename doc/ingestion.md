@@ -999,8 +999,14 @@ within 1% and 5%). Counts only: safe to post.
 fafnir vendor correct --dry-run          # the report; post it on #75
 fafnir vendor correct                    # after the volume decision
 fafnir vendor correct --symbols ADS --volume sharadar --dry-run   # one held-back security
+fafnir vendor correct --security-id 13189 --dry-run   # a row whose ticker was reused
 fafnir vendor corrections list --limit 20
 ```
+
+`--symbols` resolves each ticker to the security holding it today. A delisted row
+whose ticker was later reused (old Healthcare Realty, 13189, after HTA took HR in
+2022) is out of its reach; name it with `--security-id`, repeatable and added to
+`--symbols`. An unknown id is refused, and a row named both ways is compared once.
 
 **The ratio report** (`--report FILE`, `-` for stdout with the summary on stderr)
 says what kind of difference the counts are. The counts above cannot tell FMP's
