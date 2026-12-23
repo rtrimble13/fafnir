@@ -174,6 +174,8 @@ def test_a_project_label_wins_over_every_guess(reg):
             _issue(11, "x", milestone="SOP-1 · Economic balance sheet"),
             ["sops"],
         ),
+        ("fafnir", _issue(12, "x", milestone="BLOG-1 · Foundation"), ["blog"]),
+        ("tb-drafts", _issue(13, "Pitch: an article"), ["blog"]),
     ],
 )
 def test_the_inference_rules_find_the_project(reg, repo, raw, expected):

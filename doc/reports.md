@@ -31,7 +31,8 @@ labelled. All three reports read it, so they agree on what a project is. A new
 piece of work enters the reports when its project is added there, in a pull
 request. A project that pauses or finishes changes its `state`.
 
-**The host reads GitHub without a token.** Every repository here is public, so
+**The host reads GitHub without a token.** Every repository here is public (except
+`tb-drafts` if the owner makes it private, which the host then cannot see), so
 Stand-to reads issues, releases and roadmaps over plain HTTPS, about twenty
 requests a run against the sixty an hour GitHub allows without one. The host gets no
 GitHub credential: the agent's access stays what [agent.md](agent.md) describes.
@@ -50,7 +51,8 @@ Every open issue and pull request in a repository the registry names carries:
 - **exactly one `project:<key>` label**, for the project it moves forward
   (`project:factors`, `project:indicators`, `project:forecasts`,
   `project:dorq-efficacy`, `project:portable`, `project:longevity`,
-  `project:sops`), or `project:none` when it moves no active project forward. No project label means "not yet triaged", never "none";
+  `project:sops`, `project:blog`), or `project:none` when it moves no active project
+  forward. No project label means "not yet triaged", never "none";
 - **`owner:operator`** as well, when the work has to happen on the host: a
   migration, an install, a backfill, a timer, a publication, a review the owner
   holds. This is what both reports call "server work".
