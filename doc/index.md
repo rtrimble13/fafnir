@@ -135,6 +135,9 @@ read through the `duk` CLI.
     fafnir and alpha-tango: a TIPS ladder for essential spending, `po`'s risky sleeve
     and a budget recalculated each year; decisions, milestones LP-0 to LP-10, gates
     and known limitations (**decisions approved 2026-12-19**, build not started)
+  - [TurningBull blog: roadmap](plans/turningbull-blog-roadmap.md) — a monthly article
+    drafted by agents on these projects' evidence and edited by the owner; milestones
+    BLOG-1 to BLOG-5 and a review in April 2027
 - Architecture Decision Records:
   - [ADR 0001 — Raw prices + adjustment factors](adr/0001-raw-prices-plus-adjustment-factors.md)
   - [ADR 0002 — Surrogate security_id & bitemporal readiness](adr/0002-surrogate-security-id-and-bitemporal-readiness.md)
