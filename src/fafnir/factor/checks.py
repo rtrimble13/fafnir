@@ -111,6 +111,10 @@ class RunData:
     summary: Optional[dict] = None
     prev_levels: dict = field(default_factory=dict)  # (code, method) -> level
     prev_industry: Optional[pd.Series] = None  # security_id -> industry code
+    #: security_id -> the industry on the security's last row with one in the stored
+    #: exposure file the session before the run belongs to: a departed security's
+    #: last cross-section row, for a delisting return carried into the run.
+    prev_last_industry: Optional[pd.Series] = None
     return_history: Optional[pd.DataFrame] = None  # factor_code, date, factor_return
     estu_history: Optional[pd.Series] = None  # date -> n_estu, before the run
     #: What every condition's key starts with: the run, or for the nightly checks
@@ -366,6 +370,15 @@ def check_industry_constraint(run: RunData) -> list[Condition]:
     cap (so its cap share is weight² over the sum), and its industry is the one on
     the security's row dated ``t-1`` (``prev_industry`` for the run's first
     session). A session whose previous industries are not available is skipped.
+
+    One row has no ``t-1`` row by design: an imputed delisting return that lands
+    after its security left the coverage universe joins the regression with the
+    security's last cross-section row (fu ADR 0003, finding C1). Its industry is the
+    one on that row: the security's last row with an industry before ``t``, in this
+    run or, when it departed before the run began, in the stored file before it
+    (``prev_last_industry``). The ``t-1`` row is missing, or is the exit row the
+    security left with, which has no industry. Only rows whose return is imputed
+    are read so; any other regression row without a ``t-1`` industry is an error.
     """
     if run.exposure is None or run.factor_return is None:
         return []
@@ -390,6 +403,8 @@ def check_industry_constraint(run: RunData) -> list[Condition]:
             ind = pd.Series(
                 [industry.get((prev, s)) for s in g["security_id"]], index=g.index
             )
+        if ind.isna().any():
+            ind = _departed_industry(run, d, g, ind)
         if ind.isna().any():
             out.append(
                 Condition(
@@ -424,6 +439,32 @@ def check_industry_constraint(run: RunData) -> list[Condition]:
                 )
             )
     return out
+
+
+def _departed_industry(
+    run: RunData, d: date, g: pd.DataFrame, ind: pd.Series
+) -> pd.Series:
+    """``ind`` with the industry of each carried delisting return filled in: a row
+    of ``g`` (the regression rows dated ``d``) whose return is imputed and which has
+    no industry at ``t-1`` (no row that day, or only the exit row it left the
+    coverage universe with, which carries none) takes its security's last industry
+    before ``d``, from this run's rows, then from ``prev_last_industry``."""
+    e = run.exposure
+    if "return_imputed" not in g.columns:
+        return ind
+    carried = ind.isna() & g["return_imputed"].fillna(False).astype(bool)
+    if not carried.any():
+        return ind
+    ind = ind.copy()
+    known = e[e["industry_code"].notna() & (e["date"] < d)]
+    for idx in g.index[carried]:
+        s = g.at[idx, "security_id"]
+        mine = known[known["security_id"] == s]
+        if not mine.empty:
+            ind.at[idx] = mine.loc[mine["date"].idxmax(), "industry_code"]
+        elif run.prev_last_industry is not None and s in run.prev_last_industry.index:
+            ind.at[idx] = run.prev_last_industry.at[s]
+    return ind
 
 
 # ---------------------------------------------------------------------------

@@ -195,6 +195,90 @@ def test_industry_constraint_trips_on_a_moved_industry_return(run):
     assert [c.key["date"] for c in found] == [str(day)]
 
 
+def _departure(imputed=True, in_run=True):
+    """Three sessions, two industries, where security 1 left the coverage universe
+    after the first and its delisting return lands on the third, carried into that
+    regression with its last cross-section row (fu ADR 0003 C1): no row on the
+    second session, an exit row (no industry) with an imputed return on the third.
+    The industry returns sum to zero with security 1 in ind_a. With ``in_run``
+    false it departed in the run before, so its last row is not in this run."""
+    from datetime import date as _d
+
+    d0, d1, d2 = _d(2020, 1, 2), _d(2020, 1, 3), _d(2020, 1, 6)
+    rows = []
+    for d in (d0, d1, d2):
+        for s, ind in ((2, "ind_a"), (3, "ind_b"), (4, "ind_b")):
+            rows.append((s, d, ind, None if d == d0 else 1.0, False))
+    if in_run:
+        rows.append((1, d0, "ind_a", None, False))
+    rows.append((1, d2, None, 1.0, imputed))
+    e = pd.DataFrame(
+        rows,
+        columns=[
+            "security_id",
+            "date",
+            "industry_code",
+            "regression_weight",
+            "return_imputed",
+        ],
+    )
+    # d1: ind_a share 1/3, ind_b 2/3; d2: one half each (security 1 in ind_a).
+    fr = pd.DataFrame(
+        [
+            ("ind_a", d1, 0.02),
+            ("ind_b", d1, -0.01),
+            ("ind_a", d2, 0.01),
+            ("ind_b", d2, -0.01),
+        ],
+        columns=["factor_code", "date", "factor_return"],
+    )
+    return fc.RunData(
+        run_id="r", sessions=[d0, d1, d2], styles=[], exposure=e, factor_return=fr
+    )
+
+
+def test_industry_constraint_reads_a_carried_delisting_with_its_last_industry():
+    assert fc.check_industry_constraint(_departure()) == []
+
+
+def test_industry_constraint_still_trips_on_a_missing_industry_not_imputed():
+    found = fc.check_industry_constraint(_departure(imputed=False))
+    assert [(c.key["date"], c.detail) for c in found] == [
+        ("2020-01-06", {"regression_rows_without_industry": 1})
+    ]
+
+
+def test_industry_constraint_reads_a_delisting_the_day_after_its_exit_row():
+    # It left the universe on the second session with an exit row (no industry),
+    # and its delisting return landed on the third.
+    from datetime import date as _d
+
+    data = _departure()
+    e = data.exposure
+    exit_row = pd.DataFrame(
+        [(1, _d(2020, 1, 3), None, None, False)], columns=list(e.columns)
+    )
+    data.exposure = pd.concat([e, exit_row], ignore_index=True)
+    assert fc.check_industry_constraint(data) == []
+
+
+def test_industry_constraint_reads_a_departure_from_the_run_before():
+    data = _departure(in_run=False)
+    found = fc.check_industry_constraint(data)
+    assert [c.detail for c in found] == [{"regression_rows_without_industry": 1}]
+    data.prev_last_industry = pd.Series({1: "ind_a"})
+    assert fc.check_industry_constraint(data) == []
+
+
+def test_industry_constraint_reads_the_last_industry_it_had():
+    # The wrong industry would break the sum: the check uses the one it had.
+    data = _departure(in_run=False)
+    data.prev_last_industry = pd.Series({1: "ind_b"})
+    found = fc.check_industry_constraint(data)
+    assert [c.key["date"] for c in found] == ["2020-01-06"]
+    assert "weighted_sum" in found[0].detail
+
+
 def test_index_consistency_trips_on_a_level_that_does_not_compound(run):
     il = run.index_level.copy()
     at = (il["factor_code"] == "size") & (il["date"] == run.sessions[7])
