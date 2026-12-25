@@ -37,6 +37,7 @@ ask, and that prompt is where the owner gives the authorization.
 | `$H publish FILE --yes` | publishes the staged file: immutable from then on | **B** |
 | `$F factor registry sync <file> [--dry-run]` | publishes definitions and versions in fafnir (frozen there) | **B** (the dry run is A) |
 | `$H backfill-history --model-file M --from D --to D` | a version's full history | **B** (M9's rule) |
+| `$H backfill-history --recompute --model-file M --from D --to D` (fu 0.30.0) | the years from D again, after a repair of their inputs, as new runs beside the old; every later run, the nightly's too, continues from them. Resume it without `--recompute` | **B**, whatever the range; load every chunk in date order before the next night |
 | `$F factor promote … --yes` | makes a version production; undone by promoting the previous version | **B** |
 | `$F db migrate` | the schema | **B**, one migration, once a dump newer than the last night exists; **D** if it needs a superuser |
 | `$F factor purge … --yes` | deletes a version's files; cannot be undone | **C** |

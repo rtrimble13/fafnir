@@ -389,6 +389,8 @@ def plan_model_tool(args: argparse.Namespace, cfg: dict, tool: Tool) -> Plan:
         research = verb == "compute" or model.draft
         out, state = run_area(cfg, research, tool)
         a = ["compute"] if verb == "compute" else ["backfill", "--chunk", args.chunk]
+        if getattr(args, "recompute", False):
+            a += ["--recompute"]
         a += ["--from", args.date_from, "--to", args.date_to]
         if verb == "compute":
             a += ["--run-type", "research"]
@@ -595,6 +597,16 @@ def _model_verbs(sub: argparse._SubParsersAction, tool: str) -> None:
         if name != "compute":
             s.add_argument(
                 "--chunk", choices=("month", "quarter", "year"), default="year"
+            )
+        if tool == "fu" and name == "backfill-history":
+            # Not on `backfill`: whatever the range, every later run then continues
+            # from the recompute, so it is the owner's decision (fu ADR 0006,
+            # amendment 2026-12-25).
+            s.add_argument(
+                "--recompute",
+                action="store_true",
+                help="compute years already computed again, after a repair of their "
+                "inputs (fu 0.30.0); resume it without this flag",
             )
         if tool == "norn":
             s.add_argument("--workers", type=int)
