@@ -433,6 +433,7 @@ def _exposure_columns(styles: list[str]) -> list[str]:
         "in_estu",
         "imputed",
         "regression_weight",
+        "return_imputed",
         "covered",
         "market_cap",
         *styles,
@@ -440,27 +441,34 @@ def _exposure_columns(styles: list[str]) -> list[str]:
 
 
 def _prev_industry(db, store: Optional[Store], model_id, first: date):
-    """Industries of the session before the run's first, from the stored current
-    exposure file: what the first regression's constraint was built from."""
+    """Industries before the run's first session, from the stored current exposure
+    file of the session before it: (each security's industry on that session, what
+    the first regression's constraint was built from; each security's industry on
+    its last row with one in that file, for a delisting return carried into the run
+    after its security departed, fu ADR 0003 C1). (None, None) when there is no
+    such file."""
     import pyarrow.parquet as pq
 
     if store is None:
-        return None
+        return None, None
     prev = repo.factor_previous_session(db, first, CALENDAR)
     if prev is None:
-        return None
+        return None, None
     found = repo.factor_current_exposure_file(db, model_id, prev)
     if found is None:
-        return None
+        return None, None
     path = store.published(found["path"])
     if not path.exists():
-        return None
+        return None, None
     table = pq.read_table(
         path,
         columns=["security_id", "date", "industry_code"],
-        filters=[("date", "=", prev)],
+        filters=[("date", "<=", prev)],
     ).to_pandas()
-    return table.set_index("security_id")["industry_code"]
+    on_prev = table[table["date"] == prev].set_index("security_id")["industry_code"]
+    known = table[table["industry_code"].notna()].sort_values("date")
+    last = known.groupby("security_id")["industry_code"].last()
+    return on_prev, last
 
 
 def _run_data(db, store, art: Artifact, ctx: _Context):
@@ -496,7 +504,9 @@ def _run_data(db, store, art: Artifact, ctx: _Context):
         data.estu_history = pd.Series(
             {r["date"]: r["n_estu"] for r in estu}, dtype="float64"
         )
-        data.prev_industry = _prev_industry(db, store, ctx.model_id, art.date_from)
+        data.prev_industry, data.prev_last_industry = _prev_industry(
+            db, store, ctx.model_id, art.date_from
+        )
     return data
 
 
@@ -1106,7 +1116,9 @@ def _stored_run_data(
         frames.append(table[mine])
     if frames:
         data.exposure = pd.concat(frames, ignore_index=True)
-        data.prev_industry = _prev_industry(db, store, model_id, date_from)
+        data.prev_industry, data.prev_last_industry = _prev_industry(
+            db, store, model_id, date_from
+        )
     return data
 
 

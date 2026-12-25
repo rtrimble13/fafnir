@@ -140,6 +140,15 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.82.1** fixes `factor_industry_constraint`, which refused a run over a
+delisting return carried into a regression after its security left the coverage
+universe (fu ADR 0003, finding C1): fu regresses it with the security's last
+cross-section row, and the check looked only for an industry on the session before,
+where the security had no row or only its exit row. The check now reads such a row,
+when its return is imputed, with the security's last industry in the run or in the
+stored file before it. No migration. A run it refused can be loaded as it was:
+the `us_equity_v1.4` history (2001 onward) was held on 122 of these.
+
 **v3.82.0** adds migration `0073_security_cik_change` and `fafnir security set-cik`,
 which corrects a security's master CIK and records it; the FMP security-master load
 and a cross-vendor merge then keep it. Apply the migration after the pull, outside
