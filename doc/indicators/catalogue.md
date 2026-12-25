@@ -59,6 +59,9 @@
 | `TOTALSL` | Total Consumer Credit Owned and Securitized | fred | M | none | +1 |  | -9.5 (n=10) | +7 (n=11) | 1996-12-06 | 360 | public | CB LAG (as a ratio to `PI`) | fetched as an input; the lagging panel carries its ratio to PI (TOTALSL_PI), as the Conference Board's lagging index does |
 | `PI` | Personal Income | fred | M | none |  |  | — | — | — | — | public | input to a derived series | input only: TOTALSL_PI; lag rule and bounds measured 2026-12-11 (measure-lags) |
 | `DFF` | Federal Funds Effective Rate | fred | D | none |  |  | — | — | — | — | public | input to a derived series | input only: T10YFF; lag rule and bounds measured 2026-12-11 (measure-lags) |
+| `DFII5` | Market Yield on U.S. Treasury Securities at 5-Year Constant Maturity, Quoted on an Investment Basis, Inflation-Indexed | fred | D | none |  |  | — | — | — | — | public | input to norn's capital market assumptions | input only: the real yield curve behind norn's TIPS assumption (norn#95) |
+| `DFII7` | Market Yield on U.S. Treasury Securities at 7-Year Constant Maturity, Quoted on an Investment Basis, Inflation-Indexed | fred | D | none |  |  | — | — | — | — | public | input to norn's capital market assumptions | input only: the real yield curve behind norn's TIPS assumption (norn#95) |
+| `HQMCB7YR` | 7-Year High Quality Market (HQM) Corporate Bond Spot Rate | fred | M | none |  |  | — | — | — | — | public | input to norn's capital market assumptions | input only: the US Treasury's corporate yield curve, a monthly average, behind norn's US core bond assumption (norn#95) |
 
 ## Composites (v1)
 
@@ -97,7 +100,7 @@ lagging composite. These are composites in the Conference Board's style, never i
 |---|---|
 | Core panel series | 26 (4 derived by fafnir) |
 | Core labels | 2 |
-| Core inputs (panel `none`) | 3 |
-| Fetched from FRED in v1 | 27 |
+| Core inputs (panel `none`) | 6 |
+| Fetched from FRED in v1 | 30 |
 | Composites | 3 |
 | Extended | 12 |

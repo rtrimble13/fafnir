@@ -140,7 +140,7 @@ def test_a_derived_series_needs_bounds_but_no_lag_rule():
 
 
 def test_the_real_inventory_adds_the_core_and_refuses_the_rest():
-    """What a sync into an empty registry does (#335, #343, #344, #347): add the 31
+    """What a sync into an empty registry does (#335, #343, #344, #347): add the 34
     core series, which carry their measured lag rules and bounds, and the 3
     composites, which carry their measured bounds (2026-12-18); refuse the 12
     extended series, which lack a lag rule and bounds. Nothing is defaulted."""
@@ -151,7 +151,7 @@ def test_the_real_inventory_adds_the_core_and_refuses_the_rest():
         for c, s in inventory.series.items()
         if s.tier == "core" and not s.is_composite
     }
-    assert len(core) == 31
+    assert len(core) == 34
     assert {c.code for c in plan.changes} == core | set(inventory.composites)
     assert all(c.action == "add" for c in plan.changes)
     assert len(plan.refusals) == 12

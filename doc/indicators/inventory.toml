@@ -14,6 +14,8 @@
 # 27 core panel series (4 derived by fafnir), 2 labels, 3 inputs, 3 composites; 12 extended.
 # Since 2026-12-09, 26 core panel series: the owner dropped BAA10Y on its licence reading
 # (Moody's terms; ADR 0034, amendment of 2026-12-09). NFCI stays the credit signal.
+# Since 2026-12-25, 6 inputs: DFII5, DFII7 and HQMCB7YR, which norn reads by vintage for the
+# expected returns of TIPS and US core bonds (norn#95). They are in no panel.
 #
 # ADR 0031: this file is reviewed in a pull request; `fafnir indicators sync`
 # applies it to the registry (operator); doc/indicators/catalogue.md is generated from it
@@ -977,3 +979,54 @@ release_id = 18  # H.15 Selected Interest Rates (FRED)
 lag_rule_days = 21  # longest first-release lag 9 d (2005-06-27, first valued 2005-07-06) + 7, rounded up to a week; n = 7837, median 2 d, p90 4 d
 bounds = ["0", "40"]  # every vintage's values 0.04 .. 22.360, widened by half the range
 note = "input only: T10YFF; lag rule and bounds measured 2026-12-11 (measure-lags)"
+
+[[series]]
+code = "DFII5"
+source = "fred"
+source_code = "DFII5"
+title = "Market Yield on U.S. Treasury Securities at 5-Year Constant Maturity, Quoted on an Investment Basis, Inflation-Indexed"
+frequency = "D"
+tier = "core"
+panel = "none"
+licence = "public"
+canonical = "input to norn's capital market assumptions"
+units = "Percent"  # as FRED states them
+seasonal_adjustment = "NSA"  # as FRED states it
+release_id = 18  # H.15 Selected Interest Rates (FRED)
+lag_rule_days = 21  # taken from DFF, of the same release and frequency; measure-lags on the host confirms it before a sync
+bounds = ["-5", "8"]  # today's values -1.91 .. 4.24 (from 2003-01-02), widened by half the range
+note = "input only: the real yield curve behind norn's TIPS assumption (norn#95)"
+
+[[series]]
+code = "DFII7"
+source = "fred"
+source_code = "DFII7"
+title = "Market Yield on U.S. Treasury Securities at 7-Year Constant Maturity, Quoted on an Investment Basis, Inflation-Indexed"
+frequency = "D"
+tier = "core"
+panel = "none"
+licence = "public"
+canonical = "input to norn's capital market assumptions"
+units = "Percent"  # as FRED states them
+seasonal_adjustment = "NSA"  # as FRED states it
+release_id = 18  # H.15 Selected Interest Rates (FRED)
+lag_rule_days = 21  # taken from DFF, of the same release and frequency; measure-lags on the host confirms it before a sync
+bounds = ["-5", "8"]  # today's values -1.5 .. 4.27 (from 2003-01-02), widened by half the range
+note = "input only: the real yield curve behind norn's TIPS assumption (norn#95)"
+
+[[series]]
+code = "HQMCB7YR"
+source = "fred"
+source_code = "HQMCB7YR"
+title = "7-Year High Quality Market (HQM) Corporate Bond Spot Rate"
+frequency = "M"
+tier = "core"
+panel = "none"
+licence = "public"
+canonical = "input to norn's capital market assumptions"
+units = "Percent"  # as FRED states them
+seasonal_adjustment = "NSA"  # as FRED states it
+release_id = 402  # Corporate Bond Yield Curve (FRED)
+lag_rule_days = 91  # longest first-release lag 80 d (2025-09-01, first valued 2025-11-20) + 7, rounded up to a week; n = 121, median 40 d; from ALFRED, 2026-12-25
+bounds = ["0", "21"]  # values 1.26 .. 14.20 (from 1984-01), widened by half the range
+note = "input only: the US Treasury's corporate yield curve, a monthly average, behind norn's US core bond assumption (norn#95)"
