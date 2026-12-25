@@ -534,7 +534,10 @@ def test_a_recompute_is_a_history_of_fu_only(host, capsys):
     model = ("--model-file", "us_equity_v1@3", "--recompute")
     dates = ("--from", "2003-01-02", "--to", "2004-12-31")
     code, out = show(host, capsys, "backfill-history", *model, *dates)
-    assert code == 0 and "backfill --chunk year --recompute --from 2003-01-02" in out["run"]
+    assert (
+        code == 0
+        and "backfill --chunk year --recompute --from 2003-01-02" in out["run"]
+    )
     code, out = show(host, capsys, "backfill-history", *model[:2], *dates)
     assert code == 0 and "--recompute" not in out["run"]
     for argv in (
