@@ -191,6 +191,7 @@ than guessing. See **[doc/duk.md](doc/duk.md)**.
 | [operations.md](doc/operations.md) | Daily upkeep runbook, cron, backfill, recovery |
 | [duk.md](doc/duk.md) | CLI usage: the warehouse (`db`) vs a vendor (`fmp`, `sharadar`); reading it remotely through the SSH tunnel or the HTTP API with an API key |
 | [fundamentals.md](doc/fundamentals.md) | The statements and the factor panel: reading them point in time, without look-ahead |
+| [factors.md](doc/factors.md) | The daily equity factor model: exposures, factor returns and risk since 1999, and how to read them |
 | [agent.md](doc/agent.md) | Run an operations agent on the host: DQ triage, automations, data questions |
 | [extending.md](doc/extending.md) | The roadmap; add a source, a table, or an MCP tool |
 | [adr/](doc/adr/) | Architecture decision records |

@@ -1256,10 +1256,14 @@ again does nothing, another file under the same name is refused.
 
 | Column | Notes |
 |---|---|
-| `map_version` | `ff49-v1`. |
-| `provenance` (version) | `published`: the Fama-French 49 definitions from Kenneth French's file, `model_industry` equal to the FF49 short name. `grouped`: the model's industries as `fu` proposes them (M4). `draft`: anything else; never for a model run. |
-| `source_file`, `source_sha256` (version) | The file it was loaded from, and the sha256 of its bytes. |
-| `codes` (version) | How many codes it maps. |
+| `industry_map_version.map_version` | `ff49-v1`. |
+| `scheme` | `sic`. |
+| `provenance` | `published`: the Fama-French 49 definitions from Kenneth French's file, `model_industry` equal to the FF49 short name. `grouped`: the model's industries as `fu` proposes them (M4). `draft`: anything else; never for a model run. |
+| `source_file`, `source_sha256` | The file it was loaded from, and the sha256 of its bytes. |
+| `codes` | How many codes it maps. |
+| `description` | A line saying what the version is; empty if none was given. |
+| `loaded_at`, `ingestion_run_id` | When it was loaded, and by which run (`ops.ingestion_run`). |
+| `industry_map.map_version`, `scheme` | The version the row belongs to; `sic`. |
 | `code` | A four-digit SIC code: each range of French's file is expanded to its codes. |
 | `ff49_code`, `ff49_name` | The Fama-French industry number (1 to 49) and short name. |
 | `model_industry` | The model's industry. |
@@ -1942,7 +1946,7 @@ is a decimal fraction (0.0001 is one basis point).
 |---|---|---|
 | `mart.v_treasury_rate_vintage` (VIEW) | series, observation date and vintage | `series_code`, `yc_tenor`, `tenor_months`, `quote_convention`, `is_risk_free`, `obs_date`, `value`, `vintage_date`, `vintage_source` |
 | `mart.v_treasury_rate` (VIEW) | series and observation date, at its latest vintage | `series_code`, `yc_tenor`, `tenor_months`, `obs_date`, `value`, `vintage_date`, `vintage_source`. **Today's knowledge**: not for a backtest. |
-| `mart.fn_treasury_rate_as_of(as_of DATE)` (FUNCTION) | series and observation date, as known on `as_of` | The same columns: each observation at its latest vintage published on or before `as_of`, and no observation first published after it. |
+| `mart.fn_treasury_rate_as_of(as_of DATE)` (FUNCTION) | series and observation date, as known on `as_of` | `series_code`, `yc_tenor`, `tenor_months`, `obs_date`, `value`, `vintage_date`, `vintage_source`: each observation at its latest vintage published on or before `as_of`, and no observation first published after it. |
 | `mart.fn_risk_free(start DATE, end DATE)` (FUNCTION) | NYSE session in the range | `trade_date`, `series_code`, `rate_pct`, `rate_obs_date`, `vintage_date`, `vintage_source`, `rate_carried`, `days`, `rf_return` |
 | `mart.v_treasury_rate_state` (VIEW) | series, including one that holds nothing | `series_code`, `yc_tenor`, `tenor_months`, `relation` (the fact table: `core.economic_observation`), `observations`, `first_obs_date`, `last_obs_date`, `max_ingestion_run_id`, `latest_loaded_at`. What a bulk read's lineage block reports (ADR 0025). |
 
@@ -2917,6 +2921,7 @@ never DDL.
 | `index_def.index_id` | BIGINT identity PK | |
 | `model_id`, `factor_id`, `method` | BIGINT FK, BIGINT FK, TEXT | Unique together. `method` is `pure_factor` in v1; another construction on the same factor is another row. |
 | `base_date`, `base_level` | DATE, DOUBLE PRECISION | The index stands at `base_level` (100 in v1) on `base_date`. |
+| `created_at` | TIMESTAMPTZ | |
 
 **A model version that has left `draft` does not change**
 ([ADR 0026 §5](adr/0026-factor-outputs-load-from-run-artifacts.md)). Triggers

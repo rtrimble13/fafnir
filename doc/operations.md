@@ -3081,8 +3081,9 @@ rather than editing the file. The file's sha256 is stored with the version, and 
 version never changes; a new file is a new version. `fu` reads its own copy of the
 same file, checked by the same sha256 (fu ADR 0004), and keeps it in its repository's
 `maps/`.
-`fu` loads its grouping (about 30 model industries) later as a `grouped` version
-from CSV (`--format csv`).
+The model's own grouping (26 industries) is `fu`'s `maps/industry_map.csv`, checked by
+the hash in the model's configuration. A `grouped` version can hold it here too, from
+CSV (`--format csv`).
 
 ### Every night
 
@@ -3654,9 +3655,10 @@ dump restores the register (`factor.partition`) and the small tables.
 
 ### Adding and retiring a factor
 
-These change `fu`'s code, so their runbooks are `fu`'s: `docs/runbooks/` in
-rtrimble13/fu (pending, milestone M10's fu side), with its `add-factor` and
-`retire-factor` skills. They end here: a new model version (above) and its backfill.
+These change `fu`'s code, so their runbooks are `fu`'s
+([adding](https://github.com/rtrimble13/fu/blob/main/docs/runbooks/add-factor.md),
+[retiring](https://github.com/rtrimble13/fu/blob/main/docs/runbooks/retire-factor.md)),
+with its `add-factor` and `retire-factor` skills. They end here: a new model version (above) and its backfill.
 
 ## The forecast platform
 

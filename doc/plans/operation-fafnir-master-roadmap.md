@@ -1,24 +1,23 @@
 # Operation Fafnir: master roadmap for the factor expansion
 
-- Status (2026-12-21): **decisions approved 2026-12-02; the backfill (M9) is under
-  way.** fafnir is at 3.74.4 and `fu` at 0.26.0. The census passed the M0b coverage
-  gate on 2026-12-16, the neighbour order was approved the same day (fu#39) and the
-  map was built on 2026-12-17. A full year (2025) ran on the host inside the memory
-  cap on 2026-12-19 (fu#45; the backfill's cap is now 4 GB, #476). `us_equity_v1`
-  versions 1 and 2's 1999 pilots loaded and were reviewed (version 2: filer forms,
-  per-style winsor alerts, pre-2004 NASDAQ volume restated). Version 3, the dividend
-  yield capped (fu 0.26.0), was published and synced on 2026-12-21 (fu#61), and its
-  1999 pilot loaded the same day; its review is next. The owner's M0b
-  sign-off is not recorded. The factor library expansion (FL-0 to FL-5) is approved
-  and starts after M9 and M10 (#483). The status of each milestone is in
-  the table below and in each repository's roadmap.
+- Status (2026-12-25): **built, and version 4's full history loaded; the review, the
+  recompute, production and the nightly are open.** fafnir is at 3.84.0 and `fu` at
+  0.30.0 (0.29.0 on the host on 2026-12-24). `us_equity_v1` version 4 was published on
+  2026-12-21 after the pilot reviews; the independent audit found nothing critical or
+  major (fu#67). Its history was computed on 2026-12-24 and loaded by 2026-12-25: 28
+  yearly runs, 1999-01-04 to 2026-12-23. Prices repaired while it ran mean it is computed
+  once more (`--recompute`: fu 0.30.0, fafnir 3.83.0). No version is in production, so
+  the nightly step is not installed. The owner's M0b sign-off is not recorded. M12, the
+  documentation, was scoped and started on 2026-12-25; what is still to be shown on real
+  data is in [the validation page](../factors/validation.md). The factor library
+  expansion (FL-0 to FL-5) is approved and starts after M9 and M10 (#483).
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
 
   | Repository | Its roadmap | Its ADRs |
   |---|---|---|
   | `rtrimble13/fafnir` (this one) | [factor-platform-roadmap.md](factor-platform-roadmap.md) | [0023](../adr/0023-factor-data-platform.md) to [0029](../adr/0029-factor-pipeline-operations.md) |
-  | `rtrimble13/fu` | `ROADMAP.md` | `docs/adr/` 0001 to 0010 |
+  | `rtrimble13/fu` | `ROADMAP.md` | `docs/adr/` 0001 to 0010 (0011 and 0012 are the Economic Indicators') |
   | `rtrimble13/alpha-tango` | `docs/roadmap.md` | `docs/adr/` (its first ADR log) |
   | `rtrimble13/portable` | `docs/roadmap.md` | `docs/adr/0058` |
 
@@ -78,7 +77,7 @@ repository it binds.
 | Risk model | In v1, in a simple form: specific returns, EWMA factor covariance, EWMA specific risk | fu 0007 |
 | Universe | A coverage universe of primary-class securities with statements and a market cap; an estimation universe of liquid US common stock, reviewed monthly; delisting returns imputed from the recorded delisting reason | fu 0003 |
 | Risk-free rate | **Treasury rates are added to fafnir**, from FRED through `dismal` | fafnir 0027 |
-| Industries | **A point-in-time SIC history from SEC EDGAR is built before any backfill**, mapped to about 30 industries | fafnir 0028; fu 0004 |
+| Industries | **A point-in-time SIC history from SEC EDGAR is built before any backfill**, mapped to about 30 industries (26 as built) | fafnir 0028; fu 0004 |
 | Factor set | A market factor, industries and 14 styles; history from January 1999 | fu 0005 |
 | Storage | Small tables in a Postgres `factor` schema; security-level panels in a Parquet store that fafnir owns and serves | fafnir 0024 |
 | Data flow | `fu` reads only through new bulk point-in-time `duk` reads; it writes run artifacts; a fafnir loader validates, stages, checks and promotes them | fafnir 0025, 0026; fu 0006 |
@@ -96,7 +95,7 @@ skills one at a time and does not fit a Python package.
 
 ## Milestones
 
-| ID | Milestone | Repository | Depends on | R-IDs | Status (2026-12-16) |
+| ID | Milestone | Repository | Depends on | R-IDs | Status (2026-12-25) |
 |---|---|---|---|---|---|
 | P1 | Host readiness: rescale to 4 vCPU / 8 GB; restart the HTTP API service; FRED API key; outbound access to `api.stlouisfed.org` and `www.sec.gov`; `dismal` installed; grow the backup volume to about 120 GB within a year | operator | — | R11 | done (backup volume 158 GB, data volume 157 GB; the API service restarted after each release) |
 | M0a | Treasury rates in fafnir: tables, `fafnir ingest rates`, `duk yc -S db`, DQ, docs | fafnir | P1 | R1, R6, R10 | built 3.14.0; loaded, nightly |
@@ -110,10 +109,10 @@ skills one at a time and does not fit a Python package.
 | M6 | Loader and store: `fafnir factor load`, store management, factor DQ checks | fafnir | M2, M5 (the artifact contract) | R2, R3, R4, R6, R11, R12 | built 3.19.0 |
 | M7 | The `duk` factor read API and its usage docs | fafnir | M6 | R7, R10 | built 3.21.0 |
 | M8 | Diagnostics in two layers and the analysis library (attribution, risk decomposition, candidate evaluation) in `fu`; diagnostic summaries loaded to fafnir | fu, fafnir | M5, M6 | R8 | built (fu 0.5.0; fafnir 3.19.0) |
-| M9 | Backfill: a one-year pilot, a review, an independent audit of the estimation code, then the full history from 1999 | all | M0b reviewed, M6, M8 | R2, R3, R4, R6 | in progress (2026-12-21): the map built 2026-12-17; 2025 inside the memory cap (fu#45); versions 1 and 2's 1999 pilots reviewed; version 3 published and its 1999 pilot loaded 2026-12-21 (fu#61), its review next; then the audit (step 3) and the full history (step 4) |
+| M9 | Backfill: a one-year pilot, a review, an independent audit of the estimation code, then the full history from 1999 | all | M0b reviewed, M6, M8 | R2, R3, R4, R6 | in progress (2026-12-25): the pilots reviewed and version 4 published (2026-12-21); the audit closed (fu#67); the full history loaded, 1999 to 2026. Next: its review, the recompute from repaired prices (fu#71, #503), production |
 | M10 | Daily automation (`fafnir-factors` unit), alerting, runbooks; the `fafnir-factors` operations skill in fafnir; the add-factor and retire-factor skills in `fu` | fafnir, fu | M9 | R9, R11, R15 | built (fafnir 3.22.0, fu 0.8.0); not installed |
 | M11 | alpha-tango's `factor-analysis` domain: six analysis skills, released through its automation | alpha-tango | M7, M8 | R15 | built and released (alpha-tango, 2026-12-04 and 05: the six skills at 0.1.0, three at 0.2.0); the first run on real data waits for M9 |
-| M12 | Documentation complete, the data dictionary gate, the traceability matrix, handover; Phase 4 validation | all | all | R10, R13 | not started |
+| M12 | Documentation complete, the data dictionary gate, the traceability matrix, handover; Phase 4 validation | all | all | R10, R13 | in progress (2026-12-25): the documentation written (#508 to #511; fu#73 to #75, whose measured numbers wait for the recompute); the [checks on real data](../factors/validation.md) and the sign-off are #512 |
 
 portable has no milestone. Its roadmap and ADR 0058 record how it will read factor
 data (through `duk`, after M7) when its own attribution and risk work begins.
@@ -162,6 +161,7 @@ Things only the owner can do, with the milestone that needs each. Detail in
 | Outbound access to `www.sec.gov`; a contact string for the SEC's required User-Agent | M0b |
 | Apply each migration in production; upgrade the host after each release | every fafnir milestone |
 | Install `fu` on the host | M9 |
+| Set `FAFNIR_FACTOR_STORE` for the `fafnir-api` service ([operations.md](../operations.md#settings)); without it the API refuses stock-level factor reads | H4 of the [validation](../factors/validation.md) |
 | Promote `us_equity_v1` to production | M9 |
 | Grow the backup volume to about 120 GB | within a year of M9 |
 
@@ -191,27 +191,29 @@ described.
 
 ## Requirements traceability
 
-Planned deliverables per requirement. The evidence column is filled in as
-milestones close; M12 completes it.
+The evidence column is filled in as milestones close; M12 completed it on 2026-12-25 for
+everything built (#511). Pull requests and issues are fafnir's unless a repository is
+named. **Open** names what a row still waits for; H1 to H6 are the checks of
+[the validation page](../factors/validation.md) (#512).
 
 | ID | Requirement | Delivered by | Evidence |
 |---|---|---|---|
-| R1 | Barra-style cross-sectional model | M4, M5; inputs M0a, M0b | — |
-| R2 | Security-level exposures stored: raw, transformed, neutralized, model version, lineage | M2, M4, M6, M9 | — |
-| R3 | Factor returns stored | M2, M5, M6, M9 | — |
-| R4 | Factor-mimicking index levels stored | M2, M5, M6, M9 | — |
-| R5 | `fu` built | M1, M4, M5, M8 | — |
-| R6 | End-to-end lineage | M2 (run and register), M3 (lineage blocks), M5 (manifest), M6 (loader); checked by the reproduction in Phase 4 | — |
-| R7 | `duk` serves factor data | M3 (inputs), M7 (outputs) | — |
-| R8 | Diagnostics for exposures and returns | M8; nightly in M10 | — |
-| R9 | Factors added and removed at any time | M2 (registry, no schema change per factor), M4 (descriptor framework), M10 (skills); exercised on a real factor before handover | — |
-| R10 | Complete documentation, data dictionary | every milestone; M12 | — |
-| R11 | Automation, agent-operable | M6 (non-interactive commands), M10 | — |
-| R12 | Thoughtful tests | the [test strategy](factor-platform-test-strategy.md); M4, M5, M6, M7, M11 | — |
-| R13 | Roadmaps and ADRs in every affected repository | the planning set; kept current at each milestone | this document and those it links |
-| R14 | `fu` scaffolding | M1 | — |
-| R15 | Skills | M10 (operations: fafnir, `fu`), M11 (analysis: alpha-tango) | — |
-| R16 | Out of scope respected: no options data, no change to dorq | all | — |
+| R1 | Barra-style cross-sectional model | M4, M5; inputs M0a, M0b | `us_equity_v1`: a market factor, 26 industries and 14 styles, estimated daily by fu (exposures 0.2.0, estimation 0.3.0; fu ADRs 0002 to 0007). Its inputs: Treasury rates (#306), industry history from SEC filings (#310). Four versions published, the fourth on 2026-12-21. An independent audit of the code found nothing critical or major (fu#67). **Open:** the owner's review of the full history (H1) and the comparison with published factors (H2) |
+| R2 | Security-level exposures stored: raw, transformed, neutralized, model version, lineage | M2, M4, M6, M9 | The `factor` schema and the Parquet store (#305, migration 0049; #314); the raw, transformed and final values by the model's declared rule (#320, `test_db_factor_api_integration.py`). Loaded for version 4, 1999-01-04 to 2026-12-23. **Open:** the recompute from repaired prices (fu#71, #503) |
+| R3 | Factor returns stored | M2, M5, M6, M9 | `factor.factor_return` with standard errors, and `factor.regression_stat` (#305, #314); loaded for the same sessions. **Open:** the recompute |
+| R4 | Factor-mimicking index levels stored | M2, M5, M6, M9 | `factor.index_level`, one pure-factor index per factor, checked to follow from the returns at load (`factor_index_consistency`, #314) and by `fu index rebuild`; loaded for the same sessions. **Open:** the recompute |
+| R5 | `fu` built | M1, M4, M5, M8 | [rtrimble13/fu](https://github.com/rtrimble13/fu), 0.1.0 to 0.30.0, each version on `main` a release |
+| R6 | End-to-end lineage | M2 (run and register), M3 (lineage blocks), M5 (manifest), M6 (loader); checked by the reproduction in Phase 4 | `run_id` on every row; `factor.run` holds the code, the configuration hash and each input's lineage block, and `factor.partition` each file's checksum (#305, #312, #314); reads carry it on (#320, #424). `fu run reproduce` matches on the fixture, in fu's tests. **Open:** a historical run reproduced (H3) |
+| R7 | `duk` serves factor data | M3 (inputs), M7 (outputs) | The bulk point-in-time reads (#312, #317, #382); `duk factor` and its library, HTTP API and MCP forms (#320, #329), with a guide whose examples run in CI ([factors.md](../factors.md), #510). **Open:** the API service's setting for the factor store, without which it refuses stock-level reads (#512) |
+| R8 | Diagnostics for exposures and returns | M8; nightly in M10 | fu's regression and factor diagnostics (0.5.0; thresholds per style since 0.24.0), stored in `factor.diagnostic` for every run (#314); nine factor DQ checks. **Open:** the owner's review and the alert limits (H1), and the nightly (H6) |
+| R9 | Factors added and removed at any time | M2 (registry, no schema change per factor), M4 (descriptor framework), M10 (skills); exercised on a real factor before handover | A factor is a registry row (`fafnir factor registry sync`, #305); the descriptor framework and the lifecycle commands (fu 0.2.0, 0.8.0). Versions 2 to 4 each changed a descriptor or a rule with no migration. **Open:** one real factor added and retired end to end (H5) |
+| R10 | Complete documentation, data dictionary | every milestone; M12 | The [guide](../factors.md) (#510), the [data dictionary](../data_dictionary.md#schema-factor) with a CI check against the schema (#509), the [runbooks](../operations.md#the-factor-registry), ADRs 0023 to 0030; fu's README, guides and methodology (fu#73, fu#74, fu#75); the [index of it all](../factors/validation.md#handover-where-everything-is) (#511). **Open:** the methodology's measured dates and its worked example (fu#75), after the recompute |
+| R11 | Automation, agent-operable | M6 (non-interactive commands), M10 | `fafnir factor load` and its siblings, with exit codes and `--json` (#314); the nightly step, its monitoring and alerting (#323); the agent's host commands by level (#485, #486). **Open:** ten unattended sessions (H6) |
+| R12 | Thoughtful tests | the [test strategy](factor-platform-test-strategy.md); M4, M5, M6, M7, M11 | The strategy's ten tests run in CI in the repository it names: estimator recovery, invariants, leakage, the frozen golden fixture and reproduction in fu (`tests/test_estimation.py`, `test_golden.py`, `test_run.py`); the loader, the contract, the DQ checks, the reads and the inputs' timing here (`test/fafnir/test_factor_*.py`, `test_rates.py`, `test_classification.py`, `test/duk/test_db_factor_api_integration.py`); each analysis skill's in alpha-tango |
+| R13 | Roadmaps and ADRs in every affected repository | the planning set; kept current at each milestone | This document and those it links; fafnir ADRs 0023 to 0030, fu's 0001 to 0010, alpha-tango's 0002, portable's 0058 |
+| R14 | `fu` scaffolding | M1 | fu 0.1.0: the package, CI, release automation, and its agent instructions |
+| R15 | Skills | M10 (operations: fafnir, `fu`), M11 (analysis: alpha-tango) | The `fafnir-factors` skill (#323); fu's `add-factor` and `retire-factor` (0.8.0); alpha-tango's six `factor-analysis` skills, released 2026-12-04 and 05. **Open:** each used on real data (H4, H5) |
+| R16 | Out of scope respected: no options data, no change to dorq | all | Factor checks are in fafnir's SQL framework (ADR 0029); nothing in this project changed dorq, and no options data is held |
 
 ## Definition of done
 

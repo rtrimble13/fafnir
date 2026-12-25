@@ -45,6 +45,9 @@ read through the `duk` CLI.
   label contract, and the collector behind all three
 - [Fundamentals](fundamentals.md) — the researcher's guide: SF1's statements on two
   timelines (ADR 0018), point-in-time reads, the look-ahead rules, the factor panel
+- [Factor data](factors.md) — the daily equity factor model: exposures, factor returns
+  and risk since 1999, what the numbers mean and how to read them, with tested examples;
+  and its [validation and handover](factors/validation.md)
 - [Releasing and Upgrading](releasing.md) — every version on main is a release:
   `make bump` in the pull request, published on merge
   ([ADR 0022](adr/0022-every-version-on-main-is-a-release.md)); deploying it to the
@@ -99,8 +102,8 @@ read through the `duk` CLI.
   - [Operation Fafnir: master roadmap for the factor expansion](plans/operation-fafnir-master-roadmap.md)
     — the whole project across fafnir, `fu`, alpha-tango and portable: what was
     decided, milestones P1 and M0a to M12, dependencies, gates, operator actions,
-    known limitations and the requirements traceability table (**decisions approved
-    2026-12-02**, build not started)
+    known limitations and the requirements traceability table (**built**; the history
+    loaded 2026-12-25; its review, production and the nightly are open)
   - [Factor platform: fafnir's roadmap](plans/factor-platform-roadmap.md) — fafnir's
     milestones with tables, loaders, reads, checks and exit criteria: treasury rates
     (M0a), point-in-time classification from EDGAR (M0b), the `factor` schema (M2),
