@@ -1,18 +1,18 @@
 # Operation Longevity Planning: master roadmap
 
-- Status (2026-12-19): **decisions approved 2026-12-19 (G0); no milestone started.**
-  LP-0, recording the decisions in each repository, is next. portable's code
-  starts after `risky` phase 2
-  ([portable#22](https://github.com/rtrimble13/portable/issues/22)).
+- Status (2026-12-25): **LP-0 in review; decisions approved 2026-12-19 (G0).**
+  portable ADR 0068 and the fit and alpha-tango roadmap entries are open as pull
+  requests, and every milestone has its issue. portable's code starts after
+  `risky` phase 2 ([portable#22](https://github.com/rtrimble13/portable/issues/22)).
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
 
   | Repository | Its roadmap | Its ADRs |
   |---|---|---|
-  | `rtrimble13/portable` | `docs/roadmap.md` | `docs/adr/0068` (to be written at LP-0) |
+  | `rtrimble13/portable` | `docs/roadmap.md` | [`docs/adr/0068`](https://github.com/rtrimble13/portable/blob/main/docs/adr/0068-spend-the-arva-budget.md) (LP-0) |
   | `rtrimble13/fafnir` (this one) | this document, until LP-5 has its own plan | one for the TIPS dataset, at LP-5 |
   | `rtrimble13/fit` | `docs/ROADMAP.md` (M3, inflation-linked bonds) | one for inflation-linked bonds, at LP-6 |
-  | `rtrimble13/beans` | none; tracked by its issue for LP-3 | none expected |
+  | `rtrimble13/beans` | none; LP-3 is [beans#56](https://github.com/rtrimble13/beans/issues/56) | none expected |
   | `rtrimble13/alpha-tango` | `docs/roadmap.md` (the portfolio-management domain) | one for the skill, at LP-9 |
 
 - The source: Sharkansky, S. (2025), "The Only Other Spending Rule Article You
@@ -134,15 +134,15 @@ beans, fit and fafnir.
 | ID | Milestone | Repository | Depends on | LP-R |
 |---|---|---|---|---|
 | LP-0 | The decisions recorded: portable ADR 0068 (the scope, `spend`, the plan file, what is refused, the line against portable#33); entries in portable's, fit's and alpha-tango's roadmaps; an issue in beans | all | G0 | all |
-| LP-1 | `spend budget`: the plan file and its hash; the `f_t` service in `Decimal`; the ladder as a stated schedule; the sleeve from a custom `.bmk` with a stated `d`; output schema and disclaimer; goldens on `PMT` and Table D1 | portable | LP-0; after portable#22 | R1, R2, R7, R9 |
-| LP-2 | The ladder outside the policy: `po`'s allocation policy over the sleeve, the ladder held to maturity and never traded by `po rebalance` or `po propose` | portable | LP-1 | R3 |
-| LP-3 | beans' schedule: `beans economic` writes a per-year schedule in JSON, in today's dollars, essential and discretionary spending apart, rates as decimal text | beans | LP-0 | R5 |
-| LP-4 | The floor: `spend` reads beans' schedule (and fit's ladder once LP-6 exists, a stated schedule before), computes the floor gap and the ladder target, and the sleeve as the `.port`'s value less the ladder and any legacy reserve | portable | LP-1, LP-3 | R1, R5 |
-| LP-5 | TIPS data in fafnir: `CPIAUCNS` through the add-series workflow, as first published with release dates; TIPS reference data, daily prices and real yields; the `duk` reads; its ADR | fafnir | LP-0 | R8 |
-| LP-6 | fit's inflation-linked bonds and ladder builder: the index ratio with lag and interpolation, real yield, adjusted accrued interest and settlement, a real curve, and a ladder built to a schedule | fit | LP-0; LP-5 for data (CSV from `duk` until then) | R9 |
-| LP-7 | TIPS in the book: inflation-indexed bonds in portable in `Decimal` (a migration), accretion in the tax engine, replay and the rebuild test, Treasury's index ratios as goldens, the cross-check against fit; `spend` reads the ladder from holdings | portable | LP-5, LP-6 | R4, R9 |
-| LP-8 | Confidence and `d` from fafnir: `d` read from `duk forecast cma`; a block bootstrap of the sleeve's history; the average and worst withdrawal at a confidence; the split for a target minimum and average, and the four TIPS-yield cases; horizons from a mortality table | portable | LP-1; Operation Fafnir forecasts VM-A11 (G5) for the CMAs | R2, R6 |
-| LP-9 | The alpha-tango skill: the portfolio-management domain runs beans, fit, `po`, `spend` and `po rebalance --raise` in turn and presents the plan; it computes no figure itself | alpha-tango | LP-4 for a first version; LP-7 and LP-8 for the whole | R7 |
+| LP-1 ([portable#124](https://github.com/rtrimble13/portable/issues/124)) | `spend budget`: the plan file and its hash; the `f_t` service in `Decimal`; the ladder as a stated schedule; the sleeve from a custom `.bmk` with a stated `d`; output schema and disclaimer; goldens on `PMT` and Table D1 | portable | LP-0; after portable#22 | R1, R2, R7, R9 |
+| LP-2 ([portable#125](https://github.com/rtrimble13/portable/issues/125)) | The ladder outside the policy: `po`'s allocation policy over the sleeve, the ladder held to maturity and never traded by `po rebalance` or `po propose` | portable | LP-1 | R3 |
+| LP-3 ([beans#56](https://github.com/rtrimble13/beans/issues/56)) | beans' schedule, built once with the financial plan's need, want and wish: `beans economic` writes a per-year schedule in JSON, in today's dollars, essential and discretionary spending apart, rates as decimal text | beans | LP-0 | R5 |
+| LP-4 ([portable#126](https://github.com/rtrimble13/portable/issues/126)) | The floor: `spend` reads beans' schedule (and fit's ladder once LP-6 exists, a stated schedule before), computes the floor gap and the ladder target, and the sleeve as the `.port`'s value less the ladder and any legacy reserve | portable | LP-1, LP-3 | R1, R5 |
+| LP-5 ([fafnir#505](https://github.com/rtrimble13/fafnir/issues/505)) | TIPS data in fafnir: `CPIAUCNS` through the add-series workflow, as first published with release dates; TIPS reference data, daily prices and real yields; the `duk` reads; its ADR | fafnir | LP-0 | R8 |
+| LP-6 ([fit#12](https://github.com/rtrimble13/fit/issues/12)) | fit's inflation-linked bonds and ladder builder: the index ratio with lag and interpolation, real yield, adjusted accrued interest and settlement, a real curve, and a ladder built to a schedule | fit | LP-0; LP-5 for data (CSV from `duk` until then) | R9 |
+| LP-7 ([portable#127](https://github.com/rtrimble13/portable/issues/127)) | TIPS in the book: inflation-indexed bonds in portable in `Decimal` (a migration), accretion in the tax engine, replay and the rebuild test, Treasury's index ratios as goldens, the cross-check against fit; `spend` reads the ladder from holdings | portable | LP-5, LP-6 | R4, R9 |
+| LP-8 ([portable#128](https://github.com/rtrimble13/portable/issues/128)) | Confidence and `d` from fafnir: `d` read from `duk forecast cma`; a block bootstrap of the sleeve's history; the average and worst withdrawal at a confidence; the split for a target minimum and average, and the four TIPS-yield cases; horizons from a mortality table | portable | LP-1; Operation Fafnir forecasts VM-A11 (G5) for the CMAs | R2, R6 |
+| LP-9 ([alpha-tango#47](https://github.com/rtrimble13/alpha-tango/issues/47)) | The alpha-tango skill: the portfolio-management domain runs beans, fit, `po`, `spend` and `po rebalance --raise` in turn and presents the plan; it computes no figure itself | alpha-tango | LP-4 for a first version; LP-7 and LP-8 for the whole | R7 |
 | LP-10 | Handover: documentation in every repository, each roadmap's status line, the definition of done | all | all | all |
 
 LP-1 alone gives a working annual budget. With LP-3 and LP-4 it sizes the floor
