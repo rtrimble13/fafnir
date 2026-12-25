@@ -137,3 +137,24 @@ norn registry export --model-file tests/fixtures/golden/expected/golden_cma-1.js
 It holds `golden_cma` version `1` as `draft` (config hash `5c87bca70b8a…`), its 11
 series, the market and five size buckets, and eight asset classes. The tests sync it
 as `published` so that the backfill loads.
+
+## The return run
+
+`golden_ret.1/` is run `e694bdda-d8e9-547c-858f-73fb1c400396`: a backfill of
+`golden_ret@1` at the same 13 month-ends, by norn 0.33.0 at commit
+`da734b2783b68753c30f534d7ba8727f4f4ef29f` (rtrimble13/norn#93). It holds
+`security_monthend` for 2024 and 2025, two series: `sec_ret_shrunk_mean` and
+`sec_ret_capm`. It was made here, not copied from norn's fixture, because a return run
+names the volatility and CMA runs it read and those must be this directory's:
+
+```bash
+norn --format json compute --model-file golden_ret-1.json \
+    --input-model-file golden_vol-1.json --input-model-file golden_cma-1.json \
+    --artifact golden_vol.1 --artifact golden_cma.1 --fixture <norn's golden reads> \
+    --from 2024-01-02 --to 2025-01-31 --run-type backfill --batch-size 12 --out OUT
+```
+
+`golden_ret-1.json` is the model file it was computed under: `us_ret_v1@1`'s
+configuration on the fixture's history, reading `golden_vol@1` and `golden_cma@1`.
+`ret-registry.json` is `norn registry export` for it, by the same commit (config hash
+`ce2544208a40…`).

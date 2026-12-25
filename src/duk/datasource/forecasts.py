@@ -4,7 +4,7 @@ The duk forecast API (fafnir ADRs 0040, 0044; VM-A9).
 Reads of what ``fafnir forecast load`` stored from norn's runs: the registry (model
 versions and their series), the run records, accuracy aggregates and diagnostics
 from the ``forecast`` schema's ``mart`` views; the realized set, security
-volatility and VaR from the store's Parquet files (``FAFNIR_FORECAST_STORE``, else
+volatility, VaR and expected returns from the store's Parquet files (``FAFNIR_FORECAST_STORE``, else
 ``[forecast] store_dir``), each origin's designated run only, with horizons derived
 on read (:mod:`duk.datasource.forecast_horizons`). Each read returns a
 :class:`~duk.datasource.base.Panel`: an Arrow table, and a **provenance** block
@@ -243,7 +243,13 @@ def _choose_series(
     if len(bench) != 1:
         raise DataSourceError(
             f"{where} has no active challenger and "
-            + ("no benchmark" if not bench else "several benchmarks")
+            + (
+                "no benchmark"
+                if not bench
+                else "several benchmarks ("
+                + ", ".join(f"{s['series_code']}, :{s['method']}" for s in bench)
+                + ")"
+            )
             + f" for {what}; name a method with --model NAME@VERSION:METHOD"
         )
     return bench[0], [
@@ -893,6 +899,11 @@ DEFAULT_VOL_HORIZONS = (1, 21, 63, 252)
 ENTITY_ESTIMATE = 50
 #: ``forecast_var``'s confidence levels, and the tail probability of each.
 CONFIDENCES = {0.95: 0.05, 0.99: 0.01}
+#: ``forecast_returns``' horizons, for the API's size guard: norn's return models
+#: serve these four at month-ends (its ADR 0003).
+RETURN_HORIZONS = (21, 63, 126, 252)
+#: ``flags`` bit 0: the row rests on a fallback (the manifest's ``flag_bits``).
+FALLBACK_FLAG = 1
 #: The standardized distribution of each method's VaR and ES. A row served from
 #: the EWMA state, and every fallback row, is Normal (norn methodology §6.11).
 DISTRIBUTIONS = {"ewma": "normal", "garch_t": "student_t", "gjr_skewt": "skew_t"}
@@ -2244,6 +2255,228 @@ def forecast_var(
 
 
 # ---------------------------------------------------------------------------
+# forecast_returns
+# ---------------------------------------------------------------------------
+_RETURN_COLUMNS = [
+    "series_code",
+    "horizon_sessions",
+    "exp_log_return",
+    "pred_sd",
+    "beta",
+    "rf_component",
+    "erp",
+    "flags",
+    "input_dq",
+]
+
+
+def _annual_return(exp_log_return: float, pred_sd: float, h: int) -> float:
+    """The expected simple return over ``h`` sessions, at an annual rate:
+    exp((M + ½ sd²) · 252/h) − 1. M is the expected log return; under the lognormal
+    law norn's benchmarks state it for, E[1 + R] = exp(M + ½ sd²)."""
+    import math
+
+    return math.expm1((exp_log_return + pred_sd**2 / 2) * ANNUAL_SESSIONS / h)
+
+
+@_served(guard=_guard_values("forecast_returns", len(RETURN_HORIZONS)))
+def forecast_returns(
+    *,
+    dsn: str,
+    model: Optional[str] = None,
+    security_ids: Optional[Sequence[int]] = None,
+    date: Optional[str | date] = None,  # noqa: F811 - the flag's name
+    start_date: Optional[str | date] = None,
+    end_date: Optional[str | date] = None,
+    horizon=None,
+    as_of: Optional[str | date] = None,
+    provenance: Optional[str] = None,
+    run_id: Optional[str] = None,
+) -> Panel:
+    """Expected security returns at month-end origins: the designated rows of a
+    return model version's series (the method rule), at each horizon asked (default
+    every one it serves: 21, 63, 126 and 252 sessions), or with ``run_id`` that
+    run's own rows. While a version holds only its two benchmarks, the shrunk mean
+    and the CAPM-implied return, a read names one: ``us_ret_v1:shrunk_mean`` or
+    ``us_ret_v1:capm``.
+
+    Columns: ``security_id``, ``symbol`` (today's ticker), ``origin_date``,
+    ``series_code``, ``horizon_sessions``, ``exp_log_return`` (the expected log
+    total return, cumulative over sessions t+1 … t+h), ``exp_return_ann`` (the
+    expected **simple** return at an annual rate, exp((exp_log_return + pred_sd²/2)
+    · 252/h) − 1), ``pred_sd`` (the predictive standard deviation of the log return
+    over the horizon), ``beta`` and ``erp`` (the CAPM-implied return's: the shrunk β
+    and the equity risk premium over the horizon; null for the shrunk mean),
+    ``rf_component`` (the risk-free log return over the horizon), ``flags``, then
+    the lineage columns and ``input_dq``.
+
+    A value norn refused (a short history, no peers, no variance) has no row: the
+    securities named without one are listed in a note, and a read with none at all
+    is refused.
+    """
+    import pyarrow as pa
+
+    from duk.datasource import panels as _panels
+
+    rule = _provenance_rule(provenance)
+    day, start, end, as_of_day = _window_args(
+        date, start_date, end_date, as_of, "forecast_returns"
+    )
+    ids = _panels._ids(security_ids)
+    files: list = []
+    with _connect(dsn) as conn, conn.cursor() as cur:
+        m = _resolve_model(cur, model)
+        s, notes = _choose_series(m, target="return", level="security")
+        code = s["series_code"]
+        offered = [int(h) for h in s["horizons"] or []]
+        horizons, named = _requested_horizons(horizon, offered, offered, code)
+        origins, more = _value_origins(
+            cur,
+            run_id=run_id,
+            dataset="security_monthend",
+            model_id=m["model_id"],
+            what=f"{m['name']}@{m['version']}",
+            day=day,
+            start=start,
+            end=end,
+            as_of=as_of_day,
+            rule=rule,
+        )
+        notes.extend(more)
+        pinned = None if run_id is None else next(iter(origins.values()))[0]
+        table = _read_designated(
+            cur,
+            dataset="security_monthend",
+            model_id=m["model_id"],
+            origins=origins,
+            ids=ids,
+            columns=_RETURN_COLUMNS,
+            files=files,
+            pinned=pinned,
+            extra_filters=[
+                ("series_code", "=", code),
+                ("horizon_sessions", "in", horizons),
+            ],
+        )
+        rows = [] if table is None else table.to_pylist()
+        symbols = _symbols(cur, [r["security_id"] for r in rows])
+    broken = [r for r in rows if r["exp_log_return"] is None or r["pred_sd"] is None]
+    if broken:
+        r = broken[0]
+        raise DataSourceError(
+            f"{len(broken)} {code} rows have no expected return or no predictive "
+            f"standard deviation (the first: security {r['security_id']} at "
+            f"{r['origin_date']}): the file is not what a return run writes; run "
+            "`fafnir forecast verify` on the host"
+        )
+    served = {r["horizon_sessions"] for r in rows}
+    missing = [h for h in horizons if h not in served]
+    if not rows or (named and missing):
+        raise DataSourceError(
+            f"no {code} value at horizon {', '.join(map(str, missing or horizons))} "
+            "for the origins and securities read: norn stores none for a security "
+            "it refused (under a year of history, no peers, no variance or no equity "
+            "premium at the origin); served there: "
+            + (", ".join(map(str, sorted(served))) or "none")
+        )
+    if missing:
+        notes.append(
+            f"horizons {', '.join(map(str, missing))} of {code} have no value at these "
+            "origins"
+        )
+    if ids is not None:
+        have = {(int(r["security_id"]), r["origin_date"]) for r in rows}
+        lost = sorted((d, sid) for d in origins for sid in ids if (sid, d) not in have)
+        if lost:
+            first = f"security {lost[0][1]} at {lost[0][0]}"
+            notes.append(
+                f"{len(lost)} of the security-origins asked have no {code} value "
+                f"(the first: {first}): refused by norn or not covered; absent, "
+                "never zero"
+            )
+    fallback = sum(1 for r in rows if (r["flags"] or 0) & FALLBACK_FLAG)
+    if fallback:
+        notes.append(
+            f"{fallback} rows rest on a fallback variance (flags bit 0, norn ADR "
+            "0005): pred_sd is the volatility model's fallback row's"
+        )
+    notes.append(
+        "pred_sd leaves out the uncertainty of the estimated mean and beta (norn "
+        "methodology §7.5): an interval from it is too narrow by that much"
+    )
+    if as_of_day is not None:
+        notes.append(f"as of {as_of_day} ({AS_OF_NOTE})")
+    out = [
+        {
+            "security_id": int(r["security_id"]),
+            "symbol": symbols.get(int(r["security_id"])),
+            "exp_return_ann": _annual_return(
+                r["exp_log_return"], r["pred_sd"], r["horizon_sessions"]
+            ),
+            **{
+                c: r[c]
+                for c in ("origin_date", *_RETURN_COLUMNS)
+                if c not in ("input_dq",)
+            },
+            **_value_lineage(m, s, origins, r),
+        }
+        for r in rows
+    ]
+    out.sort(key=lambda x: (x["security_id"], x["origin_date"], x["horizon_sessions"]))
+    columns = _value_columns(
+        [
+            ("security_id", pa.int64()),
+            ("symbol", pa.string()),
+            ("origin_date", pa.date32()),
+            ("series_code", pa.string()),
+            ("horizon_sessions", pa.int32()),
+            ("exp_log_return", pa.float64()),
+            ("exp_return_ann", pa.float64()),
+            ("pred_sd", pa.float64()),
+            ("beta", pa.float64()),
+            ("rf_component", pa.float64()),
+            ("erp", pa.float64()),
+            ("flags", pa.int32()),
+        ]
+    )
+    return Panel(
+        _from_rows(columns, out),
+        _provenance(
+            "forecast_returns",
+            m,
+            run_ids=[r["run_id"] for r in out],
+            notes=notes,
+            args=_args(
+                model=model,
+                security_ids=ids,
+                date=day,
+                start_date=start,
+                end_date=end,
+                horizon=horizons,
+                as_of=as_of_day,
+                provenance=rule,
+                run_id=pinned,
+            ),
+            series_code=code,
+            as_of=as_of_day.isoformat() if as_of_day else None,
+            provenance_rule=rule,
+            origins=_span(origins),
+            files=files,
+            units={
+                "exp_log_return": "expected log total return over the horizon, decimal",
+                "exp_return_ann": "expected simple total return at an annual rate, "
+                "decimal: exp((exp_log_return + pred_sd^2 / 2) x 252 / h) - 1",
+                "pred_sd": "standard deviation of the log total return over the "
+                "horizon, decimal",
+                "rf_component": "risk-free log return over the horizon, decimal",
+                "erp": "expected simple return of the market less cash over the "
+                "horizon, decimal",
+            },
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
 # forecast_realized
 # ---------------------------------------------------------------------------
 _REALIZED_SERIES_SQL = """
@@ -3322,6 +3555,7 @@ READS = {
     "realized": forecast_realized,
     "vol": forecast_vol,
     "var": forecast_var,
+    "returns": forecast_returns,
     "accuracy": forecast_accuracy,
     "diagnostics": forecast_diagnostics,
     "cma": forecast_cma,

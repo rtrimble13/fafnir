@@ -279,20 +279,24 @@ def _validate_registry(db: Database, art: Artifact) -> _Context:
 
 
 def _validate_scored_runs(db: Database, art: Artifact) -> None:
-    """Each run a score run names (``norn_run``) is loaded, from the manifest it
-    names, and is a run of the score run's model; its provenance is the one it
-    was scored as, unless the loaded run is mixed (contract 1's amendment of
-    2026-12-16; norn invariant 6)."""
+    """Each run the artifact names (``norn_run``) is loaded, from the manifest it
+    names, and stored under the provenance it was read as, unless the loaded run is
+    mixed (contract 1's amendment of 2026-12-16; norn invariant 6). A score run's are
+    runs of its own model, whose forecasts it scored. A compute run's are the runs its
+    forecasts were made from, of other models: a return model reads a volatility
+    run's variance and a CMA run's equity premium (the amendment of 2026-12-25)."""
     named = [i for i in art.manifest["inputs"] if i.get("read") == "norn_run"]
     loaded = repo.forecast_scored_runs(db, [r["run_id"] for r in named])
     model = art.manifest["model"]
     mine = (model["name"], model["version"], model["config_hash"])
+    scores = art.purpose is not None
     for r in named:
         where = f"inputs: norn_run {r['run_id']}"
         row = loaded.get(r["run_id"])
         if row is None:
             raise ArtifactInvalid(
-                f"{where} is not loaded: load the runs a score run scored before it"
+                f"{where} is not loaded: load the runs this run "
+                f"{'scored' if scores else 'read'} before it"
             )
         if row["artifact_sha256"] != r["manifest_sha256"]:
             raise ArtifactInvalid(
@@ -305,14 +309,14 @@ def _validate_scored_runs(db: Database, art: Artifact) -> None:
                 f"{where}: model {theirs[0]}@{theirs[1]} ({theirs[2][:12]}) is not "
                 f"the loaded run's {row['name']}@{row['version']}"
             )
-        if theirs != mine:
+        if scores and theirs != mine:
             raise ArtifactInvalid(
                 f"{where}: a run of {theirs[0]}@{theirs[1]}, not of this run's model "
                 f"{mine[0]}@{mine[1]}"
             )
         if row["provenance"] != "mixed" and row["provenance"] != r["provenance"]:
             raise ArtifactInvalid(
-                f"{where}: scored as {r['provenance']}, but the run is stored "
+                f"{where}: read as {r['provenance']}, but the run is stored "
                 f"{row['provenance']}"
             )
 

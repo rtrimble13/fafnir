@@ -1,0 +1,47 @@
+{
+  "config": {
+    "cma_model": "golden_cma@1",
+    "forecast_origin_start": "2024-01-02",
+    "history_start": "2022-03-01",
+    "returns": {
+      "beta_window_months": 60,
+      "bill_basis_days": 360,
+      "bill_days": 91,
+      "erp_cma_horizon_years": 3,
+      "history_min_months": 12,
+      "js_intensity_max": 1.0,
+      "js_intensity_min": 0.5,
+      "js_window_months": 60,
+      "peer_min": 5,
+      "return_horizons": [
+        21,
+        63,
+        126,
+        252
+      ],
+      "return_sd_source": "sec_vol_garch_t"
+    },
+    "variance_model": "golden_vol@1"
+  },
+  "config_hash": "ce2544208a40eb5c9748827234a61114c8ea5afb6088eb836401f68e84584aa7",
+  "model_family": "return",
+  "model_file_version": 1,
+  "name": "golden_ret",
+  "series": [
+    {
+      "code": "sec_ret_shrunk_mean",
+      "definition_version": "1",
+      "position": 0,
+      "role": "benchmark"
+    },
+    {
+      "code": "sec_ret_capm",
+      "definition_version": "1",
+      "position": 1,
+      "role": "benchmark"
+    }
+  ],
+  "start_date": "2024-01-02",
+  "status": "draft",
+  "version": "1"
+}

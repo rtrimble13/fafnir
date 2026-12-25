@@ -1274,7 +1274,7 @@ runs, accuracy and diagnostics; 3.66.0 the realized set, security volatility and
 from the forecast store, their horizons derived on read by
 `duk.datasource.forecast_horizons` (3.64.0); 3.71.0 the CMAs and the asset-class
 covariance; 3.72.0 a pinned `--run` and the long-horizon volatility of aggregates and
-asset classes. `returns` waits on norn's `us_ret_v1`.
+asset classes; 3.84.0 the expected security returns.
 
 | Command | Library read | Returns |
 |---|---|---|
@@ -1284,6 +1284,7 @@ asset classes. `returns` waits on norn's `us_ret_v1`.
 | `duk forecast realized [SYMBOL…]` | `forecast_realized(security_ids, date \| start_date/end_date, series, targets, horizon, as_of, provenance, simple, annualize, run_id)` | the realized set, outside any model version: one column per realized series (trailing log returns, variances per session; units in the provenance block), `flags`, `run_id`, `provenance`; `--targets`: per horizon, `matured_on`, `realized_log_return`, `realized_variance`, `pending`, `pending_reason`, `delisting_return_source` |
 | `duk forecast vol [SYMBOL…]` | `forecast_vol(model, security_ids, date \| start_date/end_date, horizon, as_of, provenance, level, entities, run_id)` | per security, origin and horizon (default 1, 21, 63, 252): `variance` (cumulative over the horizon), `volatility`, `volatility_ann`, `source` (`stored`\|`derived`), `blend_weight`, `refit_date`, `training_end`, `flags`, `fallback_reason`; with `--aggregate`, `--class` or `--level`, per aggregate or class: `level`, `entity_code` and the stored month-end horizons (756, 1260, 2520) with `long_run_variance` |
 | `duk forecast var [SYMBOL…]` | `forecast_var(model, security_ids, date \| start_date/end_date, horizon, confidence, as_of, provenance, run_id)` | per security, origin, horizon (1, 10) and confidence (0.95, 0.99): `var`, `es`, `distribution`, `approximation` |
+| `duk forecast returns [SYMBOL…]` | `forecast_returns(model, security_ids, date \| start_date/end_date, horizon, as_of, provenance, run_id)` | per security, month-end origin and horizon (21, 63, 126, 252): `exp_log_return`, `exp_return_ann`, `pred_sd`, `beta`, `rf_component`, `erp`, `flags` |
 | `duk forecast accuracy` | `forecast_accuracy(model, series, horizon, level, entity, slice, start_date, end_date, as_of, provenance)` | accuracy aggregates per series, horizon, level, entity, slice, origin month, measure and provenance, with `n`, `n_pending`, `n_refused`, `n_flagged_input`, `complete_through` |
 | `duk forecast diagnostics` | `forecast_diagnostics(model, date \| start_date/end_date, scope, breached_only, run_id)` | fit, evaluation and output diagnostics of the promoted runs (or one run), with thresholds and breaches |
 | `duk forecast cma [--class C…]` | `forecast_cma(model, date \| start_date/end_date, horizon, classes, as_of, provenance, run_id)` | per asset class, month-end origin and horizon (3y, 5y, 10y): `exp_return_geo`, `exp_return_arith`, `volatility`, `outcome_p05` … `outcome_p95`, equity's `assumption_low` and `assumption_high`, `inflation_assumption`, `real_growth_assumption`, `gap_note`, `assumptions` (JSON) |
@@ -1298,6 +1299,7 @@ duk forecast realized AAPL --date 2026-08-31 --targets --horizon 21
 duk forecast vol AAPL MSFT --as-of 2026-11-30 --horizon 21 --csv
 duk forecast vol AAPL --date 2026-11-30 --horizon 252 --annualize --table
 duk forecast var AAPL --date 2026-11-30 --model us_vol_v1:gjr_skewt
+duk forecast returns AAPL --date 2026-11-30 --model us_ret_v1:shrunk_mean --table
 duk forecast accuracy --model us_vol_v1 --horizon 21 --level security
 duk forecast accuracy --model us_vol_v1:ewma -s 2025-01 -e 2025-12 --provenance live --csv
 duk forecast diagnostics --model us_vol_v1 --breached
@@ -1393,7 +1395,21 @@ methodology §7.1); an origin with no rate published has no VaR (a note counts
 them). Ten sessions scale the one-session distribution by √V(10): an approximation,
 `approximation = true` and said in the notes. HAR serves no VaR.
 
-**The store.** `realized`, `vol` and `var` open the forecast store's Parquet files on
+**Expected returns** are a `return` model version's (`--model us_ret_v1`), at month-end
+origins. `exp_log_return` is the expected log total return, cumulative over sessions t+1
+… t+h, and `pred_sd` the standard deviation of that log return, from the GARCH-t
+variance of `us_vol_v1`. `exp_return_ann` is the expected **simple** return at an annual
+rate, exp((`exp_log_return` + `pred_sd`²/2) · 252/h) − 1: the arithmetic mean a
+mean-variance optimizer takes, not the median path. `rf_component` is the risk-free log
+return over the horizon, and the CAPM-implied return has its `beta` and `erp`, the
+market's expected simple return less cash's over the horizon; both are null for the
+shrunk mean. `us_ret_v1` holds two benchmarks and no challenger, so a read names one:
+`:shrunk_mean` or `:capm`. A security norn refused (under a year of history, a fund or a
+secondary class for the shrunk mean, no variance, no premium at the month-end) has no
+row, and a note names the first of those asked for. `pred_sd` leaves out the uncertainty
+of the estimated mean and β (norn methodology §7.5), said in a note.
+
+**The store.** `realized`, `vol`, `var` and `returns` open the forecast store's Parquet files on
 the host that serves them: `FAFNIR_FORECAST_STORE`, else `[forecast] store_dir`.
 Only files `mart.v_forecast_partition` registers are opened (with `--run`, that
 run's in `mart.v_forecast_run_partition` too), and the provenance block lists each
@@ -1415,7 +1431,7 @@ refit dated after its origin. Over the HTTP API a value read is refused before
 anything is read when securities (6,000 when none are named) × origins × horizons
 exceeds 250,000 rows (ADR 0044 §5): read it over a database connection. The MCP
 read profile has `forecast_models`, `forecast_series`, `forecast_runs`,
-`forecast_realized`, `forecast_vol`, `forecast_var` (at most 5,000 rows each),
+`forecast_realized`, `forecast_vol`, `forecast_var`, `forecast_returns` (at most 5,000 rows each),
 `forecast_accuracy` (at most 5,000, with `truncated` set when it cut),
 `forecast_diagnostics`, `forecast_cma` and `forecast_covariance`
 ([agent.md](agent.md)); the HTTP API serves the same reads.
@@ -1495,14 +1511,15 @@ every value comes with `n`, `n_pending` and `n_refused`.
 duk forecast accuracy --model us_vol_v1 --horizon 21 --level security
 ```
 
-**6. Feeding `po` supplied μ and σ.** At a month-end, σ is `volatility_ann` from the
-252-session read below; μ will be `exp_return_ann` from `duk forecast returns --date
-D --horizon 252 --model us_ret_v1:capm --json` once `returns` is served (it waits on
-norn's `us_ret_v1`). Joined on `security_id`, the two make the "supplied" format of
-portable's ADR 0063. Both are simple and annual. No security covariance comes from
+**6. Feeding `po` supplied μ and σ.** At a month-end, μ is `exp_return_ann` and σ is
+`volatility_ann` from the two 252-session reads below. Joined on `security_id`, they make
+the "supplied" format of portable's ADR 0063. μ is the expected simple return at an
+annual rate; σ is the annual standard deviation of the log return. A security in one
+file only has no value in the other: drop it, never fill it. No security covariance comes from
 here: that is fu's (`duk factor covariance`).
 
 ```bash
+duk forecast returns --model us_ret_v1:capm --date 2024-08-30 --horizon 252 --json -o mu.json
 duk forecast vol --model us_vol_v1 --date 2024-08-30 --horizon 252 --annualize --json -o sigma.json
 ```
 

@@ -18,6 +18,7 @@ from test.duk import factor_support as fs
 from test.duk.factor_support import factor_calendar, factor_loaded  # noqa: F401
 from test.fafnir import forecast_artifact_fixture as F
 from test.fafnir.test_forecast_load import _sync, fdb, invoke, load, store  # noqa: F401
+from test.fafnir.test_forecast_small_tables import CMA, _sync_cma
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -25,6 +26,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from fafnir import cli
+from fafnir.forecast.artifact import sha256_file
 from fafnir.ingest import forecasts as loader
 
 pytestmark = pytest.mark.integration
@@ -278,6 +280,57 @@ def test_the_runs_scored_must_be_the_ones_loaded(fdb, load, tmp_path):  # noqa: 
         assert result.exit_code == 3, (message, result.message)
         assert message in result.message
     assert fdb.fetchval("SELECT count(*) FROM forecast.accuracy") == 0
+
+
+def test_a_return_run_names_runs_of_the_models_it_read(
+    fdb, load, tmp_path  # noqa: F811
+):  # noqa: F811
+    """A compute run's norn_run inputs are other models' (contract 1's amendment of
+    2026-12-25), and are held to everything else a score run's are."""
+    _sync(fdb)
+    _sync_cma(fdb)
+    _sync_cma(fdb, name="ret-registry.json")
+    _loaded(load("golden_vol.1"))
+    first = load("golden_ret.1")
+    assert first.exit_code == 3 and "is not loaded" in first.message
+    assert "this run read" in first.message
+    _loaded(load(CMA))
+
+    def named(change):
+        def edit(doc):
+            change([i for i in doc["inputs"] if i.get("read") == "norn_run"][0])
+
+        return edit
+
+    cases = {
+        "manifest sha256": lambda r: r.update(manifest_sha256="0" * 64),
+        "is not the loaded run's": lambda r: r["model"].update(version="2"),
+        "but the run is stored backfilled": lambda r: r.update(provenance="live"),
+    }
+    for message, change in cases.items():
+        result = load(F.rerun(tmp_path, "golden_ret.1", manifest=named(change)))
+        assert result.exit_code == 3, (message, result.message)
+        assert message in result.message
+    _loaded(load("golden_ret.1"))
+
+
+def test_a_score_run_of_another_models_run_is_refused(
+    fdb, load, tmp_path  # noqa: F811
+):  # noqa: F811
+    _sync(fdb)
+    _sync_cma(fdb)
+    _loaded(load("golden_vol.1"))
+    _loaded(load(CMA))
+    cma = json.loads((F.FIXTURES / CMA / "manifest.json").read_text("utf-8"))
+    sha = sha256_file(F.FIXTURES / CMA / "manifest.json")
+
+    def other(doc):
+        (run,) = [i for i in doc["inputs"] if i.get("read") == "norn_run"]
+        run.update(run_id=cma["run_id"], manifest_sha256=sha)
+        run["model"] = {k: cma["model"][k] for k in run["model"]}
+
+    result = load(F.rerun(tmp_path, F.SCORE_ACCURACY, manifest=other))
+    assert result.exit_code == 3 and "not of this run's model" in result.message
 
 
 def test_a_scoring_output_without_a_purpose_is_refused(

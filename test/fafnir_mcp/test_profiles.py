@@ -59,6 +59,7 @@ READ_TOOLS = {
     "forecast_realized",
     "forecast_vol",
     "forecast_var",
+    "forecast_returns",
     "forecast_accuracy",
     "forecast_diagnostics",
     "forecast_cma",
