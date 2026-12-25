@@ -2,10 +2,10 @@
 
 - Status (2026-12-25): **LP-0 done and G1 passed 2026-12-25; no code yet.**
   The decisions are in portable ADR 0068 and in the portable, fit and
-  alpha-tango roadmaps, and every milestone has its issue. LP-1 is next in
-  portable, after `risky` phase 2
-  ([portable#22](https://github.com/rtrimble13/portable/issues/22)). LP-3, LP-5
-  and LP-6 can start now.
+  alpha-tango roadmaps, and every milestone has its issue. `risky` phase 2
+  ([portable#22](https://github.com/rtrimble13/portable/issues/22)) merged
+  the same day (portable 0.35.0), so LP-1 can start in portable, and LP-3,
+  LP-5 and LP-6 can start beside it.
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
 
