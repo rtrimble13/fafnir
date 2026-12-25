@@ -184,6 +184,45 @@ byte for byte.
   logical dump taken since its last write; `fafnir_ingest` alone may call it, and no
   MCP tool reaches it.
 
+## The factor platform
+
+`fu`, a separate Python package, computes a daily equity factor model from fafnir's data;
+fafnir stores and serves the result
+([ADR 0023](adr/0023-factor-data-platform.md); [reading it](factors.md)).
+
+```
+ core, mart ──► duk's bulk point-in-time reads ──► fu ──► a run artifact on disk
+ (prices, statements, rates,   each with a lineage block      Parquet files + manifest
+  industry history, filings)                                        │
+                                                                    ▼
+                                                          fafnir factor load
+                                              validate, stage, check, then promote
+                                                      │                    │
+                                                      ▼                    ▼
+                                    factor schema (PostgreSQL)     factor store (Parquet)
+                                    registry, runs, factor returns, exposures, descriptors,
+                                    covariance, indices, diagnostics   specific returns and risk
+                                                      └─────────┬──────────┘
+                                                                ▼
+                                             duk factor, the HTTP API, MCP
+```
+
+- **`fu` never touches the database.** It reads through `duk` and writes files
+  ([ADR 0025](adr/0025-bulk-point-in-time-panel-reads.md),
+  [ADR 0026](adr/0026-factor-outputs-load-from-run-artifacts.md)). fafnir's loader is the
+  only writer of factor data.
+- **Two stores, one register.** Small results are tables. Stock-level panels are Parquet
+  files, because they are large and always read by column and date range. The database
+  registers every file with its checksum, and a reader opens nothing the register does
+  not name ([ADR 0024](adr/0024-factor-storage-postgres-and-parquet.md)).
+- **A published model version never changes.** Any change that alters a number is a new
+  version with its own history. A version is identified by the hash of its configuration.
+- **One run is current per version and session.** Recomputing a range loads new runs that
+  supersede the old ones for those dates. The old runs' records stay.
+- **Every value traces back.** A row names its run; the run records fu's version and
+  commit, the configuration hash and the state of every input it read.
+- **Adding a factor adds rows, not columns or tables**, so no migration is needed.
+
 ## Entity overview
 
 ```
@@ -222,6 +261,17 @@ byte for byte.
         └► core.indicator_release_date   │
                                          └► core.indicator_vintage ──► landing.economic_payload
  core.indicator_event ◄── every registry change     core.nber_turn_announcement
+
+ factor.factor_def ──► factor.model_factor ◄── factor.model_def ──► factor.index_def
+                                                    │                    └► factor.index_level
+                                                    ├──► factor.run ──► factor.partition
+                                                    │        │          (Parquet files)
+                                                    │        └────────► factor.diagnostic
+                                                    ├──► factor.current_run
+                                                    └──► factor.factor_return, regression_stat,
+                                                         factor_covariance
+
+ landing.edgar_filing_header ──► core.security_classification_history ──► ref.industry_map
 ```
 
 A vendor's view of a security never overwrites `core.security` (ADR 0015): it lives
