@@ -150,6 +150,7 @@ PLAN = [
     f"{F} track add NVDA",
     f"{F} dq resolve --dry-run --yes",
     f"{H} fu backfill-history --model-file us_equity_v1@3 --from 1999-01-04 --to 2026-12-18",
+    f"{H} fu backfill-history --recompute --model-file m@3 --from 2003-01-02 --to D",
     f"{H} norn backfill-history --model us_vol_v1@2 --from 2000-01 --to 2026-11",
     "/usr/local/sbin/fu-host backfill-history --model-file m@3 --from D --to D",
     f"{H} norn publish us_vol_v1-2.json --yes",

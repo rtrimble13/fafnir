@@ -528,6 +528,25 @@ def test_norn_takes_its_models_by_flag_and_the_realized_set(host, capsys):
     assert code == 0 and "--realized" in out["run"]
 
 
+def test_a_recompute_is_a_history_of_fu_only(host, capsys):
+    """It moves the chain every later run continues, however short its range: the
+    owner's decision, so never on the bounded `backfill` (fu#71)."""
+    model = ("--model-file", "us_equity_v1@3", "--recompute")
+    dates = ("--from", "2003-01-02", "--to", "2004-12-31")
+    code, out = show(host, capsys, "backfill-history", *model, *dates)
+    assert code == 0 and "backfill --chunk year --recompute --from 2003-01-02" in out["run"]
+    code, out = show(host, capsys, "backfill-history", *model[:2], *dates)
+    assert code == 0 and "--recompute" not in out["run"]
+    for argv in (
+        ("fu", "backfill", *model, *dates),
+        ("norn", "backfill-history", "--model", "us_vol_v1@1", "--recompute", *dates),
+    ):
+        with pytest.raises(SystemExit) as refused:
+            show(host, capsys, *argv, tool=None)
+        assert refused.value.code == 2
+        capsys.readouterr()
+
+
 def test_norn_keeps_fus_limits(host, capsys):
     long = ("--from", "1999-01-04", "--to", "2001-12-31")
     code, _ = show(

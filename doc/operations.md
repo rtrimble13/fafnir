@@ -3560,6 +3560,23 @@ $H backfill --model-file us_equity_v1@3 --from 2026-11-02 --to 2026-11-27
 $H backfill-history --model-file us_equity_v1@3 --from 1999-01-04 --to 2026-12-18
 ```
 
+**To compute years again whose inputs were repaired** (a rescale, a wrong-instrument
+move), add `--recompute` (fu 0.30.0, fu#71). Without it `fu backfill` reports a stored
+chunk `already_done`. Start at the first year a repair touches and go to the last
+session the model holds:
+
+```bash
+$H --show backfill-history --recompute --model-file us_equity_v1@4 --from 1999-01-04 --to 2026-12-23
+$H backfill-history --recompute --model-file us_equity_v1@4 --from 1999-01-04 --to 2026-12-23
+```
+
+The old runs and states stay where they are, so allow the range's size again in the
+artefact folder. If it is interrupted, run it again **without** `--recompute`. From its
+first stored chunk on, every later `fu` run continues from the recompute, and a night
+that starts beyond what it has reached ends `compute_failed` (3) and names the session
+to continue to. Load the new runs in date order, all of them before the next night:
+each supersedes the old one for its dates.
+
 `backfill` takes at most 2 calendar years; `backfill-history` takes any range and
 starts only between 05:30 and 14:30 ET. A draft version's runs, and every
 `fu-host compute` (research), go to `<artifact_dir>/research/` with a state
