@@ -1,9 +1,11 @@
 # Operation Longevity Planning: master roadmap
 
-- Status (2026-12-25): **LP-0 in review; decisions approved 2026-12-19 (G0).**
-  portable ADR 0068 and the fit and alpha-tango roadmap entries are open as pull
-  requests, and every milestone has its issue. portable's code starts after
-  `risky` phase 2 ([portable#22](https://github.com/rtrimble13/portable/issues/22)).
+- Status (2026-12-25): **LP-0 done and G1 passed 2026-12-25; no code yet.**
+  The decisions are in portable ADR 0068 and in the portable, fit and
+  alpha-tango roadmaps, and every milestone has its issue. `risky` phase 2
+  ([portable#22](https://github.com/rtrimble13/portable/issues/22)) merged
+  the same day (portable 0.35.0), so LP-1 can start in portable, and LP-3,
+  LP-5 and LP-6 can start beside it.
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
 
@@ -133,7 +135,7 @@ beans, fit and fafnir.
 
 | ID | Milestone | Repository | Depends on | LP-R |
 |---|---|---|---|---|
-| LP-0 | The decisions recorded: portable ADR 0068 (the scope, `spend`, the plan file, what is refused, the line against portable#33); entries in portable's, fit's and alpha-tango's roadmaps; an issue in beans | all | G0 | all |
+| LP-0 (done 2026-12-25) | The decisions recorded: portable ADR 0068 (the scope, `spend`, the plan file, what is refused, the line against portable#33); entries in portable's, fit's and alpha-tango's roadmaps; an issue in beans | all | G0 | all |
 | LP-1 ([portable#124](https://github.com/rtrimble13/portable/issues/124)) | `spend budget`: the plan file and its hash; the `f_t` service in `Decimal`; the ladder as a stated schedule; the sleeve from a custom `.bmk` with a stated `d`; output schema and disclaimer; goldens on `PMT` and Table D1 | portable | LP-0; after portable#22 | R1, R2, R7, R9 |
 | LP-2 ([portable#125](https://github.com/rtrimble13/portable/issues/125)) | The ladder outside the policy: `po`'s allocation policy over the sleeve, the ladder held to maturity and never traded by `po rebalance` or `po propose` | portable | LP-1 | R3 |
 | LP-3 ([beans#56](https://github.com/rtrimble13/beans/issues/56)) | beans' schedule, built once with the financial plan's need, want and wish: `beans economic` writes a per-year schedule in JSON, in today's dollars, essential and discretionary spending apart, rates as decimal text | beans | LP-0 | R5 |
@@ -164,7 +166,7 @@ from the owner's own spending. LP-3, LP-5 and LP-6 can run beside portable's wor
 | Gate | Passed when | State |
 |---|---|---|
 | G0 | The owner approves the decisions above | passed 2026-12-19 |
-| G1 | LP-0 merged: ADR 0068 accepted and the repository roadmaps carry their milestones | open |
+| G1 | LP-0 merged: ADR 0068 accepted and the repository roadmaps carry their milestones | passed 2026-12-25 (portable#129, fit#13, alpha-tango#48, fafnir#506) |
 | G2 | The owner runs `spend budget` on the real book (LP-1, LP-2) and accepts it | open |
 | G3 | LP-7's index ratios and accretion match Treasury's for every issue held, and the owner signs off before any TIPS is recorded as such in the owner's `.port` | open |
 | G4 | The owner reviews the whole plan through the skill (LP-9) | open |
