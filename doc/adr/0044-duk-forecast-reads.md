@@ -9,8 +9,8 @@
   challenger, else by the benchmark, with a note naming the classes, and two
   active challengers for one class are refused. The reverse-optimization
   cross-check is never served as a CMA (migration 0068). `covariance` reads one
-  month-end; the method rule picks `lw` or `ewma`. `returns` waits on norn's
-  `us_ret_v1`.
+  month-end; the method rule picks `lw` or `ewma`. `returns` waited on norn's
+  `us_ret_v1` (below).
 - Status note (2026-12-18, fafnir 3.72.0): `--run RUN_ID` built for `realized`,
   `vol`, `var`, `cma` and `covariance`. A pinned read opens the run's own files
   through `mart.v_forecast_run_partition` (migration 0071), current or not, and
@@ -22,6 +22,12 @@
   (756, 1,260 and 2,520 sessions at month-ends) by the same class-by-class method
   rule as `cma`; their daily volatility waits on a run that writes
   `aggregate_state`.
+- Status note (2026-12-25, fafnir 3.84.0): `returns` built, on norn 0.33.0's
+  `us_ret_v1`; the eleven commands are complete. Decision 2's method rule is applied
+  as written: that version holds two benchmarks (norn ADR 0003) and no challenger, so
+  a read that names no method is refused and lists both. `exp_return_ann` is the
+  expected simple return at an annual rate, exp((exp_log_return + ½ pred_sd²) · 252/h)
+  − 1, derived on read; every other column is stored.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (f), Q10 and Q2)

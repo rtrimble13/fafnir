@@ -661,6 +661,33 @@ def build_server(
 
     @server.tool()
     @_surfaced
+    def forecast_returns(
+        symbols: Optional[list[str]] = None,
+        model: Optional[str] = None,
+        date: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        horizon: Optional[list[int]] = None,
+        as_of: Optional[str] = None,
+        provenance: Optional[str] = None,
+        run_id: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Expected security returns at month-end origins, 21, 63, 126 and 252
+        sessions ahead: exp_log_return (log total return over the horizon),
+        exp_return_ann (expected simple return at an annual rate), pred_sd,
+        rf_component, and the CAPM-implied return's beta and erp. us_ret_v1 holds
+        two benchmarks: name one, us_ret_v1:shrunk_mean or us_ret_v1:capm. A
+        security with no value was refused by the model, not forecast at zero.
+        Selection as forecast_vol."""
+        return T.forecast_returns(
+            dsn=dsn, symbols=symbols, model=model, date=date, start_date=start_date,
+            end_date=end_date, horizon=horizon, as_of=as_of, provenance=provenance,
+            run_id=run_id, limit=limit,
+        )  # fmt: skip
+
+    @server.tool()
+    @_surfaced
     def forecast_accuracy(
         model: Optional[str] = None,
         series: Optional[list[str]] = None,

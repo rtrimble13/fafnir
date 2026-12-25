@@ -194,3 +194,16 @@ only `security_target`, `aggregate_target`, `pending_target`, `accuracy` and
 `diagnostic`. The contract keeps accuracy out of a realized-set run, so a score run is
 two runs: its targets with model null, and its accuracy per model, each with the same
 purpose.
+
+## Amendment (2026-12-25): a compute run names the runs it read
+
+norn's `us_ret_v1` (its ADR 0006, amendment of 2026-12-25) forecasts returns from another
+model's variance and another's equity premium, read from those runs' artifacts. Its
+manifest names both runs as `norn_run` inputs, the entry a score run already uses, so a
+return traces to the volatility and the premium behind it.
+
+The schema does not change: it allows a `norn_run` input on any run. The loader's rule
+does. Each run named must be loaded, from the manifest named, of the model named, and
+stored under the provenance named (or mixed), as before. Only a run with a `purpose` must
+also name runs of its **own** model; a compute run's are other models'. It follows that
+the runs load in order: volatility and CMAs, then returns.

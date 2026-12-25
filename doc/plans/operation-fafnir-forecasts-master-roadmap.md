@@ -8,8 +8,9 @@
   [fafnir#354](https://github.com/rtrimble13/fafnir/issues/354),
   [#355](https://github.com/rtrimble13/fafnir/issues/355)); VM-A0's issues are all
   closed in arima-garch, though none of its fixes since v1.4.0 is released yet; norn
-  is at 0.32.0 and fafnir at 3.74.4. The pilot (VM-A11) waits on `returns` in
-  `duk forecast` (fafnir#364, after norn's `us_ret_v1`), norn's A8-6 (norn#88),
+  is at 0.32.0 and fafnir at 3.74.4. `returns` in
+  `duk forecast` is built since (fafnir 3.84.0, norn 0.33.0). The pilot (VM-A11) waits
+  on norn's A8-6 (norn#88),
   `duk forecast` live on the host (fafnir#365) and the dorq forecast profile
   (fafnir#368). The status of each milestone is in
   [forecast-platform-roadmap.md](forecast-platform-roadmap.md) and each repository's

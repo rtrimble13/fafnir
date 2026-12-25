@@ -5132,6 +5132,52 @@ def forecast_var_cmd(
     )  # fmt: skip
 
 
+@forecast.command("returns")
+@_forecast_options
+@_forecast_value_options
+@click.option(
+    "--horizon",
+    multiple=True,
+    help="Horizons in sessions: 21, 63, 126 and/or 252 (default all)",
+)
+@click.pass_context
+def forecast_returns_cmd(
+    ctx, model, verbose, quiet, output_table, output_csv, output_json, output,
+    symbols, symbols_file, day, start_date, end_date, as_of, provenance, run_id,
+    horizon,
+):  # fmt: skip
+    """
+    Expected security returns per security, month-end origin and horizon.
+
+    exp_log_return is the expected log total return, cumulative over the
+    horizon's sessions, and pred_sd its predictive standard deviation;
+    exp_return_ann is the expected simple return at an annual rate,
+    exp((exp_log_return + pred_sd^2/2) x 252/h) - 1. The CAPM-implied return has
+    its beta and equity premium (erp) beside it. us_ret_v1 holds two benchmarks,
+    :shrunk_mean and :capm: name one.
+
+    \b
+    Examples:
+      duk forecast returns AAPL --date 2026-11-30 --model us_ret_v1:capm
+      duk forecast returns --date 2026-11-30 --horizon 252 --model us_ret_v1:capm --json
+      duk forecast returns AAPL --as-of 2026-11-15 --model us_ret_v1:shrunk_mean --csv
+    """
+    console = output_format(ctx, output_table, output_csv, output_json)
+    ids = _forecast_securities(ctx, symbols, symbols_file)
+    _range_needs_symbols(ids, day, start_date, end_date)
+    panel, logger = _forecast_read(
+        ctx, "returns", verbose, model=model, security_ids=ids, date=day,
+        start_date=start_date, end_date=end_date, horizon=list(horizon) or None,
+        as_of=as_of, provenance=provenance, run_id=run_id,
+    )  # fmt: skip
+    _emit_forecast(
+        ctx, panel, logger, "returns", "Expected returns",
+        ["symbol", "origin_date", "series_code", "horizon_sessions", "exp_log_return",
+         "exp_return_ann", "pred_sd", "beta", "provenance"],
+        console=console, output=output, quiet=quiet,
+    )  # fmt: skip
+
+
 @forecast.command("accuracy")
 @_forecast_options
 @click.option("--series", "series", multiple=True, help="Series codes (repeat, or a,b)")

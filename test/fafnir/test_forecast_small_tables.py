@@ -35,10 +35,10 @@ TABLES = ("cma", "cma_implied", "aggregate_forecast", "asset_class_covariance")
 JAN_31_2024 = dt.date(2024, 1, 31)
 
 
-def _sync_cma(db, status: str = "published") -> None:
+def _sync_cma(db, status: str = "published", name: str = "cma-registry.json") -> None:
     """Sync norn's registry file for golden_cma@1: its series, the aggregates and
-    its asset classes (norn 0.32.0)."""
-    doc = json.loads((F.FIXTURES / "cma-registry.json").read_text("utf-8"))
+    its asset classes (norn 0.32.0); or another model's file, ``name``."""
+    doc = json.loads((F.FIXTURES / name).read_text("utf-8"))
     doc["models"][0]["status"] = status
     parsed = fr.load_registry(json.dumps(doc))
     wanted = fr.references(parsed)

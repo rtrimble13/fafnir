@@ -1,0 +1,271 @@
+{
+  "aggregates": [
+    {
+      "code": "us_market",
+      "definition": {
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "daily",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "market",
+      "name": "US market",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_1",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 1,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 1 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_2",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 2,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 2 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_3",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 3,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 3 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_4",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 4,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 4 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    },
+    {
+      "code": "us_size_5",
+      "definition": {
+        "breakpoints": "count quantiles of members' market cap at each month-end, bucket 1 smallest, ties by security_id",
+        "bucket": 5,
+        "buckets": 5,
+        "currency": "USD",
+        "halt_carry_max_days": 400,
+        "market_cap": "point in time, above zero",
+        "members": "covered common stock, at the close of s - 1",
+        "review": "month_end, effective from the next session",
+        "screened_close": "not a member on the next session",
+        "share_class_role": "own"
+      },
+      "definition_version": "1",
+      "first_date": null,
+      "gate": null,
+      "kind": "size_bucket",
+      "name": "US size bucket 5 of 5",
+      "status": "active",
+      "universe": "common_stock",
+      "weighting": "cap_prior_close"
+    }
+  ],
+  "generated_by": {
+    "git_sha": "da734b2783b68753c30f534d7ba8727f4f4ef29f",
+    "tool": "norn",
+    "version": "0.33.0"
+  },
+  "models": [
+    {
+      "config": {
+        "cma_model": "golden_cma@1",
+        "forecast_origin_start": "2024-01-02",
+        "history_start": "2022-03-01",
+        "returns": {
+          "beta_window_months": 60,
+          "bill_basis_days": 360,
+          "bill_days": 91,
+          "erp_cma_horizon_years": 3,
+          "history_min_months": 12,
+          "js_intensity_max": 1.0,
+          "js_intensity_min": 0.5,
+          "js_window_months": 60,
+          "peer_min": 5,
+          "return_horizons": [
+            21,
+            63,
+            126,
+            252
+          ],
+          "return_sd_source": "sec_vol_garch_t"
+        },
+        "variance_model": "golden_vol@1"
+      },
+      "config_hash": "ce2544208a40eb5c9748827234a61114c8ea5afb6088eb836401f68e84584aa7",
+      "model_family": "return",
+      "name": "golden_ret",
+      "series": [
+        {
+          "code": "sec_ret_shrunk_mean",
+          "definition_version": "1",
+          "position": 0,
+          "role": "benchmark"
+        },
+        {
+          "code": "sec_ret_capm",
+          "definition_version": "1",
+          "position": 1,
+          "role": "benchmark"
+        }
+      ],
+      "start_date": "2024-01-02",
+      "status": "draft",
+      "version": "1"
+    }
+  ],
+  "registry_version": 1,
+  "series": [
+    {
+      "benchmark": null,
+      "cadence": "month_end",
+      "code": "sec_ret_shrunk_mean",
+      "definition_ref": "norn.returns",
+      "definition_version": "1",
+      "description": "The risk-free return held flat plus the James-Stein shrunk 60-month mean excess log return, toward the size bucket's mean: an expected cumulative log total return (methodology §7.2).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        21,
+        63,
+        126,
+        252
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots"
+        ]
+      },
+      "level": "security",
+      "method": "shrunk_mean",
+      "min_history_sessions": 252,
+      "name": "Security return, shrunk mean",
+      "status": "candidate",
+      "stored_horizons": [
+        21,
+        63,
+        126,
+        252
+      ],
+      "target": "return",
+      "unit": "log_return"
+    },
+    {
+      "benchmark": null,
+      "cadence": "month_end",
+      "code": "sec_ret_capm",
+      "definition_ref": "norn.returns",
+      "definition_version": "1",
+      "description": "ln(exp(F) + beta ERP) - V/2: the risk-free return held flat, a Vasicek beta on the input market aggregate and us_cma_v1's ex-valuation equity premium, as an expected cumulative log total return (methodology §7.3).",
+      "first_origin": null,
+      "fu_model_ref": null,
+      "horizons": [
+        21,
+        63,
+        126,
+        252
+      ],
+      "inputs": {
+        "reads": [
+          "panel_prices",
+          "panel_universe",
+          "panel_rates",
+          "panel_calendar",
+          "panel_attribute_snapshots"
+        ]
+      },
+      "level": "security",
+      "method": "capm",
+      "min_history_sessions": 252,
+      "name": "Security return, CAPM-implied",
+      "status": "candidate",
+      "stored_horizons": [
+        21,
+        63,
+        126,
+        252
+      ],
+      "target": "return",
+      "unit": "log_return"
+    }
+  ]
+}

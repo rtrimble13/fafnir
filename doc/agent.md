@@ -278,6 +278,7 @@ ADR 0008) only the first group. A tool the profile lacks does not exist on it
 | `forecast_realized` | read | the realized set: trailing returns and realized variances per security and origin, or the realized targets with pending ones as pending; at most 5,000 rows (`duk forecast realized`) |
 | `forecast_vol` | read | security volatility per origin and horizon, stored or derived on read from the row's fit, blended above 63 sessions; at most 5,000 rows (`duk forecast vol`) |
 | `forecast_var` | read | VaR and ES at 1 and 10 sessions, 95% and 99%, losses about the risk-free return; at most 5,000 rows (`duk forecast var`) |
+| `forecast_returns` | read | expected security returns at month-end origins, 21 to 252 sessions ahead: log and annual simple, with the predictive standard deviation and the CAPM components; name `:shrunk_mean` or `:capm`; at most 5,000 rows (`duk forecast returns`) |
 | `forecast_accuracy` | read | accuracy aggregates, live and backfilled never pooled, with pending, refused and flagged-input counts; as of and provenance rules; at most 5,000 rows (`duk forecast accuracy`) |
 | `forecast_diagnostics` | read | fit, evaluation and output diagnostics of a model version's runs, with thresholds and breaches (`duk forecast diagnostics`) |
 | `macro_catalogue` | read | the indicator registry: each series' title, units, frequency, panel and state now, coverage and licence; `details` adds the classification records with their evidence and the lifecycle records (`duk macro series`) |

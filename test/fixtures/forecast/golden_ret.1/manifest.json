@@ -1,0 +1,1052 @@
+{
+  "contract_version": 1,
+  "run_id": "e694bdda-d8e9-547c-858f-73fb1c400396",
+  "run_type": "backfill",
+  "provenance": "backfilled",
+  "model": {
+    "name": "golden_ret",
+    "version": "1",
+    "model_family": "return",
+    "config_hash": "ce2544208a40eb5c9748827234a61114c8ea5afb6088eb836401f68e84584aa7"
+  },
+  "origins": {
+    "date_from": "2024-01-31",
+    "date_to": "2025-01-31",
+    "dates": [
+      "2024-01-31",
+      "2024-02-29",
+      "2024-03-28",
+      "2024-04-30",
+      "2024-05-31",
+      "2024-06-28",
+      "2024-07-31",
+      "2024-08-30",
+      "2024-09-30",
+      "2024-10-31",
+      "2024-11-29",
+      "2024-12-31",
+      "2025-01-31"
+    ]
+  },
+  "code": {
+    "norn_version": "0.33.0",
+    "norn_git_sha": "da734b2783b68753c30f534d7ba8727f4f4ef29f",
+    "arch_version": "9.0.0",
+    "numpy_version": "2.5.5",
+    "scipy_version": "1.18.1"
+  },
+  "diagnostics": {
+    "config": {},
+    "config_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  "started_at": "2026-12-25T15:48:49Z",
+  "finished_at": "2026-12-25T15:48:50Z",
+  "host": "vm",
+  "inputs": [
+    {
+      "read": "norn_run",
+      "run_id": "134d562e-a247-5af1-9f0d-ca4efa48ffe4",
+      "manifest_sha256": "c5003de00a357a10b0c8fb3dd086ff5112a26b862db1bbd07d5f5379690bea1b",
+      "model": {
+        "name": "golden_vol",
+        "version": "1",
+        "config_hash": "46e71d582eac436f475a8970aaeda6690e91c59147ad539acf06ba514c16d04d"
+      },
+      "provenance": "backfilled"
+    },
+    {
+      "read": "norn_run",
+      "run_id": "1fe5aba9-5517-53d5-83e0-dede463a00a5",
+      "manifest_sha256": "42367a99b67e26683e12d8a7f8f13d3d91847372fe781954af2fc5ae7a06d8c7",
+      "model": {
+        "name": "golden_cma",
+        "version": "1",
+        "config_hash": "5c87bca70b8a3d60922302568a6e835eb5945374b943ecf73d21c35b2c036f87"
+      },
+      "provenance": "backfilled"
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2024-01-02",
+        "end_date": "2026-02-17"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2013-05-17",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-31",
+        "end_date": "2025-01-31",
+        "security_ids": null
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-31",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-31",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-31",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-31",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-31",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2011-02-16",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": null
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1016,
+          1017,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1047,
+          1048
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_attribute_snapshots",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2020-10-27",
+        "end_date": "2025-02-14"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2021-11-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-02-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012,
+          1013,
+          1014,
+          1015,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038,
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_universe",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:universe.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "exchange": "NYSE",
+        "start_date": "2022-01-03",
+        "end_date": "2026-02-17"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_calendar",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:calendar.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-31",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:rates.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-02-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009,
+          1010,
+          1011,
+          1012
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-02-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1013,
+          1014,
+          1015,
+          1018,
+          1019,
+          1020,
+          1021,
+          1022,
+          1023,
+          1024,
+          1025,
+          1026
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-02-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1027,
+          1028,
+          1029,
+          1030,
+          1031,
+          1032,
+          1033,
+          1034,
+          1035,
+          1036,
+          1037,
+          1038
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-02-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1039,
+          1040,
+          1041,
+          1042,
+          1043,
+          1044,
+          1045,
+          1046,
+          1048,
+          1049,
+          1050
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    }
+  ],
+  "outputs": [
+    {
+      "path": "security_monthend/model=golden_ret.1/year=2024/e694bdda-d8e9-547c-858f-73fb1c400396.parquet",
+      "dataset": "security_monthend",
+      "sha256": "96954b5c2a595973ea7f6cf87166532a1c3f52895cb9bed00f94ed2b436d36c9",
+      "row_count": 3916,
+      "year": 2024,
+      "date_from": "2024-01-31",
+      "date_to": "2024-12-31",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "variance",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "exp_log_return",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "pred_sd",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "beta",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "rf_component",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "erp",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    },
+    {
+      "path": "security_monthend/model=golden_ret.1/year=2025/e694bdda-d8e9-547c-858f-73fb1c400396.parquet",
+      "dataset": "security_monthend",
+      "sha256": "65aa984e8358d8beb4062b349da15763b58aae5440046a4b1d38e5147603861c",
+      "row_count": 320,
+      "year": 2025,
+      "date_from": "2025-01-31",
+      "date_to": "2025-01-31",
+      "columns": [
+        {
+          "name": "security_id",
+          "type": "int64",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "origin_date",
+          "type": "date32[day]",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "series_code",
+          "type": "string",
+          "encoding": "PLAIN"
+        },
+        {
+          "name": "horizon_sessions",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "variance",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "exp_log_return",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "pred_sd",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "beta",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "rf_component",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "erp",
+          "type": "float",
+          "encoding": "BYTE_STREAM_SPLIT"
+        },
+        {
+          "name": "flags",
+          "type": "int32",
+          "encoding": "DELTA_BINARY_PACKED"
+        },
+        {
+          "name": "input_dq",
+          "type": "bool",
+          "encoding": "RLE"
+        },
+        {
+          "name": "run_id",
+          "type": "string",
+          "encoding": "PLAIN"
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "universe": {
+      "min": 44,
+      "max": 46
+    },
+    "refused": {
+      "no_peer": 348,
+      "short_history": 96,
+      "type_unknown": 13
+    },
+    "fallback": {},
+    "pending": {},
+    "nonconverged": 0,
+    "input_dq_rows": 136,
+    "fits": 0
+  },
+  "flag_bits": [
+    {
+      "bit": 0,
+      "name": "fallback",
+      "meaning": "pred_sd is the variance model's value served by its fallback rule (ADR 0005)."
+    }
+  ],
+  "limitations": [
+    {
+      "code": "instrument_type_current",
+      "text": "Before a security's first attribute snapshot (fafnir ADR 0030), its instrument type, fund flags, currency and exchange are today's values (*_current), not those in force on the origin: coverage read them as of today."
+    },
+    {
+      "code": "share_class_role_current",
+      "text": "Aggregate membership reads each security's share_class_role as panel_universe serves it today, not as of the session: a class that changed role is treated by its current one throughout."
+    },
+    {
+      "code": "diagnostics_not_built",
+      "text": "No fit diagnostics are computed yet (VM-A8, norn#34): the diagnostics configuration is empty and no threshold was checked."
+    },
+    {
+      "code": "return_parameter_uncertainty",
+      "text": "pred_sd is the variance model's alone: the uncertainty of the shrunk mean, of beta and of the equity premium is excluded, so an interval built from it is too narrow (methodology §7.5). Both series are benchmarks, with no claim of skill."
+    },
+    {
+      "code": "peer_survivorship",
+      "text": "A size bucket's members at the origin are point in time, but each survived its own window: the peers' past mean returns are biased up (methodology §7.2, §14)."
+    },
+    {
+      "code": "dq_flags_today",
+      "text": "A backfilled run reads today's DQ queue with today's repaired bars: input_dq marks the flags open now on a bar in the fit window or at the origin, and flags from before the DQ framework existed cannot be reconstructed (fafnir ADR 0042 §1)."
+    }
+  ]
+}

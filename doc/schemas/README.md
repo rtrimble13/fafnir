@@ -47,6 +47,14 @@ is loaded ([ADR 0040 §8](../adr/0040-forecast-point-in-time-rules.md)). A compu
 has none, and a run with a purpose writes only targets, the pending register, accuracy
 and diagnostics.
 
+**Forecast contract 1, amendment of 2026-12-25** (no schema change; `contract_version`
+stays 1): a **compute** run may name `norn_run` inputs too, the runs of other models its
+forecasts were made from. `us_ret_v1`'s run reads a `us_vol_v1` run's variance and a
+`us_cma_v1` run's equity premium, and names both. fafnir holds each to what it holds a
+score run's to (loaded, from the manifest named, of the model named, under the
+provenance named), except that it need not be of the artifact's own model. A run with a
+`purpose` still names runs of its own model only.
+
 The manifest's paths are relative to the artifact directory. An exposure file's
 `model=` path segment is `<name>.<version>` (`model=us_equity_v1.1`; ADR 0026,
 amendment); the loader identifies the model by the manifest's `model` object (name,

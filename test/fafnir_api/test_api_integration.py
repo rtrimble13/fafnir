@@ -430,6 +430,10 @@ def _cases(w) -> list[tuple[str, dict]]:
             "forecast_var",
             {"model": "golden_vol@1:gjr_skewt", "date": "2024-08-15", "horizon": [10]},
         ),
+        (
+            "forecast_returns",
+            {"model": "golden_ret@1:capm", "date": "2024-08-30", "horizon": [252]},
+        ),
         ("forecast_accuracy", {"model": "golden_vol@1", "horizon": [21]}),
         ("forecast_diagnostics", {"model": "golden_vol@1"}),
         (
@@ -447,7 +451,9 @@ def forecasts_loaded(fdb, load, store, monkeypatch):  # noqa: F811
     VaR."""
     _sync(fdb)
     _sync_cma(fdb)
-    for art in ("golden_vol.1", "realized", F.SCORE_TARGETS, F.SCORE_ACCURACY, CMA):
+    _sync_cma(fdb, name="ret-registry.json")
+    arts = ("golden_vol.1", "realized", F.SCORE_TARGETS, F.SCORE_ACCURACY, CMA)
+    for art in (*arts, "golden_ret.1"):
         result = load(art)
         assert result.status == "loaded", result.message
     monkeypatch.setenv(forecasts.STORE_ENV, str(store.root))

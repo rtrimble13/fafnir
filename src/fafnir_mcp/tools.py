@@ -1144,7 +1144,7 @@ def forecast_runs(
     return _forecast("runs", DEFAULT_MAX_ROWS, dsn=dsn, model=model, since=since)
 
 
-#: The most value rows (realized, vol, var) a tool returns; it says what was cut.
+#: The most value rows (realized, vol, var, returns) a tool returns; it says what was cut.
 FORECAST_VALUES_CAP = 5000
 
 
@@ -1185,6 +1185,15 @@ def forecast_var(
     """Value at risk and expected shortfall, as ``duk forecast var``."""
     return _forecast_named(
         "var", FORECAST_VALUES_CAP, dsn=dsn, symbols=symbols, limit=limit, **kwargs
+    )
+
+
+def forecast_returns(
+    *, dsn: str, symbols: Optional[list[str]] = None, limit=None, **kwargs
+) -> dict:
+    """Expected security returns, as ``duk forecast returns``."""
+    return _forecast_named(
+        "returns", FORECAST_VALUES_CAP, dsn=dsn, symbols=symbols, limit=limit, **kwargs
     )
 
 

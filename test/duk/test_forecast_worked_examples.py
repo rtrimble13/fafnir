@@ -17,7 +17,7 @@ from test.duk.test_forecast_pinned_reads import _sync_active
 from test.duk.test_forecast_reads import _production
 from test.fafnir import forecast_artifact_fixture as F
 from test.fafnir.test_forecast_load import _sync, fdb, load, store  # noqa: F401
-from test.fafnir.test_forecast_small_tables import CMA
+from test.fafnir.test_forecast_small_tables import CMA, _sync_cma
 
 import pytest
 from click.testing import CliRunner
@@ -31,6 +31,7 @@ DOC = Path(__file__).resolve().parents[2] / "doc" / "duk.md"
 NAMES = {
     "us_vol_v1": "golden_vol",
     "us_cma_v1": "golden_cma",
+    "us_ret_v1": "golden_ret",
     "AAPL": "NORN1001",
     "MSFT": "NORN1002",
     "RUN_ID": F.MODEL_RUN,
@@ -83,7 +84,9 @@ def test_the_section_has_the_seven_examples():
 def examples(fdb, load, store, monkeypatch, migrated_dsn):  # noqa: F811
     _sync(fdb)
     _sync_active(fdb, active=ACTIVE)
-    for art in ("golden_vol.1", "realized", F.SCORE_TARGETS, F.SCORE_ACCURACY, CMA):
+    _sync_cma(fdb, name="ret-registry.json")
+    arts = ("golden_vol.1", "realized", F.SCORE_TARGETS, F.SCORE_ACCURACY, CMA)
+    for art in (*arts, "golden_ret.1"):
         result = load(art)
         assert result.status == "loaded", result.message
     _production(fdb)
