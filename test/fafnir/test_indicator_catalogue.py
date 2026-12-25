@@ -97,10 +97,11 @@ def test_the_real_inventory_parses_to_the_approved_counts():
     inventory = inv.load(INVENTORY)
     entries = list(inventory.series.values())
     # 47 until the owner dropped BAA10Y from the core tier on 2026-12-09 (ADR 0034)
-    assert len(entries) == 46
+    # and 49 since DFII5, DFII7 and HQMCB7YR joined as norn's inputs (2026-12-25)
+    assert len(entries) == 49
     assert inventory.composites == ("EI_LEADING", "EI_COINCIDENT", "EI_LAGGING")
     core = [s for s in entries if s.tier == "core" and not s.is_composite]
-    assert len(core) == 31  # 26 panel series, 2 labels, 3 inputs
+    assert len(core) == 34  # 26 panel series, 2 labels, 6 inputs
     assert len([s for s in entries if s.tier == "extended"]) == 12
     assert len([s for s in entries if s.is_derived and not s.is_composite]) == 4
     # Since 2026-12-12 every core series carries its measured lines (#414 for the

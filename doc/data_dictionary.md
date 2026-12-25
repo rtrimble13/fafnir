@@ -3192,7 +3192,7 @@ The CMA asset classes. Grain: asset_class_id (one row per class; code is its nam
 | Column | Type | Notes |
 |---|---|---|
 | `asset_class_id` | BIGINT identity PK | fafnir's id; entity_id of a level = asset_class row. |
-| `code` | TEXT UNIQUE CHECK | The class's stable name: us_equity, ust_short, ust_intermediate, ust_long, cash, intl_developed, emerging, ig_credit, high_yield, tips, reits, commodities. |
+| `code` | TEXT UNIQUE CHECK | The class's stable name: us_equity, ust_short, ust_intermediate, ust_long, cash, intl_developed, emerging, ig_credit, high_yield, tips, reits, commodities, us_core_bonds, municipal (the last two since norn 0.39.0). |
 | `name` | TEXT | Display name. |
 | `construction` | TEXT CHECK | aggregate (an aggregate of securities), treasury_curve (FRED yields), risk_free (the bill rate), proxy_security (one ETF). |
 | `proxy_aggregate_id` | BIGINT FK CHECK NULL | The aggregate it is built from. Set exactly when construction is aggregate. References `forecast.aggregate_def`. |
