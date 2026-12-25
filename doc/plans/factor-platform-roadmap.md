@@ -1,19 +1,17 @@
 # Factor platform: fafnir's roadmap
 
-- Status (2026-12-21): **built through M10's fafnir side; the backfill (M9) is
-  under way.** Every milestone before M9 is built and released (3.13.0 to 3.23.0).
-  Treasury rates and the classification history are loaded and kept current
-  nightly. `fu`'s industry census passed the M0b coverage gate on 2026-12-16 (335 of
-  335 month-ends from 1999, lowest 99.88%); the owner's M0b sign-off is not recorded.
-  For M9, fafnir stores each security's price span, so the universe read fell from
-  246 s to about 30 s (#474, 3.74.0, migration 0072); the backfill runs under a 4 GB
-  cap with `--chunk year` (#476); a pilot loads with an empty first-year covariance
-  and counts only covered rows per day (#478, #479, 3.74.2 and 3.74.3); and the
-  runbook takes the shared lock in the 05:30 to 14:30 ET window (#482).
-  `us_equity_v1` versions 1 and 2's 1999 pilots loaded and were reviewed; version 3
-  (the dividend yield capped) was published and synced on 2026-12-21 (fu#61), and its
-  1999 pilot loaded the same day; its review is next. Each milestone
-  ends with a reviewed pull request and an update to the status column here.
+- Status (2026-12-25): **built through M10's fafnir side; version 4's full history is
+  loaded.** Every milestone before M9 is built and released (3.13.0 to 3.23.0). Treasury
+  rates and the classification history are loaded and kept current nightly. `fu`'s
+  industry census passed the M0b coverage gate on 2026-12-16 (335 of 335 month-ends from
+  1999, lowest 99.88%); the owner's M0b sign-off is not recorded. `us_equity_v1`
+  version 4, published on 2026-12-21, was computed on the host and loaded by 2026-12-25:
+  28 yearly runs, 1999-01-04 to 2026-12-23. Some prices were repaired while it ran, so it
+  is recomputed next (`fu-host backfill-history --recompute`, 3.83.0, #503). No version
+  is in production and the nightly unit is not installed. M12's documentation is written
+  (#508 to #511); the checks on real data are in the
+  [validation page](../factors/validation.md) (#512). Each milestone ends with a reviewed
+  pull request and an update to the status column here.
 - Project: Operation Fafnir, the factor expansion. The whole project, across four
   repositories, is in the [master roadmap](operation-fafnir-master-roadmap.md).
   This document is fafnir's part.
@@ -91,22 +89,22 @@ The project's requirements, cited by ID in every milestone:
 | P1 | Host readiness (operator) | — | R11 | done: 4 vCPU / 7.6 GiB; FRED and EDGAR reached from the host; backup volume 158 GB and data volume 157 GB (`/var/lib/fafnir` on `/mnt/fafnir-data` since 2026-12-11), root disk 47% used; the API service restarted after each release |
 | M0a | Treasury rates in fafnir | P1 | R1, R6, R10 | built 3.14.0; loaded, nightly (FRED through `dismal`) |
 | M0b | Point-in-time classification history | P1 | R1, R2, R6, R10 | built 3.17.0 (fixes to 3.33.1); backfill complete 2026-12-11; map `ff49-v1` loaded; coverage gate passed 2026-12-16 (`fu industries census`, lowest 99.88%); 3 of 5 nightly sessions; the pilots have run on it; the sign-off is not recorded |
-| M2 | Factor schema foundations | — | R2, R3, R4, R6, R9 | built 3.13.0 (0049); applied; no model registered |
+| M2 | Factor schema foundations | — | R2, R3, R4, R6, R9 | built 3.13.0 (0049); applied; `us_equity_v1` versions 1 to 4 registered |
 | M3 | Bulk point-in-time panel reads | M0a, M0b | R5, R6, R7 | built 3.18.0 (`panel_bars` 3.23.0) |
 | M4b | The estimation universe's attributes (fafnir's half) | M0b, M3 | R1, R2, R6, R7, R11 | built 3.20.0 |
-| M6 | Loader, store and DQ checks | M2; the artifact contract from `fu` M5 | R2, R3, R4, R6, R11, R12 | built 3.19.0; not run on the host |
-| M7 | The duk factor API | M6 | R7, R10 | built 3.21.0; not run on the host |
+| M6 | Loader, store and DQ checks | M2; the artifact contract from `fu` M5 | R2, R3, R4, R6, R11, R12 | built 3.19.0 (fixes to 3.82.1); has loaded the pilots and version 4's full history |
+| M7 | The duk factor API | M6 | R7, R10 | built 3.21.0; serves the loaded history; the API service still needs `FAFNIR_FACTOR_STORE` for stock-level reads (#512) |
 | M8 | Diagnostics storage (fafnir's part) | M6; `fu` M8 | R8 | built with M6 (`factor.diagnostic`, 3.19.0) |
-| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | in progress (2026-12-21): the neighbour order approved 2026-12-16 and the map built; the universe read (#474), the 4 GB backfill cap (#476), the pilot load fixes (#478, #479) and the runbook's lock and window (#482); versions 1 and 2's 1999 pilots loaded and reviewed; version 3 published and its 1999 pilot loaded 2026-12-21 (fu#61), its review next; then the audit and the full history from 1999 |
+| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | in progress (2026-12-25): the map, the universe read (#474), the 4 GB cap (#476), the pilot load fixes (#478, #479) and the lock and window (#482); the pilots reviewed; version 4's full history loaded, 1999 to 2026. Next: the recompute from repaired prices (#503), the owner's review, production, and the measurement report |
 | M10 | Daily automation and the operations skill | M9 | R11, R15 | fafnir's side built 3.22.0; timer not installed |
-| M12 | Documentation and handover (fafnir's part) | all | R10, R13 | not started |
+| M12 | Documentation and handover (fafnir's part) | all | R10, R13 | in progress (2026-12-25): the guide, the dictionary check, the validation page and this roadmap written (#508 to #511); the sign-off is #512 |
 
 M1, M4, M5 and most of M8 are `fu`'s; M11 is alpha-tango's. They are in the
 master roadmap.
 
 Every milestone that adds a migration is at least a minor release
 ([releasing.md](../releasing.md)). Migration numbers are taken when the pull
-request is opened; the next free one today is 0062.
+request is opened; `sql/migrations/` shows the next free one.
 
 ---
 
@@ -953,20 +951,18 @@ an agent following the skill.
 **Scope.** fafnir's share of the project's closing documentation. R-IDs: R10,
 R13.
 
-**Deliverables.**
+| Deliverable | Issue | Status |
+|---|---|---|
+| The pages and roadmaps that called built work unbuilt | #508 | done |
+| The data dictionary covers the `factor` schema, the Parquet files, the rate and classification tables, with a CI check that it matches the schema. It stays written by hand: its notes say what a column means, which the DDL does not | #509 | done; `test/fafnir/test_factor_dictionary.py` |
+| A "Factor data" guide: what is stored, timing, units and signs, how to read it through `duk`, the inputs' limitations. `architecture.md` and `index.md` | #510 | done; [factors.md](../factors.md), its examples run by `test/duk/test_factor_guide.py` |
+| The validation and handover page, and the evidence in the master roadmap's traceability table | #511 | done; [factors/validation.md](../factors/validation.md) |
+| The checks on real data (H1 to H6) and the Phase 4 sign-off | #512 | open; they wait for the recompute, production and the nightly |
 
-- The data dictionary covers the `factor` schema, the Parquet datasets, the rate
-  and classification tables, generated from the DDL and column comments where
-  possible, with a CI check that it matches the deployed schema.
-- A "Factor data" guide in `doc/`: what is stored, the conventions (timing,
-  units, signs), how to read it through `duk`, and the limitations of the inputs.
-  The methodology guide is `fu`'s and is linked.
-- `architecture.md` and `index.md` updated; this roadmap's status column final.
-- fafnir's rows of the traceability matrix in the master roadmap, each with its
-  evidence.
+The methodology guide is `fu`'s (fu#75) and is linked.
 
 **Exit criteria.** The docs gate and the dictionary check pass; the master
-roadmap's traceability table has no empty fafnir cell.
+roadmap's traceability table has no empty fafnir cell; the Phase 4 sign-off is recorded.
 
 ## Later
 
