@@ -1815,6 +1815,7 @@ version that balances, a period that filed, or a recalibration of the check.
 |---|---|---|---|
 | `fundamentals_restatement` | loader | `warn` nightly, `info` backfill | judgement: operations.md › *What a restatement flag means* |
 | `fundamentals_vendor_correction` | loader | `info` | judgement |
+| `fundamentals_share_correction_held` | loader (3.86.0) | `warn` | judgement: the filing decides |
 | `fundamentals_estimated_knowledge_date` | loader | `info` | judgement |
 | `fundamentals_unlinked`, `fundamentals_missing_period_label`, `fundamentals_filing_before_period`, `fundamentals_value_out_of_range`, `fundamentals_duplicate_period` | loader quarantine | as the loader sets | the row was not stored: fix the link or wait for the vendor. A `fundamentals_duplicate_period` on a first-reported (`AR*`) row from before the later-filing fix is not a vendor fault: see doc/backfill.md › *A backfill from before the later-filing fix* |
 | `balance_sheet_identity` | `dq run` | `error`; `info` for temporary equity | **`dq recheck`**, else judgement: operations.md › *Investigating a balance-sheet-identity failure* |
@@ -1880,6 +1881,37 @@ period's end by days, the filing unchanged, and the loader moved its versions to
 new date (or, with `detail.redated` from a `fundamentals:redated` run, retired the
 old date a load before the rule kept). Nothing a backtest could know moved. Resolve
 once read.
+
+**Read every share count in `moved`, not only the largest.** On 2026-12-06 a flag
+listing Time Warner's FY1997 changes also held its FY2003 cover count corrected from
+4,381,685,547 to 80,000,000,001; it was resolved on the FY1997 note, and the count
+reached the market cap and the factor history (#515). A share count among the moves
+is checked against the 10-K or 10-Q cover before the flag is resolved. A wrong one is
+put back with `ingest fundamentals --restore-shares` (below). Since 3.86.0 the loader
+holds a share correction of 5× or more itself.
+
+### `fundamentals_share_correction_held` — SF1 corrected a share count 5× or more
+
+Warn, once per open condition, keyed `{period_type, fiscal_date, version_no, column}`
+on the statement table. Written by the loader (3.86.0, #515): a vendor correction of a
+filed version moved a held share count by 5× or more either way. The held count stays,
+and the row's other values were corrected. `detail`: `held`, `vendor`, `ratio`,
+`known_from`, `vendor_key`, `mode`.
+
+**Diagnose.** Read the filing's cover (`shares_outstanding`) or its income statement
+(the weighted counts) on EDGAR, and the counts of the periods either side:
+
+| The filing says | Means | Disposition |
+|---|---|---|
+| the held count (Time Warner's 4,381,685,546 against SF1's 80,000,000,001) | SF1's correction is the error | **accept**, citing the filing: the count stays held, and the loader writes no flag again while it is accepted |
+| the vendor's count (a broken count SF1 fixed: a micro-cap's held count off by a reverse split) | SF1's fix | `ingest fundamentals --backfill --symbols <SYM> --allow-share-corrections --dry-run`, then the run (an approved plan); the dry run shows every other correction the full file carries, so read it first. Then resolve, naming the run |
+| neither | both wrong | leave the count held; accept with the filing's figure in the note, and report it |
+
+A correction loaded before 3.86.0 has no such flag: it was written, and listed in a
+`fundamentals_vendor_correction` flag. Where the filing says the replaced count, run
+`ingest fundamentals --restore-shares --symbols <SYM> --fiscal-date <period end>
+--from-run <the run that loaded the replaced row> --column <the count> --note
+"<the filing>" --dry-run`, then the run. Each count it prints is old → restored.
 
 ### `fundamentals_estimated_knowledge_date` — a restated period with no first report
 

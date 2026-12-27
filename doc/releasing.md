@@ -140,6 +140,25 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.86.0** holds SF1 share corrections of 5× or more (#515). A vendor correction of
+a filed version that moves a held share count 5× or more either way keeps the held
+count, writes the row's other values and flags `fundamentals_share_correction_held`
+(warn); `ingest fundamentals --allow-share-corrections --symbols ...` writes the
+vendor's count where it is the right one. `ingest fundamentals --restore-shares`
+puts back a count that a correction written before the hold replaced, from the run
+that loaded it. No migration. After the deploy, the first repair is Time Warner's
+FY2003 cover count, which SF1's nightly of 2026-12-04 (run 1864) set to
+80,000,000,001 where the 10-K says 4,381,685,546:
+
+```bash
+sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir ingest fundamentals --restore-shares \
+    --symbols TWX --fiscal-date 2003-12-31 --from-run 491 \
+    --column shares_outstanding --note "<the 10-K cover>" --dry-run
+```
+
+It should print two counts (the annual and the quarterly rows),
+80000000001.0000 -> 4381685547.0000.
+
 **v3.85.0** adds the `market_cap_jump` check (#515) to `dq run`: a session whose
 market cap moved x2 or more beyond its total return, either way, with the cap $1bn or
 more on one side. It reads only the securities with a new balance sheet, share

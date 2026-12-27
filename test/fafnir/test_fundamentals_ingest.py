@@ -1297,3 +1297,324 @@ def test_the_zero_shares_command(db, tmp_path, monkeypatch):
     assert "share counts restored, in 5 rows of 1 securities." in out.output
     out = run("--zero-shares", "--dry-run")
     assert "Dry run: 0 share counts" in out.output or "No share counts" in out.output
+
+
+# ---------------------------------------------------------------------------
+# A share correction held, and a replaced count restored (#515)
+# ---------------------------------------------------------------------------
+
+#: Time Warner's shape: SF1's correction of a filed year's cover count to a
+#: placeholder, about 18x (here 40,000x) the filing's.
+WRONG = "80000000001"
+
+
+def _bad_correction(*, stamp="2026-10-24", **values):
+    return _row(
+        "ARY",
+        "2019-12-31",
+        "2020-02-20",
+        "2019-FY",
+        stamp=stamp,
+        revenue=4000,
+        sharesbas=WRONG,
+        **values,
+    )
+
+
+def _cover(db, sid, fiscal=Y(2019, 12, 31)):
+    return db.fetchall(
+        "SELECT version_no, shares_outstanding, ingestion_run_id, superseded_at"
+        "  FROM core.balance_sheet WHERE security_id = %s AND fiscal_date = %s"
+        "   AND period_type = 'annual' ORDER BY version_no, loaded_at",
+        (sid, fiscal),
+    )
+
+
+def test_the_nightly_holds_a_share_correction_of_5x(db, tmp_path):
+    sid, _ = _backfilled(db, tmp_path)
+    before = [r for r in _cover(db, sid) if r["superseded_at"] is None]
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(_bad_correction(assets=5100)),
+        kind="delta",
+        since="2026-10-24",
+    )
+    result = fu.load(db, tmp_path, backfill=False, as_of=NIGHT)
+    assert result.counts["balance_sheet:shares_held"] == 1
+    v1 = next(
+        r for r in _cover(db, sid) if r["version_no"] == 1 and not r["superseded_at"]
+    )
+    # The count stays the filing's (2,000,000 under the 2-for-1 since: 1,000,000);
+    # the other value the vendor corrected is written.
+    assert v1["shares_outstanding"] == D("1000000.0000")
+    assert v1["ingestion_run_id"] == result.run_id
+    assert db.fetchval(
+        "SELECT total_assets FROM core.balance_sheet WHERE security_id = %s"
+        " AND fiscal_date = '2019-12-31' AND period_type = 'annual'"
+        " AND version_no = 1 AND superseded_at IS NULL",
+        (sid,),
+    ) == D("5100.00")
+    (flag,) = _flags(db, fu.SHARES_HELD)
+    assert (flag["security_id"], flag["severity"], flag["table_name"]) == (
+        sid,
+        "warn",
+        "core.balance_sheet",
+    )
+    assert flag["record_key"] == {
+        "period_type": "annual",
+        "fiscal_date": "2019-12-31",
+        "version_no": 1,
+        "column": "shares_outstanding",
+    }
+    assert flag["detail"]["held"] == "1000000.0000"
+    assert D(flag["detail"]["vendor"]) == D("40000000001.0000")
+    assert len([r for r in _cover(db, sid) if r["superseded_at"] is None]) == len(
+        before
+    )
+    _invariants(db)
+
+    # Sent again: still held, and flagged once.
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(_bad_correction(stamp="2026-10-25", assets=5100)),
+        kind="delta",
+        since="2026-10-25",
+    )
+    again = fu.load(db, tmp_path, backfill=False, as_of=NIGHT)
+    assert again.counts["balance_sheet:shares_held"] == 1
+    assert again.written == 0
+    assert len(_flags(db, fu.SHARES_HELD)) == 1
+
+
+def test_a_held_share_correction_is_written_when_allowed(db, tmp_path):
+    sid, _ = _backfilled(db, tmp_path)
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(_bad_correction()),
+        kind="delta",
+        since="2026-10-24",
+    )
+    with pytest.raises(ValueError):
+        fu.load(db, tmp_path, backfill=False, as_of=NIGHT, allow_share_corrections=True)
+    result = fu.load(
+        db,
+        tmp_path,
+        backfill=False,
+        as_of=NIGHT,
+        security_ids=[sid],
+        allow_share_corrections=True,
+    )
+    assert result.counts["balance_sheet:shares_held"] == 0
+    assert result.counts["balance_sheet:corrected"] == 1
+    current = [r for r in _cover(db, sid) if r["superseded_at"] is None]
+    assert current[0]["shares_outstanding"] == D("40000000001.0000")
+    assert _flags(db, fu.SHARES_HELD) == []
+    run = db.fetchone(
+        "SELECT params FROM ops.ingestion_run WHERE ingestion_run_id = %s",
+        (result.run_id,),
+    )
+    assert run["params"]["allow_share_corrections"] == [sid]
+
+
+def test_a_correction_under_5x_is_written(db, tmp_path):
+    sid, _ = _backfilled(db, tmp_path)
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(
+            _row(
+                "ARY",
+                "2019-12-31",
+                "2020-02-20",
+                "2019-FY",
+                stamp="2026-10-24",
+                revenue=4000,
+                sharesbas=8000000,  # x4 the filing's 2,000,000 (today's terms)
+            )
+        ),
+        kind="delta",
+        since="2026-10-24",
+    )
+    result = fu.load(db, tmp_path, backfill=False, as_of=NIGHT)
+    assert result.counts["balance_sheet:shares_held"] == 0
+    current = [r for r in _cover(db, sid) if r["superseded_at"] is None]
+    assert current[0]["shares_outstanding"] == D("4000000.0000")
+
+
+def _replaced(db, tmp_path):
+    """The 2026-12-04 shape: the backfill's count, then a correction the loader wrote
+    before the hold (here: allowed), replacing it."""
+    sid, backfill = _backfilled(db, tmp_path)
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(_bad_correction()),
+        kind="delta",
+        since="2026-10-24",
+    )
+    bad = fu.load(
+        db,
+        tmp_path,
+        backfill=False,
+        as_of=NIGHT,
+        security_ids=[sid],
+        allow_share_corrections=True,
+    )
+    return sid, backfill.run_id, bad.run_id
+
+
+def test_restore_replaced_shares_dry_run_then_run(db, tmp_path):
+    sid, good_run, bad_run = _replaced(db, tmp_path)
+    kw = dict(
+        security_ids=[sid],
+        fiscal_dates=[Y(2019, 12, 31)],
+        from_run=good_run,
+        note="10-K cover",
+    )
+    dry = fu.restore_replaced_shares(db, dry_run=True, **kw)
+    assert dry.run_id is None and dry.rows == 1
+    (r,) = dry.restores
+    assert (r.table, r.column, r.old, r.value) == (
+        "core.balance_sheet",
+        "shares_outstanding",
+        D("40000000001.0000"),
+        D("1000000.0000"),
+    )
+    # The other current rows of the period were not replaced by a later load.
+    assert set(dry.left) == {"not_replaced_from_that_run"}
+    assert [x["ingestion_run_id"] for x in _cover(db, sid) if not x["superseded_at"]][
+        0
+    ] == bad_run
+
+    done = fu.restore_replaced_shares(db, **kw)
+    assert done.run_id is not None and len(done.restores) == 1
+    cover = _cover(db, sid)
+    v1 = [x for x in cover if x["version_no"] == 1]
+    assert [x["shares_outstanding"] for x in v1] == [
+        D("1000000.0000"),
+        D("40000000001.0000"),
+        D("1000000.0000"),
+    ]
+    assert [x["superseded_at"] is None for x in v1] == [False, False, True]
+    assert v1[-1]["ingestion_run_id"] == done.run_id
+    run = db.fetchone(
+        "SELECT endpoint, params, rows_inserted FROM ops.ingestion_run"
+        " WHERE ingestion_run_id = %s",
+        (done.run_id,),
+    )
+    assert run["endpoint"] == fu.RESTORE_ENDPOINT
+    assert run["params"]["note"] == "10-K cover"
+    assert run["params"]["from_run"] == good_run
+    assert run["rows_inserted"] == 1
+    _invariants(db)
+
+    # A second run finds nothing; the row the restore replaced holds the bad count,
+    # and naming its run instead would restore that, so the run is named, not guessed.
+    assert fu.restore_replaced_shares(db, dry_run=True, **kw).restores == []
+
+    # The vendor sends its error again: held, flagged, the count stays.
+    _record(
+        db,
+        tmp_path,
+        "fundamentals",
+        _sf1(_bad_correction(stamp="2026-10-25")),
+        kind="delta",
+        since="2026-10-25",
+    )
+    night = fu.load(db, tmp_path, backfill=False, as_of=NIGHT)
+    assert night.counts["balance_sheet:shares_held"] == 1
+    assert [x for x in _cover(db, sid) if x["superseded_at"] is None][0][
+        "shares_outstanding"
+    ] == D("1000000.0000")
+    assert len(_flags(db, fu.SHARES_HELD)) == 1
+
+
+def test_restore_replaced_shares_needs_its_arguments(db, tmp_path):
+    sid, good_run, _ = _replaced(db, tmp_path)
+    with pytest.raises(ValueError):
+        fu.restore_replaced_shares(
+            db, security_ids=[sid], fiscal_dates=[], from_run=good_run, note="x"
+        )
+    with pytest.raises(ValueError):
+        fu.restore_replaced_shares(
+            db,
+            security_ids=[sid],
+            fiscal_dates=[Y(2019, 12, 31)],
+            from_run=good_run,
+            note=" ",
+        )
+    # A run that wrote nothing replaced for that period: nothing to restore.
+    other = fu.restore_replaced_shares(
+        db,
+        security_ids=[sid],
+        fiscal_dates=[Y(2020, 3, 31)],
+        from_run=good_run,
+        note="x",
+        dry_run=True,
+    )
+    assert other.restores == [] and other.left["not_replaced_from_that_run"] >= 1
+    with pytest.raises(ValueError):
+        fu.restore_replaced_shares(
+            db,
+            security_ids=[sid],
+            fiscal_dates=[Y(2019, 12, 31)],
+            from_run=good_run,
+            note="x",
+            columns=["revenue"],
+        )
+    # Only the columns named: the cover count is not among these.
+    only = fu.restore_replaced_shares(
+        db,
+        security_ids=[sid],
+        fiscal_dates=[Y(2019, 12, 31)],
+        from_run=good_run,
+        note="x",
+        columns=["weighted_average_shares"],
+        dry_run=True,
+    )
+    assert only.restores == []
+
+
+def test_the_restore_shares_command(db, tmp_path, monkeypatch):
+    sid, good_run, _ = _replaced(db, tmp_path)
+    monkeypatch.setenv("FAFNIR_DSN", db.dsn)
+    rc = tmp_path / "fafnirrc"
+    rc.write_text(f'[sharadar]\nbulk_dir = "{tmp_path}"\n')
+
+    def run(*args, **kw):
+        return CliRunner().invoke(
+            cli.main, ["--config", str(rc), "ingest", "fundamentals", *args], **kw
+        )
+
+    base = ["--restore-shares", "--symbols", "ZZA", "--fiscal-date", "2019-12-31"]
+    base += ["--from-run", str(good_run)]
+    out = run(*base, "--column", "weighted_average_shares", "--dry-run")
+    assert "Dry run: 0 replaced share counts" in out.output, out.output
+    base += ["--column", "shares_outstanding"]
+    out = run(*base, "--dry-run")
+    assert out.exit_code == 0, out.output
+    assert (
+        "Dry run: 1 replaced share counts would be restored, in 1 rows." in out.output
+    )
+    assert "shares_outstanding" in out.output
+    assert "40000000001.0000 -> 1000000.0000" in out.output
+    assert run(*base).exit_code != 0  # no --note
+    assert run(*base, "--note", "x", "--backfill").exit_code != 0
+    assert run("--restore-shares", "--symbols", "ZZA", "--dry-run").exit_code != 0
+    assert run("--fiscal-date", "2019-12-31").exit_code != 0
+    assert run("--allow-share-corrections").exit_code != 0
+    out = run(*base, "--note", "10-K cover", input="n\n")
+    assert out.exit_code != 0 and "Aborted" in out.output
+    out = run(*base, "--note", "10-K cover", "--yes")
+    assert out.exit_code == 0, out.output
+    assert "share counts restored, in 1 rows." in out.output
+    out = run(*base, "--dry-run")
+    assert "Dry run: 0 replaced share counts" in out.output

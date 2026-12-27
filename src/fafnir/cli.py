@@ -903,13 +903,68 @@ def _echo_sharadar_prices(result) -> None:
     help="Restore the share counts loads before #491 stored as 0 under a deep "
     "reverse split; reads the ACTIONS file only.",
 )
+@click.option(
+    "--restore-shares",
+    is_flag=True,
+    help="Put back the share counts a vendor correction replaced, from the rows "
+    "--from-run wrote (--symbols and --fiscal-date); reads no file.",
+)
+@click.option(
+    "--fiscal-date",
+    "fiscal_dates",
+    multiple=True,
+    metavar="YYYY-MM-DD",
+    help="A period end to restore (--restore-shares; repeatable).",
+)
+@click.option(
+    "--from-run",
+    type=int,
+    help="The ingestion run whose rows hold the counts (--restore-shares).",
+)
+@click.option(
+    "--column",
+    "share_columns",
+    multiple=True,
+    type=click.Choice(
+        [
+            "shares_outstanding",
+            "weighted_average_shares",
+            "weighted_average_shares_diluted",
+        ]
+    ),
+    help="Only this share count (--restore-shares; repeatable; default all three).",
+)
+@click.option("--note", help="The evidence: the filing the count is from.")
+@click.option(
+    "--allow-share-corrections",
+    is_flag=True,
+    help="Write SF1's share corrections the loader holds (5x or more), for "
+    "--symbols only.",
+)
 @click.option("--dry-run", is_flag=True, help="Read and print counts; write nothing.")
 @click.option(
-    "--yes", "-y", is_flag=True, help="Skip the confirmation (--zero-shares)."
+    "--yes",
+    "-y",
+    is_flag=True,
+    help="Skip the confirmation (--zero-shares, --restore-shares).",
 )
 @click.pass_context
 def ingest_fundamentals(
-    ctx, backfill, symbols, period, limit, redated, zero_shares, dry_run, yes
+    ctx,
+    backfill,
+    symbols,
+    period,
+    limit,
+    redated,
+    zero_shares,
+    restore_shares,
+    fiscal_dates,
+    from_run,
+    share_columns,
+    note,
+    allow_share_corrections,
+    dry_run,
+    yes,
 ):
     """Load SF1's statements into the three statement tables (#90; ADR 0018).
 
@@ -951,6 +1006,19 @@ def ingest_fundamentals(
       fafnir ingest fundamentals --zero-shares --dry-run
       fafnir ingest fundamentals --zero-shares --yes
 
+    A vendor correction that moves a held share count 5x or more either way is
+    held: the count stays, the row's other values are corrected, and a
+    fundamentals_share_correction_held flag names it. Where SF1's count is the
+    right one, --allow-share-corrections with --symbols writes it. Where a
+    correction the loader wrote before the hold (#515) replaced a right count,
+    --restore-shares puts back the count of the row it replaced, from the run that
+    wrote that row, and prints every count; --note cites the filing.
+
+    \b
+      fafnir ingest fundamentals --restore-shares --symbols TWX \\
+          --fiscal-date 2003-12-31 --from-run 491 --column shares_outstanding \\
+          --note "10-K cover ..." --dry-run
+
     A run for some securities, periods or keys leaves the delta files pending for
     the rest. A security linked after the backfill gets its history from
     --backfill --symbols. Until a backfill has loaded the statements, the nightly
@@ -973,8 +1041,31 @@ def ingest_fundamentals(
             "--zero-shares reads no SF1 file: it takes --symbols, --dry-run and "
             "--yes only."
         )
-    if yes and not zero_shares:
-        raise click.ClickException("--yes is for --zero-shares.")
+    if restore_shares and (redated or zero_shares):
+        raise click.ClickException("--restore-shares is a separate run.")
+    if restore_shares and (backfill or limit is not None or period != "both"):
+        raise click.ClickException(
+            "--restore-shares reads no file: it takes --symbols, --fiscal-date, "
+            "--from-run, --note, --dry-run and --yes only."
+        )
+    if restore_shares and not (symbols and fiscal_dates and from_run):
+        raise click.ClickException(
+            "--restore-shares needs --symbols, --fiscal-date and --from-run."
+        )
+    if restore_shares and not dry_run and not (note and note.strip()):
+        raise click.ClickException("--restore-shares needs --note: the evidence.")
+    if (fiscal_dates or from_run is not None or share_columns) and not restore_shares:
+        raise click.ClickException(
+            "--fiscal-date, --from-run and --column are for --restore-shares."
+        )
+    if note is not None and not restore_shares:
+        raise click.ClickException("--note is for --restore-shares.")
+    if allow_share_corrections and not symbols:
+        raise click.ClickException("--allow-share-corrections needs --symbols.")
+    if allow_share_corrections and (redated or zero_shares or restore_shares):
+        raise click.ClickException("--allow-share-corrections is for a load.")
+    if yes and not (zero_shares or restore_shares):
+        raise click.ClickException("--yes is for --zero-shares and --restore-shares.")
     cfg = ctx.obj["config"]
     with Database(cfg.dsn) as database:
         ids = None
@@ -989,6 +1080,31 @@ def ingest_fundamentals(
             _echo_redated(
                 fu.retire_redated(database, security_ids=ids, dry_run=dry_run)
             )
+            return
+        if restore_shares:
+            days = [_parse_date(d) for d in fiscal_dates]
+            kw = dict(
+                security_ids=ids,
+                fiscal_dates=days,
+                from_run=from_run,
+                columns=list(share_columns) or None,
+                note=note or "dry run",
+            )
+            plan = fu.restore_replaced_shares(database, dry_run=True, **kw)
+            if dry_run or not plan.restores:
+                _echo_restore_shares(plan)
+                return
+            _echo_restore_shares(plan, heading=False)
+            if not yes:
+                click.confirm(
+                    f"Restore {len(plan.restores)} share counts in {plan.rows} rows?",
+                    abort=True,
+                )
+            try:
+                done = fu.restore_replaced_shares(database, **kw)
+            except fu.FundamentalsError as exc:
+                raise click.ClickException(str(exc)) from exc
+            _echo_restore_shares(done, rows=False)
             return
         if zero_shares:
             bulk = cfg.sharadar_bulk_dir
@@ -1020,6 +1136,7 @@ def ingest_fundamentals(
                 period=period,
                 limit=limit,
                 dry_run=dry_run,
+                allow_share_corrections=allow_share_corrections,
             )
         except (fu.FundamentalsError, SharadarFileError, FileNotFoundError) as exc:
             raise click.ClickException(str(exc)) from exc
@@ -1070,6 +1187,30 @@ def _echo_zero_shares(result, *, heading: bool = True, rows: bool = True) -> Non
             f"  {r.table:<22} {r.security_id:>8} {r.period_type:<7} {r.fiscal_date} "
             f"v{r.version_no} known {r.known_from} {r.column:<32} 0 -> {value} "
             f"({r.source})"
+        )
+
+
+def _echo_restore_shares(result, *, heading: bool = True, rows: bool = True) -> None:
+    n = len(result.restores)
+    where = f"in {result.rows} rows"
+    if result.dry_run and heading:
+        click.echo(f"Dry run: {n} replaced share counts would be restored, {where}.")
+    elif result.dry_run:
+        click.echo(f"{n} replaced share counts to restore, {where}:")
+    elif result.run_id is not None:
+        click.echo(f"Run {result.run_id}: {n} share counts restored, {where}.")
+    else:
+        click.echo("No replaced share counts to restore.")
+    for reason, k in sorted(result.left.items()):
+        click.echo(f"  left as they are, {reason}: {k}")
+    if not rows:
+        return
+    for r in result.restores:
+        old = "NULL" if r.old is None else f"{r.old}"
+        new = "NULL" if r.value is None else f"{r.value}"
+        click.echo(
+            f"  {r.table:<22} {r.security_id:>8} {r.period_type:<7} {r.fiscal_date} "
+            f"v{r.version_no} known {r.known_from} {r.column:<32} {old} -> {new}"
         )
 
 
