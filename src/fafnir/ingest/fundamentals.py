@@ -93,6 +93,16 @@ it (``<statement>:shares_kept``; ``shares_unrecoverable`` for a first load's
 None). ``--zero-shares`` (:func:`restore_zero_shares`) repairs the zeros loads before
 the rule stored.
 
+**A share correction held** (#515). A vendor correction of version 1 that moves a held
+share count (neither 0 nor None) by :data:`SHARE_CORRECTION_HOLD` or more either way,
+in the same terms, keeps the held count and writes the row's other values; it is
+flagged for a person, once per open condition (``fundamentals_share_correction_held``,
+warn, keyed by table, period, version and column). A count a person restored
+(:func:`restore_replaced_shares`) therefore survives the vendor re-sending its error,
+and a vendor's real fix is applied with ``--allow-share-corrections`` on a run for
+those securities. Restatements are not held: they are new versions, and a restated
+version carries its predecessor's cover count.
+
 **The content hash** is SHA-256 over one table's typed values, quantized to their
 columns, share counts to 1,000 shares, with ``None`` told from ``0``, and the filing
 date. Equal hash, or equal values: nothing is written, not even ``loaded_at``.
@@ -170,6 +180,7 @@ UNLINKED = "fundamentals_unlinked"
 RESTATEMENT = "fundamentals_restatement"
 CORRECTION = "fundamentals_vendor_correction"
 ESTIMATED_FLAG = "fundamentals_estimated_knowledge_date"
+SHARES_HELD = "fundamentals_share_correction_held"
 
 #: SF1's columns that place a row rather than describe the company.
 ROW_KEYS = (
@@ -204,6 +215,12 @@ COVER_COUNT = "shares_outstanding"
 #: (2026-11-27) every re-dated pair lay within 6 days, and no two periods one file
 #: holds under one label and filing lay within 14.
 REDATE_DAYS = 14
+#: A vendor correction that moves a held share count by this factor or more, either
+#: way, is held for a person (#515): the count stays, and the row's other values are
+#: corrected. SF1's nightly of 2026-12-04 replaced Time Warner's FY2003 cover count,
+#: 4,381,685,547, with 80,000,000,001; 361 current rows of 43 securities then held
+#: a correction beyond 5x, some of them fixes.
+SHARE_CORRECTION_HOLD = 5
 #: Entries a restatement or correction flag lists, the largest moves first.
 FLAG_ENTRIES = 10
 FLAG_FIELDS = 5
@@ -638,6 +655,7 @@ def plan(
     splits: Sequence[tuple[date, Fraction]],
     as_of: date,
     file_time: Optional[datetime] = None,
+    share_guard: bool = True,
 ) -> tuple[list[Op], list[Event]]:
     """What one security's rows write, in order, and why: re-dated periods first,
     then first-reported rows (corrections), then restated rows (restatements), per
@@ -668,7 +686,15 @@ def plan(
         for statement in fm.STATEMENTS:
             if row.first_reported:
                 _first_reported(
-                    statement, row, book, ops, events, vendor_key, currency, splits
+                    statement,
+                    row,
+                    book,
+                    ops,
+                    events,
+                    vendor_key,
+                    currency,
+                    splits,
+                    share_guard=share_guard,
                 )
             else:
                 _restated(
@@ -757,7 +783,37 @@ def _redate(statement, rows, book, ops, events, vendor_key, file_time) -> set[tu
     return stale
 
 
-def _first_reported(statement, row, book, ops, events, vendor_key, currency, splits):
+def _held_shares(statement: str, values: dict, there: dict) -> tuple[dict, dict]:
+    """``values`` with each share count that moved from the held one (``there``, in
+    the same terms) by :data:`SHARE_CORRECTION_HOLD` or more put back, and the moves
+    held, ``{column: (held, vendor's)}``. A held 0 or None, or a vendor 0 or None, is
+    never held here (:func:`settle` and the #491 rule decide those)."""
+    out, held = dict(values), {}
+    for item in fm.STATEMENTS[statement]:
+        c = item.column
+        if item.item_class != "share_count" or c not in values:
+            continue
+        a, b = there.get(c), values[c]
+        if not a or not b:
+            continue
+        if max(a / b, b / a) >= SHARE_CORRECTION_HOLD:
+            out[c] = a
+            held[c] = (a, b)
+    return out, held
+
+
+def _first_reported(
+    statement,
+    row,
+    book,
+    ops,
+    events,
+    vendor_key,
+    currency,
+    splits,
+    *,
+    share_guard: bool = True,
+):
     divisor = split_product(splits, row.filing_date)
     values = in_terms(statement, row.values[statement], divisor)
     held = book.versions(statement, row.period).get(1)
@@ -770,6 +826,10 @@ def _first_reported(statement, row, book, ops, events, vendor_key, currency, spl
     values, kept = settle(statement, values, there, resolution(divisor))
     if held is None or there is not None:
         _note_kept(events, statement, row.period, kept, first=held is None)
+    if share_guard and there is not None:
+        values, moves = _held_shares(statement, values, there)
+        if moves:
+            events.append(Event("shares_held", statement, row.period, held, moves))
     new = _version(
         statement,
         row,
@@ -1204,10 +1264,14 @@ def load(
     limit: Optional[int] = None,
     dry_run: bool = False,
     as_of: Optional[date] = None,
+    allow_share_corrections: bool = False,
 ) -> FundamentalsResult:
     """Load SF1's statements: the full file with ``backfill``, else the pending
     deltas. One run unless ``dry_run``; a vendor key's writes are committed
-    together."""
+    together. ``allow_share_corrections`` writes the share corrections the loader
+    otherwise holds (:data:`SHARE_CORRECTION_HOLD`), for ``security_ids`` only."""
+    if allow_share_corrections and security_ids is None:
+        raise ValueError("allow_share_corrections is for named securities only")
     if period not in PERIODS:
         raise ValueError(f"--period is annual, quarter or both, not {period!r}")
     as_of = as_of or date.today()
@@ -1323,6 +1387,7 @@ def load(
                 file_time=file_time,
                 run=run,
                 result=result,
+                share_guard=not allow_share_corrections,
             )
             written_to |= sids
             if run is not None:
@@ -1353,6 +1418,8 @@ def load(
         scan(None)
         return result
     params = {"backfill": backfill, "period": period, "files": result.files}
+    if allow_share_corrections:
+        params["allow_share_corrections"] = sorted(chosen)
     if backfill:
         # Every key and period: the nightly takes over from its file.
         params["whole"] = not partial
@@ -1675,6 +1742,170 @@ def restore_zero_shares(
     return result
 
 
+#: The run of :func:`restore_replaced_shares`.
+RESTORE_ENDPOINT = "fundamentals:restore-shares"
+
+
+@dataclass(frozen=True)
+class ShareRestore:
+    """One share count :func:`restore_replaced_shares` puts back: ``old`` is the
+    current row's, ``value`` the one the replaced row held."""
+
+    table: str
+    security_id: int
+    period_type: str
+    fiscal_date: date
+    version_no: int
+    known_from: date
+    column: str
+    old: Optional[Decimal]
+    value: Optional[Decimal]
+
+
+@dataclass
+class RestoreResult:
+    dry_run: bool
+    run_id: Optional[int] = None
+    restores: list[ShareRestore] = field(default_factory=list)
+    #: Current rows of the periods named left as they are, by reason.
+    left: Counter = field(default_factory=Counter)
+    rows: int = 0
+
+
+def restore_replaced_shares(
+    db: Database,
+    *,
+    security_ids: Sequence[int],
+    fiscal_dates: Sequence[date],
+    from_run: int,
+    note: str,
+    columns: Optional[Sequence[str]] = None,
+    dry_run: bool = False,
+) -> RestoreResult:
+    """Put back the share counts a vendor correction replaced (#515), from the rows
+    run ``from_run`` wrote: for the named securities and period ends, each current
+    row whose superseded predecessor of the same version and knowledge date was
+    loaded by ``from_run``, and each share count (``shares_outstanding``,
+    ``weighted_average_shares``, ``weighted_average_shares_diluted``) the two differ
+    in beyond rounding takes the predecessor's (``columns``: only these). The same
+    knowledge date is the same
+    share terms, so nothing is carried. Other values stay as they are.
+
+    Each row restored is superseded and a copy inserted with its hash recomputed, as
+    :func:`restore_zero_shares` does: the vendor's count stays on the load timeline.
+    One run (``fundamentals:restore-shares``, ``note`` in its params) unless
+    ``dry_run``; a second run finds nothing. The loader then holds the vendor's count
+    if it sends it again (:data:`SHARE_CORRECTION_HOLD`)."""
+    if not security_ids or not fiscal_dates:
+        raise ValueError("restore_replaced_shares names securities and period ends")
+    if not note or not note.strip():
+        raise ValueError("restore_replaced_shares needs a note: the evidence")
+    known = {c for st in fm.STATEMENTS for c in _share_columns(st)}
+    if columns is not None and (not columns or set(columns) - known):
+        raise ValueError(f"columns are share counts: {', '.join(sorted(known))}")
+    result = RestoreResult(dry_run=dry_run)
+    days = set(fiscal_dates)
+    planned = []
+    for statement, table in fm.TABLES.items():
+        cols = [c for c in _share_columns(statement) if columns is None or c in columns]
+        if not cols:
+            continue
+        before: dict[tuple, dict] = {}
+        for r in repo.superseded_statement_rows(db, table, security_ids):
+            if r["ingestion_run_id"] != from_run or r["fiscal_date"] not in days:
+                continue
+            k = (r["security_id"], r["period_type"], r["fiscal_date"], r["version_no"])
+            before.setdefault(k, r)  # newest load first
+        for row in repo.statement_rows(db, table, security_ids):
+            if row["fiscal_date"] not in days:
+                continue
+            k = (
+                row["security_id"],
+                row["period_type"],
+                row["fiscal_date"],
+                row["version_no"],
+            )
+            e = before.get(k)
+            if e is None:
+                result.left["not_replaced_from_that_run"] += 1
+                continue
+            if e["known_from"] != row["known_from"]:
+                result.left["knowledge_date_moved"] += 1
+                continue
+            changes = {}
+            for c in cols:
+                a, b = row[c], e[c]
+                if a == b or (
+                    a is not None and b is not None and not _beyond_rounding(a, b)
+                ):
+                    continue
+                changes[c] = b
+                result.restores.append(
+                    ShareRestore(
+                        table,
+                        row["security_id"],
+                        row["period_type"],
+                        row["fiscal_date"],
+                        row["version_no"],
+                        row["known_from"],
+                        c,
+                        a,
+                        b,
+                    )
+                )
+            if changes:
+                planned.append((statement, table, row, changes))
+            else:
+                result.left["shares_unchanged"] += 1
+    result.rows = len(planned)
+    if dry_run or not planned:
+        return result
+    run = RunLog(
+        db,
+        source=VENDOR,
+        endpoint=RESTORE_ENDPOINT,
+        params={
+            "security_ids": sorted(security_ids),
+            "fiscal_dates": sorted(d.isoformat() for d in days),
+            "from_run": from_run,
+            "columns": sorted(columns) if columns is not None else None,
+            "note": note,
+        },
+    )
+    with run:
+        result.run_id = run.run_id
+        for statement, table, row, changes in planned:
+            values = Version.from_row(statement, row).values
+            values.update(changes)
+            done = repo.replace_statement_row(
+                db,
+                table,
+                security_id=row["security_id"],
+                period_type=row["period_type"],
+                fiscal_date=row["fiscal_date"],
+                version_no=row["version_no"],
+                loaded_at=row["loaded_at"],
+                values=changes,
+                content_hash=content_hash(statement, values, row["filing_date"]),
+                run_id=run.run_id,
+            )
+            if not done:
+                raise FundamentalsError(
+                    f"{table} {row['security_id']} {row['period_type']} "
+                    f"{row['fiscal_date']} v{row['version_no']} changed while "
+                    "restoring: nothing written"
+                )
+        run.rows_inserted = len(planned)
+        run.params.update(
+            rows=len(planned),
+            counts=len(result.restores),
+            by_table=dict(Counter(t for _, t, _, _ in planned)),
+            left=dict(result.left),
+        )
+        db.commit()
+    return result
+
+
 def _summary(result: FundamentalsResult) -> dict:
     out = {
         "keys": result.keys,
@@ -1742,6 +1973,7 @@ def _load_key(
     file_time: Optional[datetime] = None,
     run: Optional[RunLog],
     result: FundamentalsResult,
+    share_guard: bool = True,
 ) -> set[int]:
     """One vendor key's rows: checked, resolved, planned per security and, with
     ``run``, written and committed. The securities written to."""
@@ -1837,6 +2069,7 @@ def _load_key(
             splits=key.splits,
             as_of=as_of,
             file_time=file_time,
+            share_guard=share_guard,
         )
         _count(result, events)
         if ops:
@@ -1935,6 +2168,32 @@ def _flag(
             },
             ingestion_run_id=run.run_id,
         )
+    for e in events:
+        if e.kind != "shares_held":
+            continue
+        for column, (held, vendor) in sorted(e.moved.items()):
+            repo.add_dq_flag_once(
+                db,
+                check_name=SHARES_HELD,
+                severity="warn",
+                security_id=security_id,
+                table_name=fm.TABLES[e.statement],
+                record_key={
+                    "period_type": e.period[0],
+                    "fiscal_date": e.period[1].isoformat(),
+                    "version_no": e.version.version_no,
+                    "column": column,
+                },
+                detail={
+                    "mode": "backfill" if backfill else "nightly",
+                    "vendor_key": key.vendor_key,
+                    "known_from": e.version.known_from.isoformat(),
+                    "held": str(held),
+                    "vendor": str(vendor),
+                    "ratio": float(Decimal(vendor) / Decimal(held)),
+                },
+                ingestion_run_id=run.run_id,
+            )
     estimated = sorted(
         {
             e.period

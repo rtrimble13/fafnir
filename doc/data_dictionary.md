@@ -2537,6 +2537,7 @@ A check marked † had written no row by 2026-10-31.
 | `sharadar_split_ratio_mismatch` | `ingest sharadar-prices` | `core.daily_price` | `vendor`, `vendor_key` |
 | `fundamentals_duplicate_period`, `fundamentals_filing_before_period`, `fundamentals_missing_period_label`†, `fundamentals_value_out_of_range`† | `ingest fundamentals` (a quarantined SF1 row) | `landing.sharadar_file` | `ticker`, `dimension`, `reportperiod` |
 | `fundamentals_restatement`, `fundamentals_vendor_correction` | `ingest fundamentals`, once per security and run | NULL | `ingestion_run_id` |
+| `fundamentals_share_correction_held` | `ingest fundamentals` (3.86.0, #515), once per open condition: a vendor correction that moved a held share count 5× or more, not written | the statement table | `period_type`, `fiscal_date`, `version_no`, `column` |
 | `fundamentals_estimated_knowledge_date` | `ingest fundamentals` | NULL | `vendor`, `vendor_key` |
 | `fundamentals_unlinked` | `ingest fundamentals` (no security for the permaticker; `security_id` NULL) | `core.security_vendor_xref` | `vendor`, `vendor_key` |
 | `balance_sheet_identity`, `cash_flow_tie` | `dq run` | `core.balance_sheet`, `core.cash_flow_statement` | `period_type`, `fiscal_date`; the rows of 2026-10-28 also carry `version_no` |

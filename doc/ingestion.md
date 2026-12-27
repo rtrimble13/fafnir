@@ -429,6 +429,29 @@ fafnir ingest fundamentals                         # the SF1 deltas since the la
   inserted with the counts set and its hash recomputed, under one
   `sharadar/fundamentals:shares` run whose params count the repairs by source and
   table. No flag: the zeros were the loader's, not the vendor's.
+- **A share correction held** (3.86.0, #515). A vendor correction of a filed version
+  that moves a held share count (neither 0 nor NULL) by 5× or more either way, in
+  the same terms, keeps the held count; the row's other values are corrected. It is
+  counted (`<statement>:shares_held`) and flagged once per open condition,
+  `fundamentals_share_correction_held` (`warn`), keyed by period, version and column,
+  with `detail.held` and `detail.vendor`. SF1's nightly of 2026-12-04 corrected Time
+  Warner's FY2003 cover count from 4,381,685,547 (the 10-K's) to 80,000,000,001,
+  which made its market cap 18× too large for seven weeks of 2004. Where SF1's count
+  is the right one, `--allow-share-corrections` with `--symbols` writes it (the run's
+  params list the securities). Restatements are not held: a restated version is new,
+  and carries its predecessor's cover count.
+- **A replaced count restored.** `fafnir ingest fundamentals --restore-shares
+  --symbols ... --fiscal-date YYYY-MM-DD --from-run N [--column ...] --note "..."
+  [--dry-run] [--yes]` puts back the share counts that a correction written before
+  the hold replaced. For each current row of those periods whose superseded
+  predecessor (same version and `known_from`, so the same terms) was loaded by run
+  `N`, each share count that differs beyond rounding takes the predecessor's
+  (`--column`: only those). The run is named, never guessed: the restore leaves the
+  vendor's row superseded behind it, so "the latest superseded row" would be the
+  wrong one. The dry run prints every count; the run asks unless `--yes`, under one
+  `sharadar/fundamentals:restore-shares` run whose params hold the note. A second
+  run finds nothing, and the loader then holds the vendor's count if it is sent
+  again.
 - **Quarantine.** These rows are set aside, the rest load, and each is flagged once
   with its `fundamentals_*` check (`warn`):
   - a malformed period label;
