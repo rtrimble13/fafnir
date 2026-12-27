@@ -20,7 +20,7 @@ links here for the rows that need them.
 
 | Check | What passes | Status |
 |---|---|---|
-| [H1 The full-history diagnostics](#h1-the-full-history-diagnostics) | the owner has reviewed every year's diagnostics, and set the alert limits | **open**: reviewed 2026-12-27 (below); the repair and the limits wait for the owner |
+| [H1 The full-history diagnostics](#h1-the-full-history-diagnostics) | the owner has reviewed every year's diagnostics, and set the alert limits | **open**: reviewed 2026-12-27 (below) and the limits set (fu 0.31.0); the repair (#515) waits for the owner |
 | [H2 Against Kenneth French's factors](#h2-against-kenneth-frenchs-factors) | market, size, value and momentum move with his, with the expected sign; the owner accepts the figures | **open**: waits for the repaired history (#515), and for his data files |
 | [H3 A run reproduced from its manifest](#h3-a-run-reproduced-from-its-manifest) | `fu run reproduce` exits 0 on one historical year | **open**: can run now, on a year after 2013 |
 | [H4 The six analysis skills on real data](#h4-the-six-analysis-skills-on-real-data) | an agent has used each; attribution reconciles | **open**: waits for the API to open the factor store, or an agent on the host |
@@ -61,8 +61,8 @@ duk factor diagnostics --run RUN_ID --csv
   miss both ways, because the forecast follows a change in volatility with a lag.
 - **Everything else is inside its limits on every session.**
 
-New limits, set on the full history, are proposed in
-[fu#77](https://github.com/rtrimble13/fu/pull/77). They are fu's diagnostics
+The owner accepted new limits, set on the full history, on 2026-12-27
+([fu#77](https://github.com/rtrimble13/fu/pull/77), 0.31.0). They are fu's diagnostics
 configuration, not the model's: changing one changes no exposure or return and needs no
 new model version (fu ADR 0008).
 
