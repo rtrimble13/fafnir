@@ -140,6 +140,14 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.85.0** adds the `market_cap_jump` check (#515) to `dq run`: a session whose
+market cap moved x2 or more beyond its total return, either way, with the cap $1bn or
+more on one side. It reads only the securities with a new balance sheet, share
+factor or split in the 10 days to the latest bar. On the ten days to 2026-12-24 it
+would have flagged none (17 jumps, all under $1bn); over history it finds Time
+Warner's 2004 count, the reverse splits folded into spin factors and Symantec's
+fabricated splits. No migration. Its key is the last of `run_all`'s.
+
 **v3.84.1** bounds the memory of the nightly's factor re-check (`dq run`). It
 judged every run loaded in the last 7 days as one span per model, reading that
 span's whole exposure series at once; after the 28-year `us_equity_v1.4` history

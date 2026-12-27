@@ -3740,6 +3740,192 @@ ACTION_DETECTORS = {DIVIDEND_DROP_CHECK: detect_dividend_no_drop}
 ACTION_CHECKS = {DIVIDEND_DROP_CHECK: check_dividend_no_drop}
 
 
+# ---------------------------------------------------------------------------
+# market_cap_jump (#515): a market cap that moves with no matching return
+#
+# mart.fn_daily_market_cap is the raw close x the shares of the balance sheet in
+# force, in that day's share terms, x SF1's share factor. Between two sessions it
+# moves with the price, and also on the days something else in it changes: a
+# balance sheet becomes known or goes stale, a share factor changes, a split moves
+# the count. On those days a wrong input shows as a jump the total return does not
+# explain: Time Warner's 80,000,000,001 shares on 2004-03-15 (x17.7), a reverse
+# split folded into a spin factor (Motorola Solutions 2011-01-04, x4.0), the
+# fabricated splits Symantec's next filing undid (2011-2013).
+# ---------------------------------------------------------------------------
+MARKET_CAP_JUMP_CHECK = "market_cap_jump"
+
+#: The day's market cap ratio, divided by the total return (the adjusted close's
+#: ratio), at or beyond which, either way, the move is flagged. A real count rarely
+#: changes this much from one filing to the next; when it does (a merger paid in
+#: stock, a share class collapsed) the flag is accepted with the filing. Tuned on
+#: 2026-12-27: the #515 cases are x2.05 to x17.7 on the day they begin and x3 to
+#: x18 on the day they end, while 152,709 security-days of 400 securities in
+#: 2025-26 and 88,234 of 119 in 2007-09 held 3 each beyond x2.
+MARKET_CAP_JUMP_FACTOR = 2.0
+
+#: The smallest market cap, on one side of the jump or the other, the check judges,
+#: in the trading currency. Below it a micro-cap's real dilution (a SPAC's
+#: redemptions, a reverse merger, an at-the-market issue) moves its count by this
+#: much every few weeks: 17 of the 274 securities with a new input in the ten days
+#: to 2026-12-24 jumped x2 or more, every one of them under $1bn either side, while
+#: every #515 case is over it on one side (a wrong count that shrinks a large cap
+#: is caught on its way down). This is the size that reaches a cap-weighted model.
+MARKET_CAP_JUMP_MIN_CAP = 1_000_000_000
+
+#: The nightly judges the sessions this many calendar days before the latest bar
+#: and after: room for a filing SF1 delivers a few days after its known_from.
+MARKET_CAP_JUMP_WINDOW_DAYS = 10
+
+#: The bar before a judged session is read from this many calendar days before the
+#: window: a longer gap is a halt, and its move is not this check's.
+MARKET_CAP_JUMP_PRIOR_DAYS = 14
+
+
+def market_cap_jump_window(
+    db: Database, as_of: Optional[_dt.date] = None
+) -> Optional[tuple[_dt.date, _dt.date]]:
+    """The sessions the nightly judges: the ``MARKET_CAP_JUMP_WINDOW_DAYS`` up to
+    ``as_of``, by default the latest bar of the last 30 days. None when there is
+    no such bar (nothing loaded lately: nothing to judge)."""
+    hi = as_of or db.fetchval(
+        "SELECT max(trade_date) FROM core.daily_price "
+        "WHERE trade_date >= current_date - 30"
+    )
+    if hi is None:
+        return None
+    return hi - _dt.timedelta(days=MARKET_CAP_JUMP_WINDOW_DAYS), hi
+
+
+def _market_cap_moves_sql(ids: str, lo: str, hi: str) -> str:
+    """Each session's market cap against the session before, for the securities
+    ``ids`` (an SQL bigint[] expression) over ``lo``..``hi`` (SQL date
+    expressions): ``security_id, trade_date, prev_date, prev_cap, market_cap,
+    prev_shares, shares, prev_share_factor, share_factor, gross, fiscal_date,
+    known_from, unexplained``, the last the cap's ratio over the total return."""
+    return f"""
+        SELECT c.security_id, c.trade_date,
+               lag(c.trade_date) OVER ws AS prev_date,
+               lag(c.market_cap) OVER ws AS prev_cap, c.market_cap,
+               lag(c.shares_outstanding) OVER ws AS prev_shares,
+               c.shares_outstanding AS shares,
+               lag(c.share_factor) OVER ws AS prev_share_factor, c.share_factor,
+               p.close / nullif(lag(p.close) OVER ws, 0) AS gross,
+               c.fiscal_date, c.known_from, c.close_raw,
+               lag(c.close_raw) OVER ws AS prev_close_raw
+          FROM mart.fn_daily_market_cap({ids}, ({lo}) - {MARKET_CAP_JUMP_PRIOR_DAYS},
+                                        {hi}) c
+          JOIN mart.v_daily_price_adjusted p
+            ON p.security_id = c.security_id AND p.trade_date = c.trade_date
+           AND p.trade_date >= ({lo}) - {MARKET_CAP_JUMP_PRIOR_DAYS}
+           AND p.trade_date <= {hi}
+        WINDOW ws AS (PARTITION BY c.security_id ORDER BY c.trade_date)
+    """
+
+
+def _market_cap_jumped(m: str) -> str:
+    """The test on a row of :func:`_market_cap_moves_sql` aliased ``m``."""
+    return (
+        f"{m}.prev_cap > 0 AND {m}.market_cap > 0 AND {m}.gross > 0 "
+        f"AND greatest({m}.prev_cap, {m}.market_cap) >= {MARKET_CAP_JUMP_MIN_CAP} "
+        f"AND {m}.prev_date >= {m}.trade_date - {MARKET_CAP_JUMP_PRIOR_DAYS} "
+        f"AND abs(ln(({m}.market_cap / {m}.prev_cap) / {m}.gross)) "
+        f">= ln({MARKET_CAP_JUMP_FACTOR})"
+    )
+
+
+def detect_market_cap_jump() -> str:
+    """The sessions in the window (two parameters, its first and last date) on
+    which a security's market cap moved by ``MARKET_CAP_JUMP_FACTOR`` or more
+    beyond its total return, either way, and was ``MARKET_CAP_JUMP_MIN_CAP`` or
+    more on one side. Only the securities on which something
+    besides the price changed in the window are read (a balance sheet known, ended
+    or gone stale, a share factor, a split), which are the only ones it can
+    happen to, so the nightly reads a few hundred securities, not every one."""
+    moves = _market_cap_moves_sql(
+        "(SELECT a FROM ids)", "(SELECT lo FROM w)", "(SELECT hi FROM w)"
+    )
+    return f"""
+        WITH w AS (SELECT %s::date AS lo, %s::date AS hi),
+        cand AS (
+            SELECT b.security_id FROM mart.v_balance_sheet_versions b, w
+             WHERE b.superseded_at IS NULL AND b.shares_outstanding > 0
+               AND (b.known_from BETWEEN w.lo AND w.hi
+                    OR b.known_to BETWEEN w.lo AND w.hi
+                    OR b.fiscal_date + 731 BETWEEN w.lo AND w.hi)
+            UNION
+            SELECT f.security_id FROM mart.v_share_factor_versions f, w
+             WHERE f.superseded_at IS NULL
+               AND (f.known_from BETWEEN w.lo AND w.hi
+                    OR f.known_to BETWEEN w.lo AND w.hi)
+            UNION
+            SELECT a.security_id FROM mart.v_corporate_action a, w
+             WHERE a.action_type = 'split' AND a.ex_date BETWEEN w.lo AND w.hi
+        ),
+        ids AS (SELECT coalesce(array_agg(security_id), '{{}}')::bigint[] AS a
+                  FROM cand),
+        m AS ({moves})
+        SELECT m.security_id, 'core.daily_price' AS table_name,
+               jsonb_build_object('trade_date', m.trade_date::text) AS record_key,
+               'warn' AS severity,
+               {_market_cap_detail("m")} AS detail
+          FROM m, w
+         WHERE m.trade_date BETWEEN w.lo AND w.hi AND {_market_cap_jumped("m")}
+    """
+
+
+def _market_cap_detail(m: str) -> str:
+    return f"""jsonb_build_object(
+                   'prev_date', {m}.prev_date::text,
+                   'prev_market_cap', round({m}.prev_cap),
+                   'market_cap', round({m}.market_cap),
+                   'unexplained', round((({m}.market_cap / {m}.prev_cap)
+                                         / {m}.gross)::numeric, 4)::float8,
+                   'total_return', round(({m}.gross - 1)::numeric, 6)::float8,
+                   'prev_close_raw', {m}.prev_close_raw, 'close_raw', {m}.close_raw,
+                   'prev_shares', {m}.prev_shares, 'shares', {m}.shares,
+                   'prev_share_factor', {m}.prev_share_factor,
+                   'share_factor', {m}.share_factor,
+                   'fiscal_date', {m}.fiscal_date::text,
+                   'known_from', {m}.known_from::text)"""
+
+
+def check_market_cap_jump(db: Database, as_of: Optional[_dt.date] = None) -> int:
+    """:func:`detect_market_cap_jump` over :func:`market_cap_jump_window`, written
+    once per open condition."""
+    window = market_cap_jump_window(db, as_of)
+    if window is None:
+        logger.info("%s check: no recent bar, nothing judged", MARKET_CAP_JUMP_CHECK)
+        return 0
+    return _write_flags(
+        db,
+        MARKET_CAP_JUMP_CHECK,
+        detect_market_cap_jump(),
+        window,
+        what="market caps that moved with no matching return",
+    )
+
+
+#: What ``dq recheck`` runs for an open market_cap_jump flag: the jump on its
+#: session, judged again as the inputs stand now (a repaired count, share factor or
+#: split, or a corrected bar, ends it). Selects the flags that no longer hold.
+MARKET_CAP_JUMP_RECHECK_SQL = f"""
+    SELECT f.dq_flag_id
+      FROM ops.data_quality_flag f
+     WHERE f.check_name = '{MARKET_CAP_JUMP_CHECK}' AND f.resolved_at IS NULL
+       AND NOT EXISTS (
+            SELECT 1 FROM ({_market_cap_moves_sql(
+                "ARRAY[f.security_id]::bigint[]",
+                "(f.record_key->>'trade_date')::date",
+                "(f.record_key->>'trade_date')::date",
+            )}) m
+             WHERE m.trade_date = (f.record_key->>'trade_date')::date
+               AND {_market_cap_jumped("m")})
+"""
+
+#: The market cap checks, in the order ``run_all`` runs them: its last keys.
+CAP_CHECKS = {MARKET_CAP_JUMP_CHECK: check_market_cap_jump}
+
+
 def run_all(
     db: Database,
     exchange_code: str = "NASDAQ",
@@ -3757,6 +3943,8 @@ def run_all(
     forecast_store_dir: Optional[str] = None,
     include_actions: bool = True,
     market: Optional[str] = None,
+    include_market_cap: bool = True,
+    market_cap_as_of: Optional[_dt.date] = None,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -3783,7 +3971,9 @@ def run_all(
     ``forecast_store_dir`` is the store the checks over files read). The
     corporate-action check's key is the last (``include_actions``, #490; ``market``
     is the ticker it reads the market's move from, dorq's ``[dq] dorq_market`` by
-    default, and ``""`` none).
+    default, and ``""`` none). The market cap check's key follows it
+    (``include_market_cap``, #515; ``market_cap_as_of`` ends its window, the latest
+    bar by default).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -3835,4 +4025,8 @@ def run_all(
     market_id = market_security_id(db, market) if include_actions else None
     for key, check in ACTION_CHECKS.items():
         out[key] = check(db, market_id) if include_actions else 0
+    # The market cap check's key comes last (#515), judged on the latest bars, or
+    # on the window ending ``market_cap_as_of``.
+    for key, check in CAP_CHECKS.items():
+        out[key] = check(db, market_cap_as_of) if include_market_cap else 0
     return out

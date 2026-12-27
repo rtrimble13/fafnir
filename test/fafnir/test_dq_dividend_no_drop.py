@@ -457,7 +457,7 @@ def test_run_all_can_leave_it_out(db, monkeypatch):
     monkeypatch.setattr(checks, "ACTION_CHECKS", {CHECK: refuse})
     out = checks.run_all(db, include_actions=False)
     assert out[CHECK] == 0
-    assert list(out)[-1] == CHECK
+    assert list(out)[-1 - len(checks.CAP_CHECKS)] == CHECK
 
 
 def test_an_empty_market_names_none(db):
