@@ -140,6 +140,17 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.84.1** bounds the memory of the nightly's factor re-check (`dq run`). It
+judged every run loaded in the last 7 days as one span per model, reading that
+span's whole exposure series at once; after the 28-year `us_equity_v1.4` history
+loaded on 2026-12-25 that was 38 million rows, and `fafnir-dq` stopped at its
+1200M memory limit on the night of 2026-12-25 with nothing written, the SQL checks
+included. The re-check now judges one calendar year at a time, and only the years a
+recent run reaches (`recheck_spans`); what crosses a year is judged from the stored
+series before it, as at any run's first session. A night within one year keeps its
+span and its flags' keys. No migration. After the deploy, run the night's DQ step
+again (`fafnir-host night dq`).
+
 **v3.82.1** fixes `factor_industry_constraint`, which refused a run over a
 delisting return carried into a regression after its security left the coverage
 universe (fu ADR 0003, finding C1): fu regresses it with the security's last
