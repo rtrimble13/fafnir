@@ -1122,21 +1122,56 @@ def _stored_run_data(
     return data
 
 
+def recheck_spans(runs: list[dict]) -> list[tuple[int, date, date]]:
+    """The spans the nightly re-checks, as ``(model_id, date_from, date_to)``: per
+    model and calendar year a recently loaded run reaches, from the first date
+    those runs hold in the year to the last.
+
+    The cut bounds what one span holds in memory. The checks read a span's whole
+    exposure series at once, and a full history loaded in one week is 28 years of
+    it: 38 million rows, which the DQ unit's memory limit stopped on 2026-12-26.
+    A year is what fu's ``backfill --chunk year`` writes as one run, so each is
+    judged as its loader judged it; and what crosses a cut is still judged, as at
+    any run's first session, from the stored series before it (``prev_*``, the
+    return and estimation-universe histories). A span within one year is the span
+    the nightly always used, so the conditions of an ordinary night keep their
+    keys."""
+    reach: dict[int, list[tuple[date, date]]] = {}
+    for r in runs:
+        reach.setdefault(r["model_id"], []).append((r["date_from"], r["date_to"]))
+    out: list[tuple[int, date, date]] = []
+    for model_id in sorted(reach):
+        ranges = reach[model_id]
+        lo = min(f for f, _ in ranges)
+        hi = max(t for _, t in ranges)
+        for year in range(lo.year, hi.year + 1):
+            start, end = date(year, 1, 1), date(year, 12, 31)
+            inside = [(f, t) for f, t in ranges if f <= end and t >= start]
+            if inside:
+                first = max(start, min(f for f, _ in inside))
+                last = min(end, max(t for _, t in inside))
+                out.append((model_id, first, last))
+    return out
+
+
 def stored_conditions(db: Database, store: Optional[Store]) -> list[fchecks.Condition]:
     """Every factor DQ condition on what is stored now: the run-level checks over
     each model whose runs loaded recently (:data:`STORED_RECHECK_DAYS`), the store
     against its register (``factor_store_register``, without checksums: the
     nightly reads row counts from the footers, and ``fafnir factor verify`` reads
     every byte), and the production models' gaps (``factor_run_gap``)."""
+    import gc
+
     out: list[fchecks.Condition] = []
-    spans: dict[int, list[date]] = {}
-    for r in repo.factor_runs_loaded_since(db, STORED_RECHECK_DAYS):
-        lo, hi = spans.get(r["model_id"], [r["date_from"], r["date_to"]])
-        spans[r["model_id"]] = [min(lo, r["date_from"]), max(hi, r["date_to"])]
-    labels = repo.factor_model_labels(db)
-    for model_id, (lo, hi) in sorted(spans.items()):
+    runs = repo.factor_runs_loaded_since(db, STORED_RECHECK_DAYS)
+    labels = repo.factor_model_labels(db) if runs else {}
+    for model_id, lo, hi in recheck_spans(runs):
         data = _stored_run_data(db, store, model_id, labels[model_id], lo, hi)
         out.extend(c for c in fchecks.run_checks(data))
+        # One span's exposures at a time: a full history's are tens of millions
+        # of rows, more than the nightly unit's memory (2026-12-26).
+        del data
+        gc.collect()
     if store is not None:
         report = verify_store(db, store, deep=False)
         for p in report.problems:
