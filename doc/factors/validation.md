@@ -1,9 +1,10 @@
 # Factor platform: validation and handover (M12)
 
-- Status, 2026-12-25: **in progress**
+- Status, 2026-12-27: **in progress**
   ([#512](https://github.com/rtrimble13/fafnir/issues/512)). The documentation is
-  written. Version 4's history is loaded for 1999 to 2026. It will be computed once more
-  from repaired prices, and four of the six checks below wait for that.
+  written. Version 4's history was recomputed and loaded on 2026-12-25. The review of its
+  diagnostics found a price fault that distorts it from 1999 to early 2013 ([#515](https://github.com/rtrimble13/fafnir/issues/515)), so it is
+  to be repaired and computed again before the sign-off.
 - Part of [Operation Fafnir](../plans/operation-fafnir-master-roadmap.md). These checks
   end at its [Phase 4 sign-off](../plans/operation-fafnir-master-roadmap.md#gates), the
   owner's.
@@ -19,10 +20,10 @@ links here for the rows that need them.
 
 | Check | What passes | Status |
 |---|---|---|
-| [H1 The full-history diagnostics](#h1-the-full-history-diagnostics) | the owner has reviewed every year's diagnostics, and set the alert limits | **open**: waits for the recompute |
-| [H2 Against Kenneth French's factors](#h2-against-kenneth-frenchs-factors) | market, size, value and momentum move with his, with the expected sign; the owner accepts the figures | **open**: waits for the recompute, and for his data files |
-| [H3 A run reproduced from its manifest](#h3-a-run-reproduced-from-its-manifest) | `fu run reproduce` exits 0 on one historical year | **open**: right after the recompute |
-| [H4 The six analysis skills on real data](#h4-the-six-analysis-skills-on-real-data) | an agent has used each; attribution reconciles | **open**: waits for the recompute, and for the API to open the factor store |
+| [H1 The full-history diagnostics](#h1-the-full-history-diagnostics) | the owner has reviewed every year's diagnostics, and set the alert limits | **open**: reviewed 2026-12-27 (below); the repair and the limits wait for the owner |
+| [H2 Against Kenneth French's factors](#h2-against-kenneth-frenchs-factors) | market, size, value and momentum move with his, with the expected sign; the owner accepts the figures | **open**: waits for the repaired history (#515), and for his data files |
+| [H3 A run reproduced from its manifest](#h3-a-run-reproduced-from-its-manifest) | `fu run reproduce` exits 0 on one historical year | **open**: can run now, on a year after 2013 |
+| [H4 The six analysis skills on real data](#h4-the-six-analysis-skills-on-real-data) | an agent has used each; attribution reconciles | **open**: waits for the API to open the factor store, or an agent on the host |
 | [H5 A factor added and retired](#h5-a-factor-added-and-retired) | one real factor through both skills, end to end | **open**: waits for version 4 in production |
 | [H6 Ten unattended nights, and the measurements](#h6-ten-unattended-nights-and-the-measurements) | ten sessions in a row; disk and memory against the sizing report | **open**: waits for the nightly unit |
 
@@ -43,14 +44,27 @@ duk factor diagnostics --run RUN_ID --breached --csv
 duk factor diagnostics --run RUN_ID --csv
 ```
 
-**What is known.** The first full history (loaded by 2026-12-25) has 14,362 breaches.
-14,040 of them are one statistic, `winsor_hit_rate`: the share of stocks whose descriptor
-was clipped on a day. Residual volatility has most of them (4,521), then earnings yield
-(2,819), investment (2,083) and growth (1,865). The other 322 are bias statistics, the
-check that forecast risk matches realized risk. An alert that fires this often is not
-useful at night, so the review decides, for each style, whether the limit is wrong or the
-data is. The limits are fu's diagnostics configuration, not the model's: changing one
-changes no exposure or return and needs no new model version (fu ADR 0008).
+**What the review found** (2026-12-27, the recomputed history: 28 runs by fu 0.30.0,
+7,037 sessions). 14,375 rows are over their limits.
+
+- **Symantec's market cap is 54.5 times too large until April 2011** ([#515](https://github.com/rtrimble13/fafnir/issues/515)): three splits
+  that never happened, with the earlier prices scaled to match. The software factor's
+  return follows that one stock's (correlation 0.60 to 0.66 from 2002 to April 2011, 0.18
+  from April 2013 to 2016). No limit caught it: the largest single-stock influence on a
+  day, `max_cooks_distance`, was stored and not judged.
+- **14,055 are `winsor_hit_rate`**, the share of stocks whose descriptor was clipped on a
+  day: residual volatility 4,536, earnings yield 2,819, investment 2,083, growth 1,871. The
+  rate rose through the history and the limits were set on 1999 alone. 2024 to 2026 hold a
+  third of them.
+- **320 are bias statistics**, the check that forecast risk matches realized risk. Over the
+  whole history the test portfolios score 1.00 and 1.02, where 1 is right. Single years
+  miss both ways, because the forecast follows a change in volatility with a lag.
+- **Everything else is inside its limits on every session.**
+
+New limits, set on the full history, are proposed in
+[fu#77](https://github.com/rtrimble13/fu/pull/77). They are fu's diagnostics
+configuration, not the model's: changing one changes no exposure or return and needs no
+new model version (fu ADR 0008).
 
 **What is recorded.** Breaches by statistic, style and year; the decision on each limit;
 anything the owner wants changed in the model, which would be a new version.
@@ -84,7 +98,7 @@ the code, the configuration and the inputs.
 
 **How it runs.** fu's
 [runbook](https://github.com/rtrimble13/fu/blob/main/docs/runbooks/reproduce-run.md), on
-one year of the recompute, with the fu version that computed it:
+one year of the stored history, with the fu version that computed it:
 
 ```bash
 fu --format json run reproduce RUN_DIR/manifest.json --dsn "$FAFNIR_FU_DSN" \
@@ -95,7 +109,8 @@ fu --format json run reproduce RUN_DIR/manifest.json --dsn "$FAFNIR_FU_DSN" \
 Exit 0 is identical: the same flags, counts and identifiers, and floats within 1e-9
 relative. Exit 6 is a difference, and the output lists it.
 
-**When.** Soon after the recompute. fafnir corrects prices in place, so a run stops
+**When.** Soon after a history is computed. A year after 2013 does not read the prices
+#515 repairs. fafnir corrects prices in place, so a run stops
 reproducing once a price it read is repaired. That is a stated limitation, not a fault,
 and it is why this check is not left to the end.
 
