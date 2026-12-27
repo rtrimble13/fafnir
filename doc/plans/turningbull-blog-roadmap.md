@@ -1,6 +1,8 @@
 # TurningBull blog: roadmap
 
-- Status (2026-12-23): **approved by the owner 2026-12-23; BLOG-1 in progress.**
+- Status (2026-12-27): **approved by the owner 2026-12-23; BLOG-1 done; BLOG-3, the
+  January article, in progress.** Its draft waits for the owner's edit and choice of
+  cover. The owner dropped the site fixes (BLOG-2).
   The project runs to a review in April 2027, where the owner decides whether it
   continues.
 - This is the one document that covers the whole project. The working rules (voice,
@@ -50,9 +52,9 @@ Taken from the plan the owner approved, and changeable at any time:
 
 | ID | Milestone | Done when | Status |
 |---|---|---|---|
-| BLOG-1 | Foundation: the voice guide, templates, and the draft, review and publish skills | A 2025 post has been through the review skill and the owner has merged the foundation | in progress |
-| BLOG-2 | Site fixes: article pictures on shared links, broken links, analytics, an email service behind the subscribe form | A shared link shows the article's picture, and a test subscriber receives an email | not started |
-| BLOG-3 | Pilot: the January 2027 article | It is live, the owner's hours are recorded, and the skills are revised from the owner's edits | not started |
+| BLOG-1 | Foundation: the voice guide, templates, and the draft, review and publish skills | A 2025 post has been through the review skill and the owner has merged the foundation | done 2026-12-23 (tb-drafts#1) |
+| BLOG-2 | Site fixes: article pictures on shared links, broken links, analytics, an email service behind the subscribe form | A shared link shows the article's picture, and a test subscriber receives an email | dropped by the owner, December 2026 |
+| BLOG-3 | Pilot: the January 2027 article | It is live, the owner's hours are recorded, and the skills are revised from the owner's edits | in progress: the draft was delivered 2026-12-23 |
 | BLOG-4 | Prove the cadence: the February and March articles | Three articles are out, on time | not started |
 | BLOG-5 | April 2027 review: continue, change or stop; consider a mid-month short piece and a topic-scouting skill | The owner has decided | not started |
 
@@ -73,7 +75,8 @@ Working titles; each needs the owner's approval as a pitch.
 - **Vendor data.** Confirm each vendor's display terms before an article shows its
   data. None of the first three articles needs vendor data, so this does not hold
   them up.
-- **Email service and analytics.** Both need an account in the owner's name (BLOG-2).
+- **Email service and analytics.** Both need an account in the owner's name. They were
+  part of BLOG-2, which the owner dropped, so neither is planned.
 
 ## Known limitations
 

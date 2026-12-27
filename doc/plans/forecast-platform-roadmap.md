@@ -1,11 +1,11 @@
 # Forecast platform: fafnir's roadmap
 
-- Status (2026-12-21): **in build.** The decisions were approved at G0 on
+- Status (2026-12-27): **in build.** The decisions were approved at G0 on
   2026-12-06; G1 passed on 2026-12-06 and G2 on 2026-12-07
   ([master roadmap](operation-fafnir-forecasts-master-roadmap.md)). VM-A2, VM-A3 and
   VM-A7 are built, and so is VM-A8's fafnir part (A8.1, 3.60.0); VM-A9, VM-A10 and
   VM-A12 are in progress; VP1's host steps were done on 2026-12-19 (#354, #355). The
-  pilot (VM-A11, G3) is next; see the milestone table. Each milestone ends with a reviewed pull
+  pilot (VM-A11, G3) is next, and waits on the host (#365, #368); see the milestone table. Each milestone ends with a reviewed pull
   request and updates the status column here.
 - Project: Operation Fafnir — Forecasts. The whole project, across six
   repositories, is in the [master roadmap](operation-fafnir-forecasts-master-roadmap.md);
@@ -103,7 +103,7 @@ platform's R1–R16:
 |---|---|---|---|---|---|
 | VP1 | Host readiness (operator) | — (before VM-A11's full load) | RV16 | 0038, 0043 | done 2026-12-19: both volumes at 160 GB (VP1.1, #354); norn 0.32.0 installed at `/opt/norn` with its role, directories and DSN, and the forecast dry run passed (VP1.2, #355) |
 | VM-A2 | Forecast schema foundations: migration 0059, grants, views, store layout, contract v1, `registry sync` | G1 | RV4, RV7, RV17 | 0037, 0038, 0039 | built: the schema, grants and views (3.27.0, migration 0059, A2.1); the contract v1, its examples with the expected derived horizons, VaR and ES, and `registry sync` (3.28.0, A2.2); migration 0059 applied on the host 2026-12-09 (A2.3) |
-| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); migrations 0056 and 0066 applied on the host (2026-12-09, 12-14); the host's timing (A3.2) open |
+| VM-A3 | `panel_bars`: bulk point-in-time adjusted OHLC with lineage | G1 | RV2, RV5 | 0041 | built (3.23.0, migration 0056); lineage blocks for the calendar, the curve and `factor_specific` (A3.4, #396, 3.41.0); `panel_dq_flags` (A3.3, #395, 3.46.0, migration 0066); migrations 0056 and 0066 applied on the host (2026-12-09, 12-14); a year read on the host in 56.64 s, inside the 60 s budget (A3.2, #360, 2026-12-22) |
 | VM-A7 | Loader and store: `load\|runs\|verify\|promote\|purge`, structural checks, retention, the backup mirror | VM-A2; norn VM-A6's fixture artifact | RV3, RV4, RV15, RV17 | 0038, 0039, 0040 | A7.1 built (3.43.0): `load`, `runs`, `verify` for the security-level files, designation, provenance and the seven structural checks; A7.2 built (#362; merged as 3.44.0 after #430 had released 3.44.0, so first released in 3.45.0): `promote`, `purge`, retention, the backup mirror; the CMA run's small tables (3.70.0); `param` and `aggregate_state` wait on a run that writes them |
 | VM-A8 | Scoring and diagnostics, fafnir side: targets, pending rescoring, accuracy, diagnostics stored | VM-A7; norn VM-A8 | RV3, RV6 | 0039, 0040 | A8.1 built (3.60.0) |
 | VM-A9 | `duk forecast`: reads, HTTP API, MCP, derived horizons, as-of and provenance rules, `doc/duk.md` | VM-A7 | RV5, RV13 | 0040, 0044 | in progress: `duk.datasource.forecast_horizons`, held to the contract's examples (3.64.0, A9.1); `duk forecast models|series|runs|accuracy|diagnostics`, served and as MCP tools (3.65.0); `duk forecast realized|vol|var` from the store, with the size guard (3.66.0); `cma` and `covariance` (3.71.0); a pinned `--run` and the aggregates' and classes' long-horizon volatility (3.72.0); the seven worked examples in `doc/duk.md`, run against the fixtures in CI; `returns`, on norn 0.33.0's `us_ret_v1` (3.84.0): the eleven commands are built; the host's release (A9.2) open |
@@ -133,9 +133,9 @@ free number when their pull requests open. Nothing merged is renumbered.
 
 ## VP1 — Host readiness
 
-**Status (2026-12-16):** in part. The backup volume is 158 GB and the data volume
-157 GB (VP1.1, #354); `/opt/norn` and the `norn_app` database role exist, the `norn`
-account does not (VP1.2, #355). **Scope.** Operator actions on the warehouse host that
+**Status:** done 2026-12-19. Both volumes are at 160 GB (VP1.1, #354); norn 0.32.0 is
+installed at `/opt/norn` with its role, directories and DSN, and the forecast dry run
+passed (VP1.2, #355). **Scope.** Operator actions on the warehouse host that
 VM-A11 assumes. None is code here. **Decisions:** [ADR 0038](../adr/0038-forecast-storage.md) (store on the data
 volume), [ADR 0043](../adr/0043-forecast-pipeline-operations.md) (capacity, units). **RV-IDs:** RV16. **Depends on:** nothing;
 the volumes must be grown before G5.
@@ -680,8 +680,8 @@ fixed document equals a committed value (the cross-repository test's anchor).
 ## VM-A3 — panel_bars
 
 **Status:** built in fafnir 3.23.0 (migration 0056, A3.1). The host's migration
-was applied on 2026-12-09 17:28; its timing on the host (A3.2) is still open.
-Measured locally on the factor platform's synthetic year (4
+was applied on 2026-12-09 17:28. On the host a year reads in 56.64 s, inside the 60 s
+budget (A3.2, #360, 2026-12-22). Measured locally on the factor platform's synthetic year (4
 cores; 5,300 securities, 1.34M bars a year in a 2.66M-bar table, 148k factor rows):
 one year of `panel_bars` for every security in 15–16 s, beside `panel_prices`'
 39–42 s on the same data. **Scope.** A bulk point-in-time read of adjusted OHLC
@@ -1105,9 +1105,9 @@ the plan above, or says what the plan left open:
   zero, when the factor read cannot be made.
 - **Not here.** The reader that returns the scored row, and `duk forecast
   diagnostics --breached`, are VM-A9's (#364): the tests read the store and
-  `mart.v_forecast_diagnostic` as those reads will. norn writes no
-  `aggregate_target` yet (norn#35), so its load is tested on a table the tests add
-  to norn's run.
+  `mart.v_forecast_diagnostic` as those reads will. norn wrote no
+  `aggregate_target` when this was built, so its load is tested on a table the tests
+  add to norn's run; norn's score runs write it since 0.37.0 (norn#88).
 
 ---
 
@@ -1289,7 +1289,9 @@ access but `duk`; released, and the API restarted (issue
 
 ## VM-A10 — Output data quality
 
-**Status:** in progress: A10.1's checks built (3.62.0, #366); the dorq profile and issues (A10.2) next. **Scope.** The stored SQL checks, the two interim checks,
+**Status:** in progress: A10.1's checks built (3.62.0, #366), and A10.2's dorq pass, its
+namespace and the five dorq issues (3.63.0, #367); the profile installed on the host
+(A10.3, #368) is next. **Scope.** The stored SQL checks, the two interim checks,
 the dorq forecast profile in its own namespace, and the five dorq issues filed.
 **Decision:** [ADR 0042](../adr/0042-forecast-data-quality.md). **RV-IDs:** RV15.
 **Depends on:** VM-A7.
@@ -1430,7 +1432,8 @@ filed against the sizing report.
 
 ## VM-A12 — Daily automation (fafnir's part)
 
-**Status:** not started. **Scope.** The nightly forecast step, its alerting,
+**Status:** in progress: A12.1 to A12.3 built (3.67.0 to 3.68.2, #373 to #375); the
+timer (A12.4, #376) waits for G5's promotions. **Scope.** The nightly forecast step, its alerting,
 runbooks, and the `fafnir-forecasts` skill. norn's `add-series`,
 `retire-series` and `promote-model` skills are norn's. **Decision:**
 [ADR 0043](../adr/0043-forecast-pipeline-operations.md). **RV-IDs:** RV9, RV12.
