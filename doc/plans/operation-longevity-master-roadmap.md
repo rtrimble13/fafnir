@@ -1,10 +1,11 @@
 # Operation Longevity Planning: master roadmap
 
-- Status (2026-12-25): **LP-0 done and G1 passed 2026-12-25; no code yet.**
+- Status (2026-12-27): **LP-0 done and G1 passed 2026-12-25; LP-1 built the same day.**
   The decisions are in portable ADR 0068 and in the portable, fit and
-  alpha-tango roadmaps, and every milestone has its issue. `risky` phase 2
-  ([portable#22](https://github.com/rtrimble13/portable/issues/22)) merged
-  the same day (portable 0.35.0), so LP-1 can start in portable, and LP-3,
+  alpha-tango roadmaps, and every milestone has its issue. `spend budget`
+  shipped in portable 0.36.0 (LP-1,
+  [portable#131](https://github.com/rtrimble13/portable/pull/131)). Next in portable
+  is LP-2 ([portable#125](https://github.com/rtrimble13/portable/issues/125)); LP-3,
   LP-5 and LP-6 can start beside it.
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
@@ -136,7 +137,7 @@ beans, fit and fafnir.
 | ID | Milestone | Repository | Depends on | LP-R |
 |---|---|---|---|---|
 | LP-0 (done 2026-12-25) | The decisions recorded: portable ADR 0068 (the scope, `spend`, the plan file, what is refused, the line against portable#33); entries in portable's, fit's and alpha-tango's roadmaps; an issue in beans | all | G0 | all |
-| LP-1 ([portable#124](https://github.com/rtrimble13/portable/issues/124)) | `spend budget`: the plan file and its hash; the `f_t` service in `Decimal`; the ladder as a stated schedule; the sleeve from a custom `.bmk` with a stated `d`; output schema and disclaimer; goldens on `PMT` and Table D1 | portable | LP-0; after portable#22 | R1, R2, R7, R9 |
+| LP-1 (done 2026-12-25, portable 0.36.0; [portable#124](https://github.com/rtrimble13/portable/issues/124)) | `spend budget`: the plan file and its hash; the `f_t` service in `Decimal`; the ladder as a stated schedule; the sleeve from a custom `.bmk` with a stated `d`; output schema and disclaimer; goldens on `PMT` and Table D1 | portable | LP-0; after portable#22 | R1, R2, R7, R9 |
 | LP-2 ([portable#125](https://github.com/rtrimble13/portable/issues/125)) | The ladder outside the policy: `po`'s allocation policy over the sleeve, the ladder held to maturity and never traded by `po rebalance` or `po propose` | portable | LP-1 | R3 |
 | LP-3 ([beans#56](https://github.com/rtrimble13/beans/issues/56)) | beans' schedule, built once with the financial plan's need, want and wish: `beans economic` writes a per-year schedule in JSON, in today's dollars, essential and discretionary spending apart, rates as decimal text | beans | LP-0 | R5 |
 | LP-4 ([portable#126](https://github.com/rtrimble13/portable/issues/126)) | The floor: `spend` reads beans' schedule (and fit's ladder once LP-6 exists, a stated schedule before), computes the floor gap and the ladder target, and the sleeve as the `.port`'s value less the ladder and any legacy reserve | portable | LP-1, LP-3 | R1, R5 |

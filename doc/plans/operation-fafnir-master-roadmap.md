@@ -1,8 +1,8 @@
 # Operation Fafnir: master roadmap for the factor expansion
 
 - Status (2026-12-27): **built, and version 4's full history loaded; a price repair, one
-  more recompute, production and the nightly are open.** fafnir is at 3.84.0 and `fu` at
-  0.30.0. `us_equity_v1` version 4 was published on
+  more recompute, production and the nightly are open.** fafnir is at 3.84.1 and `fu` at
+  0.31.0, whose alert limits are set on the full history (fu#77). `us_equity_v1` version 4 was published on
   2026-12-21 after the pilot reviews; the independent audit found nothing critical or
   major (fu#67). Its history, 28
   yearly runs from 1999-01-04 to 2026-12-23, was recomputed from repaired prices and loaded
@@ -203,7 +203,7 @@ named. **Open** names what a row still waits for; H1 to H6 are the checks of
 | R2 | Security-level exposures stored: raw, transformed, neutralized, model version, lineage | M2, M4, M6, M9 | The `factor` schema and the Parquet store (#305, migration 0049; #314); the raw, transformed and final values by the model's declared rule (#320, `test_db_factor_api_integration.py`). Loaded for version 4, 1999-01-04 to 2026-12-23. **Open:** the price repair and the recompute after it (#515) |
 | R3 | Factor returns stored | M2, M5, M6, M9 | `factor.factor_return` with standard errors, and `factor.regression_stat` (#305, #314); loaded for the same sessions. **Open:** the recompute (#515) |
 | R4 | Factor-mimicking index levels stored | M2, M5, M6, M9 | `factor.index_level`, one pure-factor index per factor, checked to follow from the returns at load (`factor_index_consistency`, #314) and by `fu index rebuild`; loaded for the same sessions. **Open:** the recompute (#515) |
-| R5 | `fu` built | M1, M4, M5, M8 | [rtrimble13/fu](https://github.com/rtrimble13/fu), 0.1.0 to 0.30.0, each version on `main` a release |
+| R5 | `fu` built | M1, M4, M5, M8 | [rtrimble13/fu](https://github.com/rtrimble13/fu), 0.1.0 to 0.31.0, each version on `main` a release |
 | R6 | End-to-end lineage | M2 (run and register), M3 (lineage blocks), M5 (manifest), M6 (loader); checked by the reproduction in Phase 4 | `run_id` on every row; `factor.run` holds the code, the configuration hash and each input's lineage block, and `factor.partition` each file's checksum (#305, #312, #314); reads carry it on (#320, #424). `fu run reproduce` matches on the fixture, in fu's tests. **Open:** a historical run reproduced (H3) |
 | R7 | `duk` serves factor data | M3 (inputs), M7 (outputs) | The bulk point-in-time reads (#312, #317, #382); `duk factor` and its library, HTTP API and MCP forms (#320, #329), with a guide whose examples run in CI ([factors.md](../factors.md), #510). **Open:** the API service's setting for the factor store, without which it refuses stock-level reads (#512) |
 | R8 | Diagnostics for exposures and returns | M8; nightly in M10 | fu's regression and factor diagnostics (0.5.0; thresholds per style since 0.24.0), stored in `factor.diagnostic` for every run (#314); nine factor DQ checks. **Open:** the owner's review and the alert limits (H1), and the nightly (H6) |

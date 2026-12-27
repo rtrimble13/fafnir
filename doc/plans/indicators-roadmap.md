@@ -1,7 +1,7 @@
 # Economic indicators: fafnir's roadmap
 
-- Status (2026-12-21): **Approved at Gate B, 2026-12-06. In build:** EI-2 to EI-6,
-  EI-8 and EI-13 built (the composites computed on the host), EI-9 and EI-14 in progress, EI-12 (the close-out) in progress
+- Status (2026-12-27): **Approved at Gate B, 2026-12-06. In build:** EI-2 to EI-6,
+  EI-8, EI-13 and EI-P1 done or built (the composites computed on the host), EI-9 and EI-14 in progress, EI-12 (the close-out) in progress
   (see [the milestone table](#milestones)). The milestones are on GitHub, and every
   draft issue in the [appendix](#appendix-draft-issues) is filed; each heading names
   its issue.
@@ -55,7 +55,7 @@
 
 | ID | Milestone | Depends on | R-IDs | Status |
 |---|---|---|---|---|
-| [EI-P1](https://github.com/rtrimble13/fafnir/milestone/18) | Operator readiness | dismal's first release (EI-1) | EI-R14 | in progress (#332): `dismal` 0.2.1 installed (every indicator run records it), FRED reached from the host, and the host's disk and memory measured at the pilot (#343); the BLS and BEA keys and reads are not verified |
+| [EI-P1](https://github.com/rtrimble13/fafnir/milestone/18) | Operator readiness | dismal's first release (EI-1) | EI-R14 | done 2026-12-22 (#332): `dismal` 0.2.1 installed (every indicator run records it), FRED reached from the host, and the host's disk and memory measured at the pilot (#343); the BLS and BEA keys confirmed by the operator, their reads first exercised by the first BLS or BEA load |
 | [EI-2](https://github.com/rtrimble13/fafnir/milestone/19) | Registry, lifecycle and vintage tables | — | EI-R1, EI-R2, EI-R4, EI-R7, EI-R8 | built (3.23.0, #379; the migration is 0057, applied 2026-12-09): #333, #334, #335 |
 | [EI-3](https://github.com/rtrimble13/fafnir/milestone/20) | Loader and backfill command | EI-1, EI-2 | EI-R2, EI-R3, EI-R4, EI-R9 | built (3.25.0); the host steps are EI-8 |
 | [EI-4](https://github.com/rtrimble13/fafnir/milestone/21) | Mart panels | EI-2 | EI-R1, EI-R3, EI-R4 | built (3.26.0, migration 0058): #339, #383; the turns before 1980 are known from 1980-06-03, the owner's decision of 2026-12-07 (3.29.0, migration 0060) |
@@ -401,8 +401,9 @@ Built in 3.39.0 (#347, migration 0062): `fafnir.indicators.composite` (the metho
 no database) and `fafnir.indicators.composite_run` (update, measure, verify), the
 three composite tables and the reads that serve them, `duk macro panel composites`
 and MCP's `macro_panel(panel="composites")`, and `indicator_composite_mismatch`.
-The choices §5 left open are in ADR 0033's amendment of 2026-12-12. The exit
-criteria wait for the full core load (#344).
+The choices §5 left open are in ADR 0033's amendment of 2026-12-12. The full core
+load they waited for is done (2026-12-12, #344); of the exit criteria,
+`composite rebuild --verify` on the host is not recorded yet.
 - The listed differences from the Conference Board's indexes are documented in the
   catalogue and the guide.
 

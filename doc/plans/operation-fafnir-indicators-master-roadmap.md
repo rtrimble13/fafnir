@@ -1,9 +1,11 @@
 # Operation Fafnir: Economic Indicators — master roadmap
 
-- Status (2026-12-21): **Approved at Gate B on 2026-12-06. In build; EI-12, the
+- Status (2026-12-27): **Approved at Gate B on 2026-12-06. In build; EI-12, the
   close-out, in progress.** fafnir's EI-2 to EI-6, EI-13 and EI-14's code are built and
   their migrations applied (0057 to 0069); the full core load ran on 2026-12-12 (EI-8,
-  run 2027); EI-9's nightly step runs (runs 2049 and 2079, 2026-12-15 and 12-16). The
+  run 2027); EI-9's nightly step runs (runs 2049 and 2079, 2026-12-15 and 12-16). dismal's EI-1 and
+  the operator's EI-P1 are done (2026-12-25 and 12-22), and two of EI-10's three skills
+  are built (alpha-tango, 2026-12-25). The
   composites are computed on the host: the 2026-12-18 night's DQ run was the first to
   check their vintages, and a composite now counts as known when a declared member
   is (#475, 3.74.1; the recheck on the host is the operator's). No regime version is
@@ -277,7 +279,7 @@ is named. **Open** names what a row still waits for. The host evidence is in
 | EI-R9 | Automation, agent-operable | EI-3, EI-9 | The loader, restartable by series (#386); the nightly step after the rates (#417, 3.37.0); the `fafnir-indicators` skill (#420); `fafnir indicators report` in the morning email (#398); the regime's nightly step (#436). **Open:** three clean nights after the full core load (#345), and the skill's issue (#346) |
 | EI-R10 | Thoughtful tests | the [test strategy](indicators-test-strategy.md); EI-1 to EI-7, EI-13, EI-14 | dismal's contract tests on synthetic fixtures (rtrimble13/dismal#9); fafnir's schema, registry, loader, reads, leakage, DQ, serving, composite and regime tests (`test/fafnir/test_indicator*.py`, `test_regime*.py`), run on every pull request; fu's statistics against published values (rtrimble13/fu#12, #13) |
 | EI-R11 | Planning artifacts in every affected repository | the planning set (this document and those it links) | the Phase 1 pull requests (fafnir #330 and each repository's, linked [above](#operation-fafnir-economic-indicators--master-roadmap)); the fit and arima-garch notes (rtrimble13/fit#10, rtrimble13/arima-garch#160) |
-| EI-R12 | Skills: operations in fafnir, analysis in alpha-tango | EI-9, EI-10 | The `fafnir-indicators` operations skill (#420). **Open:** alpha-tango's `economic-dashboard`, `recession-indicators` and `business-cycle-regime` (rtrimble13/alpha-tango#11, #12, #13) |
+| EI-R12 | Skills: operations in fafnir, analysis in alpha-tango | EI-9, EI-10 | The `fafnir-indicators` operations skill (#420). alpha-tango's `economic-dashboard` and `recession-indicators`, 0.1.0 each (rtrimble13/alpha-tango#54, #55). **Open:** `business-cycle-regime`, after the regime model's first version (rtrimble13/alpha-tango#13) |
 | EI-R13 | DQ: dorq as far as possible without customising it for fafnir | EI-5 (shadow profiles, no dorq change) | The SQL indicator checks and dorq's shadow profiles, with no dorq change (#398, #422, #439); dorq's shadow findings on the core load reported and every one explained (204 findings, #344; 96 at the pilot, #343) |
 | EI-R14 | Capacity sized | the [sizing report](indicators-sizing.md); measured at the pilot review | Measured at the pilot and the full core load: 1,231,127 vintage rows in 255 MB against an estimate of 0.3 million and 60 MB, NFCI being 77% of them; the host has room ([sizing report](indicators-sizing.md#measured-the-full-core-load-2026-12-12); #343, #344, #420). Nightly growth is measured over EI-9's three nights (#345) |
 | EI-R15 | Scope: no change to dorq validation or the factor platform plans; no paid data; no forecasting models | all; the probit [dropped at Gate B](#decided-at-gate-b) | No dorq change in the operation (dorq's row [above](#operation-fafnir-economic-indicators--master-roadmap)); FRED and public agencies only, each series' licence recorded (ADR 0034 and its amendment of 2026-12-09); the regime model is filtered only and no read projects a probability forward (ADR 0036; `test_regime_manifest_schema.py`, #425). **Open:** the regime model's review before its first version (#350) |
