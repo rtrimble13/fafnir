@@ -2523,6 +2523,7 @@ A check marked † had written no row by 2026-10-31.
 | `split_duplicate_suspect` | `fafnir adjust` | `core.corporate_action` | `ex_dates` (two) |
 | `dividend_no_prior_close`, `dividend_exceeds_price`, `dividend_split_basis_suspect` | `fafnir adjust` (`ingest sharadar-actions` closes those of a dividend it removes) | `core.adjustment_factor` | `ex_date` |
 | `dividend_no_drop` | `dq run` (#490; `ingest sharadar-actions` closes the flag of a dividend it removes) | `core.corporate_action` | `ex_date` |
+| `market_cap_jump` | `dq run` (#515; the sessions of the last 10 days) | `core.daily_price` | `trade_date`: the day's market cap (`mart.fn_daily_market_cap`) moved x2 or more beyond its total return, either way, and was $1bn or more on one side (warn) |
 | `adjustment_factor_extreme` | `fafnir adjust` | `core.adjustment_factor` | `effective_date` |
 | `adjustment_failed`† | `fafnir adjust` | `core.adjustment_factor` | none; `detail.error` is the exception |
 | `security_company_name_drift`, `security_inactive_but_trading` | `ingest securities`; the second also `ingest sharadar-universe` | `core.security` | `symbol` |

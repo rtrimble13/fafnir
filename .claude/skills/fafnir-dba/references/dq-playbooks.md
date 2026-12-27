@@ -70,6 +70,7 @@ and they are not interchangeable:
 | `forecast_dorq_*` (`forecast_dorq_bad_print`, `forecast_dorq_out_of_bounds`, `forecast_dorq_non_positive`, `forecast_dorq_scale_shift`, …) | the forecast nightly's `fafnir forecast dq` (dorq on the production models' daily volatility series; `[forecast] dorq_enabled`) | `dorq.ingest` (the open/accepted guards) | a later night that reports it again, from the watermark less five sessions | yes | **no**: `dq resolve` once the corrected run is loaded. Never drawn by the dorq efficacy study or the labels (ADR 0042 §5) |
 | `dividend_no_prior_close`, `dividend_exceeds_price`, `dividend_split_basis_suspect`, `adjustment_factor_extreme`, `adjustment_failed` | `adjust` | `add_dq_flag_once` | the next `adjust` of that security | yes | `dividend_no_prior_close` only |
 | `dividend_no_drop` | nightly `dq run` (#490) | `dq.checks` | the next `dq run`, if the dividend is still at that ex-date and the close still does not fall by it | yes | yes |
+| `market_cap_jump` | nightly `dq run` (#515), the sessions of the last 10 days | `dq.checks` | **no**: a session older than the window is not judged again; a resolve closes it for good | yes | yes: the jump on its session, judged again as the inputs stand |
 | `price_scale_collapse` | price loader | `add_dq_flag_once` | a re-read of that bar | yes | no |
 | `price_restatement_conflict` | nightly price load (not `--from`) | `add_dq_flag_once` | a nightly re-read of that date while the vendor still restates it beyond the guard. An explicit `ingest prices --from` re-fetch of the date **resolves it itself** | yes | no |
 | `price_split_scale_mismatch` | price loader | `add_dq_flag` (**no dedupe**: a quarantine) | every re-read of that bar | **no** | no |
@@ -875,6 +876,37 @@ the evidence: once the row is gone or restated, nothing writes the flag again.
 `ingest sharadar-actions --prune-outside-span` closes it with the dividend it
 removes. **Accept** only a real distribution whose open is moved by something
 else, named in the note.
+
+---
+
+## `market_cap_jump` — a market cap that moves with no matching return
+
+Warn, once per session, keyed `{"trade_date": ...}` on `core.daily_price`. Written
+by `dq run` (#515) for the sessions of the 10 days to the latest bar.
+`mart.fn_daily_market_cap` is the raw close × the shares in force × SF1's share
+factor. Flagged when a session's cap over the session before's, divided by the total
+return (the adjusted close's ratio), is ×2 or more, or ÷2 or more, and the cap was $1bn
+or more on one side. Only the securities on which another input changed in the
+window are read: a balance sheet known, ended or gone stale, a share factor, a split.
+
+`detail`: `prev_date`, `prev_market_cap`, `market_cap`, `unexplained` (the ratio),
+`total_return`, `prev_close_raw` and `close_raw`, `prev_shares` and `shares` (in that
+day's share terms), `prev_share_factor` and `share_factor`, and the `fiscal_date` and
+`known_from` of the balance sheet now in force.
+
+**Diagnose.** Compare the inputs either side (the detail holds them):
+
+| What changed | Means | Disposition |
+|---|---|---|
+| `shares` far from the filings either side, `known_from` the day (Time Warner's 80,000,000,001, 2004-03-15) | a wrong count, often an SF1 correction (`fundamentals_vendor_correction` names it) | read the 10-K or 10-Q cover; restore or correct the count, then recheck |
+| `shares` steps on a split ex-date that the raw close does not (Symantec's fabricated splits, ×600/11) | a fabricated or wrong split | the `prices rescale` and `actions delete` repair (#515), then recheck |
+| A spin-off and a reverse split on one ex-date, the count not reduced (MSI 2011-01-04, ×4) | FMP folded both into one spin-factor row | operations.md, "A reverse split and a spin-off on one ex-date" |
+| `share_factor` 1 or NULL where the security is an ADR | the share factor is missing (SF1 prints `0.0`) | not repairable from the CLI; accept with the reason |
+| A real change the filing confirms: a merger paid in stock, a class collapse, an emergence from bankruptcy | a market fact | **accept**, citing the filing |
+
+**Close with:** the repair, then `dq recheck --check market_cap_jump`, which closes the
+flag once the session's cap moves with its return. `dq accept` with the filing for a
+real change.
 
 ---
 

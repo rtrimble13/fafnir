@@ -55,6 +55,7 @@ from fafnir.dq.checks import (
     GAP_MIN_SESSION_DENSITY,
     GAP_MIN_SESSIONS_FOR_DENSITY,
     INDICATOR_DETECTORS,
+    MARKET_CAP_JUMP_RECHECK_SQL,
     MARKET_LATEST,
     NAV_LAGGING_ASSET_TYPES,
     NAV_PRICED_PREDICATE,
@@ -614,6 +615,13 @@ SELECT f.dq_flag_id
         "the ex-date close now falls by at least half the dividend net of the "
         "market, or the dividend is no longer on file at that ex-date (redated or "
         "deleted), or it is too small against the security's noise to judge",
+    ),
+    "market_cap_jump": _Rule(
+        MARKET_CAP_JUMP_RECHECK_SQL,
+        (),
+        "the market cap on that session now moves with its total return (the share "
+        "count, share factor, split or bar behind the jump was repaired), or it has "
+        "no market cap there any more",
     ),
     "fundamentals_coverage": _Rule(
         _FUNDAMENTALS_COVERAGE_SQL,
