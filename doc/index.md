@@ -98,12 +98,13 @@ read through the `duk` CLI.
     only where it is significantly better in precision and recall: the success bar,
     the operator's decisions of 2026-11-23, the audit, and phases DE-01 to DE-40;
     dorq stays general purpose; tracked in [#267](https://github.com/rtrimble13/fafnir/issues/267)
-    (**approved**, not started)
+    (**in progress**: Phase 1 closed 2026-12-16, Phase 2 being measured)
   - [Operation Fafnir: master roadmap for the factor expansion](plans/operation-fafnir-master-roadmap.md)
     — the whole project across fafnir, `fu`, alpha-tango and portable: what was
     decided, milestones P1 and M0a to M12, dependencies, gates, operator actions,
     known limitations and the requirements traceability table (**built**; the history
-    loaded 2026-12-25; its review, production and the nightly are open)
+    loaded on repaired prices 2026-12-27; the review of its new diagnostics, production
+    and the nightly are open)
   - [Factor platform: fafnir's roadmap](plans/factor-platform-roadmap.md) — fafnir's
     milestones with tables, loaders, reads, checks and exit criteria: treasury rates
     (M0a), point-in-time classification from EDGAR (M0b), the `factor` schema (M2),
@@ -123,7 +124,8 @@ read through the `duk` CLI.
     — leading, coincident and lagging indicators with every vintage, across fafnir,
     dismal, fu, alpha-tango and portable: decisions, milestones EI-P1 to EI-14,
     gates, traceability and the decision log (**approved at Gate B 2026-12-06**,
-    build not started). With
+    built and loaded nightly; the regime model's first version and the close-out, EI-12,
+    are open). With
     [fafnir's roadmap](plans/indicators-roadmap.md) (milestones and draft issues),
     the [test strategy](plans/indicators-test-strategy.md), the
     [sizing report](plans/indicators-sizing.md), the
@@ -137,7 +139,8 @@ read through the `duk` CLI.
     — a retirement-income plan on the ARVA framework, across portable, beans, fit,
     fafnir and alpha-tango: a TIPS ladder for essential spending, `po`'s risky sleeve
     and a budget recalculated each year; decisions, milestones LP-0 to LP-10, gates
-    and known limitations (**decisions approved 2026-12-19**, build not started)
+    and known limitations (**decisions approved 2026-12-19**; LP-1, `spend budget`,
+    shipped in portable 0.36.0; LP-2 is next)
   - [TurningBull blog: roadmap](plans/turningbull-blog-roadmap.md) — a monthly article
     drafted by agents on these projects' evidence and edited by the owner; milestones
     BLOG-1 to BLOG-5 and a review in April 2027

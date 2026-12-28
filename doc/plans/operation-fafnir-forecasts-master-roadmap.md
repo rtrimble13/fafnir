@@ -1,6 +1,6 @@
 # Operation Fafnir — Forecasts: master roadmap
 
-- Status (2026-12-27): **G1 passed 2026-12-06; Phase 3 (build) started; G2 passed
+- Status (2026-12-28): **G1 passed 2026-12-06; Phase 3 (build) started; G2 passed
   2026-12-07; G3, the pilot, is next.** Decisions approved at G0 and the planning set
   at G1, both on 2026-12-06; the ADRs below are *Accepted*. G2: arima-garch v1.4.0
   released, and norn's two-layer cross-check passing in CI on its committed series
@@ -8,7 +8,7 @@
   [fafnir#354](https://github.com/rtrimble13/fafnir/issues/354),
   [#355](https://github.com/rtrimble13/fafnir/issues/355)); VM-A0's issues are all
   closed in arima-garch, and their last fixes were released in v1.5.0 (2026-12-27); norn
-  is at 0.39.1 and fafnir at 3.84.1; all eleven `duk forecast` commands are built
+  is at 0.39.1 and fafnir at 3.86.0; all eleven `duk forecast` commands are built
   (fafnir 3.84.0), and norn's scoring is complete (A8-6, norn#88, 0.38.0). The pilot
   (VM-A11) waits only on the host: `duk forecast` live there (fafnir#365), the dorq
   forecast profile (fafnir#368) and a current norn (0.32.0 is installed). Before

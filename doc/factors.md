@@ -79,15 +79,15 @@ test the style itself.
 
 A change that alters any number is a new version, and versions never overwrite each other.
 A read uses the model's production version unless `--model NAME@VERSION` names another.
-**No version is in production yet** (2026-12-27), so a read without `--model` is refused.
+**No version is in production yet** (2026-12-28), so a read without `--model` is refused.
 The version to read is `us_equity_v1@4`, loaded for every session from 1999-01-04.
 `duk factor models` shows each version's status.
 
-**Do not rely on version 4 before mid-2013 yet.** Symantec's stored price and market cap
-are 54.5 times too large until April 2011, and wrong by less until April 2013
-([#515](https://github.com/rtrimble13/fafnir/issues/515)). The model weights by market cap, so this distorts the factor returns, most clearly
-the software industry and liquidity. The prices are to be repaired and the history computed
-again. `run_id`, on every row, says which run a number came from.
+Version 4's history was computed again on 2026-12-27, after a fault in Symantec's stored
+price and market cap was repaired ([#515](https://github.com/rtrimble13/fafnir/issues/515)).
+Factor returns read before then are distorted from 1999 to early 2013, most clearly the
+software industry and liquidity: read them again. `run_id`, on every row, says which run a
+number came from.
 
 ## From the command line
 
