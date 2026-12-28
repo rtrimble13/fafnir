@@ -26,6 +26,12 @@ the units run it. Levels: ADR 0010, amendments 2026-12-21 (SKILL.md rule 3).
 | `indicators nber-sync --yes --pr N --reason …` | NBER turn dates | no | **B** |
 | `indicators purge CODE --confirm CODE --yes` | deletes a retired series' data | no | **C**, alone, after a fresh dump |
 | `$H dismal fred\|bls\|bea …` | nothing (dismal reads the source) | **yes** | yours |
+| `$H fu regime new --version V --out FILE [--from FILE] [--set K=V] [--dry-run]` | a draft model file in `<regime_artifact_dir>/models/` | no | yours |
+| `$H fu regime compute --model-file FILE --as-of D` | a research run (never loaded) | no | yours |
+| `$H fu regime backfill --model-file FILE --from D --to D` (≤ 2 calendar years) | a draft's: research runs; a published version's: runs fafnir loads | no | yours |
+| `$H fu regime backfill-history --model-file FILE --from D --to D` | as backfill, any length | no | **B** |
+| `$H fu regime evaluate --model-file FILE --out LABEL [--nber USREC] [--level X]` | the review report, `research/evaluations/LABEL.md` | no | yours |
+| `$H fu regime publish FILE --dry-run` / `--yes` | marks the file published | no | the dry run yours; `--yes` the **owner's** decision (fu ADR 0012 §18) |
 
 Write each keyed command's output to a file you can read and `tail` it; never pipe
 it through `head` (fafnir-dba rule 11):
@@ -35,6 +41,21 @@ H=/usr/local/sbin/fafnir-host; O=~/runs/$(date -u +%F)
 mkdir -p $O; $H fafnir ingest indicators --series PAYEMS --dry-run > $O/ingest.dry.txt 2>&1
 echo "exit $?" >> $O/ingest.dry.txt
 ```
+
+## The regime model's first version (fu#22, #350)
+
+`fafnir-host fu regime …` (3.88.0) runs fu's regime commands as `fafnir` with fu's
+DSN, under the backfill lock and the clock for the runs. Model files live in
+`<regime_artifact_dir>/models/` (default `/mnt/fafnir-data/regime-artifacts`, the
+`[regime] artifact_dir` the nightly loads from; the operator creates it with the
+agent's read ACL). A draft's runs go to its own folder,
+`research/runs/<file>/`, because `fu regime evaluate` refuses a folder holding
+another version's runs. The order: `regime new` (the draft) → `regime
+backfill-history` over the evaluation window (B) → `regime evaluate` → the owner
+reads the report and runs, or authorizes, `regime publish FILE --yes` → a
+published version's `backfill-history` into the folder fafnir loads, then `fafnir
+regime load` each artifact, oldest first (operations.md, "The first run"). A
+`--set` change after a review is a new file (`regime new --from`), never an edit.
 
 ## Exit codes
 

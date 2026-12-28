@@ -370,6 +370,11 @@ call the amendment above documents. It replaces `scripts/fu_host.py`.
 - `fafnir-host fu|norn VERB …`: `fu-host`'s verbs for both. norn's DSN is
   `FAFNIR_NORN_DSN`, its artefacts `/mnt/fafnir-data/forecast-artifacts`, its models
   `/opt/norn/models`; `score` and `--workers` (at most 4) are norn's.
+- `fafnir-host fu regime new|compute|backfill|backfill-history|evaluate|publish …`
+  (3.88.0): fu's regime model (fu ADR 0012) under the same rules one level down. Its
+  files are in `<regime_artifact_dir>/models/` (`[regime] artifact_dir`, made by the
+  operator); a draft and every compute run as research into the file's own folder;
+  a regime `backfill-history` and `publish --yes` are level B, as fu's.
 - `fafnir-host dismal fred|bls|bea|version …`: dismal with its API keys, loaded by
   systemd from `/etc/fafnir/fafnir.env`; `config`, `doctor` and `cache` are refused.
 - `fafnir-host fafnir …`: the fafnir CLI with the same environment and working

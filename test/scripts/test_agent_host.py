@@ -53,6 +53,8 @@ def host(tmp_path, monkeypatch):
     (norn_art / "models").mkdir(parents=True)
     norn_models = tmp_path / "opt-norn-models"
     norn_models.mkdir()
+    regime = tmp_path / "regime-artifacts"  # the operator's, with the read ACL
+    (regime / "models").mkdir(parents=True)
     pin = tmp_path / "opt-fafnir" / "src" / "fafnir" / "sources"
     pin.mkdir(parents=True)
     (pin / "dismal.py").write_text('DISMAL_RELEASE = "0.2.1"\n')
@@ -77,6 +79,7 @@ def host(tmp_path, monkeypatch):
                 f'fafnir_home = "{tmp_path / "opt-fafnir"}"',
                 f'fu_home = "{tmp_path / "opt-fu"}"',
                 f'norn_home = "{tmp_path / "opt-norn"}"',
+                f'regime_artifact_dir = "{tmp_path / "regime-artifacts"}"',
             ]
         )
     )
@@ -88,6 +91,7 @@ def host(tmp_path, monkeypatch):
         fu_models=fu_models,
         norn_art=norn_art,
         norn_models=norn_models,
+        regime=regime,
         cfg=cfg,
     )
 
@@ -737,3 +741,223 @@ def test_a_failed_step_stops_the_deploy(monkeypatch, capsys):
     monkeypatch.setattr(ah.subprocess, "run", run)
     assert ah.run_steps([["a"], ["b"], ["c"]]) == 1
     assert ran == [["a"], ["b"]]
+
+
+# --- fu's regime model (fu ADR 0012) ------------------------------------------
+def _regime(host, name="us_cycle_v1-1.json", status="draft"):
+    return _model(host.regime / "models" / name, status)
+
+
+def test_regime_new_writes_a_new_file_in_the_regime_models_folder(host, capsys):
+    code, out = show(
+        host, capsys, "regime", "new", "--version", "1", "--out", "us_cycle_v1-1.json"
+    )
+    assert code == 0 and out["lock"] is False
+    run = out["run"]
+    assert "/opt/fu/.venv/bin/fu --format json regime new --version 1" in run
+    assert f"--out {host.regime / 'models' / 'us_cycle_v1-1.json'}" in run
+    assert "--dsn" not in run  # a draft is a file: nothing is read
+    _regime(host)
+    code, out = show(
+        host, capsys, "regime", "new", "--version", "1", "--out", "us_cycle_v1-1.json"
+    )
+    assert code == ah.EXIT_REFUSED and "never overwritten" in out["error"]
+    code, out = show(
+        host,
+        capsys,
+        "regime",
+        "new",
+        "--from",
+        "us_cycle_v1-1.json",
+        "--version",
+        "2",
+        "--set",
+        "estimation.sigma_floor=1e-5",
+        "--out",
+        "us_cycle_v1-2.json",
+    )
+    assert code == 0
+    assert f"--from {host.regime / 'models' / 'us_cycle_v1-1.json'}" in out["run"]
+    assert "--set estimation.sigma_floor=1e-5" in out["run"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--version", "1", "--out", "../x.json"],
+        ["--version", "1", "--out", "/etc/fafnir/regime/x.json"],
+        ["--version", "1 2", "--out", "x.json"],
+        ["--version", "1", "--name", "Us Cycle", "--out", "x.json"],
+        ["--version", "1", "--set", "a b", "--out", "x.json"],
+        ["--version", "1", "--from", "absent.json", "--out", "x.json"],
+    ],
+)
+def test_regime_new_refuses_paths_and_malformed_values(host, capsys, argv):
+    assert show(host, capsys, "regime", "new", *argv)[0] == ah.EXIT_REFUSED
+
+
+def test_a_regime_draft_runs_as_research_in_its_own_folder(host, capsys):
+    _regime(host)
+    research = host.regime / "research" / "runs" / "us_cycle_v1-1"
+    code, out = show(
+        host,
+        capsys,
+        "regime",
+        "backfill",
+        "--model-file",
+        "us_cycle_v1-1.json",
+        "--from",
+        "2025-01-02",
+        "--to",
+        "2026-12-01",
+    )
+    assert code == 0 and out["lock"] is True
+    run = out["run"]
+    assert run.startswith("systemd-run ") and "MemoryMax=4G" in run
+    assert "--run-type research" in run and f"--out {research}" in run
+    assert "dsn-marker" not in run and "--dsn '<dsn>'" in run
+    code, out = show(
+        host,
+        capsys,
+        "regime",
+        "compute",
+        "--model-file",
+        "us_cycle_v1-1.json",
+        "--as-of",
+        "2026-12-01",
+    )
+    assert code == 0
+    assert "regime compute --as-of 2026-12-01" in out["run"]
+    assert "--run-type research" in out["run"] and f"--out {research}" in out["run"]
+
+
+def test_a_published_regime_backfill_reaches_the_folder_fafnir_loads(host, capsys):
+    _regime(host, status="published")
+    code, out = show(
+        host,
+        capsys,
+        "regime",
+        "backfill",
+        "--model-file",
+        "us_cycle_v1-1.json",
+        "--from",
+        "2025-01-02",
+        "--to",
+        "2026-12-01",
+    )
+    assert code == 0
+    run = out["run"]
+    assert "--run-type backfill" in run and f"--out {host.regime}" in run + " "
+    assert "research" not in run
+    # but a compute is research whatever the status
+    code, out = show(
+        host,
+        capsys,
+        "regime",
+        "compute",
+        "--model-file",
+        "us_cycle_v1-1.json",
+        "--as-of",
+        "2026-12-01",
+    )
+    assert "--run-type research" in out["run"]
+
+
+def test_a_regime_history_needs_backfill_history(host, capsys):
+    _regime(host)
+    args = ["--model-file", "us_cycle_v1-1.json", "--from", "1970-01-02"]
+    args += ["--to", "2026-12-01"]
+    code, out = show(host, capsys, "regime", "backfill", *args)
+    assert code == ah.EXIT_REFUSED and "backfill-history" in out["error"]
+    code, out = show(host, capsys, "regime", "backfill-history", *args)
+    assert (
+        code == 0
+        and out["lock"] is True
+        and "regime backfill --from 1970" in out["run"]
+    )
+
+
+def test_regime_evaluate_reads_the_files_research_runs_and_never_overwrites(
+    host, capsys
+):
+    _regime(host)
+    argv = ["regime", "evaluate", "--model-file", "us_cycle_v1-1.json"]
+    code, out = show(host, capsys, *argv, "--out", "review1")
+    assert code == ah.EXIT_REFUSED and "backfill the model file first" in out["error"]
+    research = host.regime / "research" / "runs" / "us_cycle_v1-1"
+    research.mkdir(parents=True)
+    code, out = show(
+        host, capsys, *argv, "--out", "review1", "--nber", "USREC", "--level", "0.5"
+    )
+    assert code == 0 and out["lock"] is False
+    run = out["run"]
+    evals = host.regime / "research" / "evaluations"
+    assert f"--runs {research}" in run and "--nber USREC --level 0.5" in run
+    assert f"--out {evals / 'review1'} --report {evals / 'review1.md'}" in run
+    assert "dsn-marker" not in run
+    for bad in ("../x", "a/b"):
+        assert show(host, capsys, *argv, "--out", bad)[0] == ah.EXIT_REFUSED
+    assert show(host, capsys, *argv, "--out", "r", "--level", "1")[0] == ah.EXIT_REFUSED
+    evals.mkdir()
+    (evals / "review1.md").write_text("x")
+    code, out = show(host, capsys, *argv, "--out", "review1")
+    assert code == ah.EXIT_REFUSED and "never overwritten" in out["error"]
+
+
+def test_regime_publish_takes_exactly_one_of_dry_run_and_yes(host, capsys):
+    _regime(host)
+    argv = ["regime", "publish", "us_cycle_v1-1.json"]
+    assert show(host, capsys, *argv)[0] == ah.EXIT_REFUSED
+    assert show(host, capsys, *argv, "--dry-run", "--yes")[0] == ah.EXIT_REFUSED
+    code, out = show(host, capsys, *argv, "--yes")
+    path = host.regime / "models" / "us_cycle_v1-1.json"
+    assert code == 0 and out["run"].endswith(f"regime publish {path} --yes")
+
+
+def test_a_regime_model_file_is_one_in_its_folder_and_no_other(host, capsys):
+    _model(host.art / "models" / "us_cycle_v1-1.json", "draft")  # the factor folder
+    code, out = show(
+        host,
+        capsys,
+        "regime",
+        "compute",
+        "--model-file",
+        "us_cycle_v1-1.json",
+        "--as-of",
+        "2026-12-01",
+    )
+    assert code == ah.EXIT_REFUSED and "regime new" in out["error"]
+    (host.regime / "models" / "link.json").symlink_to(
+        host.art / "models" / "us_cycle_v1-1.json"
+    )
+    code, _ = show(
+        host,
+        capsys,
+        "regime",
+        "compute",
+        "--model-file",
+        "link.json",
+        "--as-of",
+        "2026-12-01",
+    )
+    assert code == ah.EXIT_REFUSED
+
+
+def test_without_the_operators_regime_folder_nothing_runs(host, capsys):
+    import shutil as _sh
+
+    _sh.rmtree(host.regime)
+    code, out = show(
+        host, capsys, "regime", "new", "--version", "1", "--out", "us_cycle_v1-1.json"
+    )
+    assert code == ah.EXIT_REFUSED and "the operator creates it" in out["error"]
+
+
+def test_fafnir_host_takes_the_regime_verbs_under_fu(host, capsys):
+    _regime(host)
+    code = ah.main(
+        ["--show", "fu", "regime", "publish", "us_cycle_v1-1.json", "--dry-run"],
+        config_path=host.cfg,
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0 and out["run"].endswith("--dry-run")

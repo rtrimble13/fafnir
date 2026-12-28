@@ -244,6 +244,7 @@ FAFNIR: dict[str, object] = {
 HOST_WRITE = {
     ("fu", "backfill-history"),
     ("norn", "backfill-history"),
+    ("fu regime", "backfill-history"),
 }
 SAFE_FILTERS = frozenset(
     {
@@ -354,6 +355,12 @@ def classify_host(tokens: Sequence[str], fu_host: bool) -> tuple[Optional[str], 
     tool = "fu" if fu_host else (args.pop(0) if args else "")
     if tool in ("fu", "norn"):
         verb = args[0] if args else ""
+        if tool == "fu" and verb == "regime":
+            # fu regime VERB: the same rules one level down (a regime history and
+            # a publication are the owner's, as for the factor models)
+            args = args[1:]
+            verb = args[0] if args else ""
+            tool = "fu regime"
         if (tool, verb) in HOST_WRITE:
             return None, ""  # a full history: the approved plan authorizes it
         if verb == "publish":
