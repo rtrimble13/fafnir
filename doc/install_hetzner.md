@@ -656,19 +656,19 @@ its own virtual environment and an editable install. Upgrades are in
 ```bash
 sudo install -d -o fafnir -g fafnir -m 0755 /opt/dismal
 sudo -u fafnir -H git clone https://github.com/rtrimble13/dismal /opt/dismal
-sudo -u fafnir -H git -C /opt/dismal checkout v0.2.1
+sudo -u fafnir -H git -C /opt/dismal checkout v0.2.2
 sudo -u fafnir -H python3 -m venv /opt/dismal/.venv
 sudo -u fafnir -H /opt/dismal/.venv/bin/pip install -e /opt/dismal
 sudo ln -sf /opt/dismal/.venv/bin/dismal /usr/local/bin/dismal
 sudo -u fafnir -H dismal --version
 ```
 
-Pin the tag: fafnir is written against dismal **v0.2.1**
+Pin the tag: fafnir is written against dismal **v0.2.2**
 (`fafnir.sources.dismal.DISMAL_RELEASE`). The rates read `dismal fred data --raw`'s
 JSON, whose shape fafnir's tests hold. The indicators read dismal's versioned
 contract documents, and fafnir refuses any contract or version it does not know
 before writing anything. It parses these, each at **contract version 1**, and
-validates each against dismal v0.2.1's schema, vendored byte for byte in
+validates each against dismal v0.2.2's schema, vendored byte for byte in
 `src/fafnir/indicators/schemas/`:
 
 - `dismal.fred.vintages` (`fred data ID --vintages all | --realtime-start D`)

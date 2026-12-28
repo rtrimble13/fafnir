@@ -2,7 +2,7 @@
 FRED, read through the ``dismal`` command (ADR 0027, ADR 0034).
 
 fafnir keeps no FRED client of its own: the owner's ``dismal`` tool
-(rtrimble13/dismal, v0.2.1 pinned: :data:`fafnir.sources.dismal.DISMAL_RELEASE`)
+(rtrimble13/dismal, v0.2.2 pinned: :data:`fafnir.sources.dismal.DISMAL_RELEASE`)
 already speaks to FRED, and this module runs it as a subprocess and reads its
 JSON, the way ``portable`` runs ``duk``. The Treasury rate loader (ADR 0027) uses
 one command::

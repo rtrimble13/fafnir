@@ -1318,7 +1318,7 @@ nightly yet: `daily_update.sh` gains the step in EI-9, after the pilot backfill
 
 | | |
 |---|---|
-| Source | dismal **v0.2.1**'s contract documents (`fafnir.sources.fred`, `.bls`, `.bea`, one `dismal` command each): FRED's ALFRED vintages, `dismal fred data ID --vintages all` on a series' first load and `--realtime-start W` (its watermark) after (`dismal.fred.vintages` v1); FRED's description of the series, `--raw --meta --latest`; its release, `dismal fred series release ID` (`dismal.fred.series_release` v1), on a backfill and while the release has no name; BLS's current values, `dismal bls data ID --document` (`dismal.bls.values` v1); BEA's, `dismal bea data DATASET --table T --frequency F --document` (`dismal.bea.values` v1, the inventory's `source_code` being `DATASET/TABLE/SERIES_KEY`). The API keys are dismal's: `FRED_API_KEY`, `BLS_API_KEY`, `BEA_API_KEY`. |
+| Source | dismal **v0.2.2**'s contract documents (`fafnir.sources.fred`, `.bls`, `.bea`, one `dismal` command each): FRED's ALFRED vintages, `dismal fred data ID --vintages all` on a series' first load and `--realtime-start W` (its watermark) after (`dismal.fred.vintages` v1); FRED's description of the series, `--raw --meta --latest`; its release, `dismal fred series release ID` (`dismal.fred.series_release` v1), on a backfill and while the release has no name; BLS's current values, `dismal bls data ID --document` (`dismal.bls.values` v1); BEA's, `dismal bea data DATASET --table T --frequency F --document` (`dismal.bea.values` v1, the inventory's `source_code` being `DATASET/TABLE/SERIES_KEY`). The API keys are dismal's: `FRED_API_KEY`, `BLS_API_KEY`, `BEA_API_KEY`. |
 | Which series | Every series active in the registry on the load's date (US Eastern), or those named with `--series` (a backfill also takes `--tier`). A series retired from a date is not loaded from that date, and naming it reports why. A derived series is computed, never fetched: naming one is refused. |
 | Window | FRED: every vintage on a first load, else the real-time periods current on or after the watermark. BLS: from 1913-01 on a first load, else from January two years back. BEA: from 1929, else two years back. |
 | Target | `landing.economic_payload` (every document, before it is parsed), then `core.indicator_vintage`, grain `(indicator_id, obs_date, realtime_start)` |
@@ -1328,7 +1328,7 @@ nightly yet: `daily_update.sh` gains the step in EI-9, after the pilot backfill
 | Validation | Below. |
 
 **Contracts.** Each document must name a contract and version fafnir reads, and
-validate against dismal v0.2.1's JSON schema for it, vendored byte for byte in
+validate against dismal v0.2.2's JSON schema for it, vendored byte for byte in
 `src/fafnir/indicators/schemas/` (a test holds their checksums). Anything else is
 refused before anything is written: the series fails, nothing is landed. Fields
 dismal adds within a version are read past. A value stays the source's text

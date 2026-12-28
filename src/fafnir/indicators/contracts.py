@@ -5,7 +5,7 @@ fafnir does not read, and each source's parser refuses a row it cannot read.
 This module adds the whole-document check the loader makes before it lands
 anything: the document must validate against the JSON Schema dismal released
 for its contract and version (copies in :mod:`fafnir.indicators.schemas`,
-held to dismal v0.2.1 by a test). A document that does not is refused, so
+held to dismal v0.2.2 by a test). A document that does not is refused, so
 landing only ever holds documents that keep their contract.
 
 ``jsonschema`` is imported where it is used: the docs gate imports this

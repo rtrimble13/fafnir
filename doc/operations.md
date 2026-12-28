@@ -2449,9 +2449,9 @@ The owner reviews the edit in a pull request; after it merges, `sync` applies it
 
 The first load on a host, each step the operator's:
 
-1. **Install dismal v0.2.1**, pinned ([install_hetzner.md](install_hetzner.md#42-virtualenv)),
+1. **Install dismal v0.2.2**, pinned ([install_hetzner.md](install_hetzner.md#42-virtualenv)),
    with `FRED_API_KEY` (and `BLS_API_KEY`, `BEA_API_KEY` for those series) in
-   `/etc/fafnir/fafnir.env`. `dismal --version` says 0.2.1.
+   `/etc/fafnir/fafnir.env`. `dismal --version` says 0.2.2.
 2. **Migrate** to 0057 ([above](#applying-migration-0057)); EI-3 adds no migration.
 3. **Measure**: `fafnir indicators measure-lags --series <the pilot six>`, then the
    rest of the core tier. Writes nothing.
