@@ -1449,7 +1449,7 @@ def ingest_indicators(ctx, series, dry_run, pause, fmt):
     key already stored is quarantined (indicator_rejected), never written. One
     transaction per series: one that fails leaves the others.
 
-    Needs the dismal command, v0.2.1 ([fred] dismal_path), and its keys in the
+    Needs the dismal command, v0.2.2 ([fred] dismal_path), and its keys in the
     environment. Exits 1 if any series failed, 75 if every failure was the
     source being unreachable.
     """
@@ -1494,7 +1494,7 @@ def _run_indicator_load(
         click.echo(_json.dumps(result.as_dict(), default=str, indent=2, sort_keys=True))
     else:
         head = "Dry run: nothing written." if dry_run else f"Run {result.run_id}."
-        # ``dismal --version`` prints "dismal 0.2.1"; say the name once
+        # ``dismal --version`` prints "dismal 0.2.2"; say the name once
         version = (result.dismal_version or "-").strip()
         if version.lower().startswith("dismal "):
             version = version[len("dismal ") :]

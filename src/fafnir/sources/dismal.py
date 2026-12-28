@@ -16,7 +16,7 @@ reader's rule is simple, and it is the one :func:`read_document` applies: a
 contract or a version fafnir has not been written against is refused, before
 anything is landed or written (ADR 0035 §1, "a hard stop").
 
-fafnir is written against **dismal v0.2.1**, the release milestone EI-3 pins
+fafnir is written against **dismal v0.2.2**, the release milestone EI-3 pins
 (:data:`DISMAL_RELEASE`), and parses exactly the contract versions in
 :data:`CONTRACTS`. A later dismal that still emits these versions is read the
 same way; one that emits a new version is refused until fafnir learns it.
@@ -42,7 +42,7 @@ logger = get_logger("sources.dismal")
 
 #: The dismal release this fafnir is written and tested against (milestone EI-3).
 #: Install it on the host pinned (doc/install_hetzner.md).
-DISMAL_RELEASE = "0.2.1"
+DISMAL_RELEASE = "0.2.2"
 
 #: Every contract fafnir reads, and the versions of each it parses. Anything else
 #: is refused (:class:`ContractRefused`).

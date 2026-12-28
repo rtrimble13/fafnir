@@ -1,6 +1,6 @@
-"""dismal's contracts as fafnir reads them (#336; dismal v0.2.1).
+"""dismal's contracts as fafnir reads them (#336; dismal v0.2.2).
 
-The vendored schemas are byte copies of dismal v0.2.1's, held to their checksums
+The vendored schemas are byte copies of dismal v0.2.2's, held to their checksums
 here; a document naming a contract or version fafnir does not read is refused
 before anything is written; values stay as the source's text; each parser
 refuses a document that breaks its contract; and every mode is the command
@@ -29,10 +29,10 @@ from fafnir.sources.fred import (
     parse_vintages,
 )
 
-#: dismal v0.2.1's schemas/contracts/*.schema.json. To refresh for a new dismal
-#: release: copy its files into src/fafnir/indicators/schemas/ unchanged, run
-#: `sha256sum` on them, and update these with the release named in
-#: fafnir.sources.dismal.DISMAL_RELEASE.
+#: dismal v0.2.2's schemas/contracts/*.schema.json (the same bytes as v0.2.1's).
+#: To refresh for a new dismal release: copy its files into
+#: src/fafnir/indicators/schemas/ unchanged, run `sha256sum` on them, and update
+#: these with the release named in fafnir.sources.dismal.DISMAL_RELEASE.
 CHECKSUMS = {
     "dismal.bea.values.v1.schema.json": (
         "dff6d9876c582b6a80d36a6b2a9166d2900a113f0d0cff198b4f824de27eebc7"
@@ -76,8 +76,8 @@ def _valid_documents():
 
 
 # -- the vendored schemas --------------------------------------------------
-def test_the_vendored_schemas_are_dismal_0_2_1s_byte_for_byte():
-    assert dismal.DISMAL_RELEASE == "0.2.1"
+def test_the_vendored_schemas_are_dismal_0_2_2s_byte_for_byte():
+    assert dismal.DISMAL_RELEASE == "0.2.2"
     folder = resources.files("fafnir.indicators.schemas")
     found = {
         p.name: hashlib.sha256(p.read_bytes()).hexdigest()

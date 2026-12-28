@@ -399,7 +399,7 @@ sudo -u fafnir -H python3 -m venv /opt/dismal/.venv
 sudo ln -sf /opt/dismal/.venv/bin/dismal /usr/local/bin/dismal
 
 # each release: the tag fafnir pins
-grep '^DISMAL_RELEASE' /opt/fafnir/src/fafnir/sources/dismal.py    # e.g. "0.2.1"
+grep '^DISMAL_RELEASE' /opt/fafnir/src/fafnir/sources/dismal.py    # e.g. "0.2.2"
 sudo -u fafnir -H git -C /opt/dismal fetch --tags
 sudo -u fafnir -H git -C /opt/dismal checkout vX.Y.Z
 sudo -u fafnir -H /opt/dismal/.venv/bin/pip install -e /opt/dismal
@@ -418,7 +418,7 @@ checkout once. This keeps the venv and the link; `.venv` is in dismal's
 sudo -u fafnir -H git -C /opt/dismal init -q
 sudo -u fafnir -H git -C /opt/dismal remote add origin https://github.com/rtrimble13/dismal
 sudo -u fafnir -H git -C /opt/dismal fetch -q --tags origin
-sudo -u fafnir -H git -C /opt/dismal checkout -q v0.2.1
+sudo -u fafnir -H git -C /opt/dismal checkout -q v0.2.2
 sudo -u fafnir -H /opt/dismal/.venv/bin/pip install -e /opt/dismal
 sudo -u fafnir -H dismal --version
 ```
