@@ -149,7 +149,10 @@ done
 # alone, inherited by new runs. NOT `usermod -aG fafnir claude`: the fafnir group
 # also reads /etc/fafnir/fafnir.env (root:fafnir 0640), the keys and DSNs the
 # wrapper exists to keep from the agent.
-for d in /mnt/fafnir-data/factor-artifacts /mnt/fafnir-data/forecast-artifacts; do
+# the regime folder ([regime] artifact_dir) is made here, not by the wrapper (3.88.0)
+sudo install -d -o fafnir -g fafnir -m 0750 /mnt/fafnir-data/regime-artifacts
+for d in /mnt/fafnir-data/factor-artifacts /mnt/fafnir-data/forecast-artifacts \
+         /mnt/fafnir-data/regime-artifacts; do
   sudo setfacl -R -m u:claude:rX -m d:u:claude:rX "$d"
 done
 # only if a path differs from the defaults at the top of scripts/agent_host.py, for
@@ -161,6 +164,8 @@ TOML
 sudo -u claude /usr/local/sbin/fafnir-host --show fu backfill --model-file us_equity_v1@3 \
      --from 2025-01-02 --to 2025-12-31    # prints the command; runs nothing
 sudo -u claude /usr/local/sbin/fafnir-host --show deploy norn v0.9.0
+sudo -u claude /usr/local/sbin/fafnir-host --show fu regime new --version 1 \
+     --out us_cycle_v1-1.json    # fu's regime model (3.88.0)
 ```
 
 `fafnir-host` refuses a configuration file that root does not own or that anyone

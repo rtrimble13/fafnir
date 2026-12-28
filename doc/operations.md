@@ -2670,6 +2670,23 @@ carries it as REGIME.
 | `compute_failed` | fu's | `fu regime compute` refused (4: the estimate refused, with its record and no artifact; 3: the input) | a refused estimate is the owner's: the model, not the night. Rerun the night once the cause is fixed |
 | `load_failed` | the loader's | the load refused the run (3 invalid, 4 a DQ check) | triage the flag as [above](#the-regime-runs-fafnir-regime-load) |
 
+**The first version's review** (fu#22) runs through the wrapper, as the agent
+(3.88.0; [agent.md](agent.md) makes the folder and its ACL first):
+
+```bash
+H=/usr/local/sbin/fafnir-host
+$H fu regime new --version 1 --out us_cycle_v1-1.json            # the draft
+$H fu regime backfill-history --model-file us_cycle_v1-1.json \
+   --from 1970-01-02 --to 2026-12-28    # research runs (B); the window needs 120 months from 1960-01
+$H fu regime evaluate --model-file us_cycle_v1-1.json --out review-1 --nber USREC
+$H fu regime publish us_cycle_v1-1.json --dry-run                 # --yes is the owner's
+```
+
+The runs land in `<artifact_dir>/research/runs/us_cycle_v1-1/` and are never loaded;
+the report is `<artifact_dir>/research/evaluations/review-1.md`. After publication,
+`$H fu regime backfill-history` on the published file writes `--run-type backfill`
+runs into `[regime] artifact_dir`, which step 2 below loads.
+
 **The first run** (each step the operator's, after the owner publishes the first
 version; fafnir [#350](https://github.com/rtrimble13/fafnir/issues/350)):
 

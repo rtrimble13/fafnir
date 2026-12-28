@@ -12,6 +12,8 @@ keys from /etc/fafnir/fafnir.env without showing them, and refuses everything el
 
     fafnir-host fu VERB ...       compute | backfill | backfill-history | diagnose |
                                   stage-model | publish | export   (as fu-host VERB)
+    fafnir-host fu regime VERB .. new | compute | backfill | backfill-history |
+                                  evaluate | publish: fu's regime model (fu ADR 0012)
     fafnir-host norn VERB ...     the same verbs for norn, and score
     fafnir-host dismal ARGS ...   dismal fred|bls|bea ..., with the keys
     fafnir-host fafnir ARGS ...   the fafnir CLI with the env file (vendor keys)
@@ -69,6 +71,9 @@ DEFAULTS = {
     "state_dir": "/mnt/fafnir-data/fu-state",
     "artifact_dir": "/mnt/fafnir-data/factor-artifacts",
     "dsn": "host=/var/run/postgresql dbname=fafnir user=fu_app",
+    # fu's regime model: [regime] artifact_dir in fafnir's rc, which the operator
+    # creates (it is not made here: the agent's read ACL is set with it)
+    "regime_artifact_dir": "/mnt/fafnir-data/regime-artifacts",
     # norn
     "norn_bin": "/opt/norn/.venv/bin/norn",
     "norn_home": "/opt/norn",
@@ -102,6 +107,10 @@ RUN_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 MONTH = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
 TAG = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 REGISTRY_SUFFIX = ".registry.json"
+LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+MODEL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+SET_PAIR = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*=[^\s]+$")
+NBER = ("USREC", "USRECM")
 
 UNITS = ("daily", "factors", "forecasts", "regime", "dq")
 DEPLOYABLE = ("fu", "norn", "dismal", "fafnir")
@@ -376,6 +385,8 @@ def run_dir(cfg: dict, tool: Tool, run_id: str, research: bool) -> Path:
 
 def plan_model_tool(args: argparse.Namespace, cfg: dict, tool: Tool) -> Plan:
     verb = args.verb
+    if tool is FU and verb == "regime":
+        return plan_regime(args, cfg)
     prog = [cfg[tool.bin_key], "--format", "json"]
     secret = tool.dsn(cfg)
     if verb in ("compute", "backfill", "backfill-history"):
@@ -459,6 +470,137 @@ def plan_model_tool(args: argparse.Namespace, cfg: dict, tool: Tool) -> Plan:
         a += maps(cfg) if tool is FU else []
         return Plan(verb, prog + a + ["--out", str(out)])
     raise Refused(f"unknown verb {verb!r}")  # argparse prevents this
+
+
+# ---------------------------------------------------------------------------
+# fu's regime model (fu ADR 0012; fafnir ADR 0036 and its EI-14 issues)
+# ---------------------------------------------------------------------------
+def regime_root(cfg: dict) -> Path:
+    """[regime] artifact_dir: the runs fafnir loads, with models/ and research/
+    beside them. The operator makes it, with the agent's read ACL; never this."""
+    root = Path(cfg["regime_artifact_dir"])
+    if not root.is_dir() or root.is_symlink():
+        raise Refused(
+            f"{root} does not exist: the operator creates it, owned by "
+            f"{cfg['user']} and readable by the agent, as the factor artefacts are"
+        )
+    return root
+
+
+def regime_model_file(cfg: dict, name: str, new: bool = False) -> Path:
+    """A regime model file in <regime_artifact_dir>/models/, by its bare name. A new
+    one (fu regime new --out) must not exist: a model file is never overwritten."""
+    models = regime_root(cfg) / "models"
+    if not MODEL_FILE.match(name) or name.endswith(REGISTRY_SUFFIX):
+        raise Refused(
+            f"{name!r}: give a regime model file's name in {models}/ (no path)"
+        )
+    path = models / name
+    if new:
+        if path.exists() or path.is_symlink():
+            raise Refused(f"{path} exists: a model file is never overwritten")
+        return path
+    if not path.is_file() or path.is_symlink() or not inside(path, models):
+        raise Refused(f"{path} is not a regime model file (write one: regime new)")
+    return path
+
+
+def regime_research(cfg: dict, path: Path) -> Path:
+    """A model file's own research folder: fu regime evaluate refuses a folder
+    holding another version's runs, so each file has one."""
+    return regime_root(cfg) / "research" / "runs" / path.name[: -len(".json")]
+
+
+def plan_regime(args: argparse.Namespace, cfg: dict) -> Plan:
+    verb = args.regime_verb
+    prog = [cfg["fu_bin"], "--format", "json", "regime"]
+    secret = FU.dsn(cfg)
+    if verb == "new":
+        if not LABEL.match(args.version):
+            raise Refused(f"{args.version!r} is not a version label")
+        a = ["new", "--version", args.version]
+        if args.source:
+            a += ["--from", str(regime_model_file(cfg, args.source))]
+        if args.name:
+            if not MODEL_NAME.match(args.name):
+                raise Refused(f"{args.name!r} is not a model name")
+            a += ["--name", args.name]
+        for pair in args.set or []:
+            if not SET_PAIR.match(pair):
+                raise Refused(f"--set {pair!r}: give KEY=VALUE, KEY a dotted path")
+            a += ["--set", pair]
+        out = regime_model_file(cfg, args.out, new=True)
+        a += ["--out", str(out)]
+        if args.dry_run:
+            a += ["--dry-run"]
+        return Plan("regime-new", prog + a, note=f"writes {out} (a draft)")
+    if verb in ("compute", "backfill", "backfill-history"):
+        history = verb == "backfill-history"
+        path = regime_model_file(cfg, args.model_file)
+        draft = model_status(path) == "draft"
+        if verb == "compute":
+            parse_date(args.as_of)
+            a = ["compute", "--as-of", args.as_of]
+        else:
+            check_range(
+                args.date_from,
+                args.date_to,
+                None if history else int(cfg["max_calendar_years"]),
+            )
+            a = ["backfill", "--from", args.date_from, "--to", args.date_to]
+        # A draft runs only as research (fu refuses otherwise), and so does every
+        # compute: only a published version's backfill reaches the folder fafnir
+        # loads from, as for the factor models.
+        research = verb == "compute" or draft
+        out = regime_research(cfg, path) if research else regime_root(cfg)
+        a += ["--model-file", str(path)]
+        a += ["--run-type", "research" if research else "backfill"]
+        a += ["--dsn", secret, "--out", str(out)]
+        where = (
+            "research area (never loaded)" if research else "the folder fafnir loads"
+        )
+        return Plan(
+            f"regime-{verb}",
+            prog + a,
+            lock=True,
+            history=history,
+            secrets=[secret],
+            note=f"outputs: {where}, {out}",
+        )
+    if verb == "evaluate":
+        path = regime_model_file(cfg, args.model_file)
+        runs = regime_research(cfg, path)
+        if not runs.is_dir():
+            raise Refused(f"{runs} holds no runs: backfill the model file first")
+        if not LABEL.match(args.out):
+            raise Refused(f"{args.out!r}: give a label for the evaluation (no path)")
+        out = regime_root(cfg) / "research" / "evaluations" / args.out
+        report = out.with_name(out.name + ".md")
+        if out.exists() or report.exists():
+            raise Refused(f"{out} exists: an evaluation is never overwritten")
+        a = ["evaluate", "--runs", str(runs), "--model-file", str(path)]
+        if args.nber:
+            a += ["--nber", args.nber]
+        if args.level is not None:
+            if not 0 < args.level < 1:
+                raise Refused("--level lies strictly between 0 and 1")
+            a += ["--level", repr(args.level)]
+        a += ["--dsn", secret, "--out", str(out), "--report", str(report)]
+        if args.dry_run:
+            a += ["--dry-run"]
+        return Plan(
+            "regime-evaluate",
+            prog + a,
+            secrets=[secret],
+            note=f"the report: {report}; research outputs: {out}",
+        )
+    if verb == "publish":
+        if args.dry_run == args.yes:
+            raise Refused("give exactly one of --dry-run and --yes")
+        path = regime_model_file(cfg, args.file)
+        flag = "--dry-run" if args.dry_run else "--yes"
+        return Plan("regime-publish", prog + ["publish", str(path), flag])
+    raise Refused(f"unknown regime verb {verb!r}")  # argparse prevents this
 
 
 def plan_dismal(args: argparse.Namespace, cfg: dict) -> Plan:
@@ -623,6 +765,8 @@ def _model_verbs(sub: argparse._SubParsersAction, tool: str) -> None:
     s.add_argument("--yes", action="store_true")
     s = sub.add_parser("export", help=f"{tool} registry export of a staged file")
     s.add_argument("file")
+    if tool == "fu":
+        _regime_verbs(sub)
     if tool == "norn":
         s = sub.add_parser("score", help="norn score: matured targets and accuracy")
         s.add_argument("--as-of", required=True)
@@ -635,6 +779,39 @@ def _model_verbs(sub: argparse._SubParsersAction, tool: str) -> None:
         s.add_argument(
             "--run-type", choices=("daily", "backfill", "research"), default="backfill"
         )
+
+
+def _regime_verbs(sub: argparse._SubParsersAction) -> None:
+    r = sub.add_parser("regime", help="fu's regime model: drafts, runs, the review")
+    rsub = r.add_subparsers(dest="regime_verb", required=True, metavar="VERB")
+    s = rsub.add_parser("new", help="write a draft regime model file")
+    s.add_argument("--version", required=True)
+    s.add_argument("--from", dest="source", help="a regime model file's name")
+    s.add_argument("--name")
+    s.add_argument("--set", action="append", help="KEY=VALUE (repeatable)")
+    s.add_argument("--out", required=True, help="the new file's name")
+    s.add_argument("--dry-run", action="store_true")
+    s = rsub.add_parser("compute", help="one research run as of a date")
+    s.add_argument("--model-file", required=True)
+    s.add_argument("--as-of", required=True)
+    for name, text in (
+        ("backfill", "a backfill of at most max_calendar_years calendar years"),
+        ("backfill-history", "a backfill of any length: the owner approves it"),
+    ):
+        s = rsub.add_parser(name, help=text)
+        s.add_argument("--model-file", required=True)
+        s.add_argument("--from", dest="date_from", required=True)
+        s.add_argument("--to", dest="date_to", required=True)
+    s = rsub.add_parser("evaluate", help="the review report on a file's research runs")
+    s.add_argument("--model-file", required=True)
+    s.add_argument("--out", required=True, help="a label for the evaluation")
+    s.add_argument("--nber", choices=NBER)
+    s.add_argument("--level", type=float)
+    s.add_argument("--dry-run", action="store_true")
+    s = rsub.add_parser("publish", help="fu regime publish on a model file")
+    s.add_argument("file")
+    s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--yes", action="store_true")
 
 
 def parser(tool: Optional[str] = None) -> argparse.ArgumentParser:
