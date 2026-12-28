@@ -993,7 +993,7 @@ canonical = "input to norn's capital market assumptions"
 units = "Percent"  # as FRED states them
 seasonal_adjustment = "NSA"  # as FRED states it
 release_id = 18  # H.15 Selected Interest Rates (FRED)
-lag_rule_days = 21  # taken from DFF, of the same release and frequency; measure-lags on the host confirms it before a sync
+lag_rule_days = 21  # measure-lags on the host, 2026-12-28, confirms DFF's rule: longest first-release lag 9 d (2005-12-19) + 7, rounded up to a week; n = 5302 since 2005-10-12; median 1 d, p90 4 d
 bounds = ["-5", "8"]  # today's values -1.91 .. 4.24 (from 2003-01-02), widened by half the range
 note = "input only: the real yield curve behind norn's TIPS assumption (norn#95)"
 
@@ -1010,7 +1010,7 @@ canonical = "input to norn's capital market assumptions"
 units = "Percent"  # as FRED states them
 seasonal_adjustment = "NSA"  # as FRED states it
 release_id = 18  # H.15 Selected Interest Rates (FRED)
-lag_rule_days = 21  # taken from DFF, of the same release and frequency; measure-lags on the host confirms it before a sync
+lag_rule_days = 21  # measure-lags on the host, 2026-12-28, confirms DFF's rule: longest first-release lag 9 d (2005-12-19) + 7, rounded up to a week; n = 5302 since 2005-10-12; median 1 d, p90 4 d
 bounds = ["-5", "8"]  # today's values -1.5 .. 4.27 (from 2003-01-02), widened by half the range
 note = "input only: the real yield curve behind norn's TIPS assumption (norn#95)"
 
@@ -1027,6 +1027,6 @@ canonical = "input to norn's capital market assumptions"
 units = "Percent"  # as FRED states them
 seasonal_adjustment = "NSA"  # as FRED states it
 release_id = 402  # Corporate Bond Yield Curve (FRED)
-lag_rule_days = 91  # longest first-release lag 80 d (2025-09-01, first valued 2025-11-20) + 7, rounded up to a week; n = 121, median 40 d; from ALFRED, 2026-12-25
+lag_rule_days = 63  # measure-lags on the host, 2026-12-28: longest first-release lag 51 d (2025-09-01, first valued 2025-11-20) + 7, rounded up to a week; n = 120 since ALFRED's first vintage 2016-12-05; median 10 d, p90 19 d. (2026-12-25's 91 counted from the month's start, not its end.)
 bounds = ["0", "21"]  # values 1.26 .. 14.20 (from 1984-01), widened by half the range
 note = "input only: the US Treasury's corporate yield curve, a monthly average, behind norn's US core bond assumption (norn#95)"
