@@ -1,7 +1,7 @@
 # Economic indicators: fafnir's roadmap
 
-- Status (2026-12-27): **Approved at Gate B, 2026-12-06. In build:** EI-2 to EI-6,
-  EI-8, EI-13 and EI-P1 done or built (the composites computed on the host), EI-9 and EI-14 in progress, EI-12 (the close-out) in progress
+- Status (2026-12-28): **Approved at Gate B, 2026-12-06. In build:** EI-2 to EI-6,
+  EI-8, EI-13 and EI-P1 done or built (EI-13 closed 2026-12-28), EI-9 and EI-14 in progress, EI-12 (the close-out) in progress
   (see [the milestone table](#milestones)). The milestones are on GitHub, and every
   draft issue in the [appendix](#appendix-draft-issues) is filed; each heading names
   its issue.
@@ -63,7 +63,7 @@
 | [EI-6](https://github.com/rtrimble13/fafnir/milestone/23) | `duk macro`, the API and MCP | EI-4 | EI-R5 | built (3.31.0, migration 0061): #341, #342; the API serves the reads once the operator migrates and restarts `fafnir-api` ([operations.md](../operations.md#applying-migration-0061)) |
 | [EI-8](https://github.com/rtrimble13/fafnir/milestone/24) | Backfill: pilot, review, full core | EI-3, EI-4, EI-5, EI-P1 | EI-R2, EI-R14 | done 2026-12-12: the pilot ran and was reviewed (#343, recommendations agreed); the full core load (#344, run 2027) ran with the owner's confirmation after a logical dump, 1,163,434 vintages, replayed from landing; its revision-outlier flags are under review on #344 |
 | [EI-9](https://github.com/rtrimble13/fafnir/milestone/25) | Automation and the operations skill | EI-8 | EI-R9, EI-R12 | in progress: the nightly step (#345: calendar re-read and `ingest indicators`, 3.37.0) is built; the skill (#346) is merged (#420, 2026-12-13) and deployed, its acceptance test open; the nightly step runs (2026-12-15 run 2049, 12-16 run 2079); exit: three clean nights after the full core load, whose result is not recorded on #345 yet |
-| [EI-13](https://github.com/rtrimble13/fafnir/milestone/26) | Composites | EI-4, EI-8 (pilot) | EI-R1, EI-R3, EI-R4 | built (3.39.0, migration 0062): #347; the operator migrates, measures the bounds, syncs them by a reviewed inventory change, then runs `composite update` and `rebuild --verify` ([operations.md](../operations.md#the-composites-fafnir-indicators-composite)); #344's load is done (closed 2026-12-16); the composites are computed on the host (first checked by the 2026-12-18 night's DQ run), and a composite is known when a declared member is (#475, 3.74.1); `rebuild --verify` is not recorded |
+| [EI-13](https://github.com/rtrimble13/fafnir/milestone/26) | Composites | EI-4, EI-8 (pilot) | EI-R1, EI-R3, EI-R4 | done 2026-12-28 (built in 3.39.0, migration 0062): #347; #344's load is done (closed 2026-12-16); the composites are computed on the host (first checked by the 2026-12-18 night's DQ run), and a composite is known when a declared member is (#475, 3.74.1); `composite rebuild --verify` passed on the host, as the owner confirmed on 2026-12-28 ([operations.md](../operations.md#the-composites-fafnir-indicators-composite)) |
 | [EI-14](https://github.com/rtrimble13/fafnir/milestone/27) | Regime probabilities (fafnir's part) | EI-13; fu's regime model | EI-R1, EI-R3, EI-R4, EI-R5, EI-R15 | in progress: built: the contract (#348, #425, both closed), the tables, `fafnir regime load` and the DQ checks (#349, 3.44.0); the reads (`duk macro regime`, the API, MCP `macro_regime`; 3.45.0); the nightly step (`fafnir regime nightly` and `status`, the `fafnir-regime` unit; 3.47.0); open: the composites in the night (EI-9), the operator's backfill, the first version (#350) |
 | [EI-12](https://github.com/rtrimble13/fafnir/milestone/28) | Documentation and handover (fafnir's part) | all | EI-R8, EI-R11 | in progress (#351): the docs and the traceability evidence are complete for what is built; of Phase 3, the reproduction from landing has passed, and the real-time versus revised comparison (fu#18) and the lifecycle exercise are open ([validation](../indicators/validation.md)) |
 
@@ -402,8 +402,8 @@ no database) and `fafnir.indicators.composite_run` (update, measure, verify), th
 three composite tables and the reads that serve them, `duk macro panel composites`
 and MCP's `macro_panel(panel="composites")`, and `indicator_composite_mismatch`.
 The choices §5 left open are in ADR 0033's amendment of 2026-12-12. The full core
-load they waited for is done (2026-12-12, #344); of the exit criteria,
-`composite rebuild --verify` on the host is not recorded yet.
+load they waited for is done (2026-12-12, #344), and `composite rebuild --verify` passed
+on the host, as the owner confirmed when the milestone was closed on 2026-12-28.
 - The listed differences from the Conference Board's indexes are documented in the
   catalogue and the guide.
 
