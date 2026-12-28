@@ -275,13 +275,15 @@ def test_the_share_factor_turns_the_count_into_the_traded_lines(db):
         ({}, None),
         ({"vendor_metric": {"pe": 12}}, None),
         ({"vendor_metric": {"sharefactor": "N/A"}}, None),
-        ({"vendor_metric": {"sharefactor": "0"}}, None),
+        # SF1's 0.0 is a ratio below its precision: kept, and read as unknown (0074).
+        ({"vendor_metric": {"sharefactor": "0"}}, Decimal("0")),
+        ({"vendor_metric": {"sharefactor": "0.0"}}, Decimal("0")),
         ({"vendor_metric": {"sharefactor": "-1"}}, None),
         ({"vendor_metric": {"sharefactor": " 1.52 "}}, Decimal("1.52")),
         ({"vendor_metric": {"sharefactor": 1.5e-1}}, Decimal("0.15")),
     ],
 )
-def test_only_a_positive_number_is_a_factor(db, extra, expected):
+def test_only_a_number_is_a_factor_and_a_0_is_kept(db, extra, expected):
     sid = _security(db, "ZZF")
     _statement(
         db, "income", sid, D(2020, 12, 31), D(2021, 2, 12), extra=json.dumps(extra)
@@ -301,6 +303,45 @@ def test_no_factor_is_a_factor_of_one(db):
     _bars(db, sid, [(D(2021, 3, 1), 50)])
     (r,) = _mcap(db, [sid])
     assert (r["share_factor"], r["market_cap"]) == (1, 50000)
+
+
+def test_sf1s_0_is_an_unknown_factor_and_gives_no_cap(db):
+    # AKTX, TRO and 13 more: SF1 prints 0.0 for an ADR of many ordinary shares, and
+    # the ADR's price times the ordinary count was a cap in the trillions (0074).
+    sid = _security(db, "ZZZERO")
+    _balance(db, sid, D(2020, 12, 31), D(2021, 2, 12), 1_000_000_000)
+    _income(db, sid, D(2020, 12, 31), D(2021, 2, 12), factor="0.0")
+    # A later period with a real factor has a cap again.
+    _balance(db, sid, D(2021, 12, 31), D(2022, 2, 11), 1_000_000_000)
+    _income(db, sid, D(2021, 12, 31), D(2022, 2, 11), factor="0.0000125")
+    _bars(db, sid, [(D(2021, 3, 1), 50), (D(2022, 3, 1), 40)])
+    got = _by_day(_mcap(db, [sid]))
+    zero, real = got[D(2021, 3, 1)], got[D(2022, 3, 1)]
+    assert zero["shares_outstanding"] == 1_000_000_000
+    assert (zero["share_factor"], zero["market_cap"]) == (None, None)
+    assert real["share_factor"] == Decimal("0.0000125")
+    assert real["market_cap"] == 40 * 1_000_000_000 * Decimal("0.0000125")
+
+
+def test_the_screener_and_the_panel_give_sf1s_0_no_cap(db):
+    sid = _security(db, "ZZZERO2")
+    _balance(db, sid, D(2020, 12, 31), D(2021, 2, 12), 1_000_000_000)
+    _income(db, sid, D(2020, 12, 31), D(2021, 2, 12), factor="0.0")
+    _bars(db, sid, [(D(2021, 3, 1), 50), (D(2021, 3, 31), 52)])
+    a = db.fetchone(
+        "SELECT market_cap_usd, market_cap_source FROM mart.v_security_attributes"
+        " WHERE security_id = %s",
+        (sid,),
+    )
+    assert a["market_cap_usd"] is None and a["market_cap_source"] != "derived"
+    rows = db.fetchall(
+        "SELECT market_cap, share_factor, shares_outstanding_as_of"
+        "  FROM mart.fn_fundamental_panel(ARRAY[%s::date]) WHERE security_id = %s",
+        (D(2021, 3, 31), sid),
+    )
+    assert rows and all(
+        r["market_cap"] is None and r["share_factor"] is None for r in rows
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -1616,7 +1616,9 @@ clipped or filled.
   SF1's `sharefactor` turns the count into the traded line's: an ADR's ratio, or a
   multi-class issuer's primary class.
   - **Which:** the basis period's income version in force at the knowledge date, read
-    through the panel's own states; 1 where SF1 gave none.
+    through the panel's own states; 1 where SF1 gave none. Where SF1 printed 0.0 (an
+    ADR's ratio below its precision) the factor is unknown and the panel gives no
+    `market_cap`, EV, yield or per-share value (0074).
   - **Where:** `market_cap` is `close_raw × shares_outstanding_as_of × share_factor`, so
     `enterprise_value` and every ratio to them carry it, Altman Z's market-value term
     included. `mart.fn_daily_market_cap` gives the same cap on the same day (a test
@@ -1672,8 +1674,8 @@ security in `[start_date, end_date]` (NULL leaves that end open), ordered by
 | `currency` | TEXT | the trading currency, which `market_cap` is in (`USD` where none is held) |
 | `close_raw` | NUMERIC | the close as traded (**raw**) |
 | `shares_outstanding` | NUMERIC | the count in force, in `trade_date`'s share terms, to the whole share |
-| `share_factor` | NUMERIC | SF1's share factor applied (1 where SF1 gives none); NULL with no count |
-| `market_cap` | NUMERIC | `close_raw × shares_outstanding × share_factor`; NULL with no count |
+| `share_factor` | NUMERIC | SF1's share factor applied (1 where SF1 gives none); NULL with no count, or where SF1 printed 0.0 (unknown, 0074) |
+| `market_cap` | NUMERIC | `close_raw × shares_outstanding × share_factor`; NULL with no count or no known factor |
 | `fiscal_date`, `known_from` | DATE | the balance sheet the count came from |
 
 - **The count** is `shares_outstanding` (SF1's `sharesbas`) of the latest balance sheet
@@ -1689,7 +1691,10 @@ security in `[start_date, end_date]` (NULL leaves that end open), ordered by
   - **Excluded:** superseded rows.
 - **The share factor** is the same period's income version's in force on the day
   (`mart.v_share_factor_versions`). It is an ADR's ratio (TSM 0.2), or a multi-class
-  issuer's conversion to its primary class (BRK.B about 1.52).
+  issuer's conversion to its primary class (BRK.B about 1.52). 1 where SF1 gives
+  none. Where SF1 printed 0.0, a ratio below its precision (AKTX, NCNA, TRO and 12
+  more), the factor is unknown and there is no cap (0074): before 0074 it read as 1,
+  and the ADR's price times the ordinary count gave caps in the trillions.
 - **No cap** for a fund, an ETF, a security Sharadar does not feed, a secondary share
   class (its issuer's primary class counts every class), before the first filing, or
   from the 731st day after the latest balance sheet ended. There is no float

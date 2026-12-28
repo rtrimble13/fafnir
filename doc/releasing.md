@@ -187,6 +187,16 @@ when its return is imputed, with the security's last industry in the run or in t
 stored file before it. No migration. A run it refused can be loaded as it was:
 the `us_equity_v1.4` history (2001 onward) was held on 122 of these.
 
+**v3.87.0** adds migration `0074_share_factor_zero_unknown`: SF1's share factor of
+0.0 (an ADR's ratio below its precision) reads as unknown, so its market cap is NULL
+instead of the ADR's price times the ordinary count (15 securities, caps up to
+$19.3tn). It replaces three mart objects (`mart.fn_daily_market_cap`,
+`mart.v_security_attributes`, `mart.fn_fundamental_panel`) and changes no row. Apply
+it after the pull, outside the nightly window: `sudo -u fafnir -H
+/opt/fafnir/.venv/bin/fafnir db migrate`, then `fafnir db refresh-marts` (or let the
+night refresh them). None of the 15 is in the factor model's estimation universe, so
+no factor history needs recomputing.
+
 **v3.82.0** adds migration `0073_security_cik_change` and `fafnir security set-cik`,
 which corrects a security's master CIK and records it; the FMP security-master load
 and a cross-vendor merge then keep it. Apply the migration after the pull, outside
