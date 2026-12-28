@@ -1401,9 +1401,9 @@ full load.
 | # | Step | Who | Gate |
 |---|---|---|---|
 | 1 | Logical dump; apply every pending forecast migration; upgrade fafnir; restart the API | operator | — |
-| 2 | Pilot target: a development database and store on the host (`fafnir_dev`, `/mnt/fafnir-data/forecast-dev`), named in a separate rc file | operator | — |
-| 3 | `fafnir forecast registry sync` the v1 registry into development; publish the three v1 models there | operator | — |
-| 4 | Pilot: realized set from 1999-01-04 (warm-up) and origins **2019-01-02 to 2021-12-31** for every Phase A family, scored through 2022-12-30, one yearly artifact per model, each a separate load, resumable | agent, dry run first | — |
+| 2 | Pilot target: the production database and store. The owner decided on 2026-12-28 against a development database, as for the factor pilots ([#369](https://github.com/rtrimble13/fafnir/issues/369#issuecomment-8158653059)). The pilot's runs are the v1 drafts' `research` runs: fafnir loads them but designates them for no origin, so no reader is served one, and a CMA's small tables fill only from a published version's runs | — | — |
+| 3 | `fafnir forecast registry sync` the v1 registry into production as drafts (`norn registry export --model NAME@1`), in the order `us_vol_v1`, `us_cma_v1`, `us_ret_v1`; done 2026-12-28. The v1 models are published after G3 (step 8) | agent, on the owner's authorization | — |
+| 4 | Pilot, as `research` runs: realized set from 1999-01-04 (warm-up) and origins **2019-01-02 to 2021-12-31** for every Phase A family, scored through 2022-12-30, one yearly artifact per model, each a separate load, resumable | agent, dry run first | — |
 | 5 | Pilot report: accuracy against the benchmarks (live and backfilled kept apart: all backfilled here), structural, stored and dorq results, fallback, refusal and pending counts, measured bytes, Postgres growth, time and peak memory against the [sizing report](forecast-platform-sizing.md) | agent | **G3** |
 | 6 | Independent audit of the walk-forward, point-in-time and scoring logic against norn's methodology, by a reviewer who did not write it | reviewer | **G4** |
 | 7 | VP1 complete: both volumes at 160 GB | operator | — |
@@ -1845,7 +1845,7 @@ ADR 0042. Blocked by: A10.2 released.
 Labels: `op-forecasts`, `milestone:VM-A11`, `owner:operator`. RV1, RV2, RV3,
 RV16. Implements: ADR 0040, 0043. Blocked by: A8.1, A9.2, A10.1, G2.
 - [ ] Logical dump taken.
-- [ ] Development database and store created; v1 registry synced and published there.
+- [x] v1 registry synced into the production database as drafts (2026-12-28; the owner decided against a development database, as for the factor pilots).
 - [ ] Origins 2019-01-02 to 2021-12-31 for every Phase A family loaded in yearly artifacts (realized set from 1999-01-04), each load dry-run first.
 - [ ] The pilot report: accuracy against benchmarks; structural, stored and dorq results; fallback, refusal and pending counts; bytes, Postgres growth, time and peak memory against the sizing report.
 - [ ] The owner's G3 decision recorded here.
