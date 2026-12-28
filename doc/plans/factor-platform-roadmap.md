@@ -890,7 +890,8 @@ rescale.
 
 - The migration applied in production (an operator step, proposed with its dry
   run); the store directory created with ownership and permissions.
-- The pilot year loaded to a development store, with the DQ checks and
+- The pilot year loaded into the production database and store (no development
+  store was made; the pilot versions were never production), with the DQ checks and
   diagnostics reviewed by the owner, and the ESTU attribute measurement
   ([ADR 0030](../adr/0030-estimation-universe-attributes-point-in-time.md)) reviewed
   with them: **the ESTU attribute measurement is reviewed before the full
