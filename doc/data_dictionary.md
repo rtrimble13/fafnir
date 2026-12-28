@@ -825,8 +825,8 @@ the registry and its storage and writes no row: a series is added by editing
 never by a migration. The vintages, the landed documents and the release dates are
 filled by the loader (EI-3: `fafnir ingest indicators`, `fafnir indicators backfill`
 and `fafnir indicators calendar`, [ingestion.md](ingestion.md#economic-indicators-from-dismal));
-the reads are mart objects (EI-4, not built). Until then nothing outside `core` and
-`landing` reads these tables.
+the reads are [mart objects](#economic-indicators-views-and-functions) (EI-4, migration
+0058).
 
 These tables sit **beside** the [Treasury tables](#economic-series-migration-0050-adr-0027),
 not in them: 0050's tables, views and functions are unchanged, and nothing on the
@@ -3536,7 +3536,7 @@ not: the `source = 'fmp'` securities with no feeding Sharadar link (`repo.fmp_fe
 | FRED series | Command | Target | Grain |
 |---|---|---|---|
 | `DTB3`, `DGS1MO` … `DGS30` (the rows of `core.economic_series`) | `ingest rates` | `core.economic_observation` (`source = 'fred'`) | (series_id, obs_date, vintage_date) |
-| the indicators in [`inventory.toml`](indicators/inventory.toml), with ALFRED's vintages | the indicator loader (EI-3, not built) | `landing.economic_payload` (every document landed), `core.indicator_vintage`, `core.indicator_release`, `core.indicator_release_date` | the vintage grain |
+| the indicators in [`inventory.toml`](indicators/inventory.toml), with ALFRED's vintages | `ingest indicators`, `indicators backfill` | `landing.economic_payload` (every document landed), `core.indicator_vintage`, `core.indicator_release`, `core.indicator_release_date` | the vintage grain |
 
 The indicator registry itself (`core.indicator_series`, its lifecycle and
 classification records and `core.indicator_event`) is written from the inventory

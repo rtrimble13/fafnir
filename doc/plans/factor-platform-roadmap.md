@@ -1,14 +1,15 @@
 # Factor platform: fafnir's roadmap
 
-- Status (2026-12-27): **built through M10's fafnir side; version 4's full history is
+- Status (2026-12-28): **built through M10's fafnir side; version 4's full history is
   loaded.** Every milestone before M9 is built and released (3.13.0 to 3.23.0). Treasury
   rates and the classification history are loaded and kept current nightly. `fu`'s
   industry census passed the M0b coverage gate on 2026-12-16 (335 of 335 month-ends from
   1999, lowest 99.88%); the owner's M0b sign-off is not recorded. `us_equity_v1`
-  version 4, published on 2026-12-21, was recomputed on the host from repaired prices
-  (`fu-host backfill-history --recompute`, 3.83.0, #503) and loaded on 2026-12-25: 28
-  yearly runs, 1999-01-04 to 2026-12-23. Its review found Symantec's market cap 54 times
-  too large until 2011 (#515), so it is to be repaired and computed again. No version
+  version 4, published on 2026-12-21, is loaded as 28 yearly runs, 1999-01-04 to
+  2026-12-23. The review of its diagnostics found Symantec's market cap 54 times too large
+  until 2011 (#515); it was repaired, and the history recomputed on the host
+  (`fu-host backfill-history --recompute`, #503; fu 0.31.0) and loaded, on 2026-12-27.
+  The owner's review of the new diagnostics is next (#512). No version
   is in production and the nightly unit is not installed. M12's documentation is written
   (#508 to #511); the checks on real data are in the
   [validation page](../factors/validation.md) (#512). Each milestone ends with a reviewed
@@ -96,7 +97,7 @@ The project's requirements, cited by ID in every milestone:
 | M6 | Loader, store and DQ checks | M2; the artifact contract from `fu` M5 | R2, R3, R4, R6, R11, R12 | built 3.19.0 (fixes to 3.82.1); has loaded the pilots and version 4's full history |
 | M7 | The duk factor API | M6 | R7, R10 | built 3.21.0; serves the loaded history; the API service still needs `FAFNIR_FACTOR_STORE` for stock-level reads (#512) |
 | M8 | Diagnostics storage (fafnir's part) | M6; `fu` M8 | R8 | built with M6 (`factor.diagnostic`, 3.19.0) |
-| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | in progress (2026-12-25): the map, the universe read (#474), the 4 GB cap (#476), the pilot load fixes (#478, #479) and the lock and window (#482); the pilots reviewed; version 4's full history recomputed and loaded, 1999 to 2026 (#503), and reviewed. Next: the price repair (#515) and a recompute after it, production, and the measurement report |
+| M9 | Backfill (fafnir's part) | M0b reviewed, M6, M8 | R2, R3, R4, R6 | in progress (2026-12-28): the map, the universe read (#474), the 4 GB cap (#476), the pilot load fixes (#478, #479) and the lock and window (#482); the pilots reviewed; version 4's full history loaded, 1999 to 2026 (#503), and reviewed; the price fault the review found repaired (#515) and the history recomputed and loaded again (2026-12-27). Next: the owner's review of the new diagnostics, production, and the measurement report |
 | M10 | Daily automation and the operations skill | M9 | R11, R15 | fafnir's side built 3.22.0; timer not installed |
 | M12 | Documentation and handover (fafnir's part) | all | R10, R13 | in progress (2026-12-25): the guide, the dictionary check, the validation page and this roadmap written (#508 to #511); the sign-off is #512 |
 
@@ -958,7 +959,7 @@ R13.
 | The data dictionary covers the `factor` schema, the Parquet files, the rate and classification tables, with a CI check that it matches the schema. It stays written by hand: its notes say what a column means, which the DDL does not | #509 | done; `test/fafnir/test_factor_dictionary.py` |
 | A "Factor data" guide: what is stored, timing, units and signs, how to read it through `duk`, the inputs' limitations. `architecture.md` and `index.md` | #510 | done; [factors.md](../factors.md), its examples run by `test/duk/test_factor_guide.py` |
 | The validation and handover page, and the evidence in the master roadmap's traceability table | #511 | done; [factors/validation.md](../factors/validation.md) |
-| The checks on real data (H1 to H6) and the Phase 4 sign-off | #512 | open; H1 reviewed 2026-12-27; the rest wait for the repaired history (#515), production and the nightly |
+| The checks on real data (H1 to H6) and the Phase 4 sign-off | #512 | open; the repaired history is loaded (2026-12-27, #515); H1 waits for the owner's review of its new diagnostics, H5 and H6 for production and the nightly; the [validation page](../factors/validation.md) has each |
 
 The methodology guide is `fu`'s (fu#75) and is linked.
 
