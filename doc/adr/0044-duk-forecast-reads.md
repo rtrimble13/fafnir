@@ -11,6 +11,16 @@
   cross-check is never served as a CMA (migration 0068). `covariance` reads one
   month-end; the method rule picks `lw` or `ewma`. `returns` waited on norn's
   `us_ret_v1` (below).
+- Status note (2026-12-29, fafnir 3.90.0, norn#107): the class-by-class rule of `cma`
+  no longer falls back to the benchmark beside active challengers. The CMAs' benchmark
+  is each class's past average, so a class none covers, or an origin where a class's
+  forecast was refused, was answered with a past average under the name of a CMA, and
+  the answer for one date could differ from the same date's in a range. Such a class
+  now has no row and is named in a note, and the past average is read by name
+  (`:trailing`). A version with no active challenger still serves the benchmark, with
+  the note. The CMAs are reported and not tested (norn ADR 0003, decision 7), so their
+  challengers become active by the owner's recorded review (norn ADR 0008, amendment
+  of 2026-12-29), not by beating the benchmark.
 - Status note (2026-12-18, fafnir 3.72.0): `--run RUN_ID` built for `realized`,
   `vol`, `var`, `cma` and `covariance`. A pinned read opens the run's own files
   through `mart.v_forecast_run_partition` (migration 0071), current or not, and

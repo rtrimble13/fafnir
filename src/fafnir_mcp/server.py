@@ -730,8 +730,10 @@ def build_server(
         origin and horizon (3y, 5y, 10y), annual decimal exp_return_geo,
         exp_return_arith, volatility, outcome quantiles and, for US equity, the
         assumption band, with the inflation and real-growth assumptions. The
-        method rule applies by class; the reverse-optimization cross-check is not a
-        CMA. date: one origin; start_date..end_date; neither: the latest."""
+        method rule applies by class: a class without a forecast is named in the
+        notes, and its past average is read by naming us_cma_v1:trailing. The
+        reverse-optimization cross-check is not a CMA. date: one origin;
+        start_date..end_date; neither: the latest."""
         return T.forecast_cma(
             dsn=dsn, model=model, date=date, start_date=start_date,
             end_date=end_date, horizon=horizon, classes=classes, as_of=as_of,

@@ -2891,9 +2891,11 @@ def _cma_horizons(horizon) -> list[int]:
 def _cma_series(m: dict) -> tuple[dict[str, list[dict]], list[str]]:
     """The CMA series each class may be served by (ADR 0044 §2, by class): every
     series of target ``cma`` but the cross-check. With a method named, its series
-    alone; else the active challengers, then the benchmark (said in a note) for a
-    class no active challenger covers. Returns the candidates by role and the
-    notes; which class each serves is the rows'."""
+    alone; else the active challengers. The benchmark is a past average, so it is
+    served for want of a method only while the version has no active challenger at
+    all (said in a note): beside approved forecasts it would pass for one, for a
+    class none covers or at an origin where a class's own was refused. Returns the
+    candidates by role and the notes; which class each serves is the rows'."""
     where = f"{m['name']}@{m['version']}"
     pool = [
         s
@@ -2921,7 +2923,7 @@ def _cma_series(m: dict) -> tuple[dict[str, list[dict]], list[str]]:
     bench = [s for s in pool if s["role"] == "benchmark"]
     if len(bench) > 1:
         raise DataSourceError(f"{where} has several CMA benchmarks")
-    return {"active": active, "benchmark": bench}, []
+    return {"active": active, "benchmark": [] if active else bench}, []
 
 
 def _cma_choose(
@@ -3011,8 +3013,10 @@ def forecast_cma(
     blocks and stated assumptions, JSON), then the lineage columns. Annual, decimal.
 
     The method rule applies class by class: a method named serves its series;
-    else each class's one active challenger, else the benchmark (a note says for
-    which classes). The reverse-optimization cross-check is never a CMA and is not
+    else each class's one active challenger. The benchmark, a past average, is
+    served without being named only by a version with no active challenger (a note
+    says so); beside active ones, a class or origin without a forecast has no row
+    and a note. The reverse-optimization cross-check is never a CMA and is not
     served here. A class with no figure at an origin is named in the notes.
     ``date`` (a month-end origin), ``start_date``..``end_date``, or neither (the
     latest); ``as_of``: nothing after it (ADR 0040 §5). ``run_id``: that run's
@@ -3118,11 +3122,25 @@ def forecast_cma(
         key=lambda r: (r["origin_date"], r["class_code"], r["horizon_sessions"]),
     )
     asked = wanted or sorted(known)
+    without = False
     for origin in sorted(origins):
         served = {r["class_code"] for r in rows if r["origin_date"] == origin}
         absent = [c for c in asked if c not in served]
         if absent:
+            without = True
             notes.append(f"no CMA on {origin} for " + ", ".join(absent))
+    past = [
+        s["method"]
+        for s in m["series"]
+        if s["target"] == "cma"
+        and s["method"] != CROSS_CHECK_METHOD
+        and s["role"] == "benchmark"
+    ]
+    if without and by_role.get("active") and past:
+        notes.append(
+            "a class without a forecast is not served its past average; read that by "
+            f"name (--model {where}:{past[0]})"
+        )
     columns = [
         ("class_code", pa.string()),
         ("class_name", pa.string()),

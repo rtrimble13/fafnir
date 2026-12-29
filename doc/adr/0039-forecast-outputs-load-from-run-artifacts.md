@@ -18,6 +18,11 @@
   flat cells) and `aggregate_forecast`, at the origins the run is designated for,
   replacing the model's rows there (§3 step 4; ADR 0040 §4). `param` and
   `aggregate_state` stay refused whole until a run writes them.
+- Status note (2026-12-29, norn#107): §7's rule that a challenger becomes `active` only
+  after beating its benchmark has one exception, a CMA version's. Its series are
+  reported and not tested, so the owner's recorded review names the one each class
+  serves, and those are `active` in the registry file of the published version (norn
+  ADR 0008, amendment of 2026-12-29). The contract does not change.
 - Date: 2026-12-06
 - Decided at: G0 ([doc/plans/forecast-open-questions.md](../plans/forecast-open-questions.md),
   Q3 (c), (d) and (e), and Q10)

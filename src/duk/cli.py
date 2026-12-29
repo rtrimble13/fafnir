@@ -5305,7 +5305,8 @@ def forecast_cma_cmd(
     band; with the inflation and real-growth assumptions each row states. The
     method rule applies class by class (--model us_cma_v1:building_block names
     one); the reverse-optimization cross-check is never served as a CMA. A class
-    with no figure at an origin is named in the notes.
+    with no figure at an origin is named in the notes, never served its past
+    average in place of a forecast (--model us_cma_v1:trailing reads that).
 
     \b
     Examples:

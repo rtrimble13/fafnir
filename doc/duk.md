@@ -1319,8 +1319,13 @@ of band are never merged.
 
 The method rule applies class by class:
 - a named method serves its series;
-- otherwise each class is served by its one `active` challenger, else by the
-  benchmark (the trailing history), and a note names the classes;
+- otherwise each class is served by its one `active` challenger. A class without one,
+  or an origin where its forecast was refused, has no row and is named in the notes.
+  The benchmark is the trailing history, a past average, so it is never put in a
+  missing forecast's place: read it by name (`--model us_cma_v1:trailing`);
+- a version with no `active` challenger at all, such as a draft, serves the benchmark,
+  and a note says so. norn publishes a CMA version only on the owner's review, which
+  makes one challenger of each class `active` (norn ADR 0008);
 - two active challengers for one class are refused.
 
 The reverse-optimization cross-check is not served as a CMA. A class with no figure at
