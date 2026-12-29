@@ -187,6 +187,14 @@ when its return is imputed, with the security's last industry in the run or in t
 stored file before it. No migration. A run it refused can be loaded as it was:
 the `us_equity_v1.4` history (2001 onward) was held on 122 of these.
 
+**v3.89.0** adds migration `0075_composite_value_view_join`: one join condition in
+`mart.v_indicator_composite_value`, so an as-of read of a composite uses the vintage
+index (about a minute per date for `EI_COINCIDENT` before it). No row and no column
+changes. Apply it after the pull, outside the nightly window: `sudo -u fafnir -H
+/opt/fafnir/.venv/bin/fafnir db migrate`. It is quick, but it waits for a running read
+of the view to end: stop a regime backfill first. Until it is applied reads are slow,
+never wrong.
+
 **v3.87.0** adds migration `0074_share_factor_zero_unknown`: SF1's share factor of
 0.0 (an ADR's ratio below its precision) reads as unknown, so its market cap is NULL
 instead of the ADR's price times the ordinary count (15 securities, caps up to
