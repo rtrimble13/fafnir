@@ -1080,7 +1080,7 @@ def _stored_run_data(
             k: (v["base_date"], v["base_level"])
             for k, v in repo.factor_index_defs(db, model_id).items()
         },
-        key_base={"model": label, "from": str(date_from), "to": str(date_to)},
+        key_base={"model": label},
     )
     data.prev_levels = repo.factor_index_levels_before(db, model_id, date_from)
     data.return_history = pd.DataFrame(
@@ -1134,8 +1134,7 @@ def recheck_spans(runs: list[dict]) -> list[tuple[int, date, date]]:
     judged as its loader judged it; and what crosses a cut is still judged, as at
     any run's first session, from the stored series before it (``prev_*``, the
     return and estimation-universe histories). A span within one year is the span
-    the nightly always used, so the conditions of an ordinary night keep their
-    keys."""
+    the nightly always used. The span is not in a condition's key."""
     reach: dict[int, list[tuple[date, date]]] = {}
     for r in runs:
         reach.setdefault(r["model_id"], []).append((r["date_from"], r["date_to"]))

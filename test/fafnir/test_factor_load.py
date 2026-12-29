@@ -573,6 +573,77 @@ def test_the_nightly_judges_a_models_stored_series(fdb, load, store):
 
 
 # -- model versions -------------------------------------------------------------------------
+def _flag(check: str, key: dict) -> dict:
+    return {"check": check, "severity": "warn", "key": key, "detail": {}}
+
+
+def _accept_all(db) -> None:
+    db.execute(
+        "UPDATE ops.data_quality_flag SET resolved_at = now(), accepted_at = now() "
+        "WHERE check_name LIKE 'factor_%%' AND resolved_at IS NULL"
+    )
+
+
+def test_an_accepted_condition_stays_closed_and_a_later_hole_is_new(fdb):
+    fdb.execute("DELETE FROM ops.data_quality_flag WHERE table_name = 'factor.run'")
+    key = {"model": "m.1", "security_id": "7", "last_missing": "2020-03-04"}
+    assert repo.write_factor_flags(fdb, [_flag("factor_coverage", key)]) == 1
+    assert repo.write_factor_flags(fdb, [_flag("factor_coverage", key)]) == 0
+    _accept_all(fdb)
+    assert repo.write_factor_flags(fdb, [_flag("factor_coverage", key)]) == 0
+    later = dict(key, last_missing="2020-04-01")
+    assert repo.write_factor_flags(fdb, [_flag("factor_coverage", later)]) == 1
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_a_flag_keyed_on_the_old_span_answers_inside_it_only(fdb, accepted):
+    """The keys the nightly wrote before 3.90.1: with the span, and no
+    ``last_missing``."""
+    fdb.execute("DELETE FROM ops.data_quality_flag WHERE table_name = 'factor.run'")
+    span = {"model": "m.1", "from": "2020-01-02", "to": "2020-03-31"}
+    old = [
+        _flag("factor_coverage", dict(span, security_id="7")),
+        _flag("factor_return_outlier", dict(span, date="2020-03-09", factor="beta")),
+    ]
+    assert repo.write_factor_flags(fdb, old) == 2
+    if accepted:
+        _accept_all(fdb)
+
+    def hole(sid: str, last: str, model: str = "m.1") -> dict:
+        return _flag(
+            "factor_coverage",
+            {"model": model, "security_id": sid, "last_missing": last},
+        )
+
+    def outlier(day: str, factor: str) -> dict:
+        return _flag(
+            "factor_return_outlier", {"model": "m.1", "date": day, "factor": factor}
+        )
+
+    same = [hole("7", "2020-03-04"), outlier("2020-03-09", "beta")]
+    assert repo.write_factor_flags(fdb, same) == 0
+    new = [
+        hole("7", "2020-04-01"),  # after the span judged then
+        hole("8", "2020-03-04"),  # another security
+        hole("7", "2020-03-04", model="m.2"),  # another model
+        outlier("2020-03-10", "beta"),
+        outlier("2020-03-09", "size"),
+    ]
+    assert repo.write_factor_flags(fdb, new) == 5
+
+
+def test_a_resolved_flag_on_the_old_span_does_not_answer(fdb):
+    fdb.execute("DELETE FROM ops.data_quality_flag WHERE table_name = 'factor.run'")
+    old = {"model": "m.1", "from": "2020-01-02", "to": "2020-03-31", "security_id": "7"}
+    repo.write_factor_flags(fdb, [_flag("factor_coverage", old)])
+    fdb.execute(
+        "UPDATE ops.data_quality_flag SET resolved_at = now() "
+        "WHERE table_name = 'factor.run'"
+    )
+    now = {"model": "m.1", "security_id": "7", "last_missing": "2020-03-04"}
+    assert repo.write_factor_flags(fdb, [_flag("factor_coverage", now)]) == 1
+
+
 def test_promote_and_purge_follow_the_retention_rule(fdb, load, store):
     _sync(fdb)
     with pytest.raises(loader.VersionRefused, match="draft"):

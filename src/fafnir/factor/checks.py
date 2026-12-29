@@ -118,7 +118,8 @@ class RunData:
     return_history: Optional[pd.DataFrame] = None  # factor_code, date, factor_return
     estu_history: Optional[pd.Series] = None  # date -> n_estu, before the run
     #: What every condition's key starts with: the run, or for the nightly checks
-    #: over a model's stored series, the model.
+    #: over a model's stored series, the model. Never the span judged: it moves
+    #: every night, and a flag's key must not, or an acceptance would not hold.
     key_base: Optional[dict] = None
 
 
@@ -187,12 +188,23 @@ def check_coverage(run: RunData) -> list[Condition]:
     idx = covered["date"].map(position)
     span = idx.groupby(covered["security_id"]).agg(["min", "max", "count"])
     holes = span[(span["max"] - span["min"] + 1) > span["count"]]
+    held = idx[covered["security_id"].isin(holes.index)]
+    held = held.groupby(covered["security_id"]).agg(set)
     for sid, row in holes.iterrows():
+        # The hole is named by its last missing session, which stays the same as
+        # the judged span moves, and changes when a new hole opens.
+        last_missing = max(
+            set(range(int(row["min"]), int(row["max"]))).difference(held[sid])
+        )
         out.append(
             Condition(
                 "factor_coverage",
                 "warn",
-                _key(run, security_id=int(sid)),
+                _key(
+                    run,
+                    security_id=int(sid),
+                    last_missing=run.sessions[last_missing],
+                ),
                 {
                     "first": str(run.sessions[int(row["min"])]),
                     "last": str(run.sessions[int(row["max"])]),

@@ -10230,6 +10230,10 @@ def write_factor_flags(db: Database, conditions: Sequence[dict]) -> int:
     Each condition is ``check``, ``severity``, ``key`` and ``detail``; the key is
     the flag's ``record_key`` and ``table_name`` is ``factor.run``. Returns the
     number of new flags.
+
+    Before 3.90.1 the nightly's keys also held the span judged (``from``, ``to``)
+    and no ``last_missing``. Such a flag, open or accepted, still answers for the
+    same condition where its session is inside that span.
     """
     written = 0
     for c in conditions:
@@ -10242,7 +10246,11 @@ def write_factor_flags(db: Database, conditions: Sequence[dict]) -> int:
              WHERE NOT EXISTS (
                     SELECT 1 FROM ops.data_quality_flag f
                      WHERE f.check_name = %s AND f.security_id IS NULL
-                       AND f.record_key = %s::jsonb
+                       AND (f.record_key = %s::jsonb
+                            OR (f.record_key - 'from' - 'to'
+                                    = %s::jsonb - 'last_missing'
+                                AND %s::text BETWEEN f.record_key->>'from'
+                                                 AND f.record_key->>'to'))
                        AND (f.resolved_at IS NULL OR f.accepted_at IS NOT NULL))
             RETURNING 1
             """,
@@ -10253,6 +10261,8 @@ def write_factor_flags(db: Database, conditions: Sequence[dict]) -> int:
                 json.dumps(c["detail"], default=str),
                 c["check"],
                 json.dumps(c["key"], sort_keys=True),
+                json.dumps(c["key"], sort_keys=True),
+                c["key"].get("last_missing", c["key"].get("date")),
             ),
         )
         written += row is not None

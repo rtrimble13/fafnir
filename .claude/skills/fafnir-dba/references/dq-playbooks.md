@@ -2253,9 +2253,12 @@ source changed: compare the night's `edgar` runs and the Sharadar master load.
 
 Flags on `fu`'s runs as loaded (ADR 0029 §5; milestone M6). The record key names
 the run (`run_id`, written when `fafnir factor load` loads a run with warnings) or,
-from the nightly `dq run`, the model and the span judged (`model`, `from`, `to`):
-the nightly judges a model's *stored* series over the dates of its recently loaded
-runs, whichever runs the rows now belong to. `security_id` is NULL and `table_name`
+from the nightly `dq run`, the model (`model`): the nightly judges a model's *stored* series over the dates of its recently loaded
+runs, whichever runs the rows now belong to. The span judged is not in the key, so
+an acceptance holds as the span moves. A coverage hole is named by its security and
+`last_missing`, the last session missing: a later hole is a new flag, and an earlier
+one that opens under an accepted key is not. Flags from before 3.90.1 have the span
+in the key (`from`, `to`) and still answer for sessions inside it. `security_id` is NULL and `table_name`
 is `factor.run` on every one.
 
 An **error** on staged data never becomes a flag: it refuses the load (exit 4) and
