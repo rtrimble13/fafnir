@@ -300,16 +300,24 @@ def model_status(path: Path) -> str:
 class Model:
     args: list[str]  # the model's flags for the tool
     draft: bool
+    # norn keeps state for a volatility model alone, and refuses --state-dir for the
+    # realized set, a CMA or a return model; fu's models all keep it.
+    keeps_state: bool = True
 
 
 def resolve_model(cfg: dict, name: str, tool: Tool = FU) -> Model:
     if tool is NORN and name == "realized":
-        return Model(args=["--realized"], draft=False)
+        return Model(args=["--realized"], draft=False, keeps_state=False)
+    keeps = tool is not NORN or "_vol_" in name
     if BUILTIN_MODEL.match(name):
         flag = "--model" if tool is NORN else "--model-file"
-        return Model(args=[flag, name], draft=False)
+        return Model(args=[flag, name], draft=False, keeps_state=keeps)
     path = model_file(cfg, name, tool)
-    return Model(args=["--model-file", str(path)], draft=model_status(path) == "draft")
+    return Model(
+        args=["--model-file", str(path)],
+        draft=model_status(path) == "draft",
+        keeps_state=keeps,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -412,7 +420,9 @@ def plan_model_tool(args: argparse.Namespace, cfg: dict, tool: Tool) -> Plan:
             if not 1 <= args.workers <= int(cfg["norn_max_workers"]):
                 raise Refused(f"--workers is 1 to {cfg['norn_max_workers']}")
             a += ["--workers", str(args.workers)]
-        a += ["--state-dir", state, "--out", out]
+        if model.keeps_state:
+            a += ["--state-dir", state]
+        a += ["--out", out]
         where = "research area (never loaded)" if research else "the artefact folder"
         return Plan(
             verb,
@@ -555,6 +565,13 @@ def plan_regime(args: argparse.Namespace, cfg: dict) -> Plan:
         out = regime_research(cfg, path) if research else regime_root(cfg)
         a += ["--model-file", str(path)]
         a += ["--run-type", "research" if research else "backfill"]
+        if args.include_lag_rule:
+            if not research:
+                raise Refused(
+                    "--include-lag-rule is for research runs: a published version's "
+                    "backfill reads only what was published (fu ADR 0012, decision 16)"
+                )
+            a += ["--include-lag-rule"]
         a += ["--dsn", secret, "--out", str(out)]
         where = (
             "research area (never loaded)" if research else "the folder fafnir loads"
@@ -781,6 +798,12 @@ def _model_verbs(sub: argparse._SubParsersAction, tool: str) -> None:
         )
 
 
+LAG_RULE_HELP = (
+    "research only: read lag_rule values before they were published (pseudo real "
+    "time); the manifest marks the run"
+)
+
+
 def _regime_verbs(sub: argparse._SubParsersAction) -> None:
     r = sub.add_parser("regime", help="fu's regime model: drafts, runs, the review")
     rsub = r.add_subparsers(dest="regime_verb", required=True, metavar="VERB")
@@ -794,6 +817,7 @@ def _regime_verbs(sub: argparse._SubParsersAction) -> None:
     s = rsub.add_parser("compute", help="one research run as of a date")
     s.add_argument("--model-file", required=True)
     s.add_argument("--as-of", required=True)
+    s.add_argument("--include-lag-rule", action="store_true", help=LAG_RULE_HELP)
     for name, text in (
         ("backfill", "a backfill of at most max_calendar_years calendar years"),
         ("backfill-history", "a backfill of any length: the owner approves it"),
@@ -802,6 +826,7 @@ def _regime_verbs(sub: argparse._SubParsersAction) -> None:
         s.add_argument("--model-file", required=True)
         s.add_argument("--from", dest="date_from", required=True)
         s.add_argument("--to", dest="date_to", required=True)
+        s.add_argument("--include-lag-rule", action="store_true", help=LAG_RULE_HELP)
     s = rsub.add_parser("evaluate", help="the review report on a file's research runs")
     s.add_argument("--model-file", required=True)
     s.add_argument("--out", required=True, help="a label for the evaluation")

@@ -1162,6 +1162,8 @@ def stored_conditions(db: Database, store: Optional[Store]) -> list[fchecks.Cond
     every byte), and the production models' gaps (``factor_run_gap``)."""
     import gc
 
+    import pyarrow as pa
+
     out: list[fchecks.Condition] = []
     runs = repo.factor_runs_loaded_since(db, STORED_RECHECK_DAYS)
     labels = repo.factor_model_labels(db) if runs else {}
@@ -1169,9 +1171,13 @@ def stored_conditions(db: Database, store: Optional[Store]) -> list[fchecks.Cond
         data = _stored_run_data(db, store, model_id, labels[model_id], lo, hi)
         out.extend(c for c in fchecks.run_checks(data))
         # One span's exposures at a time: a full history's are tens of millions
-        # of rows, more than the nightly unit's memory (2026-12-26).
+        # of rows, more than the nightly unit's memory (2026-12-26). Freed is not
+        # returned: Arrow's pool keeps what it freed, some 550 MB after a year's
+        # exposures, and dorq starts beside this process under the same limit,
+        # which stopped the unit on 2026-12-29.
         del data
         gc.collect()
+        pa.default_memory_pool().release_unused()
     if store is not None:
         report = verify_store(db, store, deep=False)
         for p in report.problems:

@@ -34,7 +34,7 @@ Config sections
     store_dir, artifact_dir, artifact_retention_days -- the factor store and the
     run artifacts ``fu`` writes (ADR 0024, ADR 0026)
     nightly_model, fu_bin, fu_dsn, fu_state_dir, fu_sic_map, fu_industry_map,
-    fu_config, fu_diagnostics, nightly_max_sessions, nightly_min_bar_share -- the
+    fu_config, fu_model_file, fu_diagnostics, nightly_max_sessions, nightly_min_bar_share -- the
     nightly factor step (ADR 0029 §3, :mod:`fafnir.factor.nightly`)
 ``[forecast]``
     store_dir, artifact_dir, norn_state_dir, norn_work_dir,
@@ -535,6 +535,13 @@ class FafnirConfig:
         """A JSON file of model settings ``fu`` is given with ``--config``, or empty
         for fu's own defaults. Part of the model's hash."""
         return str(self._get("factor", "fu_config", "") or "")
+
+    @property
+    def fu_model_file(self) -> str:
+        """The model file the production version was published from, given to ``fu``
+        with ``--model-file``, or empty for fu's built-in version. ``fu_config``
+        holds scalar settings only and cannot name a version."""
+        return str(self._get("factor", "fu_model_file", "") or "")
 
     @property
     def fu_diagnostics(self) -> str:

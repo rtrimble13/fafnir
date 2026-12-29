@@ -530,6 +530,8 @@ def test_norn_takes_its_models_by_flag_and_the_realized_set(host, capsys):
         tool=None,
     )
     assert code == 0 and "--realized" in out["run"]
+    # norn exits 2 on --state-dir for anything but a volatility model (2026-12-29)
+    assert "--state-dir" in run and "--state-dir" not in out["run"]
 
 
 def test_a_recompute_is_a_history_of_fu_only(host, capsys):
@@ -861,6 +863,19 @@ def test_a_published_regime_backfill_reaches_the_folder_fafnir_loads(host, capsy
         "2026-12-01",
     )
     assert "--run-type research" in out["run"]
+
+
+def test_the_lag_rule_option_is_for_research_runs_only(host, capsys):
+    args = ["--model-file", "us_cycle_v1-1.json", "--include-lag-rule"]
+    dates = ["--from", "2025-01-02", "--to", "2026-12-01"]
+    _regime(host)
+    code, out = show(host, capsys, "regime", "backfill", *args, *dates)
+    assert code == 0 and "--run-type research --include-lag-rule" in out["run"]
+    code, out = show(host, capsys, "regime", "compute", *args, "--as-of", "2025-01-02")
+    assert code == 0 and "--include-lag-rule" in out["run"]
+    _regime(host, status="published")
+    code, out = show(host, capsys, "regime", "backfill", *args, *dates)
+    assert code == ah.EXIT_REFUSED and "research runs" in out["error"]
 
 
 def test_a_regime_history_needs_backfill_history(host, capsys):

@@ -6,6 +6,9 @@ time (the DQ unit stopped at its memory limit on 2026-12-26 when a full history'
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
+
+import pyarrow as pa
 
 from fafnir.factor import checks as fchecks
 from fafnir.ingest import factors as loader
@@ -100,7 +103,16 @@ def test_the_stored_checks_read_one_span_at_a_time(monkeypatch):
     judged = []
     monkeypatch.setattr(loader, "_stored_run_data", fake_read)
     monkeypatch.setattr(fchecks, "run_checks", lambda data: judged.append(data) or [])
+    released = []
+    monkeypatch.setattr(
+        pa,
+        "default_memory_pool",
+        lambda: SimpleNamespace(release_unused=lambda: released.append(len(judged))),
+    )
     assert loader.stored_conditions(object(), None) == []
+    # Each span's memory goes back to the system before the next is read: dorq runs
+    # beside this process under the same limit (2026-12-29).
+    assert released == [1, 2]
     assert read == [
         (4, "m.4", date(1999, 1, 4), date(1999, 12, 31)),
         (4, "m.4", date(2000, 1, 3), date(2000, 12, 29)),

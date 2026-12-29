@@ -38,9 +38,16 @@ MODEL = {
     "model_id": 7,
     "name": "us_vol_v1",
     "version": "1",
+    "model_family": "volatility",
     "config_hash": "a" * 64,
 }
-RET = {"model_id": 8, "name": "us_ret_v1", "version": "2", "config_hash": "b" * 64}
+RET = {
+    "model_id": 8,
+    "name": "us_ret_v1",
+    "version": "2",
+    "model_family": "return",
+    "config_hash": "b" * 64,
+}
 NAMES = ["us_vol_v1", "us_ret_v1", "us_cma_v1"]
 #: A filesystem none of a test's directories is on, standing in for the root.
 OTHER_FS = Path("/proc")
@@ -386,7 +393,10 @@ def test_a_models_origins_go_in_one_daily_run_with_its_scratch_in_the_work_dir(
         "--run-type": "daily",
         "--workers": "2",
     }
+    # norn keeps state for a volatility model alone, and refuses the flag otherwise
     assert norn.calls[2][4] == "--realized"
+    assert "--state-dir" not in norn.calls[2]
+    assert "--state-dir" not in norn.call("compute", "us_ret_v1@2")
     assert set(norn.tmpdirs) == {cfg.forecast_norn_work_dir}
     assert s["runs"]["us_vol_v1@1"]["catch_up_origins"] == [D(2027, 1, 28)]
 
@@ -825,7 +835,8 @@ def test_a_caught_up_night_is_one_run_its_earlier_origin_backfilled(
     _sync(fdb)
     art = F.variant(tmp_path / "out", run_type="daily", origins=[JAN_30, JAN_31])
     model = fdb.fetchone(
-        "SELECT model_id, name, version, config_hash FROM forecast.model_def"
+        "SELECT model_id, name, version, model_family, config_hash"
+        " FROM forecast.model_def"
     )
     key = f"{model['name']}@{model['version']}"
     monkeypatch.setattr(

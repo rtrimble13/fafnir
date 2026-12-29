@@ -230,6 +230,8 @@ def _missing_settings(cfg) -> list[str]:
         missing.append("[factor] fu_sic_map")
     if not cfg.fu_industry_map:
         missing.append("[factor] fu_industry_map")
+    if cfg.fu_model_file and not Path(cfg.fu_model_file).is_file():
+        missing.append(f"[factor] fu_model_file ({cfg.fu_model_file} not found)")
     if not shutil.which(cfg.fu_bin) and not Path(cfg.fu_bin).is_file():
         missing.append(f"[factor] fu_bin ({cfg.fu_bin} not found)")
     return missing
@@ -239,6 +241,8 @@ def _model_args(cfg) -> list[str]:
     args = ["--sic-map", cfg.fu_sic_map, "--industry-map", cfg.fu_industry_map]
     if cfg.fu_config:
         args += ["--config", cfg.fu_config]
+    if cfg.fu_model_file:
+        args += ["--model-file", cfg.fu_model_file]
     return args
 
 
@@ -282,9 +286,10 @@ def run(
         code = PLAN_EXIT[p.status]
         alert = "; ".join(p.notes) if code else None
         return finish(p.status, code, alert)
-    if dry_run:
-        return finish("planned", 0)
 
+    # A dry run makes the same two checks: a plan that says "planned" while the
+    # night would stop at a setting or at the model's identity is no plan
+    # (2026-12-29). Neither writes: fu registry export prints the model it computes.
     missing = _missing_settings(cfg)
     if missing:
         return finish(
@@ -312,6 +317,8 @@ def run(
             f"({p.model['config_hash']}): deploy the fu release and configuration "
             "the production version was published with",
         )
+    if dry_run:
+        return finish("planned", 0)
 
     # 3. Compute.
     compute = (
