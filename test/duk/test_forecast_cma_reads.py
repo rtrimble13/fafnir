@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+from test.duk.test_forecast_pinned_reads import _sync_active
 from test.fafnir import forecast_artifact_fixture as F
 from test.fafnir.test_forecast_load import fdb, load, store  # noqa: F401
 from test.fafnir.test_forecast_small_tables import CMA, CMA_RUN, _sync_cma
@@ -98,6 +99,77 @@ def test_the_default_serves_the_benchmark_and_refuses_when_it_has_no_figure(
     # short): a refusal that says so, never an empty table.
     with pytest.raises(base.DataSourceError, match="has no CMA of ac_cma_trailing"):
         forecasts.forecast_cma(dsn=migrated_dsn, model=MODEL, date=LAST)
+
+
+#: What an owner's review makes active (norn ADR 0008's amendment of 2026-12-29).
+REVIEWED = (
+    "ac_cma_building_block",
+    "ac_cma_yield_rolldown",
+    "ac_cma_cash",
+)
+
+
+def _past_average(db, cls: str) -> None:
+    """``cls``'s trailing history at every origin: the fixture's is too short for one."""
+    with db.transaction():
+        db.execute(
+            """
+            INSERT INTO forecast.cma
+                (model_id, series_id, asset_class_id, origin_date, horizon_sessions,
+                 statistic, value, assumptions, run_id, provenance)
+            SELECT c.model_id, b.series_id, k.asset_class_id, c.origin_date,
+                   c.horizon_sessions, c.statistic, 0.11, '{}', c.run_id, c.provenance
+              FROM forecast.cma c
+              JOIN forecast.series_def s USING (series_id)
+              JOIN forecast.series_def b ON b.code = 'ac_cma_trailing'
+              JOIN forecast.asset_class_def k ON k.code = %s
+             WHERE s.code = 'ac_cma_cash' AND c.statistic = 'exp_return_geo'
+            """,
+            (cls,),
+        )
+
+
+def test_a_reviewed_version_serves_forecasts_and_never_a_past_average(
+    fdb, load, migrated_dsn  # noqa: F811
+):
+    """norn#107. REITs have no forecast, and equity's was refused for a short history:
+    both had their past average served as if it were one."""
+    _sync_active(fdb, active=REVIEWED)
+    assert load(CMA).status == "loaded"
+    for cls in ("reits", "us_equity", "ust_long"):
+        _past_average(fdb, cls)
+    panel = forecasts.forecast_cma(dsn=migrated_dsn, model=MODEL, date=LAST)
+    served = {r["class_code"]: r["series_code"] for r in panel.table.to_pylist()}
+    assert served == {
+        "ust_short": "ac_cma_yield_rolldown",
+        "ust_intermediate": "ac_cma_yield_rolldown",
+        "ust_long": "ac_cma_yield_rolldown",
+        "cash": "ac_cma_cash",
+    }
+    notes = panel.lineage["notes"]
+    assert f"no CMA on {LAST} for ig_credit, intl_developed, reits, us_equity" in notes
+    assert any("--model golden_cma@1:trailing" in n for n in notes)
+    # Asked for alone, the class is refused; by name, its past average is served.
+    with pytest.raises(base.DataSourceError, match="has no CMA .* for reits"):
+        forecasts.forecast_cma(
+            dsn=migrated_dsn, model=MODEL, date=LAST, classes=["reits"]
+        )
+    named = forecasts.forecast_cma(
+        dsn=migrated_dsn, model=f"{MODEL}:trailing", date=LAST, classes=["reits"]
+    )
+    assert {r["exp_return_geo"] for r in named.table.to_pylist()} == {0.11}
+
+
+def test_a_version_without_a_review_says_it_serves_the_past_average(
+    cma, migrated_dsn  # noqa: F811
+):
+    _past_average(cma, "reits")
+    panel = forecasts.forecast_cma(dsn=migrated_dsn, model=MODEL, date=LAST)
+    assert {r["series_code"] for r in panel.table.to_pylist()} == {"ac_cma_trailing"}
+    assert any(
+        "serving the benchmark ac_cma_trailing for reits" in n
+        for n in panel.lineage["notes"]
+    )
 
 
 def test_the_cross_check_is_not_a_cma(cma, migrated_dsn):
