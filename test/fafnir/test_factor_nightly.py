@@ -140,6 +140,7 @@ def _cfg(tmp_path, **over):
         fu_sic_map="sic.csv",
         fu_industry_map="industry.csv",
         fu_config="",
+        fu_model_file="",
         fu_diagnostics="",
         fu_state_dir=str(tmp_path / "state"),
         factor_artifact_dir=str(tmp_path / "artifacts"),
@@ -265,6 +266,49 @@ def test_a_step_that_is_not_configured_says_what_is_missing(tmp_path, ready):
     assert fu.calls == []
 
 
+def test_the_model_file_reaches_the_export_and_the_compute(tmp_path, ready):
+    model = tmp_path / "m.json"
+    model.write_text("{}")
+    seen = []
+    fu = _Fu(registry=EXPORT, compute=COMPUTED, diagnose=(0, {"breach_count": 0}))
+
+    def runner(args):
+        seen.append(args)
+        return fu(args)
+
+    load, _ = _loaded()
+    cfg = _cfg(tmp_path, fu_model_file=str(model))
+    s = nightly.run(cfg, D(2026, 12, 2), runner=runner, load=load)
+    assert s["status"] == "loaded"
+    for args in seen[:2]:  # registry export, compute; diagnose reads the artifact
+        assert args[args.index("--model-file") + 1] == str(model)
+
+
+def test_a_model_file_that_is_not_there_is_a_missing_setting(tmp_path, ready):
+    fu = _Fu()
+    cfg = _cfg(tmp_path, fu_model_file=str(tmp_path / "gone.json"))
+    s = nightly.run(cfg, D(2026, 12, 2), runner=fu)
+    assert (s["status"], s["exit_code"]) == ("misconfigured", 2)
+    assert "fu_model_file" in s["alerts"][0] and fu.calls == []
+
+
+def test_a_dry_run_checks_the_settings_and_the_model_and_computes_nothing(
+    tmp_path, ready
+):
+    day = D(2026, 12, 2)
+    s = nightly.run(_cfg(tmp_path, fu_sic_map=""), day, dry_run=True, runner=_Fu())
+    assert (s["status"], s["exit_code"]) == ("misconfigured", 2)
+
+    other = _Fu(registry=(0, {"model": "us_equity_v1.1", "config_hash": "b" * 64}))
+    s = nightly.run(_cfg(tmp_path), day, dry_run=True, runner=other)
+    assert (s["status"], s["exit_code"]) == ("fu_config_mismatch", 3)
+
+    fu = _Fu(registry=EXPORT)
+    s = nightly.run(_cfg(tmp_path), day, dry_run=True, runner=fu)
+    assert (s["status"], s["exit_code"]) == ("planned", 0)
+    assert fu.calls == ["registry"]
+
+
 @pytest.mark.parametrize(
     "status, code",
     [("nothing_to_do", 0), ("no_production_model", 0), ("gap_too_large", 1)],
@@ -367,14 +411,30 @@ def test_the_plan_reads_the_warehouse(warehouse, tmp_path):
 
 
 @pytest.mark.integration
-def test_the_dry_run_prints_the_plan_and_writes_no_summary(warehouse, tmp_path):
+def test_the_dry_run_prints_the_plan_and_writes_no_summary(
+    warehouse, tmp_path, monkeypatch
+):
     from click.testing import CliRunner
 
     from fafnir import cli
+    from fafnir.db.connection import Database
 
     rc = tmp_path / "fafnirrc"
     log = tmp_path / "log"
-    rc.write_text(f'[general]\nlog_dir = "{log}"\n')
+    fu = tmp_path / "fu"
+    fu.write_text("#!/bin/sh\n")
+    fu.chmod(0o755)
+    with Database(warehouse["dsn"]) as db:
+        model = nightly.plan(db, _rc(tmp_path), D(2020, 6, 26)).model
+    rc.write_text(
+        f'[general]\nlog_dir = "{log}"\n[factor]\nfu_bin = "{fu}"\n'
+        'fu_dsn = "dbname=x"\nfu_sic_map = "s"\nfu_industry_map = "i"\n'
+    )
+    label = f"{model['name']}.{model['version']}"
+    export = _Fu(registry=(0, {"model": label, "config_hash": model["config_hash"]}))
+    monkeypatch.setattr(
+        nightly.run, "__kwdefaults__", {**nightly.run.__kwdefaults__, "runner": export}
+    )
     out = CliRunner().invoke(
         cli.main,
         [

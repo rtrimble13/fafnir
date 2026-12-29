@@ -206,7 +206,7 @@ default_output_type = "csv"
 # The nightly factor step (scripts/factor_update.sh, `fafnir factor nightly`; ADR
 # 0029 §3). It computes the production version of nightly_model with the fu at
 # fu_bin, reading through fu_dsn (a fafnir_app member, never a writable role;
-# FAFNIR_FU_DSN wins). The maps and fu_config are part of the model's hash: they
+# FAFNIR_FU_DSN wins). The maps, fu_config and fu_model_file are part of the model's hash: they
 # must be the files the production version was published with, or the night stops
 # at fu_config_mismatch. Until a version is production the step does nothing.
 # nightly_model = "us_equity_v1"
@@ -216,6 +216,9 @@ default_output_type = "csv"
 # fu_sic_map = "/etc/fafnir/factor/sic-to-ff49.csv"
 # fu_industry_map = "/etc/fafnir/factor/ff49-to-model.csv"
 # fu_config = ""          # a JSON file of model settings, if published with one
+# The model file the production version was published from (fu --model-file). Needed
+# for every version but fu's built-in one; fu_config takes scalar settings only.
+# fu_model_file = ""      # e.g. "/opt/fu/models/us_equity_v1-4.json"
 # fu_diagnostics = ""     # a diagnostics thresholds file, if not fu's defaults
 # The most sessions one night computes; a longer gap is a backfill, by hand.
 # nightly_max_sessions = 10

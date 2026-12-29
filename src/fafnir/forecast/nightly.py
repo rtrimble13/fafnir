@@ -501,7 +501,10 @@ def run(
         what = ["--realized"] if t.model is None else ["--model", t.key]
         args = norn + ["compute", *what]
         args += ["--from", str(t.origins[0]), "--to", str(t.origins[-1])]
-        args += ["--dsn", cfg.norn_dsn, "--state-dir", cfg.forecast_norn_state_dir]
+        args += ["--dsn", cfg.norn_dsn]
+        # Only a volatility model keeps state; norn refuses --state-dir for the rest.
+        if t.model is not None and t.model["model_family"] == "volatility":
+            args += ["--state-dir", cfg.forecast_norn_state_dir]
         args += ["--out", cfg.forecast_artifact_dir, "--run-type", "daily"]
         args += ["--workers", str(cfg.norn_workers)]
         started = time.monotonic()

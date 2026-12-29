@@ -2677,11 +2677,14 @@ carries it as REGIME.
 H=/usr/local/sbin/fafnir-host
 $H fu regime new --version 1 --out us_cycle_v1-1.json            # the draft
 $H fu regime backfill-history --model-file us_cycle_v1-1.json \
-   --from 1970-01-02 --to 2026-12-28    # research runs (B); the window needs 120 months from 1960-01
+   --from 1970-01-02 --to 2026-12-28 --include-lag-rule    # research runs (B); the window needs 120 months from 1960-01
 $H fu regime evaluate --model-file us_cycle_v1-1.json --out review-1 --nber USREC
 $H fu regime publish us_cycle_v1-1.json --dry-run                 # --yes is the owner's
 ```
 
+Without `--include-lag-rule` a date before the composite's first published vintages is
+refused (exit 3): its months rest on lag-rule dates. With it the run is pseudo real
+time, and its manifest says so; only research runs take it.
 The runs land in `<artifact_dir>/research/runs/us_cycle_v1-1/` and are never loaded;
 the report is `<artifact_dir>/research/evaluations/review-1.md`. After publication,
 `$H fu regime backfill-history` on the published file writes `--run-type backfill`
@@ -3472,11 +3475,12 @@ In `[factor]` of the service user's rc file (`etc/fafnirrc` documents each):
 | `fu_state_dir` | Where `fu` keeps the state each run leaves for the next |
 | `fu_sic_map`, `fu_industry_map` | The industry maps the production version was published with |
 | `fu_config` | The model settings file, if the version was published with one |
+| `fu_model_file` | The model file the version was published from (fu's `--model-file`), for every version but fu's built-in one: `/opt/fu/models/us_equity_v1-4.json` for v1.4 |
 | `fu_diagnostics` | The diagnostics thresholds file, if not fu's defaults |
 | `nightly_max_sessions` | The most sessions one night computes (10); a longer gap is a backfill |
 | `nightly_min_bar_share` | A session's price load counts as complete at this share of the median bar count of the five sessions before it (0.95) |
 
-The maps and `fu_config` are part of the model's hash: the nightly refuses to
+The maps, `fu_config` and `fu_model_file` are part of the model's hash: the nightly refuses to
 compute when the deployed `fu` with these files does not produce the production
 version's `config_hash`. Install the unit with `sudo scripts/install_timers.sh
 factors` (it is in the default set). Until a model is production, the step exits 0
@@ -3501,7 +3505,7 @@ The summary goes to `<log_dir>/factor-nightly.json` (the latest) and a line of
 without running it:
 
 ```bash
-sudo -u fafnir $F factor nightly --dry-run
+sudo -u fafnir $F factor nightly --dry-run   # also checks the settings and fu's model
 sudo -u fafnir $F factor status          # what monitor.sh's `factors` section reads
 ```
 
@@ -3624,7 +3628,7 @@ A change that alters any output is a new version (ADR 0026 §5). The order:
 4. **Promote** (the owner's decision; the agent runs it once authorized, level B):
    `fafnir factor promote --model NAME --version
    NEW --dry-run`, then `--yes`. The previous version becomes superseded; its files
-   stay under the retention rule. Deploy the matching `fu_config` and maps the same
+   stay under the retention rule. Deploy the matching `fu_model_file` (or `fu_config`) and maps the same
    day, or the next night stops at `fu_config_mismatch`.
 
 ### Restated source data

@@ -321,6 +321,7 @@ refuses to compute when the two differ, so check before the night does:
 ```bash
 sudo -u fafnir -H /opt/fu/.venv/bin/fu --format json registry export \
     --sic-map <fu_sic_map> --industry-map <fu_industry_map> [--config <fu_config>] \
+    [--model-file <fu_model_file>] \
     | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["model"], d["config_hash"])'
 sudo -u fafnir -H /opt/fafnir/.venv/bin/duk factor models --json \
     | python3 -c 'import json,sys; p=json.load(sys.stdin)["provenance"]; print(p)'
