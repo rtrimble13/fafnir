@@ -644,6 +644,30 @@ def test_every_composite_table_and_column_has_a_comment(indicator_db):
         assert not missing, (table, missing)
 
 
+def test_0075_changes_the_value_views_join_and_none_of_its_rows(built, invoke):
+    from fafnir.db import migrate as m
+
+    def view():
+        rows = built.db.fetchall(
+            "SELECT * FROM mart.v_indicator_composite_value ORDER BY vintage_id"
+        )
+        [definition] = built.db.fetchone(
+            "SELECT pg_get_viewdef('mart.v_indicator_composite_value'::regclass) AS d"
+        ).values()
+        return rows, "v.indicator_id = x.indicator_id" in definition
+
+    built.history(months=30)
+    invoke("update")
+    rows, joined = view()
+    assert rows and joined
+    later = [mig.version for mig in m.discover_migrations() if mig.version >= "0075"]
+    try:
+        assert m.rollback(built.db.dsn, steps=len(later)) == later[::-1]
+        assert view() == (rows, False)
+    finally:
+        assert m.migrate(built.db.dsn) == later
+
+
 def test_0062_refuses_to_roll_back_over_a_stored_computation_then_goes(built, invoke):
     from fafnir.db import migrate as m
 

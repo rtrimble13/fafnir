@@ -2015,7 +2015,7 @@ and is labelled `latest (revised)`.
 | `mart.v_indicator_latest` (VIEW) | `(code, obs_date)` | Every observation at its latest vintage, `read_basis = 'latest (revised)'`. A composite is its latest stored row of its method's version (0062). |
 | `mart.v_indicator_composite_computation` (VIEW; 0062) | computation | `core.indicator_composite_computation` with `code`, and `dated_until` (the latest of its reads'). |
 | `mart.v_indicator_composite_read` (VIEW; 0062) | `(computation_id, input)` | What each computation read: the lineage of a composite value (EI-R4). |
-| `mart.v_indicator_composite_value` (VIEW; 0062) | composite row | The row's value, dates and version, `members_present`, `members_total`, `null_reason`, `computation_id`. |
+| `mart.v_indicator_composite_value` (VIEW; 0062, 0075) | composite row | The row's value, dates and version, `members_present`, `members_total`, `null_reason`, `computation_id`. |
 | `mart.fn_indicator_composite_version(code)` (0062) | | A composite's method version; NULL for anything else. |
 | `mart.fn_indicator_composite_value(code, obs, before, strict)` (0062) | | A building block of the reads: one month of a composite as known before `before`, strict or dated by the computation serving it. |
 | `mart.v_indicator_licence` (VIEW; migration 0061) | series | `code`, `licence`, `licence_note`, `served_as` (`third_party` when the series is, or reaches one through its derivation's `indicator:` inputs or, for a composite, a member or any series ever classified into its panel; else `public`) and `third_party_inputs` (the restricted series reached, sorted). ADR 0034 §4; computed once for duk, the HTTP API and MCP, which withhold a `third_party` one from every reader not served them (EI-6). |
