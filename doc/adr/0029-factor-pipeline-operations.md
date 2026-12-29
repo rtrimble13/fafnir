@@ -264,3 +264,13 @@ skill. The six analysis skills live in alpha-tango.
    `fafnir`, with its own venv and an editable install (releasing.md, "Deploying
    fu"), so the commit fu records in each manifest is the checkout's.
 
+## Amendment (2026-12-29): a nightly flag's key does not hold the span judged
+
+The nightly checks keyed each condition on the model and the span judged (`model`,
+`from`, `to`). The span's end moves with every loaded session, so a condition
+accepted one day was a new flag the next: three coverage holes accepted on
+2026-12-28 were flagged again on 2026-12-29. From fafnir 3.90.1 the key is the model
+and what the condition is about: a date and factor, or for a coverage hole its
+security and the last session missing (`last_missing`). A later hole is a new flag; an
+earlier one that opens under an accepted key is not. Flags already on file keep their
+keys, and `write_factor_flags` still honours them for sessions inside their span.

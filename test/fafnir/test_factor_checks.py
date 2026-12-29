@@ -10,6 +10,7 @@ to doc/schemas and every fixture manifest to the schema.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 from pathlib import Path
 
@@ -159,6 +160,38 @@ def test_coverage_warns_of_a_hole_in_a_securitys_coverage(run):
     found = fc.check_coverage(run)
     assert [c.severity for c in found] == ["warn"]
     assert found[0].key["security_id"] == str(sid)
+
+
+def test_a_holes_key_does_not_move_with_the_span_judged(run):
+    # The nightly's span ends a session later every night. A key that moved with it
+    # made every accepted hole a new flag the next night (2026-12-29).
+    sid = int(run.exposure["security_id"].iloc[0])
+    run.key_base = {"model": "m.1"}
+    run.summary = None
+
+    def key(missing, first=0, last=len(run.sessions)):
+        sessions = run.sessions[first:last]
+        e = run.exposure[run.exposure["date"].isin(sessions)]
+        gone = [run.sessions[i] for i in missing]
+        e = e[~((e["security_id"] == sid) & e["date"].isin(gone))]
+        found = fc.check_coverage(
+            dataclasses.replace(run, sessions=sessions, exposure=e)
+        )
+        assert [c.severity for c in found] == ["warn"]
+        return found[0].key
+
+    named = {
+        "model": "m.1",
+        "security_id": str(sid),
+        "last_missing": str(run.sessions[4]),
+    }
+    assert key([2, 4]) == named
+    assert key([2, 4], last=len(run.sessions) - 1) == named
+    assert key([2, 4], first=1) == named
+    # The first hole has left the span; the last one names it still.
+    assert key([2, 4], first=3) == named
+    # A later hole is a new condition.
+    assert key([2, 4, 6]) == dict(named, last_missing=str(run.sessions[6]))
 
 
 def test_estu_size_trips_on_a_collapse_against_its_history(run):
