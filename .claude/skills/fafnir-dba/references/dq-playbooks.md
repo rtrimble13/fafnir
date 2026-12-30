@@ -2385,11 +2385,12 @@ and version (and the item, identity or tie when the condition is per item). Read
 | `dorq_statements_missing` | DQ943 | `fundamentals_coverage` | SF1 lists statements the warehouse lacks | **`dq recheck`** once they load |
 | `dorq_reporting_currency` | DQ944 | `fundamentals_currency_mismatch` | info: price ratios need the exchange rate | judgement |
 | `dorq_revision_cohort` | DQ951 | | info or warn: a vendor batch or a load fault across many series; its members' DQ903 and DQ932 reports drop to info | judgement; `dq recheck` never closes it |
+| `dorq_period_gap_cohort` | DQ952 | | many series with no row for one quarter (dorq 0.25.0): a hole in SF1, not the issuers' doing; its members' DQ941 reports drop to info | report it to Sharadar and reload the quarter; `dq recheck` never closes it |
 
 `dq recheck` re-runs dorq over the statements history of the securities with open
 statement flags, as of the market's latest session, and closes each one the run no
 longer emits. It skips `dorq_statement_key` and the cross-sectional
-`dorq_revision_cohort`.
+`dorq_revision_cohort` and `dorq_period_gap_cohort`.
 
 **dorq 0.18.0 reports one condition once.** A period's versions that carry one gap
 or value are one report on the first (`detail.version_nos`); the identities one
@@ -2532,8 +2533,11 @@ reclassification (`offset`) is real. Read both versions with the versions query.
 `detail.hypothesis`. `missing_period` (warn) is a quarter or year not loaded. Look
 for the 10-Q on EDGAR, and if it is there, SF1 lacks it. `mislabel` is a quarter
 labelled as the next. `fiscal_year_change` (info) is the company's: accept it, or
-state `--kind fiscal_year_change`. `not_yet_filed` (info) clears itself. Succeeds
-`fundamentals_gap` and `fundamentals_ttm_incomplete`.
+state `--kind fiscal_year_change`. `not_yet_filed` (info) clears itself. From dorq
+0.25.0, `annual_only` (info) is a quarter missing in a year the annual rows have, which
+an issuer that filed only the year leaves too, and `issuer_cadence` (info) an issuer
+that reports half years: neither is a flag to sweep. Succeeds `fundamentals_gap` and
+`fundamentals_ttm_incomplete`.
 
 ### `dorq_statements_stale` (DQ942) — no newer period by its usual lag
 
@@ -2561,6 +2565,15 @@ revisions (info) is a vendor batch. A cohort carrying one finding (warn) is a lo
 fault: one cause, not many events. Its members' DQ903 and DQ932 reports drop to info
 and name the cohort's date (`cohort_date`). Fix the cause once (a bad load is
 re-ingested), not each member. `dq recheck` never closes it, so judge it by hand.
+
+### `dorq_period_gap_cohort` (DQ952) — many series missing the same quarter
+
+`detail.members` (the series), `series_missing` of `series_expected`, and
+`expected_missing`. From dorq 0.25.0. Many issuers do not skip one quarter together, so
+it is one hole in SF1 or in a load. Check two or three members on EDGAR, then reload
+the quarter for all of them or report it to Sharadar. Its members' DQ941 reports drop
+to info and name the quarter (`cohort_date`). `dq recheck` never closes it, so resolve
+it by hand once the quarter is in.
 
 ### `dorq_statement_key` — a period's versions do not chain
 

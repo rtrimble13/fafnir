@@ -68,7 +68,7 @@ SINCE_OVERLAP_SESSIONS = 5
 #: dorq's checks whose judgement spans securities: a failed load across a cohort,
 #: several series moving by one split ratio, a market-wide day, one load fault
 #: across the bars loaded on one day (DQ306), and on the statements, many series
-#: revised on one date (DQ951). A re-run over the few
+#: revised on one date (DQ951) or missing one quarter (DQ952). A re-run over the few
 #: securities with open flags cannot reproduce them, so ``dq recheck`` leaves them
 #: alone.
 CROSS_SECTIONAL_CHECKS = frozenset(
@@ -77,6 +77,7 @@ CROSS_SECTIONAL_CHECKS = frozenset(
         "dorq_cohort_move",
         "dorq_market_day",
         "dorq_revision_cohort",
+        "dorq_period_gap_cohort",
         "dorq_load_cohort",
     }
 )
@@ -87,6 +88,10 @@ LOAD_COHORT_CHECK = "dorq_load_cohort"
 
 #: DQ951's check: a revision cohort on the statements (dorq 0.13).
 REVISION_COHORT_CHECK = "dorq_revision_cohort"
+
+#: DQ952's check: many statements series missing one quarter, a hole in the
+#: vendor's data (dorq 0.25).
+PERIOD_GAP_COHORT_CHECK = "dorq_period_gap_cohort"
 
 #: dorq's stale-feed check (DQ304): bars that stop before the as-of date by more
 #: sessions than the series' density explains. dorq cannot tell a delisting from a
@@ -1673,9 +1678,13 @@ def condition_record_key(record: dict) -> dict:
         return key
     inner = (record.get("detail") or {}).get("detail")
     inner = inner if isinstance(inner, dict) else {}
-    if record.get("check_name") in (COHORT_GAP_CHECK, LOAD_COHORT_CHECK):
-        # One cohort gap per session, one load cohort per load day: its date is
-        # the condition. A gap's members, which
+    if record.get("check_name") in (
+        COHORT_GAP_CHECK,
+        LOAD_COHORT_CHECK,
+        PERIOD_GAP_COHORT_CHECK,
+    ):
+        # One cohort gap per session, one load cohort per load day, one vendor's
+        # hole per quarter: its date is the condition. A gap's members, which
         # fafnir estimates when it restates the gap (:func:`adjust_ended_cohorts`),
         # change as series end or come back, and must not make it a new one.
         return key

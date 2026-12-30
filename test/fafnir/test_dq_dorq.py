@@ -252,6 +252,26 @@ def test_a_load_cohort_is_one_condition_a_load_day_whatever_its_members():
     assert dorq.LOAD_COHORT_CHECK in dorq.BACKFILL_LEFT_OUT
 
 
+def test_a_vendors_hole_is_one_condition_a_quarter_whatever_its_members():
+    """DQ952 keys its report on the quarter; its members shrink as the quarter is
+    reloaded, and must not make it a new condition."""
+
+    def hole(members, quarter="2024-09-30"):
+        return {
+            "security_id": None,
+            "check_name": dorq.PERIOD_GAP_COHORT_CHECK,
+            "record_key": {"trade_date": quarter},
+            "detail": {"detail": {"members": members}},
+        }
+
+    assert dorq.condition_key(hole("1,2,3")) == dorq.condition_key(hole("1,2"))
+    assert dorq.condition_key(hole("1,2")) != dorq.condition_key(
+        hole("1,2", "2024-06-30")
+    )
+    assert dorq.PERIOD_GAP_COHORT_CHECK in dorq.CROSS_SECTIONAL_CHECKS
+    assert dorq.PERIOD_GAP_COHORT_CHECK in dorq.BACKFILL_LEFT_OUT
+
+
 def test_shadow_files_are_named_by_as_of_date(tmp_path):
     path = dorq.shadow_path(str(tmp_path), dt.date(2024, 6, 3))
     assert path.name == "2024-06-03.jsonl"
