@@ -1,7 +1,9 @@
 # Operation Proving Ground: roadmap
 
-- Status (2026-12-30): **approved by the owner 2026-12-30; PG-0 and PG-1 are open.** The
-  tracking issue is [portable#150](https://github.com/rtrimble13/portable/issues/150).
+- Status (2026-12-30): **approved by the owner 2026-12-30; PG-0 and PG-1 done the same
+  day.** The pilot case (PG-2) is in progress, and the model portfolios (PG-3) can
+  start. The tracking issue is
+  [portable#150](https://github.com/rtrimble13/portable/issues/150).
   Work starts before the firm's return forecasts are approved. Everything is tested
   again when they are (PG-6).
 - This is the one document that covers the whole project. The procedures it tests are
@@ -60,9 +62,9 @@ By the owner, on 2026-12-30.
 
 | ID | Delivers | Closed when | Issues |
 |---|---|---|---|
-| PG-0 Set-up | Roadmap, tracking, privacy rules, case-study template | The project shows in a project update, and what follows from portable going private is settled | [portable#142](https://github.com/rtrimble13/portable/issues/142) |
-| PG-1 Firm foundations | The firm's building blocks (asset classes, measuring funds, reference mix, limits); specimen disclosures and agreement; the written decision on AI use | The owner has approved the building blocks as COO, on a later day than they were prepared | [alpha-tango#86](https://github.com/rtrimble13/alpha-tango/issues/86), [alpha-tango#87](https://github.com/rtrimble13/alpha-tango/issues/87) |
-| PG-2 Pilot case | Case 1, from the first conversation to filled orders | Its figures match those the SOPs publish, and every fault found has an issue | [portable#143](https://github.com/rtrimble13/portable/issues/143) |
+| PG-0 Set-up (done 2026-12-30) | Roadmap, tracking, privacy rules, case-study template | The project shows in a project update, and what follows from portable going private is settled | [portable#142](https://github.com/rtrimble13/portable/issues/142) |
+| PG-1 Firm foundations (done 2026-12-30) | The firm's building blocks (asset classes, measuring funds, reference mix, limits); specimen disclosures and agreement; the written decision on AI use | The owner has approved the building blocks as COO. The later-day review was waived for this version, so that the pilot could start, and the waiver is in the firm's exception log | [alpha-tango#86](https://github.com/rtrimble13/alpha-tango/issues/86), [alpha-tango#87](https://github.com/rtrimble13/alpha-tango/issues/87) |
+| PG-2 Pilot case | Case 1, from the first conversation to filled orders | Its figures match those the SOPs publish, or each difference is explained, and every fault found has an issue | [portable#143](https://github.com/rtrimble13/portable/issues/143) |
 | PG-3 Model portfolios | Four mixes, their method, and built indexes | The owner has approved the weights, and each index rebuilds to the same figures | [portable#144](https://github.com/rtrimble13/portable/issues/144) |
 | PG-4 Cases 2 to 5 | Four more complete client folders | Each passes a check by a session that did not write it, and the owner has read its plan and policy | [portable#145](https://github.com/rtrimble13/portable/issues/145), [#146](https://github.com/rtrimble13/portable/issues/146), [#147](https://github.com/rtrimble13/portable/issues/147), [#148](https://github.com/rtrimble13/portable/issues/148) |
 | PG-5 The owner's plan | The owner's documents, up to the first trade plan | The owner has approved each document and placed any trades | [alpha-tango#88](https://github.com/rtrimble13/alpha-tango/issues/88), steps only |
@@ -75,8 +77,8 @@ In PG-4, case 3 goes first, because PG-5 waits for it. PG-6 and PG-7 come last.
 
 ## Dependencies
 
-- **Client onboarding in force.** PG-2 starts once
-  [alpha-tango#85](https://github.com/rtrimble13/alpha-tango/pull/85) is merged.
+- **Client onboarding in force**, for PG-2: met on 2026-12-30
+  ([alpha-tango#85](https://github.com/rtrimble13/alpha-tango/pull/85)).
 - **Approved return forecasts**, for PG-6 only. They need, in order, the forecast
   pilot ([#369](https://github.com/rtrimble13/fafnir/issues/369)), its audit
   ([#370](https://github.com/rtrimble13/fafnir/issues/370)), the full history
@@ -173,6 +175,9 @@ factor skills belong to monitoring and are left out.
 
 - **No plan can call a goal Secure before PG-6**, because the poor-start scenario needs
   approved forecasts.
+- **Mixes differ from the asset allocation SOP's example before PG-6.** The example was
+  divided by the optimizer on invented forecasts. Without approved forecasts, a mix is
+  divided as the reference mix is.
 - **One person holds every senior role**, so each of the owner's documents is reviewed on
   a later day than it was prepared.
 - **Invented clients cannot test everything.** Real signatures, the sanctions search and
