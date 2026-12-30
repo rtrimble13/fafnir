@@ -887,7 +887,7 @@ panel NAME` command:
 
 | `NAME` | Library read | One row per | Point-in-time rule |
 |---|---|---|---|
-| `prices` | `panel_prices(start_date, end_date, security_ids=None)` | security and bar | Total return from the previous bar's adjusted close; market cap as `fn_daily_market_cap` has it that day |
+| `prices` | `panel_prices(start_date, end_date, security_ids=None, market_cap=True)` | security and bar | Total return from the previous bar's adjusted close; market cap as `fn_daily_market_cap` has it that day |
 | `statements` | `panel_statements(items, start_date, end_date, security_ids=None)` | version and line item | Every version whose knowledge interval overlaps the range; one known only later is absent |
 | `universe` | `panel_universe(start_date, end_date, security_ids=None)` | security with a bar in the range | Lifecycle facts are dated events; today's attributes are named `*_current` |
 | `classification` | `panel_classification(map_version=None, security_ids=None)` | SIC interval | ADR 0028's intervals, `carried_back` marked |
@@ -969,6 +969,10 @@ computed: a dead security's last row is its last bar. `currency`,
 `shares_outstanding`, `share_factor`, `market_cap`, `mcap_fiscal_date` and
 `mcap_known_from` are [`mc`'s](#mc-and-ph---mcap--daily-market-cap), None on a day
 with no count in force. A long range is read a calendar year a call.
+From Python, `market_cap=False` (fafnir 3.92.0) leaves those six columns and
+`volume_factor` out and computes no market cap, in about a third of the time; every
+column it keeps is the same value, bit for bit. A reader of returns over a long
+history asks for it.
 
 **`statements`.** One row per version and item: `statement`, `item`, `item_class`
 (`flow`, `stock`, `share_count`; `share_factor` for SF1's share factor, item
