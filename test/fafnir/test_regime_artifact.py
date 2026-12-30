@@ -125,6 +125,20 @@ def test_an_edited_document_is_refused(tmp_path):
     assert "the document hashes to" in _refused(run)
 
 
+def test_a_version_2_artifact_with_an_outlier_limit_opens(tmp_path):
+    limit = {"outliers": {"rule": "limit_to_median_mad", "max_robust_sd": 4}}
+    run = ra.write(
+        tmp_path / "run",
+        document_changes=limit,
+        manifest_changes={"contract_version": 2},
+    )
+    art = open_regime_artifact(run)
+    assert art.manifest["model"]["document"]["outliers"] == limit["outliers"]
+    # The same document under version 1 is outside the contract.
+    ra.rewrite(run, lambda m: m.update(contract_version=1))
+    _refused(run)
+
+
 def test_a_changed_file_is_refused(tmp_path):
     run = ra.write(tmp_path / "run")
     ra.write(tmp_path / "other", probabilities=(0.5, 0.5))

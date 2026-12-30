@@ -117,3 +117,15 @@ than a new kind of factor run.
   evaluation instead.
 - **Load regime runs as a factor run kind.** One loader, but the factor contract would
   have to bend to a time-series output with states.
+
+## Amendment, 2026-12-30: contract version 2, a limit on outliers
+
+- The model document may have `outliers` (rule `limit_to_median_mad`, `max_robust_sd`),
+  and a manifest is `contract_version` 2 exactly when it does. The loader reads both
+  versions. Nothing else changes: no table, no read, and no version 1 hash or artifact.
+- **Why.** After 2020 the first model's contraction state had a standard deviation 2.3
+  times its value before, and its latest parameters no longer classify 1981-82, 1990-91
+  or 2001 as contractions under the owner's reading rule (fu ADR 0012, amendment of the
+  same date). Limiting each month's change restores all of them but 2001.
+- `fafnir-host fu regime evaluate` takes `--confirm-months`, fu's rule that a state
+  counts from the Nth consecutive month at or above the level.
