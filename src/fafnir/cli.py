@@ -10043,6 +10043,56 @@ def dq_export_labels(
         )
 
 
+@dq.command("export-calibration")
+@click.option(
+    "--out-dir",
+    required=True,
+    type=click.Path(file_okay=False),
+    help="The directory the files go to; created if it is not there.",
+)
+@click.option("--exchange", default="NASDAQ", show_default=True)
+@click.pass_context
+def dq_export_calibration(ctx, out_dir, exchange):
+    """Write what `dorq calibrate` reads to refit the bars run's settings.
+
+    \b
+      fafnir dq export-calibration --out-dir /var/lib/fafnir/dorq-fit
+
+    The verified labels on bars, the bars and actions as they stood before the
+    repairs, and the calendar, actions, metadata and market `dq run` gives dorq. The
+    bars are the whole history of each security with such a label, and the nightly's
+    window ([dq] dorq_lookback_sessions) of every other: dorq learns a class's
+    volatility from those, and needs no label for it. `dorq calibrate` holds every
+    bar it is given, and the whole warehouse would not fit in the host's memory.
+
+    Prints the `dorq calibrate` command for the files. Reads only.
+    """
+    import shlex
+    from pathlib import Path
+
+    from fafnir.dq import calibration
+    from fafnir.dq import dorq as dq_engine
+
+    settings = dq_engine.settings_from(ctx.obj["config"])
+    try:
+        with Database(ctx.obj["config"].dsn) as database:
+            export = calibration.export(database, settings, exchange, Path(out_dir))
+    except dq_engine.DorqError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        f"Wrote {_plural(export.labels, 'label')} on "
+        f"{_plural(export.labelled, 'security', 'securities')} and "
+        f"{export.bars_bytes / 1e6:,.0f} MB of bars to {out_dir}."
+    )
+    if export.left_out:
+        click.echo(
+            f"Left out {_plural(export.left_out, 'label')} on bars not marked "
+            "verified, which dorq's fit does not read."
+        )
+    click.echo("")
+    click.echo(shlex.join(export.command))
+
+
 # ---------------------------------------------------------------------------
 # dq label: labels a person states (ops.dq_label)
 # ---------------------------------------------------------------------------

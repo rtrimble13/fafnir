@@ -120,6 +120,7 @@ FAFNIR: dict[str, object] = {
     "dq audit withdraw": WRITE,
     "dq audit worksheet": READ,
     "dq compare": READ,
+    "dq export-calibration": READ,
     "dq export-labels": (
         READ,
         "--restore",

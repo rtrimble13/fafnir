@@ -230,6 +230,71 @@ def fund_families(rows: Iterable[dict]) -> dict[int, str]:
     }
 
 
+#: How a fund's name states its leverage (``leverage`` in ``--meta``; DE-32,
+#: :func:`fund_leverage`). A multiple with its x: "Bull 3X Shares", "-1x Short",
+#: "2xLeveraged", "2xMonthly". The sign is one written against the digit: in
+#: "Volatility Shares Trust - 2x Ether ETF" the dash is punctuation.
+_LEVERAGE_MULTIPLE = re.compile(
+    r"(?<![\w.+-])([+-]?)(\d(?:\.\d+)?)\s?[x\u00d7]"
+    r"(?=leveraged|lvg|monthly|shrs|m\b|\W|$)",
+    re.IGNORECASE,
+)
+#: One whose x the vendor dropped: "MicroSectors FANG+ 3 Leveraged ETNs".
+_LEVERAGE_NO_X = re.compile(
+    r"(?<![\w.+-])(-?)(\d(?:\.\d+)?)\s+(?:inverse\s+)?leveraged\b", re.IGNORECASE
+)
+#: "Short" is a direction, but not in "Short-Term", "Short Duration" or "Short
+#: Maturity".
+_NOT_A_TERM = r"\b(?![\s-]+(?:term|duration|maturity)\b)"
+_LEVERAGE_DOWN = re.compile(rf"\b(?:bear|inverse|short){_NOT_A_TERM}", re.IGNORECASE)
+#: ProShares states its multiple in a word, by its own naming.
+_LEVERAGE_PROSHARES = re.compile(
+    r"\bproshares\b\W+(?:trust\W+(?:ii\W+)?)?"
+    rf"(ultrapro short|ultrapro|ultrashort|ultra|short){_NOT_A_TERM}",
+    re.IGNORECASE,
+)
+_PROSHARES_MULTIPLES = {
+    "ultrapro": 3.0, "ultra": 2.0,
+    "short": -1.0, "ultrashort": -2.0, "ultrapro short": -3.0,
+}  # fmt: skip
+#: Its two VIX futures funds are the exceptions, since 2018-02-28: Ultra VIX
+#: Short-Term Futures (UVXY) is 1.5x and Short VIX Short-Term Futures (SVXY) -0.5x.
+_PROSHARES_VIX_MULTIPLES = {"ultra": 1.5, "short": -0.5}
+#: Deutsche Bank's and others' notes: "DB Gold Double Long ETN".
+_LEVERAGE_DOUBLE = re.compile(r"\bdouble (long|short)\b", re.IGNORECASE)
+
+
+def fund_leverage(name: Optional[str]) -> Optional[float]:
+    """How many times its index a fund moves in a day, as its name states it: 3 for
+    "Direxion Daily Semiconductor Bull 3X Shares", -2 for "ProShares UltraShort QQQ",
+    None for a name that states none.
+
+    A derivation, since no vendor field holds the multiple. It reads only what the
+    name says outright, so an inverse fund that names no multiple ("DB Gold Short
+    ETN") has none, and dorq treats it as it did. The name is today's: a fund that
+    changed its multiple carries the new one over its whole history."""
+    if not name:
+        return None
+    text = " ".join(name.split())
+    word = _LEVERAGE_PROSHARES.search(text)
+    if word:
+        kind = word[1].lower()
+        if re.search(r"\bvix\b", text, re.IGNORECASE):
+            return _PROSHARES_VIX_MULTIPLES.get(kind, _PROSHARES_MULTIPLES[kind])
+        return _PROSHARES_MULTIPLES[kind]
+    stated = _LEVERAGE_MULTIPLE.search(text) or _LEVERAGE_NO_X.search(text)
+    if stated:
+        size = float(stated[2])
+        if not 0 < size <= 5:
+            return None
+        down = stated[1] == "-" or _LEVERAGE_DOWN.search(text)
+        return -size if down else size
+    double = _LEVERAGE_DOUBLE.search(text)
+    if double:
+        return 2.0 if double[1].lower() == "long" else -2.0
+    return None
+
+
 # Columns of the temporary table, in the order the fafnir format names them.
 _FLAG_COLUMNS = ("security_id", "table_name", "record_key", "check_name", "severity")
 
@@ -701,9 +766,10 @@ def export_context(
     tell a split that is right from one that is misdated, inverted or applied
     twice (DQ701-DQ704). The metadata carries ``nav_priced`` by the loader's own
     rule (:data:`fafnir.dq.checks.NAV_PRICED_PREDICATE`), which dorq's profiles
-    match on, and a fund's family as ``peer_group`` (:func:`fund_families`). The
-    market is ``market``'s raw bars (:func:`write_market`), under ``"market"``
-    when a security holds the ticker; ``""`` writes none.
+    match on, a fund's family as ``peer_group`` (:func:`fund_families`) and its
+    ``leverage`` (:func:`fund_leverage`), which dorq reads from 0.29.0. The
+    market is ``market``'s raw bars (:func:`write_market`), under ``"market"`` when a
+    security holds the ticker; ``""`` writes none.
     """
     paths = {
         "calendar": workdir / "calendar.csv",
@@ -727,7 +793,7 @@ def export_context(
 
     # Families over the whole security master, so a pass over a few securities
     # names the same family a night over every one does.
-    families = fund_families(db.fetchall("""
+    named = db.fetchall("""
             SELECT s.security_id,
                    COALESCE(s.company_name, v.name) AS name,
                    (s.asset_type IN ('etf', 'fund') OR s.is_etf OR s.is_fund)
@@ -742,7 +808,13 @@ def export_context(
                             vs.vendor_table
                    LIMIT 1
               ) v ON TRUE
-            """))
+            """)
+    families = fund_families(named)
+    leverage = {
+        int(r["security_id"]): fund_leverage(r["name"])
+        for r in named
+        if r["is_fund_like"]
+    }
     where, params = _scope(security_ids, "s")
     meta = db.fetchall(
         f"""
@@ -764,6 +836,7 @@ def export_context(
                 "true" if r["nav_priced"] else "false",
                 r["exchange_code"],
                 families.get(int(r["security_id"])),
+                _multiple(leverage.get(int(r["security_id"]))),
             )
             for r in meta
         ),
@@ -784,7 +857,20 @@ def export_context(
 #: The ``--meta`` columns of a bars run, in dorq's names (doc/dorq.md, Export).
 #: ``tick_size`` is not among them: fafnir holds no tick, and dorq's own, from the
 #: date and price (Rule 612's grid), is the one a tick column would repeat.
-META_COLUMNS = ("security_id", "asset_type", "nav_priced", "exchange", "peer_group")
+#: An older dorq than 0.29.0 passes over ``leverage``, as over any column it does not
+#: know, so the file is one for every version.
+META_COLUMNS = (
+    "security_id",
+    "asset_type",
+    "nav_priced",
+    "exchange",
+    "peer_group",
+    "leverage",
+)
+
+
+def _multiple(leverage: Optional[float]) -> Optional[str]:
+    return None if leverage is None else f"{leverage:g}"
 
 
 def write_market(db: Database, path: Path, security_id: int) -> int:
