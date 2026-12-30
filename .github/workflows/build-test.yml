@@ -6,7 +6,33 @@ on:
   pull_request:
 
 jobs:
+  # Merging a pull request usually leaves on main exactly the files the pull request
+  # tested. The jobs that need this one are then skipped, not run a second time. They run
+  # when main had moved on since, when the pull request had not passed, and when
+  # GitHub does not answer. On a pull request or a run by hand this job is skipped
+  # and they always run.
+  tested:
+    name: already tested?
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.ask.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Did the pull request test these files?
+        id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/already_tested.sh build-test.yml
+
   test:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     strategy:
       matrix:

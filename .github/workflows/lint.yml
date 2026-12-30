@@ -6,16 +6,42 @@ on:
   pull_request:
 
 jobs:
-  lint:
+  # Merging a pull request usually leaves on main exactly the files the pull request
+  # tested. The jobs that need this one are then skipped, not run a second time. They run
+  # when main had moved on since, when the pull request had not passed, and when
+  # GitHub does not answer. On a pull request or a run by hand this job is skipped
+  # and they always run.
+  tested:
+    name: already tested?
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.ask.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Did the pull request test these files?
+        id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/already_tested.sh lint.yml
+
+  lint:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          # One Python is enough: the formatters' output does not depend on it (black's
+          # target versions are in pyproject.toml). The oldest supported, so that flake8
+          # also refuses syntax that Python cannot parse.
+          python-version: "3.11"
       # Pinned deliberately. Formatters change their output between releases, so an
       # unpinned install makes this job fail on code nobody touched, the first time
       # upstream ships a new style -- which is exactly what happened when black
