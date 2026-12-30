@@ -147,8 +147,8 @@ read through the `duk` CLI.
   - [Operation Proving Ground: roadmap](plans/operation-proving-ground-roadmap.md) — the
     alpha-tango SOPs run end to end on five invented households and the owner's own
     plan, with four model portfolios as benchmarks; milestones PG-0 to PG-7, privacy
-    rules and the test each skill must pass (**approved 2026-12-30**; PG-0 and PG-1 are
-    open)
+    rules and the test each skill must pass (**approved 2026-12-30**; PG-0 and PG-1
+    done, the pilot case in progress)
 - Architecture Decision Records:
   - [ADR 0001 — Raw prices + adjustment factors](adr/0001-raw-prices-plus-adjustment-factors.md)
   - [ADR 0002 — Surrogate security_id & bitemporal readiness](adr/0002-surrogate-security-id-and-bitemporal-readiness.md)
