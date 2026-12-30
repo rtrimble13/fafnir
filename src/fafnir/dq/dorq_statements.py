@@ -1,6 +1,6 @@
 """dorq on the statements: export, run, ingest, shadow (dorq plan §5, DR-0912).
 
-dorq 0.13 reads financial statements as a third input kind (DQ901 to DQ951). This
+dorq 0.13 reads financial statements as a third input kind (DQ901 to DQ952). This
 module runs it on the three statement tables beside the bars run of
 :mod:`fafnir.dq.dorq`, which it leaves exactly as it was:
 
@@ -72,14 +72,15 @@ SHADOW_SUBDIR = "statements"
 #: :func:`fafnir.dq.dorq.work_root`, pruned with the bars run's).
 WORK_PREFIX = engine.WORK_PREFIX + "statements-"
 
-#: The table a finding on no one statement is filed under (DQ943, DQ951), as the
+#: The table a finding on no one statement is filed under (DQ943, DQ951, DQ952), as the
 #: SQL statement checks file theirs. dorq writes it from its config's
 #: ``[fafnir] table_name``, which an ``--isolated`` run leaves at
 #: ``core.daily_price``.
 DEFAULT_TABLE = "core.income_statement"
 
-#: dorq 0.13's statement checks, by code: the ``check_name`` each writes. The
-#: fafnir-dba skill places each in a sweep tier and gives each a playbook entry
+#: dorq's statement checks (0.13's, and DQ952 from 0.25), by code: the
+#: ``check_name`` each writes. The fafnir-dba skill places each in a sweep tier and
+#: gives each a playbook entry
 #: (``test_every_statement_check_has_a_tier_and_a_playbook``).
 STATEMENT_CHECKS = {
     "DQ901": "dorq_statement_key",
@@ -102,6 +103,7 @@ STATEMENT_CHECKS = {
     "DQ943": "dorq_statements_missing",
     "DQ944": "dorq_reporting_currency",
     "DQ951": "dorq_revision_cohort",
+    "DQ952": "dorq_period_gap_cohort",
 }
 
 #: DQ901: a version chain that does not chain. Its repair is made on the host, so

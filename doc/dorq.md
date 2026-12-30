@@ -1232,8 +1232,9 @@ fafnir dq run --no-statements             # this run without them
    `fundamentals_ttm_incomplete` flag only an income statement report. A shadow
    night withholds nothing: its file is dorq's whole view, and
    `dq compare --statements` counts what the queue would take. A finding on no one statement goes under
-   `core.income_statement`, as the SQL checks file theirs: DQ943 (statements missing)
-   and DQ951's cohorts. A date can hold two DQ951 cohorts: the series revised that
+   `core.income_statement`, as the SQL checks file theirs: DQ943 (statements missing),
+   DQ951's cohorts, and DQ952 (many series missing one quarter, from dorq 0.25.0), whose
+   condition is its quarter whatever its members. A date can hold two DQ951 cohorts: the series revised that
    day, and those carrying one finding in rows loaded that day. dorq keys both on the
    date, so fafnir's condition key adds which it is (`cohort`: `revisions` or
    `findings`).
@@ -1297,7 +1298,7 @@ The first statements night on the host (2026-11-07, run 787) was killed by the
 kernel's OOM killer 12 minutes in (#219). The `fafnir-dq` unit peaked at 3.1 GB on
 a 3.8 GB host where Postgres holds 2 GB of shared buffers. The run then held
 dorq's reports three times over:
-- in dorq, which holds its results until every series is in while DQ951 is on (as
+- in dorq, which holds its results until every series is in while DQ951 or DQ952 is on (as
   a bars run does for DQ303): about 1.7 KB a report, and with `--show-info` the info
   reports too;
 - in dorq's output file, in the unit's private `/tmp`, a tmpfs, so in memory;
@@ -1465,8 +1466,8 @@ flag. A statements re-run sends the metadata of those securities alone, so it do
 not take every other security for one with no statements (DQ943). It skips
 `dorq_statement_key` (DQ901), which is never auto-resolved: as with
 `fundamentals_version_chain`, the repair is made on the host. It also skips
-`dorq_revision_cohort` (DQ951), a cohort that a subset of securities cannot
-reproduce.
+`dorq_revision_cohort` (DQ951) and `dorq_period_gap_cohort` (DQ952), cohorts that a
+subset of securities cannot reproduce.
 
 A flag an earlier dorq wrote for one of the checks dorq 0.18.0 re-keyed is judged
 by its conditions, not its key alone ([below](#one-condition-one-report-dorq-0180)).
