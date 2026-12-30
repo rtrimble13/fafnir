@@ -15,6 +15,7 @@ import importlib.util
 import json
 import re
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -284,6 +285,28 @@ def test_a_failed_read_is_missing_evidence_not_an_empty_project(reg):
     assert "repos/rtrimble13/norn/issues" in text
 
 
+@pytest.mark.parametrize("transport", ["http", "gh"])
+def test_a_private_repository_is_missing_evidence_not_an_empty_one(
+    transport, monkeypatch
+):
+    """GitHub answers 404 for a private repository read without a token (the host)."""
+    gh = pf.GitHub(transport)
+    monkeypatch.setattr(gh, "_http_json", lambda url: None)
+    monkeypatch.setattr(
+        pf.subprocess,
+        "run",
+        lambda *a, **k: types.SimpleNamespace(
+            returncode=1, stdout="", stderr="gh: Not Found (HTTP 404)"
+        ),
+    )
+    assert pf.open_items(gh, "rtrimble13", ["portable"]) == []
+    # a repository with no release is ordinary, and is not a failed read
+    assert pf.latest_release(gh, "rtrimble13", "portable") == ("", "")
+    text = "\n".join(pf.collection_lines(gh))
+    assert "!! 1 GitHub reads failed" in text
+    assert "repos/rtrimble13/portable/issues" in text and "private" in text
+
+
 # -------------------------------------------------------------------------- hygiene
 
 
@@ -421,5 +444,7 @@ def test_host_mode_reports_units_versions_and_the_operator_queue(
     assert "body: Run the install script" in text
     assert "applied: 0072" in text
     assert "last_facts.txt not found" in text
+    # a roadmap that cannot be read is said so, not shown as one with no actions
+    assert "!! rtrimble13/portable:docs/roadmap.md could not be read" in text
     snap = json.loads((tmp_path / "standto" / "last_disk.json").read_text())
     assert snap["volumes"]["/"]["used"] == 1073741824
