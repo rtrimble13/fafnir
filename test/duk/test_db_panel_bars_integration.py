@@ -307,6 +307,50 @@ def test_close_adj_prev_trade_date_and_sessions_equal_panel_prices(history, star
     assert [k for k in got] == [k for k in want]
 
 
+@pytest.mark.parametrize(
+    "start, end",
+    [
+        ("2024-03-01", "2024-03-31"),  # the actions, the gap, a bar before
+        ("2024-03-02", "2024-12-31"),  # the previous bar over 400 days back
+        ("2023-01-01", "2024-12-31"),  # across a year end: read a year a call
+    ],
+)
+def test_panel_prices_without_the_market_cap_is_the_same_read(history, start, end):
+    """``market_cap=False`` runs fn_bars_panel in place of fn_total_return_panel: a
+    return that differed in the last bit would move every estimate built on it, so the
+    columns are compared exactly, order and NULLs included."""
+    whole, _ = ds_db.panel_prices(dsn=DSN, start_date=start, end_date=end)
+    table, lineage = ds_db.panel_prices(
+        dsn=DSN, start_date=start, end_date=end, market_cap=False
+    )
+    assert table.num_rows > 0
+    assert table.column_names == [
+        "security_id",
+        "trade_date",
+        "close_raw",
+        "close_adj",
+        "price_factor",
+        "volume",
+        "total_return",
+        "prev_trade_date",
+        "sessions_spanned",
+    ]
+    assert table.equals(whole.select(table.column_names))
+    assert whole["total_return"].null_count > 0  # first bars are among those compared
+    # The block says which read this was, and names no table it did not read.
+    assert lineage["read"] == "panel_prices"
+    assert lineage["args"]["market_cap"] is False
+    assert [s["relation"] for s in lineage["sources"]] == [
+        "core.daily_price",
+        "core.adjustment_factor",
+        "core.corporate_action",
+    ]
+    assert not any(
+        "market_cap" in r or "total_return" in r for r in lineage["relations"]
+    )
+    _valid_lineage(lineage)
+
+
 def test_the_branches_of_the_previous_bar_rule(history):
     actions, gap, early, stale, fund = history
     got = _bars(start_date="2024-01-02", end_date="2024-12-31")

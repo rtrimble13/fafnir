@@ -5,7 +5,8 @@
 - Implemented by: migration 0053 and `duk.datasource.panels` (`duk panel`), fafnir
   3.18.0; milestone M3 of the
   [factor platform roadmap](../plans/factor-platform-roadmap.md). See the
-  [amendment](#amendment-2026-12-03-what-m3-built).
+  [amendment](#amendment-2026-12-03-what-m3-built), and the
+  [amendment of 2026-12-30](#amendment-2026-12-30-panel_prices-without-the-market-cap).
 - Related: [ADR 0009](0009-mart-is-the-read-seam.md) (`mart` is the read seam),
   [ADR 0018](0018-bitemporal-fundamentals.md) (knowledge dates),
   [ADR 0021](0021-http-api-and-api-keys.md) (the HTTP API and its limits),
@@ -182,3 +183,26 @@ roadmap left one open, and the places it departs from them.
     which the read calls for the market cap. One session takes 0.9 seconds. The host
     measurement is `scripts/time_panel_reads.py`, before M4 depends on it.
 
+## Amendment (2026-12-30): `panel_prices` without the market cap
+
+`panel_prices(..., market_cap=False)` (fafnir 3.92.0,
+[norn#110](https://github.com/rtrimble13/norn/issues/110)) leaves out `currency`,
+`shares_outstanding`, `share_factor`, `market_cap`, `mcap_fiscal_date`,
+`mcap_known_from` and `volume_factor`. The default is unchanged.
+
+- **Why.** norn's realized estimates read every security's returns over up to 27
+  years and use no market cap. On the host, the statement that is almost certainly this
+  read (its text was hidden; its call counts match) took 351 ms for a batch of 50
+  securities and one year, and one month of origins took 26 minutes.
+- **How.** It reads `mart.fn_bars_panel` (ADR 0041), whose previous bar is
+  `mart.fn_total_return_panel`'s by the same query, and computes the return from that
+  function's two exact NUMERIC adjusted closes, by the same expression. Every value it
+  keeps is therefore the same float64, bit for bit; a test compares them exactly.
+  No migration.
+- **The lineage block** is still `panel_prices`', with `market_cap: false` among its
+  arguments, `mart.fn_bars_panel` among its relations, and no statement table.
+- **Measured** on a synthetic warehouse (1,500 securities, 3.8M bars from 2015 to 2024,
+  43k factor rows, 174k balance sheet versions; 4 cores, local, warm cache), 50
+  securities: one year in 0.12 s against 0.34 s; ten years in 1.07 s against 3.12 s.
+  By `EXPLAIN (ANALYZE, BUFFERS)`, `mart.fn_daily_market_cap` is 191 ms of the 275 ms
+  a year's call takes inside the database.
