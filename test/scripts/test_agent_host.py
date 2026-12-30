@@ -913,6 +913,11 @@ def test_regime_evaluate_reads_the_files_research_runs_and_never_overwrites(
     for bad in ("../x", "a/b"):
         assert show(host, capsys, *argv, "--out", bad)[0] == ah.EXIT_REFUSED
     assert show(host, capsys, *argv, "--out", "r", "--level", "1")[0] == ah.EXIT_REFUSED
+    assert "--confirm-months" not in run
+    two = [*argv, "--out", "r", "--level", "0.8", "--confirm-months"]
+    code, out = show(host, capsys, *two, "2")
+    assert code == 0 and "--level 0.8 --confirm-months 2" in out["run"]
+    assert show(host, capsys, *two, "0")[0] == ah.EXIT_REFUSED
     evals.mkdir()
     (evals / "review1.md").write_text("x")
     code, out = show(host, capsys, *argv, "--out", "review1")

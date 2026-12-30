@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/rtrimble13/fafnir/blob/main/doc/schemas/regime-manifest.schema.json",
-  "title": "fu regime run artifact manifest, contract version 1",
-  "description": "manifest.json of a regime run artifact that fu writes (fu ADR 0012, decision 19) and `fafnir regime load` reads (fafnir ADR 0036, decision 1). This file in rtrimble13/fafnir is the authoritative copy; fu vendors it byte for byte, and each repository tests a fixture manifest against it. A change to it is a new contract_version, made in both repositories together. A run classifies the present: it carries the filtered state probabilities of one month, the reference month, as known at the as-of date with parameters estimated on the expanding window ending there. It carries no smoothed probability, no in-sample path and no forward-projected probability (EI-R15).",
+  "title": "fu regime run artifact manifest, contract versions 1 and 2",
+  "description": "manifest.json of a regime run artifact that fu writes (fu ADR 0012, decision 19) and `fafnir regime load` reads (fafnir ADR 0036, decision 1). This file in rtrimble13/fafnir is the authoritative copy; fu vendors it byte for byte, and each repository tests a fixture manifest against it. A change to it is a new contract_version, made in both repositories together. Version 2 adds the model document's optional outliers; a manifest is version 2 exactly when its document has it, so every version 1 artifact and hash stands. A run classifies the present: it carries the filtered state probabilities of one month, the reference month, as known at the as-of date with parameters estimated on the expanding window ending there. It carries no smoothed probability, no in-sample path and no forward-projected probability (EI-R15).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -12,7 +12,7 @@
   ],
   "properties": {
     "contract_version": {
-      "const": 1,
+      "enum": [1, 2],
       "description": "The version of this contract: the file layout and this schema."
     },
     "kind": {
@@ -189,6 +189,12 @@
   },
   "allOf": [
     {
+      "$comment": "Contract version 2 is a document with outliers, and only that.",
+      "if": { "properties": { "contract_version": { "const": 2 } } },
+      "then": { "properties": { "model": { "properties": { "document": { "required": ["outliers"] } } } } },
+      "else": { "properties": { "model": { "properties": { "document": { "properties": { "outliers": false } } } } } }
+    },
+    {
       "$comment": "A converged run has exactly its two files; a refused run has none.",
       "if": { "properties": { "convergence": { "properties": { "status": { "const": "converged" } } } } },
       "then": {
@@ -249,6 +255,16 @@
             "ar_order": { "const": 0, "description": "No autoregressive term in contract version 1." },
             "initial": { "const": "ergodic" },
             "identification": { "const": "contraction_lower_mean" }
+          }
+        },
+        "outliers": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rule", "max_robust_sd"],
+          "description": "Contract version 2. Absent: the input is estimated on as read. Present: before estimation each value of the window is limited to the window's median plus or minus max_robust_sd robust standard deviations (1.4826 times the median absolute deviation from the median), both taken over the same window; no value is dropped. The manifest's input record and digest describe the values as read, before the limit.",
+          "properties": {
+            "rule": { "const": "limit_to_median_mad" },
+            "max_robust_sd": { "$ref": "#/$defs/positive" }
           }
         },
         "window": {

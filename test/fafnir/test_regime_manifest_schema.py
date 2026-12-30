@@ -113,6 +113,24 @@ def test_a_research_run_may_read_values_dated_by_rule(validator, manifest):
         assert list(validator.iter_errors(research)), run_type
 
 
+def test_version_2_is_a_document_with_an_outlier_limit_and_only_that(
+    validator, manifest
+):
+    limit = {"rule": "limit_to_median_mad", "max_robust_sd": 4}
+    two = copy.deepcopy(manifest)
+    two["contract_version"] = 2
+    two["model"]["document"]["outliers"] = limit
+    assert not [e.message for e in validator.iter_errors(two)]
+    assert _sha(two["model"]["document"]) != EXAMPLE_HASH
+    # The limit under version 1, or version 2 without it, is neither.
+    one = copy.deepcopy(two)
+    one["contract_version"] = 1
+    assert list(validator.iter_errors(one))
+    for bad in ({**limit, "max_robust_sd": 0}, {**limit, "rule": "drop"}, {}):
+        two["model"]["document"]["outliers"] = bad
+        assert list(validator.iter_errors(two)), bad
+
+
 def _output(m: dict, dataset: str) -> dict:
     return next(o for o in m["outputs"] if o["dataset"] == dataset)
 

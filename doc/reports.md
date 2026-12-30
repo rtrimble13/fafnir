@@ -33,7 +33,7 @@ request. A project that pauses or finishes changes its `state`.
 
 **The host reads GitHub without a token.** So it cannot see a private repository:
 `portable`, private since 2026-12-30, and `tb-drafts`. Stand-to lists each one under
-COLLECTION as a read that failed (from 3.90.2; before that, it looked like a repository
+COLLECTION as a read that failed (from 3.91.1; before that, it looked like a repository
 with nothing open), so read their items in the project update. The other repositories
 are public, and
 Stand-to reads issues, releases and roadmaps over plain HTTPS, about twenty

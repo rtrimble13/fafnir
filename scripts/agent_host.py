@@ -602,6 +602,10 @@ def plan_regime(args: argparse.Namespace, cfg: dict) -> Plan:
             if not 0 < args.level < 1:
                 raise Refused("--level lies strictly between 0 and 1")
             a += ["--level", repr(args.level)]
+        if args.confirm_months is not None:
+            if args.confirm_months < 1:
+                raise Refused("--confirm-months is at least 1")
+            a += ["--confirm-months", str(args.confirm_months)]
         a += ["--dsn", secret, "--out", str(out), "--report", str(report)]
         if args.dry_run:
             a += ["--dry-run"]
@@ -832,6 +836,12 @@ def _regime_verbs(sub: argparse._SubParsersAction) -> None:
     s.add_argument("--out", required=True, help="a label for the evaluation")
     s.add_argument("--nber", choices=NBER)
     s.add_argument("--level", type=float)
+    s.add_argument(
+        "--confirm-months",
+        type=int,
+        metavar="N",
+        help="contraction only from the Nth consecutive month at or above --level",
+    )
     s.add_argument("--dry-run", action="store_true")
     s = rsub.add_parser("publish", help="fu regime publish on a model file")
     s.add_argument("file")

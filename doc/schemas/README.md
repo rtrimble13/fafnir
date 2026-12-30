@@ -14,7 +14,7 @@ repositories, with a new version number in the file.
 | [`factor-manifest.schema.json`](factor-manifest.schema.json) | `manifest.json` of a run artifact: what `fu` computed, from what inputs, into which files | `contract_version` (2; 1 still read) |
 | [`factor-registry.schema.json`](factor-registry.schema.json) | The registry file `fu` exports and `fafnir factor registry sync` loads: factors and model versions | `registry_version` (1) |
 | [`forecast-manifest.schema.json`](forecast-manifest.schema.json) | `manifest.json` of a norn run artifact: what norn computed for one model version (or the realized set), from what inputs, into which files | `contract_version` (1) |
-| [`regime-manifest.schema.json`](regime-manifest.schema.json) | `manifest.json` of a fu regime run artifact: the filtered state probabilities of one month as known at one date, the model document, the input read, the window and the optimizer's record | `contract_version` (1) |
+| [`regime-manifest.schema.json`](regime-manifest.schema.json) | `manifest.json` of a fu regime run artifact: the filtered state probabilities of one month as known at one date, the model document, the input read, the window and the optimizer's record | `contract_version` (2; 1 still read) |
 | [`forecast-registry.schema.json`](forecast-registry.schema.json) | The registry file `norn registry export` writes and `fafnir forecast registry sync` loads: series, aggregates, asset classes and model versions | `registry_version` (1) |
 
 [`examples/`](examples/) holds one small valid file of each. The example manifest
@@ -87,7 +87,7 @@ How the registry file's `config_hash` is computed is in
 [operations.md](../operations.md#the-forecast-model-hash): unlike the factor rule,
 the model's name is in the document.
 
-**The regime contract** (version 1; [ADR 0036](../adr/0036-regime-probabilities-from-fu-artifacts.md),
+**The regime contract** (versions 1 and 2; [ADR 0036](../adr/0036-regime-probabilities-from-fu-artifacts.md),
 fu ADR 0012). A regime run at as-of date `T` classifies the present: its artifact holds
 `probability.parquet`, the filtered probability of each state for one month, the
 *reference month* (the last month the input has as known at `T`), with parameters
@@ -113,6 +113,13 @@ records:
   failed and no files. fu writes no artifact for one (fu ADR 0012, decision 10); the
   loader refuses one if it arrives (ADR 0036, decision 1);
 - the fu version and commit, and the lineage block of every read.
+
+**Version 2** adds one optional part to the model document, `outliers`: before the
+estimation each value of the window is limited to the window's median plus or minus
+`max_robust_sd` robust standard deviations. A manifest is version 2 exactly when its
+document has it, so a model without it writes the version 1 manifest it always did, with
+the same hash. `input` still describes the values as read: the loader repeats the read
+and knows nothing of the limit.
 
 The example manifest is a `daily` run of a model named `us_cycle_v1` on the coincident
 composite; its `config_hash` is its document's, and a test pins it. Its file

@@ -30,7 +30,7 @@ the units run it. Levels: ADR 0010, amendments 2026-12-21 (SKILL.md rule 3).
 | `$H fu regime compute --model-file FILE --as-of D` | a research run (never loaded) | no | yours |
 | `$H fu regime backfill --model-file FILE --from D --to D` (≤ 2 calendar years) | a draft's: research runs; a published version's: runs fafnir loads | no | yours |
 | `$H fu regime backfill-history --model-file FILE --from D --to D` | as backfill, any length | no | **B** |
-| `$H fu regime evaluate --model-file FILE --out LABEL [--nber USREC] [--level X]` | the review report, `research/evaluations/LABEL.md` | no | yours |
+| `$H fu regime evaluate --model-file FILE --out LABEL [--nber USREC] [--level X] [--confirm-months N]` | the review report, `research/evaluations/LABEL.md` | no | yours |
 | `$H fu regime publish FILE --dry-run` / `--yes` | marks the file published | no | the dry run yours; `--yes` the **owner's** decision (fu ADR 0012 §18) |
 
 Write each keyed command's output to a file you can read and `tail` it; never pipe
