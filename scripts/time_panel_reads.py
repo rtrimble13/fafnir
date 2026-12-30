@@ -95,6 +95,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"-- mart.{function}")
                 print("\n".join(r[0] for r in cur.fetchall()))
     _time("panel_prices", panels.panel_prices, dsn=dsn, start_date=start, end_date=end)
+    _time(
+        "panel_prices, market_cap=False",
+        panels.panel_prices,
+        dsn=dsn,
+        start_date=start,
+        end_date=end,
+        market_cap=False,
+    )
     _time("panel_bars", panels.panel_bars, dsn=dsn, start_date=start, end_date=end)
     if not args.skip_statements:
         _time(

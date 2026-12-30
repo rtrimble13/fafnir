@@ -289,10 +289,38 @@ _PRICES_SQL = """
 """
 
 
-def _price_columns():
+#: ``panel_prices`` without the market cap (fafnir ADR 0025, amendment 2026-12-30).
+#: mart.fn_bars_panel finds the previous bar by fn_total_return_panel's query and
+#: returns both adjusted closes as exact NUMERICs, so this is that function's own
+#: expression for the return, on the same operands: the same float8, bit for bit.
+_RETURNS_SQL = """
+    SELECT security_id, trade_date,
+           close_raw::float8, close_adj::float8, price_factor::float8,
+           volume,
+           (close_adj / NULLIF(prev_close_adj, 0) - 1)::float8 AS total_return,
+           prev_trade_date, sessions_spanned, ingestion_run_id, loaded_at
+      FROM mart.fn_bars_panel(%(start)s, %(end)s, %(ids)s::bigint[])
+"""
+
+#: The columns of ``panel_prices`` that ``market_cap=False`` leaves out: the market
+#: cap's own, and the volume factor, which mart.fn_bars_panel does not carry.
+_MARKET_CAP_COLUMNS = frozenset(
+    {
+        "volume_factor",
+        "currency",
+        "shares_outstanding",
+        "share_factor",
+        "market_cap",
+        "mcap_fiscal_date",
+        "mcap_known_from",
+    }
+)
+
+
+def _price_columns(market_cap: bool = True):
     import pyarrow as pa
 
-    return [
+    columns = [
         ("security_id", pa.int64()),
         ("trade_date", pa.date32()),
         ("close_raw", pa.float64()),
@@ -310,6 +338,9 @@ def _price_columns():
         ("mcap_fiscal_date", pa.date32()),
         ("mcap_known_from", pa.date32()),
     ]
+    if market_cap:
+        return columns
+    return [c for c in columns if c[0] not in _MARKET_CAP_COLUMNS]
 
 
 @_served(guard=_guard_prices)
@@ -319,6 +350,7 @@ def panel_prices(
     start_date: str | date,
     end_date: str | date,
     security_ids: Optional[list[int]] = None,
+    market_cap: bool = True,
 ) -> Panel:
     """Per security and bar in the range: prices, total return and market cap.
 
@@ -334,6 +366,13 @@ def panel_prices(
     ``mart.fn_daily_market_cap`` (NULL on a day with no count in force). No
     delisting return: a dead security's last row is its last bar.
 
+    ``market_cap`` False leaves out the market cap's columns (``currency``,
+    ``shares_outstanding``, ``share_factor``, ``market_cap``, ``mcap_fiscal_date``,
+    ``mcap_known_from``) and ``volume_factor``, for a reader that needs only returns:
+    the read then runs ``mart.fn_bars_panel``, which computes no market cap, in about
+    a third of the time. Every column it keeps holds the same value, bit for bit, in
+    the same order, and the lineage block names no statement table, since none is read.
+
     ``security_ids`` None reads every security with a bar in the range. The range
     is read a calendar year a call. The lineage block reports the highest
     ingestion run and latest load among the bars returned, and the state of the
@@ -344,47 +383,46 @@ def panel_prices(
 
     start, end = _range(start_date, end_date, "panel_prices")
     ids = _ids(security_ids)
-    columns = _price_columns() + _lineage_columns()
+    columns = _price_columns(market_cap) + _lineage_columns()
+    sql = _PRICES_SQL if market_cap else _RETURNS_SQL
+    depends = ["core.adjustment_factor", "core.corporate_action"]
+    if market_cap:
+        depends += ["core.balance_sheet", "core.income_statement"]
     with _connect(dsn) as conn:
         table = pa.concat_tables(
             [
-                _read(conn, _PRICES_SQL, {"start": lo, "end": hi, "ids": ids}, columns)
+                _read(conn, sql, {"start": lo, "end": hi, "ids": ids}, columns)
                 for lo, hi in _years(start, end)
             ]
         )
         with conn.cursor() as cur:
-            whole = _input_state(
-                cur,
-                [
-                    "core.adjustment_factor",
-                    "core.balance_sheet",
-                    "core.corporate_action",
-                    "core.income_statement",
-                ],
-            )
+            whole = _input_state(cur, sorted(depends))
     bars = _state_of(table, "core.daily_price")
     table = table.drop_columns(["ingestion_run_id", "loaded_at"])
-    return Panel(
-        table,
-        _lineage(
-            "panel_prices",
-            [
-                "mart.fn_total_return_panel",
-                "mart.v_daily_price_lineage",
-                "mart.v_daily_price_raw",
-                "mart.v_daily_price_adjusted",
-                "mart.fn_daily_market_cap",
-                "ref.trading_calendar",
-                "mart.v_panel_input_state",
-            ],
-            [bars, *whole],
-            {
-                "start_date": start.isoformat(),
-                "end_date": end.isoformat(),
-                "security_ids": ids,
-            },
-        ),
-    )
+    relations = [
+        "mart.fn_total_return_panel",
+        "mart.v_daily_price_lineage",
+        "mart.v_daily_price_raw",
+        "mart.v_daily_price_adjusted",
+        "mart.fn_daily_market_cap",
+        "ref.trading_calendar",
+        "mart.v_panel_input_state",
+    ]
+    args = {
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "security_ids": ids,
+    }
+    if not market_cap:
+        relations = [
+            "mart.fn_bars_panel",
+            "mart.v_daily_price_lineage",
+            "mart.v_daily_price_adjusted",
+            "ref.trading_calendar",
+            "mart.v_panel_input_state",
+        ]
+        args["market_cap"] = False
+    return Panel(table, _lineage("panel_prices", relations, [bars, *whole], args))
 
 
 # ---------------------------------------------------------------------------
