@@ -27,7 +27,7 @@ version no archive has. Production runs a release. Check a release archive,
 unpack it and link it:
 
 ```bash
-version=0.14.0
+version=0.29.0
 base="https://github.com/rtrimble13/dorq/releases/download/v${version}"
 curl -fsSLO "${base}/dorq-${version}-linux-x86_64.tar.gz"
 curl -fsSLO "${base}/SHA256SUMS"
@@ -172,6 +172,7 @@ fafnir dq run --engine dorq --no-shadow   # into the queue (after cutover)
      | `nav_priced` | the rule `stale` uses (`NAV_PRICED_PREDICATE`) |
      | `exchange` | `core.security.exchange_code` |
      | `peer_group` | a fund's family, from DE-25 (#274): see below. Empty for an operating company, and for a fund with no family |
+     | `leverage` | how many times its index a fund moves in a day, from DE-32 (dorq#51): see below. Empty for an operating company, and for a fund whose name states no multiple |
 
      **`peer_group`** is the sponsor's brand a fund's name starts with
      (`fund_family`): "ProShares UltraPro QQQ" is `proshares`, "First Trust Dow
@@ -190,6 +191,19 @@ fafnir dq run --engine dorq --no-shadow   # into the queue (after cutover)
      2026-11-19, 13 ProShares ETFs split with no split row on file, and dorq,
      without it, reported 12 bad prints and one DQ203.
 
+     **`leverage`** is the multiple a fund's name states (`fund_leverage`):
+     "Direxion Daily Semiconductor Bull 3X Shares" is 3, "ProShares UltraShort QQQ"
+     -2, "ProShares Short VIX Short-Term Futures ETF" -0.5. No vendor field holds it
+     either. It is read from a number with its x, from ProShares' own words (Ultra,
+     UltraPro, Short, UltraShort, UltraPro Short) and from "Double Long" and "Double
+     Short"; about 1,200 of the warehouse's 14,500 funds have one. An inverse fund
+     whose name gives no number has none, nor has a multiple above 5, which is a
+     vendor's lost decimal point ("15X"). The name is today's, so a fund that changed
+     its multiple carries the new one over its whole history. dorq 0.29.0 and later
+     read it: a fund at 3 starts from a beta of 3 to the market, and the volatility
+     expected of it is three times an unleveraged fund's, so its ordinary day is not
+     read as a large move. An older dorq passes over the column.
+
      **`tick_size` is not passed.** fafnir holds no tick for a security, and dorq's
      own, from the date and price (the $0.01 grid above $1, $0.0001 below), is the
      one a column would repeat;
@@ -201,7 +215,6 @@ fafnir dq run --engine dorq --no-shadow   # into the queue (after cutover)
      and reports the market's own extreme days as DQ602 (info, so not written by
      the bars run). The ticker resolves as the loaders resolve one. With no
      security holding it the run warns and goes without; empty sends none.
-     `leverage` waits for dorq DE-32 (dorq#51), which reads it.
 
    dorq expects raw bars with the actions beside them. That is what lets it tell a
    split that is right from one that is misdated, inverted, missing from the bars
@@ -1041,35 +1054,42 @@ dorq-eval --labels labels.jsonl --results night.jsonl   # a statements night, as
 
 ## Calibrate
 
-dorq fits its priors to the labels. It scores the moves it fits on exactly as
-`dorq check` would (dorq's doc/calibration.md), so give it the context `dq run`
-gives `dorq check`: the venue calendar, the corporate actions and the security
-metadata and the market. Without `--actions`, the splits on file cannot explain the jumps they
-cause, and the price model would be fitted on different evidence from what
-production judges with. The second step below writes the four files with
-`dq run`'s own code, so they match what the nightly sends:
+dorq fits its priors to the labels, and from 0.29.0 (DE-32) each class of series'
+volatility and jumps, and each profile's priors, where they do better on the series
+it holds out. It scores the moves it fits on exactly as `dorq check` would (dorq's
+doc/calibration.md), so it needs the context `dq run` gives `dorq check`: the venue
+calendar, the corporate actions, the security metadata and the market. Without
+`--actions`, the splits on file cannot explain the jumps they cause, and the price
+model would be fitted on different evidence from what production judges with.
+`fafnir dq export-calibration` writes all of it with `dq run`'s own code, and prints
+the `dorq calibrate` command that reads it. It writes nothing to the warehouse:
 
 ```bash
-psql -c "\copy (SELECT security_id, trade_date, open, high, low, close, volume
-               FROM core.daily_price ORDER BY security_id, trade_date)
-         TO 'bars.csv' CSV HEADER"
-/opt/fafnir/.venv/bin/python - <<'EOF'   # calendar.csv, actions.csv, meta.csv, market.csv
-from pathlib import Path
-from fafnir.config import FafnirConfig
-from fafnir.db.connection import Database
-from fafnir.dq.dorq import export_context
-
-with Database(FafnirConfig().dsn) as db:
-    export_context(db, Path.cwd(), "NASDAQ")
-EOF
-dorq calibrate bars.csv --labels labels.jsonl --restore before.csv \
-     --config /etc/fafnir/dorq.toml \
-     --calendar-file calendar.csv --calendar-exchange NASDAQ \
-     --actions actions.csv --meta meta.csv --market market.csv \
-     --holdout 0.3 --out /etc/fafnir/dorq-calibration.toml
-# then, in /etc/fafnir/dorq.toml:
+fafnir dq export-calibration --out-dir /var/lib/fafnir/dorq-fit
+# then the command it prints:
+#   /opt/dorq/bin/dorq calibrate .../bars.csv --labels ... --holdout 0.3 \
+#       --out /var/lib/fafnir/dorq-fit/dorq-calibration.toml
+# and, once its held-out figures are better, not worse:
+sudo install -m 644 /var/lib/fafnir/dorq-fit/dorq-calibration.toml /etc/fafnir/
+# in /etc/fafnir/dorq.toml:
 #   include = ["/opt/dorq/share/dorq/priors/fafnir.toml", "dorq-calibration.toml"]
 ```
+
+**The bars** are the whole history of every security with a label the fit reads, and
+of every other only the nightly's window (`[dq] dorq_lookback_sessions`). `dorq
+calibrate` holds every bar it is given in memory, where `dorq check` streams them,
+and the whole of `core.daily_price` does not fit the host. An unlabelled security
+teaches the priors nothing; it teaches its class's volatility, and the window is what
+the nightly judges by.
+
+**The labels** are those on one security's bars that are marked `verified: true`. dorq
+0.16.0 and later leave the others out of a fit (`[calibration] unverified`,
+`"exclude"` by default; dorq's DE-02), and that means a label with no `verified` as
+well as one marked `false`: a flag closed `--by-rule` is a rule's decision, not a
+check (DE-15), and a repair's own label says nothing either way. So a repair teaches
+the fit once it is also stated and verified, as the audit does (`fafnir dq label add
+--verified`). The command says how many labels it left out. A left-out label's repair
+is not put back (`--restore`): it would be a fault that no label says is one.
 
 Do not pass `--clean-unlabelled`. It counts every scored move that no label
 matches as a market fact, and dorq's doc keeps it for data where every fault is
@@ -1077,19 +1097,6 @@ labelled, as with dorq-synth. The warehouse's labels are not that complete.
 
 The `--holdout` figures are the ones to quote in the go/no-go. The fit changes
 `detail.dorq.config_hash`, so every flag records which calibration wrote it.
-
-**Unverified labels.** A label from a flag closed `--by-rule` (the bulk acceptances,
-SF1 as published) is marked `verified: false`. It is a rule's decision, not a check
-on EDGAR, and must not teach a fit as much as one (DE-15). dorq 0.16.0 and later
-leave such labels out of a calibration (`[calibration] unverified`, `"exclude"` by
-default; dorq's DE-02). With an older dorq, export without them:
-
-```bash
-fafnir dq export-labels --out labels.jsonl --drop-unverified
-```
-
-`--drop-unverified` keeps the labels that say neither (a vendor's correction,
-say), where `--verified-only` keeps only those marked `true`.
 
 ## Working dorq flags
 

@@ -124,6 +124,48 @@ def test_settings_default_to_an_isolated_run(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "name, leverage",
+    [
+        ("Direxion Daily Semiconductor Bull 3X Shares", 3),
+        ("Direxion Daily S&P 500 Bear 1X Shares", -1),
+        ("GraniteShares 1.25x Long Tsla Daily ETF", 1.25),
+        ("MAX S&P 500 4X Leveraged ETN", 4),
+        ("UBS ETRACS M Reset 2xLvg S&P 500 TR ETN", 2),
+        ("T-REX 2X Inverse Tesla Daily Target ETF", -2),
+        ("-1x Short VIX Futures ETF", -1),
+        ("Volatility Shares Trust - 2x XRP ETF", 2),
+        ("MicroSectors FANG+ Index 3 Leveraged ETNs", 3),
+        ("MicroSectors FANG+ Index -3 Inverse Leveraged ETN", -3),
+        ("Rydex Government Long Bd 1.2x Strat H", 1.2),
+        ("DB Gold Double Long ETN", 2),
+        ("DB Gold Double Short ETN", -2),
+        ("ProShares UltraPro QQQ", 3),
+        ("ProShares UltraPro Short QQQ", -3),
+        ("ProShares UltraShort Bloomberg Crude Oil", -2),
+        ("ProShares Ultra FTSE Europe", 2),
+        ("ProShares - Short S&P500", -1),
+        ("ProShares Trust II - ProShares Ultra Gold", 2),
+        ("ProShares Ultra VIX Short-Term Futures ETF", 1.5),
+        ("ProShares Short VIX Short-Term Futures ETF", -0.5),
+        # A name that states no multiple, or whose words are about something else.
+        ("ProShares Short Term USD Emerging Markets Bond ETF", None),
+        ("ProShares VIX Mid-Term Futures ETF", None),
+        ("JPMorgan Ultra-Short Income ETF", None),
+        ("Vanguard Short-Term Bond ETF", None),
+        ("DB Gold Short ETN", None),
+        ("GraniteShares YieldBOOST AMD ETF", None),
+        ("Direxion Daily Regional Banks Bull 15X Shares", None),
+        ("SPDR S&P 500 ETF Trust", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_a_funds_leverage_is_the_multiple_its_name_states(name, leverage):
+    """DE-32: dorq reads it as the fund's beta to the market and its volatility."""
+    assert dorq.fund_leverage(name) == leverage
+
+
+@pytest.mark.parametrize(
     "name, family",
     [
         ("ProShares UltraPro QQQ", "proshares"),
@@ -485,9 +527,9 @@ def test_export_writes_calendar_actions_and_nav_metadata(db, fake_dorq):
         int(b.split(",")[0]) for b in bars[1:]
     )
     meta = (here / "meta.csv").read_text().splitlines()
-    assert meta[0] == "security_id,asset_type,nav_priced,exchange,peer_group"
-    assert f"{eq},equity,false,NASDAQ," in meta
-    assert f"{fund},equity,true,NASDAQ," in meta
+    assert meta[0] == "security_id,asset_type,nav_priced,exchange,peer_group,leverage"
+    assert f"{eq},equity,false,NASDAQ,," in meta
+    assert f"{fund},equity,true,NASDAQ,," in meta
     # No security holds SPY here: the run goes without a market.
     assert "--market" not in args
     actions = (here / "actions.csv").read_text().splitlines()
@@ -510,26 +552,32 @@ def _fund(db, symbol, name, asset_type="etf"):
 def test_export_passes_a_funds_family_as_its_peer_group(db, fake_dorq):
     """DE-25 (#274): on 2026-11-19 13 ProShares ETFs split with no split row, and
     dorq judged each alone. Their family is ``peer_group``, counted over the whole
-    security master, so a backfill pass of one names it too."""
+    security master, so a backfill pass of one names it too. Its ``leverage`` is the
+    multiple its name states; an operating company's name states none."""
     days = _sessions(db)
     family = [_fund(db, f"DQPS{i}", f"ProShares Ultra Thing {i}") for i in range(3)]
     lone = _fund(db, "DQRH", "Roundhill Something ETF")
     eq = _mk(db, "DQPSEQ")
+    db.execute(
+        "UPDATE core.security SET company_name = 'Bull 3X Holdings Inc'"
+        " WHERE security_id = %s",
+        (eq,),
+    )
     for i, sid in enumerate([*family, lone, eq]):
         _walk(db, sid, days[:30], seed=i + 1)
     settings = dorq.DorqSettings(path=str(fake_dorq))
     dorq.run_dorq(db, settings, "NASDAQ", dorq.Window(as_of=days[29]))
     meta = (fake_dorq.parent / "meta.csv").read_text().splitlines()
     for sid in family:
-        assert f"{sid},etf,false,NASDAQ,proshares" in meta
-    assert f"{lone},etf,false,NASDAQ," in meta
-    assert f"{eq},equity,false,NASDAQ," in meta
+        assert f"{sid},etf,false,NASDAQ,proshares,2" in meta
+    assert f"{lone},etf,false,NASDAQ,," in meta
+    assert f"{eq},equity,false,NASDAQ,," in meta
 
     dorq.run_dorq(
         db, settings, "NASDAQ", dorq.Window(as_of=days[29]), security_ids=[family[0]]
     )
     meta = (fake_dorq.parent / "meta.csv").read_text().splitlines()
-    assert meta[1:] == [f"{family[0]},etf,false,NASDAQ,proshares"]
+    assert meta[1:] == [f"{family[0]},etf,false,NASDAQ,proshares,2"]
 
 
 @pytest.mark.integration
