@@ -39,7 +39,7 @@ from fafnir.factor.artifact import sha256_file
 from fafnir.factor.registry import canonical_json
 
 #: The regime manifest contract versions this fafnir loads.
-CONTRACT_VERSIONS = (1,)
+CONTRACT_VERSIONS = (1, 2)
 #: The model's states, in the order the contract fixes (fu ADR 0012, decision 5).
 STATES = ("contraction", "expansion")
 #: The estimated parameters, in the order parameter.parquet holds them.
