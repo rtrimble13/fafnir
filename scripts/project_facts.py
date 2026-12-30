@@ -53,6 +53,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REGISTRY = REPO_ROOT / "doc" / "plans" / "projects.toml"
 API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
+# The lists every repository answers, empty or not. A 404 on one of them means the
+# repository itself cannot be seen.
+REPO_LIST = re.compile(r"^repos/[^/]+/[^/]+/(issues|pulls|labels)(\?|$)")
 OPERATOR_LABEL = "owner:operator"
 NO_PROJECT_LABEL = "project:none"
 PROJECT_LABEL_PREFIX = "project:"
@@ -176,7 +179,8 @@ class GitHub:
 
         An error is recorded in `errors` and reported in the COLLECTION section, so a
         repository that could not be read shows as missing evidence, never as a
-        repository with nothing open.
+        repository with nothing open. So is a 404 on one of a repository's lists: that
+        is how GitHub answers for a private repository without a token (the host).
         """
         self.calls += 1
         if self.transport == "gh":
@@ -189,6 +193,7 @@ class GitHub:
             if proc.returncode == 0:
                 return json.loads(proc.stdout or "null")
             if "HTTP 404" in proc.stderr:
+                self._not_found(path)
                 return None
             if re.search(
                 r"gh auth login|not logged in|authentication", proc.stderr, re.I
@@ -201,10 +206,24 @@ class GitHub:
                 )
                 return None
         try:
-            return self._http_json(f"{API}/{path}")
+            data = self._http_json(f"{API}/{path}")
         except (urllib.error.URLError, OSError, ValueError) as exc:
             self.errors.append(f"{path}: {exc}")
             return None
+        if data is None:
+            self._not_found(path)
+        return data
+
+    def _not_found(self, path: str) -> None:
+        """Record a 404 on a list every repository has: the repository is unreadable.
+
+        A missing release or file is an ordinary 404 and is not recorded.
+        """
+        if REPO_LIST.match(path):
+            self.errors.append(
+                f"{path}: HTTP 404, so the repository is private to this reader "
+                "or does not exist"
+            )
 
     def raw(self, owner: str, repo: str, path: str, ref: str = "main") -> str | None:
         """A file's text from a branch; None when it does not exist."""
@@ -926,7 +945,10 @@ def collect_host(
         text = gh.raw(owner, repo, path) or ""
         actions = md_section(text, "Operator actions")
         out.append(section(f"ROADMAP OPERATOR ACTIONS: {proj.key}"))
-        out.append(actions or "(no Operator actions section)")
+        if not text:
+            out.append(f"!! {proj.roadmap} could not be read")
+        else:
+            out.append(actions or "(no Operator actions section)")
 
     out.extend(collection_lines(gh))
     return "\n".join(out) + "\n"

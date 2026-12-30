@@ -32,10 +32,10 @@ piece of work enters the reports when its project is added there, in a pull
 request. A project that pauses or finishes changes its `state`.
 
 **The host reads GitHub without a token.** So it cannot see a private repository:
-`portable`, private since 2026-12-30, and `tb-drafts`. Stand-to does not say so yet. A
-private repository looks like one with nothing open
-([portable#142](https://github.com/rtrimble13/portable/issues/142)), so read
-portable's items in the project update. The other repositories are public, and
+`portable`, private since 2026-12-30, and `tb-drafts`. Stand-to lists each one under
+COLLECTION as a read that failed (from 3.90.2; before that, it looked like a repository
+with nothing open), so read their items in the project update. The other repositories
+are public, and
 Stand-to reads issues, releases and roadmaps over plain HTTPS, about twenty
 requests a run against the sixty an hour GitHub allows without one. The host gets no
 GitHub credential: the agent's access stays what [agent.md](agent.md) describes.
