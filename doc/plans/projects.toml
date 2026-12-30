@@ -133,6 +133,18 @@ title = '^\[?BLOG-\d+'
 # Everything in these two repositories is the blog's.
 default_for_repos = ["tb-drafts", "TurningBull"]
 
+[[project]]
+key = "proving"
+name = "Operation Proving Ground"
+state = "active"
+roadmap = "rtrimble13/fafnir:doc/plans/operation-proving-ground-roadmap.md"
+repo_roadmaps = []
+repos = ["portable", "alpha-tango", "beans", "ouch", "fafnir"]
+[project.infer]
+milestone = '^PG-'
+labels = []
+title = '^\[?PG-\d+'
+
 # The repositories, and how Stand-to reads the version deployed on the host.
 # `host_version` is the command the agent runs; the first X.Y.Z in its output is
 # the version. Repositories without one are not deployed to the host.
@@ -177,6 +189,9 @@ name = "fit"
 
 [[repo]]
 name = "beans"
+
+[[repo]]
+name = "ouch"
 
 [[repo]]
 name = "tb-drafts"

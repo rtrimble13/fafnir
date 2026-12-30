@@ -144,6 +144,11 @@ read through the `duk` CLI.
   - [TurningBull blog: roadmap](plans/turningbull-blog-roadmap.md) — a monthly article
     drafted by agents on these projects' evidence and edited by the owner; milestones
     BLOG-1 to BLOG-5 and a review in April 2027
+  - [Operation Proving Ground: roadmap](plans/operation-proving-ground-roadmap.md) — the
+    alpha-tango SOPs run end to end on five invented households and the owner's own
+    plan, with four model portfolios as benchmarks; milestones PG-0 to PG-7, privacy
+    rules and the test each skill must pass (**approved 2026-12-30**; PG-0 and PG-1 are
+    open)
 - Architecture Decision Records:
   - [ADR 0001 — Raw prices + adjustment factors](adr/0001-raw-prices-plus-adjustment-factors.md)
   - [ADR 0002 — Surrogate security_id & bitemporal readiness](adr/0002-surrogate-security-id-and-bitemporal-readiness.md)
