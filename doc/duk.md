@@ -101,6 +101,7 @@ listing, say) prints the candidates on stderr and exits 1. Pass the ticker inste
 | `sid:` (a warehouse `security_id`) | ✅ | ✖ the warehouse's own key | ✖ |
 | `yc` | ✅ the stored curve (FRED); ⤳ FMP's until the warehouse holds one | ✅ | ✖ no treasury data |
 | `tips` (inflation-protected Treasuries) | ✅ | ✖ the warehouse only | ✖ the warehouse only |
+| `fund` (funds' published splits) | ✅ | ✖ the warehouse only | ✖ the warehouse only |
 | `rc`, `ti` | source-agnostic | source-agnostic | source-agnostic |
 
 `-S fred`, `-S bls` and `-S bea` serve `macro` and nothing else: any other command
@@ -181,6 +182,7 @@ with no database connection at all through the host's HTTP API
 | `factor NOUN` | factor data: `models`, `exposures`, `returns`, `specific`, `covariance`, `indices`, `runs`, `diagnostics`, each with a provenance block; [below](#factor--the-factor-api) | ✅ `mart.v_factor_*` and the factor store | ✖ db only |
 | `macro NOUN` | economic indicators: `series`, `panel`, `obs`, `vintages`, `calendar`, each with a lineage block; [below](#macro--economic-indicators) | ✅ `mart.fn_indicator_*` / `mart.v_indicator_*` | ✖ (`-S fred\|bls\|bea`: live through dismal) |
 | `tips NOUN` | inflation-protected Treasuries: `list` (terms), `index` (reference CPI and index ratios), `prices` (with real yields); [below](#tips--inflation-protected-treasuries) | ✅ `mart.v_tips_*` | ✖ db only |
+| `fund mix SYMBOL…` | what a fund is made of by asset class, region, country and sector, from its own published figures; [below](#fund--what-a-fund-is-made-of) | ✅ `mart.v_fund_mix` | ✖ db only |
 | `rc` | return calculations from an input file | source-agnostic | source-agnostic |
 | `ti` | technical indicators (sma/ema/rsi/macd) from a file | source-agnostic | source-agnostic |
 
@@ -1671,6 +1673,33 @@ auction, a reference CPI from its publication, an estimate from the day it was m
 `--csv` carries the same digits. `-o FILE` writes CSV with `FILE.lineage.json` beside it,
 or JSON with `--json`. The reads are `duk.datasource.db.tips_securities`, `tips_index` and
 `tips_prices`, over a DSN or the [HTTP API](#without-a-tunnel-the-http-api).
+
+## `fund` — what a fund is made of
+
+A fund's published splits, which the operator loads by hand
+([ADR 0047](adr/0047-funds-loaded-by-hand.md)). The warehouse only.
+
+```bash
+duk fund mix ZZGRX
+duk fund mix ZZGRX ZZBDX --dimension sector --json
+duk fund mix ZZGRX --as-of 2026-06-30                     # as published by that day
+```
+
+A row is a label of one `dimension` (`asset_class`, `region`, `country`, `sector`):
+`security_id`, `symbol`, `as_of_date`, `published_on`, `source`, `label`, `label_given`
+(as the source writes it) and `weight`, a **fraction** of net assets. A table shows
+percent. Only the newest split of each dimension is read, so their dates may differ.
+
+- **Shares may add up to less than 1.** The rest is not known. Nothing is scaled.
+- **A sector** has the security master's name (`Financial Services`, not `Financials`), so
+  it groups with stocks' sectors. A few companies are classed differently by the fund.
+- **`--as-of`** leaves out a split published later, or dated later where no publication
+  date was given.
+- A fund with no splits is named in the lineage block's `without_mix`. A symbol fafnir
+  does not know is an error.
+
+The read is `duk.datasource.db.fund_mix`, over a DSN or the
+[HTTP API](#without-a-tunnel-the-http-api). A fund's prices need nothing special: `duk ph`.
 
 ## Reading dead issuers
 

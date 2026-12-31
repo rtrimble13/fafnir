@@ -64,6 +64,8 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `core.fund_identity` | `(security_id, valid_from)`; which SEC fund (`fund_key`) a security is, dated |
 | `core.fund_report`, `core.fund_holding` | `accession_no`; `(accession_no, line_no)`. A fund's report and its positions as filed, point in time by `accepted_at`; an amendment is another report. Group by `issuer_key` for issuer exposure |
 | `core.issuer_identifier` | `(scheme, identifier)`; the CIK an LEI or a CUSIP's first six characters belongs to |
+| `ref.manual_fund` | `security_id`; mutual funds whose prices the operator loads from files (`fafnir fund prices`), as `source = 'operator'` bars. `feed_frozen_on` follows the last NAV, so they are never stale (0079, ADR 0047) |
+| `core.fund_mix`, `core.fund_mix_weight` | `fund_mix_id`; `(fund_mix_id, label)`. A fund's published split by `asset_class`, `region`, `country` or `sector`, a fraction of net assets; the highest `fund_mix_id` of a fund, dimension and date is current |
 | `ref.industry_map_version`, `ref.industry_map` | `map_version`; `(map_version, scheme, code)`. SIC to Fama-French 49 and model industries; a version never changes |
 | `factor.run` | `run_id`; one row per run of `fu` loaded (M6), never deleted. `status` `promoted`, or `superseded` once a later run recomputed every session it held; `manifest` and `inputs` are the run's lineage |
 | `factor.current_run` | `(model_id, trade_date)`, NULLs equal: the run current for a model's session; `model_id` NULL is the descriptor set |
@@ -125,6 +127,7 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_security_dq_open` | open flags: counts, keys, dates — **never `detail`** | live |
 | `mart.v_treasury_rate`, `mart.v_treasury_rate_vintage` | Treasury rates from FRED, percent per annum: the latest vintage of each observation, and every vintage (0050, ADR 0027) | live |
 | `mart.v_tips_security`, `mart.v_tips_auction`, `mart.v_tips_reference_cpi`, `mart.v_tips_price`, `mart.v_tips_price_estimate` | the TIPS tables, for `duk tips` (0078). Take the latest `known_on` of an estimate, and never call one a quote | live |
+| `mart.v_fund_mix` | funds' splits with their shares, for `duk fund mix` (0079). Filter on `is_current` | live |
 | `mart.fn_treasury_rate_as_of(as_of)` | the curve as known on a date: nothing published after it | live — **the backtest read** |
 | `mart.fn_risk_free(start, end)` | per NYSE session, the 3-month bill rate published before it and the session's return; `rate_carried` marks an old rate, NULL means none was published | live |
 | `mart.v_treasury_rate_state` | per series, what it holds and the load behind it | live |

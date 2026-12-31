@@ -6121,6 +6121,11 @@ from duk.tips_cli import tips as _tips_group  # noqa: E402
 
 main.add_command(_tips_group)
 
+# `duk fund`: a fund's splits (fafnir ADR 0047), likewise.
+from duk.fund_cli import fund as _fund_group  # noqa: E402
+
+main.add_command(_fund_group)
+
 
 if __name__ == "__main__":
     main(obj={})

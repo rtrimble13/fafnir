@@ -14155,6 +14155,398 @@ def holdings_show(ctx, symbol, report_date, known_by, by_issuer, top, as_json):
     )
 
 
+# ---------------------------------------------------------------------------
+# fafnir fund: funds the operator loads by hand (ADR 0047)
+# ---------------------------------------------------------------------------
+_fund_file = click.argument("file", type=click.File("rb"), metavar="FILE")
+_fund_of_file = click.option(
+    "--fund",
+    metavar="SYMBOL",
+    help="The fund the file is for, when it has no fund column.",
+)
+
+
+def _file_name(file) -> Optional[str]:
+    """The name of an opened file, without its folder; None for standard input."""
+    name = getattr(file, "name", None)
+    return Path(name).name if isinstance(name, str) and name != "<stdin>" else None
+
+
+def _plus_more(items, limit=8) -> str:
+    items = [str(i) for i in items]
+    more = len(items) - limit
+    return ", ".join(items[:limit]) + (f" and {more} more" if more > 0 else "")
+
+
+@main.group()
+def fund():
+    """Funds loaded by hand: the record, prices from a file, and splits (ADR 0047).
+
+    \b
+      fafnir fund add ZZGRX --name "Example Growth Fund"
+      fafnir fund prices zzgrx.csv --fund ZZGRX
+      fafnir fund mix zzgrx-splits.csv
+
+    For a mutual fund no vendor feeds. `duk` then serves its prices like any other
+    security's, and its splits with `duk fund mix`.
+    """
+
+
+@fund.command("add")
+@click.argument("symbol")
+@click.option("--name", help="The fund's name. Required for one fafnir does not hold.")
+@click.option("--cik", help="The SEC number of the trust that files for the fund.")
+@click.option("--isin")
+@click.option("--cusip")
+@click.option("--currency", default="USD", show_default=True)
+@click.option("--note", "-m", help="Free text.")
+@click.option("--by", "added_by", help="Who  [default: the OS user]")
+@click.pass_context
+def fund_add(ctx, symbol, name, cik, isin, cusip, currency, note, added_by):
+    """Put a mutual fund in the security master, to be loaded by hand.
+
+    \b
+      fafnir fund add ZZGRX --name "Example Growth Fund"
+      fafnir fund add ZZGRX --name "Example Growth Fund" --cik 1234567
+
+    A fund a vendor used to feed is taken over with its history. One that a vendor
+    still feeds is refused, and so is a ticker that is not a mutual fund. With the
+    CIK, `fafnir holdings funds add` can also follow the fund's filed holdings.
+    """
+    from fafnir.db import repository as repo
+    from fafnir.ingest import funds
+
+    with Database(ctx.obj["config"].dsn) as database:
+        try:
+            added = funds.add_fund(
+                database,
+                symbol,
+                name=name,
+                cik=cik,
+                isin=isin,
+                cusip=cusip,
+                currency=currency,
+                note=note,
+                added_by=added_by or _os_user(),
+            )
+        except (ValueError, repo.OverrideRefused) as exc:
+            raise click.ClickException(str(exc)) from exc
+        database.commit()
+    said = {
+        "new": "added to the security master",
+        "adopted": "already in the security master; now loaded by hand",
+        "listed": "already loaded by hand; its record is updated",
+    }[added.status]
+    click.echo(f"{added.symbol} (security {added.security_id}), {added.name}: {said}.")
+
+
+@fund.command("list")
+@click.option("--json", "as_json", is_flag=True, help="The list as JSON.")
+@click.pass_context
+def fund_list(ctx, as_json):
+    """The funds loaded by hand, and how current each one is."""
+    import json
+
+    from fafnir.db import repository as repo
+    from fafnir.ingest.funds import DIMENSIONS
+
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = repo.manual_funds(database)
+    if as_json:
+        click.echo(json.dumps(rows, default=str))
+        return
+    if not rows:
+        click.echo("no fund is loaded by hand: `fafnir fund add`")
+        return
+    _echo_table(
+        ["FUND", "ID", "LAST NAV", "NAV", "LAST DISTR."]
+        + [d.replace("_", " ").upper() for d in DIMENSIONS]
+        + ["NAME", "NOTE"],
+        [
+            [
+                r["symbol"],
+                str(r["security_id"]),
+                str(r["last_nav_date"] or "-"),
+                "-" if r["last_nav"] is None else f"{r['last_nav']:.2f}",
+                str(r["last_distribution"] or "-"),
+                *(str(r["mix"].get(d) or "-") for d in DIMENSIONS),
+                (r["name"] or "-")[:32],
+                r["note"] or "",
+            ]
+            for r in rows
+        ],
+        right={1, 3},
+    )
+
+
+@fund.command("remove")
+@click.argument("symbols", nargs=-1, required=True)
+@click.pass_context
+def fund_remove(ctx, symbols):
+    """Stop loading funds by hand. The security and what was loaded for it stay."""
+    from fafnir.db import repository as repo
+
+    with Database(ctx.obj["config"].dsn) as database:
+        for symbol in symbols:
+            sid = _holdings_fund_id(database, symbol)
+            gone = repo.remove_manual_fund(database, sid)
+            click.echo(
+                f"{symbol.upper()} (security {sid}): "
+                + ("removed" if gone else "was not loaded by hand")
+            )
+        database.commit()
+
+
+def _echo_fund_prices(result) -> None:
+    for f in result.funds:
+        click.echo(
+            f"{f.symbol} (security {f.security_id}), {f.first_date} to {f.last_date}: "
+            f"{_plural(f.new, 'new NAV')}, {f.unchanged} unchanged"
+            + (f", {f.revised} revised" if f.revised else "")
+            + f"; {_plural(f.new_distributions, 'new distribution')}"
+            + (
+                f", {f.revised_distributions} revised"
+                if f.revised_distributions
+                else ""
+            )
+            + "."
+        )
+        if f.last_nav is not None:
+            click.echo(f"  latest NAV {f.last_nav:.2f} on {f.last_nav_date}")
+        if f.vendor_kept:
+            click.echo(
+                "  kept the vendor's value, which differs from the file's: "
+                + _plus_more(f.vendor_kept)
+            )
+        if f.set_aside:
+            click.echo(
+                "  not loaded, an operator deleted or edited these dates (`fafnir "
+                f"override list`): {_plus_more(f.set_aside)}"
+            )
+        for m in f.large_moves[:5]:
+            click.echo(
+                f"  check {m['date']}: {m['from']:.2f} to {m['to']:.2f}, a move of "
+                f"{m['move']:.0%}"
+            )
+        if len(f.large_moves) > 5:
+            click.echo(f"  ... and {len(f.large_moves) - 5} more moves that large")
+        if f.last_distribution is None:
+            click.echo(
+                "  no distributions are on file, so its total returns are price "
+                "returns: add a 'distribution' column, dated on the ex-date"
+            )
+        elif f.last_nav_date and (f.last_nav_date - f.last_distribution).days > 370:
+            click.echo(
+                f"  the last distribution on file went ex on {f.last_distribution}: if "
+                "the fund has paid since, its total returns leave that out"
+            )
+
+
+@fund.command("prices")
+@_fund_file
+@_fund_of_file
+@click.option(
+    "--revise",
+    is_flag=True,
+    help="Where the file differs from what an earlier file loaded, take this one.",
+)
+@click.option(
+    "--any-precision",
+    is_flag=True,
+    help="The fund publishes its NAV in fractions of a cent.",
+)
+@click.option("--dry-run", is_flag=True, help="Check the file and write nothing.")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def fund_prices(ctx, file, fund, revise, any_precision, dry_run, as_json):
+    """Load NAVs and distributions from a CSV file (- for standard input).
+
+    \b
+      fafnir fund prices zzgrx.csv --fund ZZGRX --dry-run
+      fafnir fund prices all-funds.csv
+      ssh HOST fafnir fund prices - --fund ZZGRX < zzgrx.csv
+
+    The columns, in any order, with other columns ignored:
+
+    \b
+      date           2026-12-31 or 12/31/2026
+      nav            or price, or close: the NAV as published, not adjusted
+      distribution   or dividend, income, capital gains ...: per share, on the
+                     ex-date; several such columns are added up. Optional, but
+                     total returns need it.
+      symbol         or fund, ticker: for a file that holds several funds
+
+    A row may have a distribution and no NAV, so distributions can come in a file of
+    their own. Daily, weekly or monthly NAVs all load.
+
+    Files may overlap: what is stored already is passed over. A file with any problem
+    loads nothing, and a value that differs from the stored one is a problem unless
+    --revise is given. A vendor's value is never changed.
+    """
+    import json
+
+    from fafnir.ingest import funds
+
+    try:
+        prices = funds.parse_prices(file.read(), fund=fund)
+        with Database(ctx.obj["config"].dsn) as database:
+            result = funds.load_prices(
+                database,
+                prices,
+                filename=_file_name(file),
+                revise=revise,
+                any_precision=any_precision,
+                dry_run=dry_run,
+            )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), sort_keys=True))
+        return
+    if dry_run:
+        click.echo("Dry run: nothing written. The file would load as:")
+    _echo_fund_prices(result)
+    if result.ignored:
+        click.echo(f"Columns not read: {', '.join(result.ignored)}")
+
+
+@fund.command("mix")
+@_fund_file
+@_fund_of_file
+@click.option(
+    "--as-of",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="The date the shares are of, when the file has no as_of column.",
+)
+@click.option(
+    "--source", help="Where the figures came from, when the file has no source column."
+)
+@click.option(
+    "--published",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="The day the figures were published, if known.",
+)
+@click.option("--by", "loaded_by", help="Who  [default: the OS user]")
+@click.option("--dry-run", is_flag=True, help="Check the file and write nothing.")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def fund_mix(ctx, file, fund, as_of, source, published, loaded_by, dry_run, as_json):
+    """Load a fund's splits by asset class, geography and sector (- for stdin).
+
+    \b
+      fafnir fund mix splits.csv
+      fafnir fund mix splits.csv --fund ZZGRX --as-of 2026-12-31 \\
+          --source "fact sheet"
+
+    One line per label. The columns, in any order:
+
+    \b
+      symbol      the fund (or use --fund)
+      as_of       the date the shares are of (or use --as-of)
+      dimension   asset_class, region, country or sector
+      label       US Equity, Europe, Japan, Technology ...
+      percent     35 for 35%; or name the column weight and write 0.35
+      source      where the figures came from (or use --source)
+      published   the day they were published; optional
+
+    Any fund or ETF may have splits, not only one loaded by hand. A sector is stored
+    under fafnir's name (Financials is Financial Services) and a country under its
+    two-letter code; other labels are kept as written. Shares may add up to less than
+    100%, and nothing is scaled. Loading a date again with other figures corrects it,
+    and the earlier ones are kept.
+    """
+    import json
+
+    from fafnir.ingest import funds
+
+    try:
+        parsed = funds.parse_mix(
+            file.read(), fund=fund, as_of=as_of.date() if as_of else None
+        )
+        with Database(ctx.obj["config"].dsn) as database:
+            result = funds.load_mix(
+                database,
+                parsed,
+                loaded_by=loaded_by or _os_user(),
+                filename=_file_name(file),
+                source=source,
+                published=published.date() if published else None,
+                dry_run=dry_run,
+            )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), sort_keys=True))
+        return
+    if dry_run:
+        click.echo("Dry run: nothing written. The file would load as:")
+    _echo_table(
+        ["FUND", "DIMENSION", "AS OF", "LABELS", "TOTAL %", "RESULT"],
+        [
+            [
+                m.symbol,
+                m.dimension,
+                str(m.as_of_date),
+                str(m.labels),
+                _pct(m.total * 100),
+                m.status,
+            ]
+            for m in result.mixes
+        ],
+        right={3, 4},
+    )
+    for m in result.mixes:
+        if m.total < funds.MIX_FULL:
+            click.echo(
+                f"  {m.symbol} {m.dimension} {m.as_of_date}: "
+                f"{_pct(100 - m.total * 100)}% of the fund is not in the file"
+            )
+        if m.unknown:
+            click.echo(
+                f"  {m.symbol} {m.dimension} {m.as_of_date}: not one of fafnir's "
+                f"labels, kept as written: {_plus_more(m.unknown)}"
+            )
+    if result.ignored:
+        click.echo(f"Columns not read: {', '.join(result.ignored)}")
+
+
+@fund.command("delete-mix")
+@click.argument("symbol")
+@click.option(
+    "--as-of",
+    required=True,
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="The date of the splits to delete.",
+)
+@click.option(
+    "--dimension",
+    type=click.Choice(["asset_class", "region", "country", "sector"]),
+    help="Only this split  [default: all of the date's]",
+)
+@click.pass_context
+def fund_delete_mix(ctx, symbol, as_of, dimension):
+    """Delete a fund's splits of one date, loaded under the wrong date or fund.
+
+    Wrong figures need no delete: load the corrected file.
+    """
+    from fafnir.db import repository as repo
+
+    day = as_of.date()
+    with Database(ctx.obj["config"].dsn) as database:
+        sid = _holdings_fund_id(database, symbol)
+        gone = repo.delete_fund_mix(database, sid, day, dimension)
+        database.commit()
+    if not gone:
+        raise click.ClickException(f"{symbol.upper()} has no such splits of {day}")
+    click.echo(
+        f"{symbol.upper()} (security {sid}): deleted the splits of {day} by "
+        + ", ".join(sorted({r["dimension"] for r in gone}))
+    )
+
+
 @main.group()
 def classification():
     """Point-in-time industry classification (ADR 0028)."""

@@ -88,6 +88,9 @@ fafnir source probe-fund VFIAX                   # confirm the NAV series is raw
 fafnir track add VFIAX --note "core US equity sleeve"
 fafnir ingest tracked                            # mint it; nightly job does this too
 fafnir ingest prices --symbols VFIAX             # no watermark yet -> full history
+#    ... or load one no vendor feeds from your own files (doc/operations.md)
+fafnir fund add ZZGRX --name "Example Growth Fund"
+fafnir fund prices zzgrx.csv --fund ZZGRX
 
 # 6. Triage what the checks flagged
 fafnir dq list                                   # open flags by check and severity

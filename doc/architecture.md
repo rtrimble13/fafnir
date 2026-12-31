@@ -33,6 +33,7 @@ one upstream.
      │      economic_series, economic_observation (Treasury rates, ADR 0027)
      │      tips_security, tips_auction, tips_reference_cpi, tips_price,
      │      tips_real_curve, tips_price_estimate (TIPS, ADR 0046)
+     │      fund_mix, fund_mix_weight (funds' published splits, ADR 0047)
      │      indicator_series and its records, indicator_vintage (economic
      │      indicators, ADRs 0031–0032; registry only until EI-3 loads vintages)
      ▼
@@ -117,7 +118,9 @@ series is **point-in-time stable and reproducible**. See
   has no listing venue, so it is not screenable and must be declared. Both write
   through the same upsert on the same key, so a symbol in both converges on one
   `security_id`. See
-  [adr/0006-curated-fund-universe.md](adr/0006-curated-fund-universe.md). In FMP
+  [adr/0006-curated-fund-universe.md](adr/0006-curated-fund-universe.md). A fund no
+  vendor feeds is added and priced from files
+  ([ADR 0047](adr/0047-funds-loaded-by-hand.md)). In FMP
   mode, before the screener, it applies ticker renames to the
   security that already holds the history, because to the screener a rename is
   indistinguishable from a new listing — and minting it as one would fork a
@@ -277,6 +280,8 @@ fafnir stores and serves the result
                                                          factor_covariance
 
  landing.edgar_filing_header ──► core.security_classification_history ──► ref.industry_map
+
+ ref.manual_fund ──► core.security ◄── core.fund_mix ──► core.fund_mix_weight  (ADR 0047)
 
  ref.holdings_fund ──► core.fund_identity ──► core.fund_report ──► core.fund_holding
  landing.nport_filing ──────┴──────────────────────┘                     │

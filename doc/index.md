@@ -190,6 +190,7 @@ read through the `duk` CLI.
   - [ADR 0036 — Regime probabilities estimated by fu, loaded from its run artifacts](adr/0036-regime-probabilities-from-fu-artifacts.md)
   - [ADR 0045 — Fund holdings from SEC Form N-PORT, filing by filing, for a named list of funds](adr/0045-fund-holdings-from-nport.md)
   - [ADR 0046 — TIPS: Treasury's terms and index ratios as published, prices estimated daily](adr/0046-tips-reference-data-and-prices.md)
+  - [ADR 0047 — Funds loaded by hand: the record, prices from a file, and published splits](adr/0047-funds-loaded-by-hand.md)
 
 ## Reference
 
