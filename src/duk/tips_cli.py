@@ -43,9 +43,24 @@ def _split(cusips) -> list[str] | None:
     return [c.strip() for c in (cusips or "").split(",") if c.strip()] or None
 
 
-def _emit(answer, *, console, quiet, output, name: str, title: str, empty: str) -> None:
+def _cells(row: dict) -> dict:
+    """One row for a table."""
+    cells = {}
+    for k, v in row.items():
+        if k == "real_yield_pct" and v is not None:
+            v = v.quantize(Decimal("0.001"))
+        elif isinstance(v, list):
+            v = ", ".join(d.isoformat() for d in v)
+        cells[k] = None if v is None else str(v)
+    return cells
+
+
+def _emit(
+    answer, *, console, quiet, output, name: str, title: str, empty: str, cells=_cells
+) -> None:
     """The rows as JSON (one object with the lineage block), CSV (a file gets
-    ``.lineage.json`` beside it) or a table. ``-o`` writes CSV unless ``--json``."""
+    ``.lineage.json`` beside it) or a table, each row through ``cells``. ``-o`` writes
+    CSV unless ``--json``."""
     rows, lineage = answer["rows"], answer["lineage"]
 
     def json_text():
@@ -88,18 +103,9 @@ def _emit(answer, *, console, quiet, output, name: str, title: str, empty: str) 
         return
     from duk import table as tables
 
-    shown = []
-    for r in rows:
-        cells = {}
-        for k, v in r.items():
-            if k == "real_yield_pct" and v is not None:
-                v = v.quantize(Decimal("0.001"))
-            elif isinstance(v, list):
-                v = ", ".join(d.isoformat() for d in v)
-            cells[k] = None if v is None else str(v)
-        shown.append(cells)
+    shown = [cells(r) for r in rows]
     _cli().echo_table(
-        shown, list(rows[0]), title=title, footer=tables.plural(len(rows), "row")
+        shown, list(shown[0]), title=title, footer=tables.plural(len(rows), "row")
     )
 
 

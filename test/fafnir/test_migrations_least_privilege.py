@@ -339,6 +339,9 @@ CLIENT_MART_RELATIONS = (
     "mart.v_tips_price",
     "mart.v_tips_price_estimate",
     "mart.v_tips_state",
+    # Funds' splits (0079, ADR 0047): `duk fund mix` reads them.
+    "mart.v_fund_mix",
+    "mart.v_fund_mix_state",
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -444,6 +447,9 @@ FORBIDDEN_TO_APP = (
     "core.tips_price",
     "core.tips_price_estimate",
     "core.tips_real_curve",
+    # Funds' splits (0079): mart.v_fund_mix exposes them.
+    "core.fund_mix",
+    "core.fund_mix_weight",
 )
 
 
@@ -566,6 +572,7 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
                AND (left(c.relname, 15) = 'v_treasury_rate'
                     OR left(c.relname, 16) = 'v_classification'
                     OR left(c.relname, 7) = 'v_tips_'
+                    OR left(c.relname, 10) = 'v_fund_mix'
                     OR c.relname IN ('v_industry_map_version',
                                      'v_daily_price_lineage',
                                      'v_statement_item_versions',

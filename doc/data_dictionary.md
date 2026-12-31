@@ -67,6 +67,8 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.fund_identity`, `core.fund_report`, `core.fund_holding`, `core.issuer_identifier`](#fund-holdings-migration-0076-adr-0045) | tables | `(security_id, valid_from)`; `accession_no`; `(accession_no, line_no)`; `(scheme, identifier)` | `ingest holdings` | not loaded yet |
 | [`landing.nport_filing`](#fund-holdings-migration-0076-adr-0045) | table | `accession_no` | `ingest holdings` | not loaded yet |
 | [`ref.holdings_fund`](#fund-holdings-migration-0076-adr-0045) | table | `security_id` | `holdings funds add\|remove` | empty until the operator lists the funds |
+| [`ref.manual_fund`](#funds-loaded-by-hand-migration-0079-adr-0047) | table | `security_id` | `fund add\|remove` | empty until the operator adds one |
+| [`core.fund_mix`, `core.fund_mix_weight`](#funds-loaded-by-hand-migration-0079-adr-0047) | tables | `fund_mix_id`; `(fund_mix_id, label)` | `fund mix`; `fund delete-mix` | empty until the operator loads one |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
 | [`core.security_attribute_snapshot`](#attribute-snapshot-migration-0054-adr-0030) | table | `(security_id, snapshot_date)` | `ingest attribute-snapshot` | not run yet |
 | [`landing.short_interest_file`, `landing.short_interest`](#short-interest-migration-0077) | tables | `file_id`; `(file_id, line_no)` | `ingest short-interest` | not loaded yet; 216 files and 4.1M rows on 2026-12-31 |
@@ -90,6 +92,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`mart.security_latest`](#martsecurity_latest--screening-snapshot-materialized-view) | materialized view | `security_id` | `db refresh-marts` | 33.9k |
 | [`mart.v_treasury_rate`, `mart.v_treasury_rate_vintage`, `mart.v_treasury_rate_state`](#treasury-rates-views-and-functions) | views | `(series_code, obs_date)`; `(series_code, obs_date, vintage_date)`; `series_code` | — | — |
 | [`mart.v_tips_security`, `mart.v_tips_auction`, `mart.v_tips_reference_cpi`, `mart.v_tips_price`, `mart.v_tips_price_estimate`, `mart.v_tips_state`, `mart.fn_tips_index_ratio`](#tips-views-and-function) | views and a function | their tables' | — | — |
+| [`mart.v_fund_mix`, `mart.v_fund_mix_state`](#martv_fund_mix-martv_fund_mix_state--funds-splits-views) | views | `(fund_mix_id, label)`; relation | — | — |
 | [`mart.v_indicator_*`, `mart.v_nber_turn_announcement`, `mart.fn_indicator_*`](#economic-indicators-views-and-functions) | views and functions | see the section | — | — |
 | [`mart.v_security_attributes`](#martv_security_attributes--the-screeners-attributes-by-precedence-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_lineage`, `mart.v_statement_item_versions`, `mart.v_security_universe`, `mart.v_panel_input_state`](#the-bulk-panel-reads-views-and-function) | views | see the section | — | — |
@@ -1471,6 +1474,53 @@ characters, belongs to. Derived whole at each load.
 reads the core and ref ones, `fafnir_ops` all; `fafnir_app` reads only
 `ref.holdings_fund`.
 
+### Funds loaded by hand (migration 0079, ADR 0047)
+
+Mutual funds no vendor feeds, and funds' published splits. Written by `fafnir fund`
+([operations.md](operations.md#mutual-funds-loaded-by-hand),
+[ADR 0047](adr/0047-funds-loaded-by-hand.md)). The prices and distributions are ordinary
+[`core.daily_price`](#coredaily_price--raw-daily-ohlcv---primary-fact)
+and `core.corporate_action` rows with `source = 'operator'`.
+
+#### `ref.manual_fund`
+
+**Grain:** `security_id`. The funds `fafnir fund prices` loads, and no others.
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id` | BIGINT PK FK | |
+| `note` | TEXT | Free text. |
+| `added_by`, `added_at` | TEXT, TIMESTAMPTZ | |
+
+#### `core.fund_mix`
+
+**Grain:** `fund_mix_id`. One split of a fund's net assets along one dimension, as of a
+date, as loaded. Of several for one `(security_id, dimension, as_of_date)` the highest
+`fund_mix_id` is current; the others are what it corrected.
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id` | BIGINT FK | Any fund or ETF, not only one in `ref.manual_fund`. |
+| `dimension` | TEXT, CHECK | `asset_class`, `region`, `country` or `sector`. |
+| `as_of_date` | DATE | The day the shares are of. |
+| `published_on` | DATE | When they were published, if given. A read as of an earlier day leaves the split out; where it is NULL, `as_of_date` stands in. |
+| `source` | TEXT | Where the figures came from, in the operator's words. |
+| `source_sha256` | TEXT | The file loaded. |
+| `loaded_by`, `loaded_at`, `ingestion_run_id` | TEXT, TIMESTAMPTZ, BIGINT FK | Lineage. |
+
+#### `core.fund_mix_weight`
+
+**Grain:** `(fund_mix_id, label)`. **Units:** `weight` is a fraction of net assets, 0.35
+for 35%.
+
+| Column | Type | Notes |
+|---|---|---|
+| `label` | TEXT | A sector under the security master's name, a country by its ISO 3166 two-letter code; as given where fafnir has no such label, and always for an asset class or a region. |
+| `label_given` | TEXT | The label in the file. |
+| `weight` | NUMERIC, CHECK | Negative for borrowing or a short position. The weights of a split may add up to less than 1: the rest is not known. They never add up to more than 1.01. |
+
+**Privileges:** the schemas' defaults, as for the tables above.
+
 ### Attribute snapshot (migration 0054, ADR 0030)
 
 `core.security_attribute_snapshot`: the attributes fafnir holds only as of today,
@@ -2145,6 +2195,15 @@ the [TIPS tables](#tips-migration-0078-adr-0046), with their columns, grains and
 | `mart.v_tips_price_estimate` | `(cusip, price_date, known_on)` | Every version of every estimate: take the latest `known_on`, or the latest up to a date. |
 | `mart.v_tips_state` | relation | Rows, highest run and latest load, for a lineage block. |
 | `mart.fn_tips_index_ratio(ref_cpi, ref_cpi_dated_date)` | a value | Treasury's index ratio: cut to six decimals, rounded to five. It may be below 1. |
+
+### `mart.v_fund_mix`, `mart.v_fund_mix_state` — funds' splits (VIEWS)
+
+Migration 0079, [ADR 0047](adr/0047-funds-loaded-by-hand.md). `duk fund mix` reads them.
+
+| View | Grain | What it is |
+|---|---|---|
+| `mart.v_fund_mix` | `(fund_mix_id, label)` | [`core.fund_mix`](#corefund_mix) with its weights and the fund's symbol, every version. Filter on `is_current` for the newest load of each fund, dimension and date. |
+| `mart.v_fund_mix_state` | relation | Rows, highest run and latest load, for a lineage block. |
 
 ### Treasury rates (VIEWS and FUNCTIONS)
 
@@ -3868,6 +3927,9 @@ symbol-change and delisted rows are FMP mode's.
 | `actions add\|delete\|redate`, `prices delete\|shift\|rescale`, `override revoke\|set-reason` | `core.corporate_action` / `core.daily_price` with `ops.operator_override` |
 | `security merge\|split-history\|venue-transfer\|delist\|relist\|descope` | `core.security` and everything keyed on it; an `operator` run in `ops.ingestion_run` |
 | `track add\|rm` | `ref.tracked_symbol` |
+| `fund add\|remove` | `core.security`, `core.symbol_xref`, `ref.manual_fund` |
+| `fund prices` (a file) | `core.daily_price`, `core.corporate_action` (`source = 'operator'`), then `core.adjustment_factor` |
+| `fund mix` (a file), `fund delete-mix` | `core.fund_mix`, `core.fund_mix_weight` |
 | `vendor link accept\|reject`, `vendor feed` | `core.security_vendor_xref`, `core.security_vendor_rejection` |
 
 Domains not built are on [extending.md](extending.md)'s roadmap. Treasury rates come

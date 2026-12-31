@@ -140,6 +140,14 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.98.0** adds migration `0079_hand_loaded_funds` (three empty tables and two views) and
+the `fafnir fund` commands: mutual funds loaded by hand. Apply it after the pull: `sudo -u
+fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`. It is quick, and nothing in the nightly
+changes. Then add the funds
+([operations](operations.md#mutual-funds-loaded-by-hand)). The permission hook
+(`scripts/agent_permission_hook.py`) classifies the new commands: reinstall it as
+[agent.md](agent.md) says.
+
 **v3.96.0** adds migration `0077_short_interest`: the archive of FINRA's short interest
 files (two empty tables, three views, two functions, and a small index on
 `core.symbol_xref`), and a nightly step that fills it. Apply it after the pull, outside

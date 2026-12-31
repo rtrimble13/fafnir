@@ -696,6 +696,8 @@ SECURITY_REFERENCES = {
     "core.fund_identity": "moved, survivor's links win",
     "core.fund_holding": "moved",
     "ref.holdings_fund": "moved, survivor's entry wins",
+    "ref.manual_fund": "moved, survivor's entry wins",
+    "core.fund_mix": "moved",
     "forecast.pending_target": "refused",
     "forecast.asset_class_def": "refused (proxy_security_id)",
     "core.security_vendor_rejection": "cascade",
@@ -774,7 +776,13 @@ def _fold_security_descriptions(db: Database, *, from_id: int, to_id: int) -> No
         "UPDATE core.fund_holding SET security_id = %s WHERE security_id = %s",
         (to_id, from_id),
     )
-    for table in ("core.fund_identity", "ref.holdings_fund"):
+    # Its splits by asset class, geography and sector (0079, ADR 0047) follow too: for
+    # a date both have, the newest load is current, whichever row it was for.
+    db.execute(
+        "UPDATE core.fund_mix SET security_id = %s WHERE security_id = %s",
+        (to_id, from_id),
+    )
+    for table in ("core.fund_identity", "ref.holdings_fund", "ref.manual_fund"):
         db.execute(
             f"DELETE FROM {table} WHERE security_id = %s "
             f"AND EXISTS (SELECT 1 FROM {table} WHERE security_id = %s)",
@@ -14392,3 +14400,223 @@ def write_short_interest_file(
                 for row in rows:
                     copy.write_row((file_id, *row))
     return file_id
+
+
+# ---------------------------------------------------------------------------
+# Funds the operator loads by hand (ADR 0047, migration 0079)
+# ---------------------------------------------------------------------------
+#: feed_frozen_note on a fund whose prices come from files (ADR 0020's marker: the
+#: freshness check asks nothing of a security no feed serves).
+MANUAL_FUND_FREEZE_NOTE = "loaded by hand: fafnir fund prices"
+
+
+def manual_funds(db: Database) -> list[dict]:
+    """The funds loaded by hand, each with its last NAV, its last distribution and
+    the newest date of each split."""
+    rows = db.fetchall("""
+        SELECT f.security_id, s.primary_symbol AS symbol, s.company_name AS name,
+               s.currency, s.delisted_date, f.note, f.added_by, f.added_at,
+               p.trade_date AS last_nav_date, p.close AS last_nav,
+               (SELECT max(a.ex_date) FROM core.corporate_action a
+                 WHERE a.security_id = f.security_id
+                   AND a.action_type = 'dividend') AS last_distribution
+          FROM ref.manual_fund f
+          JOIN core.security s USING (security_id)
+          LEFT JOIN LATERAL (
+                SELECT trade_date, close FROM core.daily_price d
+                 WHERE d.security_id = f.security_id
+                 ORDER BY trade_date DESC LIMIT 1) p ON true
+         ORDER BY s.primary_symbol, f.security_id
+        """)
+    dates: dict[int, dict] = {}
+    newest = db.fetchall(
+        "SELECT security_id, dimension, max(as_of_date) AS as_of_date "
+        "FROM core.fund_mix GROUP BY 1, 2 ORDER BY 1, 2"
+    )
+    for m in newest:
+        dates.setdefault(int(m["security_id"]), {})[m["dimension"]] = m["as_of_date"]
+    for r in rows:
+        r["mix"] = dates.get(int(r["security_id"]), {})
+    return rows
+
+
+def is_manual_fund(db: Database, security_id: int) -> bool:
+    return bool(
+        db.fetchval(
+            "SELECT 1 FROM ref.manual_fund WHERE security_id = %s", (security_id,)
+        )
+    )
+
+
+def set_manual_fund(
+    db: Database, security_id: int, *, note: Optional[str], added_by: str
+) -> bool:
+    """Put a fund on the list, or change its note. True when it was not there."""
+    row = db.fetchone(
+        """
+        INSERT INTO ref.manual_fund (security_id, note, added_by) VALUES (%s, %s, %s)
+        ON CONFLICT (security_id) DO UPDATE
+           SET note = COALESCE(EXCLUDED.note, ref.manual_fund.note)
+        RETURNING (xmax = 0) AS inserted
+        """,
+        (security_id, note, added_by),
+    )
+    return bool(row["inserted"])
+
+
+def remove_manual_fund(db: Database, security_id: int) -> bool:
+    """Take a fund off the list. The security and its history stay."""
+    return bool(
+        db.execute("DELETE FROM ref.manual_fund WHERE security_id = %s", (security_id,))
+    )
+
+
+def fund_security(db: Database, security_id: int) -> dict:
+    """What the hand loads need to know of a security: what it is, who minted it,
+    whether a vendor feeds it and whether its feed is frozen."""
+    return db.fetchone(
+        f"""
+        SELECT s.security_id, s.primary_symbol AS symbol, s.company_name AS name,
+               s.asset_type, s.is_fund, s.is_etf, s.exchange_code, s.currency,
+               s.source, s.cik, s.isin, s.cusip, s.delisted_date, s.feed_frozen_on,
+               ({fmp_fed("s.")} OR EXISTS (
+                   SELECT 1 FROM core.security_vendor_xref x
+                    WHERE x.security_id = s.security_id
+                      AND x.is_feed AND x.valid_to IS NULL)) AS vendor_fed
+          FROM core.security s
+         WHERE s.security_id = %s
+        """,
+        (security_id,),
+    )
+
+
+def adopt_manual_fund(
+    db: Database,
+    security_id: int,
+    *,
+    name: Optional[str],
+    cik: Optional[str],
+    isin: Optional[str],
+    cusip: Optional[str],
+) -> None:
+    """Describe a security that is already there as the fund the operator loads: a
+    fund by type, the name if one is given, and the identifiers it lacks."""
+    db.execute(
+        """
+        UPDATE core.security
+           SET asset_type = 'fund', is_fund = TRUE,
+               company_name = COALESCE(%s, company_name),
+               cik = COALESCE(cik, %s), isin = COALESCE(isin, %s),
+               cusip = COALESCE(cusip, %s), updated_at = now()
+         WHERE security_id = %s
+        """,
+        (name, cik, isin, cusip, security_id),
+    )
+
+
+def mark_manual_feed(db: Database, security_id: int) -> None:
+    """Record that no feed serves this fund, up to its last bar (ADR 0020). A note
+    already there stays: it says why the vendor's feed ended."""
+    db.execute(
+        """
+        UPDATE core.security s
+           SET feed_frozen_on = COALESCE(
+                   (SELECT max(p.trade_date) FROM core.daily_price p
+                     WHERE p.security_id = s.security_id), s.feed_frozen_on,
+                   current_date),
+               feed_frozen_note = COALESCE(s.feed_frozen_note, %s)
+         WHERE s.security_id = %s
+        """,
+        (MANUAL_FUND_FREEZE_NOTE, security_id),
+    )
+
+
+def last_nav_before(db: Database, security_id: int, day: date) -> Optional[dict]:
+    return db.fetchone(
+        "SELECT trade_date, close FROM core.daily_price "
+        "WHERE security_id = %s AND trade_date < %s ORDER BY trade_date DESC LIMIT 1",
+        (security_id, day),
+    )
+
+
+def current_fund_mix(
+    db: Database, security_id: int, dimension: str, as_of_date: date
+) -> Optional[dict]:
+    """The current split of a fund for a dimension and date, with its ``weights``
+    ({label: (label_given, weight)}), or None."""
+    mix = db.fetchone(
+        """
+        SELECT fund_mix_id, published_on, source FROM core.fund_mix
+         WHERE security_id = %s AND dimension = %s AND as_of_date = %s
+         ORDER BY fund_mix_id DESC LIMIT 1
+        """,
+        (security_id, dimension, as_of_date),
+    )
+    if mix is not None:
+        mix["weights"] = {
+            r["label"]: (r["label_given"], r["weight"])
+            for r in db.fetchall(
+                "SELECT label, label_given, weight FROM core.fund_mix_weight "
+                "WHERE fund_mix_id = %s",
+                (mix["fund_mix_id"],),
+            )
+        }
+    return mix
+
+
+def add_fund_mix(
+    db: Database,
+    security_id: int,
+    *,
+    dimension: str,
+    as_of_date: date,
+    published_on: Optional[date],
+    source: str,
+    source_sha256: str,
+    loaded_by: str,
+    weights: Mapping[str, tuple[str, Decimal]],
+    ingestion_run_id: Optional[int],
+) -> int:
+    """Store one split. The newest for its fund, dimension and date is current."""
+    mix_id = int(
+        db.fetchval(
+            """
+            INSERT INTO core.fund_mix
+                (security_id, dimension, as_of_date, published_on, source,
+                 source_sha256, loaded_by, ingestion_run_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING fund_mix_id
+            """,
+            (
+                security_id,
+                dimension,
+                as_of_date,
+                published_on,
+                source,
+                source_sha256,
+                loaded_by,
+                ingestion_run_id,
+            ),
+        )
+    )
+    db.executemany(
+        "INSERT INTO core.fund_mix_weight (fund_mix_id, label, label_given, weight) "
+        "VALUES (%s, %s, %s, %s)",
+        [(mix_id, label, given, w) for label, (given, w) in weights.items()],
+    )
+    return mix_id
+
+
+def delete_fund_mix(
+    db: Database, security_id: int, as_of_date: date, dimension: Optional[str] = None
+) -> list[dict]:
+    """Delete a fund's splits of a date, every version of them. Returns them."""
+    return db.fetchall(
+        """
+        DELETE FROM core.fund_mix
+         WHERE security_id = %s AND as_of_date = %s
+           AND (%s::text IS NULL OR dimension = %s)
+        RETURNING fund_mix_id, dimension, as_of_date, source
+        """,
+        (security_id, as_of_date, dimension, dimension),
+    )

@@ -177,6 +177,12 @@ history, and LT-7 can take the risk part before the performance part.
 - **Some funds do not file.** Commodity pools such as DBC and physical gold trusts such
   as GLD stay unknown to an issuer report, which is right for them: they hold no
   company.
+- **Some funds may have splits and no holdings.** Since 2026-12-31 the operator can load a
+  fund's published splits by asset class, region, country and sector by hand, and `duk fund
+  mix` serves them ([ADR 0047](../adr/0047-funds-loaded-by-hand.md)). They can stand in for
+  missing holdings in the sector and country reports of LT-2 and in LT-6's attribution.
+  They say nothing of issuers, so such a fund stays unknown in LT-3. The order is the
+  owner's file, then filed holdings, then a split.
 - **Parents are only as good as their source.** The free candidate so far, the [GLEIF's
   file](https://www.gleif.org/en/lei-data/access-and-use-lei-data/level-2-data-who-owns-whom),
   covers parents that have a legal entity identifier. LT-4 measures the gap.

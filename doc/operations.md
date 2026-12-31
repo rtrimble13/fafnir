@@ -294,7 +294,93 @@ vendor loads each security; with only one of them, a linked security is loaded b
 the wrong vendor or by none. Both nights and the rollback between them are tested in
 `test/scripts/test_daily_update_modes.py`.
 
+### Mutual funds loaded by hand
+
+For a mutual fund no vendor feeds, which since FMP was switched off is every new one
+([ADR 0047](adr/0047-funds-loaded-by-hand.md)). Migration 0079 comes first (`fafnir db
+migrate`). The funds here are invented; keep real ones out of issues and pull requests.
+
+```bash
+F="sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir"
+
+# 1. Once per fund. --cik is the trust's SEC number, if you have it.
+$F fund add ZZGRX --name "Example Growth Fund" --cik 1234567
+
+# 2. Whenever you have new prices. - reads standard input, so a file on your own
+#    computer needs no copying: ssh -T HOST "$F fund prices - --fund ZZGRX" < zzgrx.csv
+$F fund prices /tmp/zzgrx.csv --fund ZZGRX --dry-run
+$F fund prices /tmp/zzgrx.csv --fund ZZGRX
+
+# 3. Whenever the fund publishes new splits.
+$F fund mix /tmp/zzgrx-splits.csv
+
+$F fund list                          # how current each fund is
+duk ph ZZGRX -s 2026-01-01 -e 2026-12-31 --adj
+duk fund mix ZZGRX
+```
+
+**The price file** is a CSV with a header. Columns come in any order and others are
+ignored and named.
+
+| Column | Holds |
+|---|---|
+| `date` | `2026-12-31` or `12/31/2026` |
+| `nav` (or `price`, `close`) | The NAV **as published**, not adjusted for distributions. May be empty on a row that has a distribution. |
+| `distribution`; or its parts, such as `dividend`, `income`, `capital gains` | US dollars per share, **on the ex-date**. The parts are added up. Optional. |
+| `symbol` (or `fund`, `ticker`) | For a file with several funds. Otherwise use `--fund`. |
+
+```csv
+date,nav,income,capital gains
+2026-12-21,20.20,,
+2026-12-22,18.58,0.12,1.50
+```
+
+- **Load distributions.** On the ex-date the NAV falls by what was paid. Without the
+  distribution that reads as a loss, and total returns are wrong. The load says when a
+  fund has none on file. They may come in a file of their own.
+- **Daily, weekly or monthly NAVs all load.** Daily is best: returns and risk are only as
+  fine as the prices. Weekly or monthly ones raise one `sparse_coverage` flag; accept it.
+- **Files may overlap.** What is stored already is passed over. A value that differs stops
+  the load and is named; `--revise` takes the file's, where an earlier file loaded it.
+- **A refused file loads nothing.** Every problem is listed: fix them and load it again.
+- **"Not whole cents"** means the file looks adjusted for distributions, such as Yahoo's
+  "Adj Close". Use the plain NAV or close. `--any-precision` is for a fund that does
+  publish fractions of a cent.
+
+**The split file** has one line per label.
+
+```csv
+symbol,as_of,dimension,label,percent,source
+ZZGRX,2026-12-31,asset_class,US Equity,92.5,fact sheet
+ZZGRX,2026-12-31,asset_class,Cash,7.5,fact sheet
+ZZGRX,2026-12-31,region,North America,96,fact sheet
+ZZGRX,2026-12-31,country,United States,94,fact sheet
+ZZGRX,2026-12-31,sector,Information Technology,31.2,fact sheet
+```
+
+- `dimension` is `asset_class`, `region`, `country` or `sector`. Leave out what the fund
+  does not publish.
+- Name the number column `percent` for 35, or `weight` for 0.35.
+- `--fund`, `--as-of` and `--source` stand in for those columns. `published` is optional:
+  the day the figures came out, for reads as of a past date.
+- Shares may add up to less than 100%, and the load says by how much. Over 101% is
+  refused.
+- To correct a date, load it again. `fafnir fund delete-mix ZZGRX --as-of D` removes one
+  loaded under the wrong date.
+
+**Try the SEC first for holdings.** Most US mutual funds file every position each quarter.
+With the fund's CIK set, `fafnir holdings funds add ZZGRX --purpose other` follows it
+([Fund holdings](#fund-holdings)), and only holdings can be added up by company. ETFs and
+funds that file nothing can have splits too.
+
+To stop loading a fund, `fafnir fund remove ZZGRX`; everything loaded stays. If the fund
+closed, also `fafnir security delist`. To undo single NAVs use `fafnir prices delete`,
+and for a distribution `fafnir actions delete`.
+
 ### Tracking a mutual fund
+
+This is FMP's route, for the funds FMP feeds while `[general] fmp_secondary` is true. It
+does nothing while FMP is off; use [the files](#mutual-funds-loaded-by-hand).
 
 ```bash
 fafnir source probe-fund VFIAX        # FIRST -- confirm the NAV series is raw

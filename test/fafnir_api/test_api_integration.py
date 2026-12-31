@@ -204,6 +204,19 @@ def warehouse(db):
         "'2024-01-09', 'estimated', 95.4321, 'curve', '2024-01-02'), ('ZZTIPS001', "
         "'2024-01-03', '2024-01-04', 'observed', 95.5, 'curve_shifted', '2024-01-02')"
     )
+    # One split of a fund (0079).
+    mix = db.fetchval(
+        "INSERT INTO core.fund_mix (security_id, dimension, as_of_date, published_on, "
+        "source, source_sha256, loaded_by) VALUES (%s, 'sector', '2023-12-31', "
+        "'2024-01-15', 'fact sheet', repeat('a', 64), 'test') RETURNING fund_mix_id",
+        (sid,),
+    )
+    db.execute(
+        "INSERT INTO core.fund_mix_weight (fund_mix_id, label, label_given, weight) "
+        "VALUES (%s, 'Technology', 'Information Technology', 0.351), "
+        "(%s, 'Energy', 'Energy', 0.04)",
+        (mix, mix),
+    )
     maintenance.refresh_marts(db)
     return {"sid": sid, "secondary": secondary, "today": today}
 
@@ -337,6 +350,8 @@ def _cases(w) -> list[tuple[str, dict]]:
             },
         ),
         ("tips_prices", {}),
+        # A fund's splits (0079).
+        ("fund_mix", {"symbols": ["zzp"], "as_of": date(2024, 2, 1)}),
         (
             "tips_prices",
             {
@@ -529,7 +544,7 @@ def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(
         if gate:
             assert [w["code"] for w in over_api.lineage["withheld"]] == ["SYNTP"]
         blocks = ("rates", "classification", "tips_securities", "tips_index")
-        if name in (*blocks, "tips_prices") or isinstance(over_dsn, Panel):
+        if name in (*blocks, "tips_prices", "fund_mix") or isinstance(over_dsn, Panel):
             # A lineage or provenance block is stamped with the time of its own
             # read: the two reads differ there by construction, and nowhere else.
             for answer in (over_dsn, over_api):

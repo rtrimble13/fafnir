@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-08-29
+- Note (2026-12-31): this route's vendor, FMP, was switched off on 2026-11-07. A fund no
+  vendor feeds is loaded from files: [ADR 0047](0047-funds-loaded-by-hand.md).
 - Extends: [ADR 0005](0005-automatic-universe-maintenance.md),
   [ADR 0002](0002-surrogate-security-id-and-bitemporal-readiness.md)
 - Depends on: [ADR 0001](0001-raw-prices-plus-adjustment-factors.md),

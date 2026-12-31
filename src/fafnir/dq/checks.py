@@ -857,6 +857,9 @@ def check_missing_classification(db: Database) -> int:
     The classification is the one readers see (#109): the feeding vendor's, from
     ``core.v_security_classification``. A security Sharadar feeds is flagged when
     neither Sharadar's names nor core.security's give it a sector and industry.
+
+    A fund the operator minted (`fafnir fund add`, ADR 0047) has none to give: its
+    sectors are a split, in ``core.fund_mix``.
     """
     row = db.fetchone("""
         WITH detected AS (
@@ -866,6 +869,7 @@ def check_missing_classification(db: Database) -> int:
              WHERE s.is_actively_trading
                AND s.delisted_date IS NULL
                AND (c.sector_id IS NULL OR c.industry_id IS NULL)
+               AND NOT (s.source = 'operator' AND s.asset_type = 'fund')
         ),
         written AS (
             INSERT INTO ops.data_quality_flag

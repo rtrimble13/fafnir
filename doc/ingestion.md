@@ -1497,6 +1497,23 @@ code is carried back to its first trade date and marked `carried_back`.
 The command exits 0 when it finished, 1 on a refusal (a bad index, no user agent),
 and 75 when EDGAR could not be reached. In `daily_update.sh` it is an upkeep step.
 
+## Funds loaded by hand
+
+`fafnir fund prices FILE` and `fafnir fund mix FILE` load what the operator supplies for a
+fund ([ADR 0047](adr/0047-funds-loaded-by-hand.md),
+[data dictionary](data_dictionary.md#funds-loaded-by-hand-migration-0079-adr-0047)). How
+to use them, and the file formats, are in
+[operations.md](operations.md#mutual-funds-loaded-by-hand). Neither is in the nightly, and
+neither makes a request.
+
+| | |
+|---|---|
+| Which funds | Prices: `ref.manual_fund` (`fafnir fund add`). Splits: any fund or ETF. |
+| Writes | `core.daily_price` and `core.corporate_action` with `source = 'operator'`, `core.adjustment_factor`; `core.fund_mix` and its weights. One `operator` run in `ops.ingestion_run` a file (`fund-prices`, `fund-mix`), with its name, SHA-256 and what it did. |
+| Checks | Everything before anything is written, and one transaction. A NAV must be positive, on a session of the fund's calendar, not in the future, given once and in cents. No split may add up to more than 101%. |
+| Again | An unchanged row is passed over. A changed NAV or distribution is refused without `--revise`, and a vendor's is never changed. A changed split is a new version. A date an operator deleted stays deleted. |
+| Freshness | Each price load moves `core.security.feed_frozen_on` to the last NAV, so the freshness check asks nothing of the fund (ADR 0020). |
+
 ## Fund holdings from Form N-PORT
 
 `fafnir ingest holdings --quarter YYYYQn` loads what the followed funds held, from the
