@@ -29,6 +29,15 @@ the clause on vendor definitions below. Each is in its place below:
 - `property_plant_equipment_net` that adds right-of-use assets the balance sheet draws
   as a separate line is wrong.
 
+**Rules decided in the `2026-12-30-st` cycle (2026-12-31).** The verifiers read four
+points two ways. Each is in its place below:
+
+- a pro forma share count in a prospectus is not `shares_outstanding`;
+- EBIT, pre-tax income and operating expenses are held to the composite rule as written;
+- `net_cash_business_acquisitions` that adds a separate joint-venture or loan line is
+  wrong;
+- debt that includes lease liabilities matches.
+
 You are verifying a random sample of financial-statement periods from a market-data
 warehouse against the company's SEC filings. Your verdicts become ground-truth labels
 used to measure two data-quality engines, so the rule that matters most is: **judge only
@@ -124,6 +133,24 @@ later version matches a restatement in a later filing, both are right.
     right-of-use (lease) assets to PP&E is **wrong** when the balance sheet presents
     them as separate lines and no subtotal combines them. It matches when the filing
     itself presents PP&E including leased assets as one line or subtotal.
+  - **EBIT, pre-tax income and operating expenses** (decided 2026-12-31): the value
+    matches when it adds up to a line or subtotal the filing presents; say which. For
+    EBIT, a presented pre-tax line plus the presented interest expense counts. It is
+    wrong when it leaves out the noncontrolling interest's share, takes in a
+    discontinued result, or nets an amount the filing presents on the other side of a
+    line (other income against operating expenses). The tolerance decides a small gap.
+  - **`net_cash_business_acquisitions`** (decided 2026-12-31): a value that adds
+    investments in joint ventures or affiliates, or loans, which the filing draws as a
+    separate line is wrong.
+  - **Debt that includes lease liabilities**, finance or operating (decided 2026-12-31),
+    is the vendor's convention and matches when it adds up to the presented debt and
+    lease lines.
+- **`shares_outstanding`** (decided 2026-12-31): a count a filing states as actually
+  outstanding, on a cover or a balance sheet, in the filing for the period or a later
+  periodic report. A prospectus's count "to be outstanding after this offering", or any
+  other pro forma count, is `wrong_value` unless it also equals such a count, within the
+  tolerance and like for like (all classes against all classes). The same test applies to
+  a SPAC's count before its merger.
 - **Tolerance:** a match is within 0.5% or rounding of the filing's own precision.
   Share counts: within 1%, or a split adjustment you can show (stored counts may be
   in the share terms of the version's knowledge date).

@@ -199,8 +199,12 @@ SELECT class, count(*), bool_and(verified), min(label_id), max(label_id)
 ```
 
 The second verification must agree on at least 90% of the units both judged. Below
-it, the cycle is not usable until the units named are re-verified (`--replace`, by a
-fresh agent). The freeze ends once both imports are verified.
+it, the cycle is not usable until the units named are re-verified by a fresh agent,
+which gets the blind worksheet rows, the brief and the cycle's rulings. Store a new
+first verdict with `--replace`; a new second verdict is sent again with `--second`
+alone (`--replace` is refused there) and overwrites the stored one, so keep the first
+file. Report the agreement at each stage. The freeze ends once both imports are
+verified.
 
 ## 8. The gate
 

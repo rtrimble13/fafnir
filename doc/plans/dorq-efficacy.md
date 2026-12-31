@@ -1,13 +1,14 @@
 # Plan: dorq efficacy
 
-- Status (2026-12-30): **in progress** (approved 2026-11-23). Phase 1 was closed by
+- Status (2026-12-31): **in progress** (approved 2026-11-23). Phase 1 was closed by
   the owner on 2026-12-16. Phase 2's items are built (fafnir DE-24 to DE-26; dorq
   through 0.24.0, whose DQ403 rework for thin names is rtrimble13/dorq#78), and its
-  measurement is under way: one bars cycle so far (`2026-12-17-bars`, dorq 0.23.1).
-  dorq 0.24.0 starts a new pool, so it should be deployed before the next cycle.
+  measurement is under way: `2026-12-17-bars` on dorq 0.23.1, then `2026-12-30-bars`
+  and `2026-12-30-st` on 0.24.0, a new pool. One more bars cycle on 0.24.0 is due, on
+  the next ordinary night.
   Phase 3's items (DE-31 to DE-35) are released in dorq 0.25.0 to 0.29.0, and fafnir
-  passes `leverage` for DE-32; neither is on the host yet. The log is under
-  [Status](#status).
+  passes `leverage` for DE-32; the host keeps dorq 0.24.0 until this pool is measured.
+  The log is under [Status](#status).
   Tracking: [#267](https://github.com/rtrimble13/fafnir/issues/267).
 - dorq's side of the plan, with the code-level findings, is in the dorq repository at
   `doc/plans/dorq-efficacy-plan.md` (tracked in
@@ -254,6 +255,7 @@ Detail and file:line evidence are in the dorq plan.
 | 2026-12-16 | DE-26 (#275) implemented on `claude/de-26-bars-provenance`, fafnir 3.61.0: the bars export carries each bar's `source` and `loaded_on` (the UTC date of `loaded_at`) to dorq 0.19.0 and later (dorq DE-22, rtrimble13/dorq#48), and the bars as before to an older one. `dorq_load_cohort` (DQ306) is cross-sectional and one condition a load day. On the test's bars, a history stitched from two writers at ×1.18, dorq 0.19.0-dev reports `history-segment` at the seam, naming both, and nothing without the columns. The replay of 2026-11-21's history pass over the `vendor correct` securities (the 1997-12-31 seams) runs on the host once 0.19.0 is installed |
 | 2026-12-18 | Phase 2's first bars cycle, `2026-12-17-bars` (night 12-17, dorq 0.23.1, fafnir 3.68.2; a new pool, decision 11): 171 units, 35 confirmed errors, 13 unverifiable; the second verification agrees 18/18 after a re-verification under ten rulings, now in the bars brief. On the night's scope: dorq strict precision 0.252 at warn and above and 0.182 at error; recall on flagged bars dorq 0.575 against SQL 0.354, lower bound −0.077; DQ403 right on 0 of 14 (strict), the bulk of the precision shortfall; volume standing met (0.083), new not (2.615); blind spot 2 of 83. Verdict: not enough errors (14 of about 100). The pack fetcher (`scripts/audit/fetch_bars.py`) now reads Nasdaq's older dates from its 10-year history. [#267](https://github.com/rtrimble13/fafnir/issues/267#issuecomment-7849455366) |
 | 2026-12-30 | Phase 3 built: DE-31, DE-34, DE-33, DE-35 and DE-32 released in dorq 0.25.0 to 0.29.0 (rtrimble13/dorq PRs 82 to 86). fafnir 3.94.0 is their side of it: the bars run's `--meta` carries `leverage`, the multiple a fund's name states (no vendor field holds it; about 1,200 of 14,500 funds), which closes what DE-25 (#274) left for DE-32; `dq export-calibration` writes a refit's input at a size the host can fit, the documented one having read all of `core.daily_price` into memory; and the install steps name 0.29.0. `DORQ_MIN_VERSION` stays at 0.13.0, since fafnir reads nothing new of the output. dorq leaves a label with no `verified` out of a fit, not only one marked `false`, so a repair teaches it only once stated and verified. A new dorq version on the host starts a new audit pool |
+| 2026-12-31 | Phase 2's cycles on dorq 0.24.0, night 12-30 (fafnir 3.91.1): **bars** `2026-12-30-bars`, 135 drawn, 129 judged, 15 confirmed errors, second agreement 13/13; **statements** `2026-12-30-st`, 170 judged, 111 confirmed errors, second agreement 14/17, then 17/17 after four rulings (now in the brief) and a re-verification. Every measured line is below its bar: strict precision at warn and above 0.065 (bars) and 0.235 (statements), at error 0.273 and 0.252; ECE 0.859 and 0.629; volume standing 4.2 and 20,534 times SQL's, new 5.1 and 15. Recall on flagged units: bars dorq 0.444 against SQL 0.333 (lower bound −0.266), statements 0.162 against 0.396 (−0.395). Blind spot: bars 4 of 73, statements 30 of 58, 20 of them with a wrong `cash_and_equivalents`. Verdict: not enough errors on either (9 and 81 of about 100). [#267](https://github.com/rtrimble13/fafnir/issues/267#issuecomment-8259027854) |
 
 ## For agents working an item
 
