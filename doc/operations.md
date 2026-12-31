@@ -3181,7 +3181,7 @@ reads.
 ## The short interest archive
 
 `fafnir ingest short-interest` keeps every equity short interest file FINRA publishes
-([ingestion](ingestion.md#short-interest-from-finra)). After migration 0076, load the
+([ingestion](ingestion.md#short-interest-from-finra)). After migration 0077, load the
 history once, outside the nightly window:
 
 ```bash

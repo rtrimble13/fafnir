@@ -249,5 +249,5 @@ factor work. It changes none of the milestones above. What it asks of this proje
   model may adopt.
 - Its batches start after this project: FL-1 once M9's full history is loaded and M10
   runs nightly, and the rest after M12. Its FL-0 (a FINRA short-interest archive)
-  is built (3.95.0), and its host step waits until the host no longer gates this
+  is built (3.96.0), and its host step waits until the host no longer gates this
   project.

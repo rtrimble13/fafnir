@@ -13427,7 +13427,7 @@ def forecast_runs_still_scored(
 
 
 # ---------------------------------------------------------------------------
-# FINRA short interest (0076)
+# FINRA short interest (0077)
 # ---------------------------------------------------------------------------
 def short_interest_schedule(db: Database, start: date, end: date) -> dict[date, date]:
     """The settlement dates FINRA collects short interest for in a range, each with

@@ -42,7 +42,7 @@ incremental and idempotent — a missed day is caught up on the next run.
    and `attribute_snapshot_stale` flags a snapshot stopped for over four days. Its
    run is `ops.ingestion_run` with `source = 'fafnir'`,
    `endpoint = 'attribute-snapshot'`.
-   `ingest short-interest` (0076, factor library FL-0) archives FINRA's twice-monthly
+   `ingest short-interest` (0077, factor library FL-0) archives FINRA's twice-monthly
    short interest files; on most nights it finds nothing new. `upkeep`-wrapped: FINRA
    being down warns, and `short_interest_missing` flags a file over ten days late. Its
    run is `ops.ingestion_run` with `source = 'finra'`, `endpoint = 'short-interest'`.

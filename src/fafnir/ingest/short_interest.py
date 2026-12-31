@@ -1,6 +1,6 @@
 """
 FINRA's equity short interest files into ``landing.short_interest_file`` and
-``landing.short_interest`` (factor library FL-0, migration 0076).
+``landing.short_interest`` (factor library FL-0, migration 0077).
 
 FINRA publishes one file per settlement date, twice a month, and drops old ones. The
 loader keeps every file whole, as downloaded, and its rows typed beside it.

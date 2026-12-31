@@ -62,7 +62,7 @@ and they are not interchangeable:
 | `rate_gap`, `rate_out_of_range`, `rate_stale` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes |
 | `indicator_release_missed`, `indicator_stale`, `indicator_out_of_range`, `indicator_rebased`, `indicator_vintage_chain`, `indicator_revision_outlier` | nightly `dq run` (migration 0057; EI-5) | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes (the first two on the US Eastern date) |
 | `indicator_rejected`, `indicator_metadata_drift` | `ingest indicators`, `indicators backfill` (EI-3) | `add_dq_flag_once` | the next load of that series, while the source still sends it | yes | no |
-| `short_interest_missing` | nightly `dq run` (0076) | `dq.checks` | the next `dq run`, while the file is still missing | yes | yes |
+| `short_interest_missing` | nightly `dq run` (0077) | `dq.checks` | the next `dq run`, while the file is still missing | yes | yes |
 | `short_interest_rejected` | `ingest short-interest` | `add_dq_flag_once` | no re-write: a file held is not read again | yes | no |
 | `rate_rejected` | `ingest rates` | `add_dq_flag_once` | the next load that reads that date, while FRED still sends the value | yes | no |
 | `factor_coverage`, `factor_estu_size`, `factor_standardization`, `factor_industry_constraint`, `factor_index_consistency`, `factor_return_outlier`, `factor_imputation_rate` | nightly `dq run` (a model's stored series, for the models whose runs loaded in the last 7 days); `factor load` (a loaded run's warnings) | `repo.write_factor_flags` (the open/accepted guards) | the next `dq run` within the 7 days, if the condition still holds | yes | **no**: they read Parquet files, not a query; close with `dq resolve` once the corrected run is loaded |
@@ -2226,7 +2226,7 @@ not reaching the step. Repair is running it
 is dated the day it is finally recorded. Say so in the resolve note; there is no
 back-filling it.
 
-### `short_interest_missing` and `short_interest_rejected` (0076)
+### `short_interest_missing` and `short_interest_rejected` (0077)
 
 Both `warn`, no security. `missing`: FINRA's file for `record_key.settlement_date` is not
 held more than ten days after its scheduled publication (`detail.expected_date`). Read the

@@ -1473,8 +1473,8 @@ and 75 when EDGAR could not be reached. In `daily_update.sh` it is an upkeep ste
 
 `fafnir ingest short-interest` archives FINRA's equity short interest: the shares held
 short in each security, as its members report them twice a month (factor library
-[FL-0](plans/factor-library-roadmap.md#fl-0-start-now-items), migration 0076,
-[data dictionary](data_dictionary.md#short-interest-migration-0076)). It is neither
+[FL-0](plans/factor-library-roadmap.md#fl-0-start-now-items), migration 0077,
+[data dictionary](data_dictionary.md#short-interest-migration-0077)). It is neither
 vendor's step: every night runs it.
 
 | | |

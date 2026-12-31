@@ -65,7 +65,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
 | [`core.security_attribute_snapshot`](#attribute-snapshot-migration-0054-adr-0030) | table | `(security_id, snapshot_date)` | `ingest attribute-snapshot` | not run yet |
-| [`landing.short_interest_file`, `landing.short_interest`](#short-interest-migration-0076) | tables | `file_id`; `(file_id, line_no)` | `ingest short-interest` | not loaded yet; 216 files and 4.1M rows on 2026-12-31 |
+| [`landing.short_interest_file`, `landing.short_interest`](#short-interest-migration-0077) | tables | `file_id`; `(file_id, line_no)` | `ingest short-interest` | not loaded yet; 216 files and 4.1M rows on 2026-12-31 |
 | [`core.v_security_classification`](#corev_security_classification--the-classification-readers-see-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_raw`](#martv_daily_price_raw--unadjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
 | [`mart.v_daily_price_adjusted`](#martv_daily_price_adjusted--adjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
@@ -2233,7 +2233,7 @@ Definer-rights views, never `security_invoker`, granted to the three read roles.
 
 ### Short interest (VIEWS and FUNCTIONS)
 
-Migration 0076. The reads over [the archive](#short-interest-migration-0076).
+Migration 0077. The reads over [the archive](#short-interest-migration-0077).
 Definer-rights views, never `security_invoker`, granted to the three read roles.
 
 | Object | One row per | What it gives |
@@ -2597,8 +2597,8 @@ A check marked † had written no row by 2026-10-31.
 | `classification_stale` (0052) | `dq run` | `landing.edgar_filing_header` | `cik`: a live security whose latest landed header is over six quarters old |
 | `classification_disagrees` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `edgar`, `sharadar`: today's filed code differs from Sharadar's row (info) |
 | `security_cik_conflict` (#319) | `dq run` | `core.security` | `master_cik`, `sharadar_cik`: the master's CIK is not the one on the security's Sharadar row (info). `detail.sharadar_name`. With the classification checks; `dq recheck` closes it once they agree |
-| `short_interest_rejected` (0076) | `ingest short-interest` (no security; warn) | `landing.short_interest` | `file_name`: rows of a file that could not be read. `detail`: `rows`, and the `first` five with their line, reason and text |
-| `short_interest_missing` (0076) | `dq run` (no security; warn) | `landing.short_interest_file` | `settlement_date`: no file more than ten days after its scheduled publication (`detail.expected_date`). Judged from the first date held on; an empty archive is not judged |
+| `short_interest_rejected` (0077) | `ingest short-interest` (no security; warn) | `landing.short_interest` | `file_name`: rows of a file that could not be read. `detail`: `rows`, and the `first` five with their line, reason and text |
+| `short_interest_missing` (0077) | `dq run` (no security; warn) | `landing.short_interest_file` | `settlement_date`: no file more than ten days after its scheduled publication (`detail.expected_date`). Judged from the first date held on; an empty archive is not judged |
 | `attribute_snapshot_stale` (0054) | `dq run` (no security) | `core.security_attribute_snapshot` | `step`: the snapshot has begun and has not succeeded for more than four days (warn). A warehouse where it has never recorded a row is not judged |
 | `factor_coverage` (M6) | `factor load` (a loaded run's warnings; an error refuses the load and is recorded on its `ops.ingestion_run`), `dq run` | `factor.run` (no security) | `run_id` with `date` (a session with no exposure rows, error), `summary` (the files' counts are not the manifest's, error) or `security_id` with `last_missing` (a hole in one security's coverage, warn; the last session it misses); on the nightly `model` in place of `run_id`. A nightly key written before 3.90.1 also holds the span judged (`from`, `to`) and no `last_missing`. Judged on `factor.run` and its exposure files |
 | `factor_estu_size` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | `run_id` (or `model`) with `date`: `n_estu` more than 25% from its trailing 63-session median (warn). Judged on `factor.regression_stat` |
@@ -2863,12 +2863,12 @@ Described with the [economic indicators](#landingeconomic_payload--dismals-docum
 lands every document it reads, before parsing it, and parses only the landed copy.
 A dry run lands nothing.
 
-### Short interest (migration 0076)
+### Short interest (migration 0077)
 
 FINRA's equity short interest, archived as published (factor library
 [FL-0](plans/factor-library-roadmap.md#fl-0-start-now-items)); written by
 [`fafnir ingest short-interest`](ingestion.md#short-interest-from-finra). FINRA may drop
-old files, so the archive is their only sure copy: its rows are never deleted, and 0076's
+old files, so the archive is their only sure copy: its rows are never deleted, and 0077's
 down migration refuses while it holds one.
 
 **`landing.short_interest_file`.** **Grain:** `file_id`; one row per

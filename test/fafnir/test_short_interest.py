@@ -1,4 +1,4 @@
-"""FINRA's short interest archive (factor library FL-0, migration 0076).
+"""FINRA's short interest archive (factor library FL-0, migration 0077).
 
 What can go silently wrong here, and so what is tested:
 
@@ -164,7 +164,7 @@ def test_the_client_tells_absent_from_refused_from_down():
 # ---------------------------------------------------------------------------
 @pytest.fixture()
 def archive(db):
-    """``db``, with the archive emptied again: 0076's down migration refuses while
+    """``db``, with the archive emptied again: 0077's down migration refuses while
     it holds a file, and test_migrations.py rolls the last migration back."""
     yield db
     db.execute("TRUNCATE landing.short_interest_file CASCADE")

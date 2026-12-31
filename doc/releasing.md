@@ -140,7 +140,7 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
-**v3.95.0** adds migration `0076_short_interest`: the archive of FINRA's short interest
+**v3.96.0** adds migration `0077_short_interest`: the archive of FINRA's short interest
 files (two empty tables, three views, two functions, and a small index on
 `core.symbol_xref`), and a nightly step that fills it. Apply it after the pull, outside
 the nightly window: `sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`. It is

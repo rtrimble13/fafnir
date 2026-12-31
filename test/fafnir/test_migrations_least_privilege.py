@@ -327,7 +327,7 @@ CLIENT_MART_RELATIONS = (
     "mart.v_regime_run",
     "mart.v_regime_probability",
     "mart.v_regime_realtime",
-    # FINRA short interest (0076): the files held, their rows matched to securities,
+    # FINRA short interest (0077): the files held, their rows matched to securities,
     # and the latest version of each settlement date.
     "mart.v_short_interest_file",
     "mart.v_short_interest_versions",
@@ -362,7 +362,7 @@ RATE_FUNCTIONS = (
     "mart.fn_bars_panel(current_date - 30, current_date)",
     # The data-quality flags on bars, open or resolved (0066, ADR 0042 §1).
     "mart.fn_dq_flags_panel(current_date - 30, current_date)",
-    # FINRA short interest (0076): the schedule, and what was known on a date.
+    # FINRA short interest (0077): the schedule, and what was known on a date.
     "mart.fn_short_interest_schedule(current_date - 30, current_date)",
     "mart.fn_short_interest_as_of(current_date)",
 )
@@ -401,7 +401,7 @@ FORBIDDEN_TO_APP = (
     # mart.v_classification_history exposes the intervals.
     "core.security_classification_history",
     "landing.edgar_filing_header",
-    # The short interest archive (0076): mart.v_short_interest* expose it.
+    # The short interest archive (0077): mart.v_short_interest* expose it.
     "landing.short_interest_file",
     "landing.short_interest",
     # The attribute snapshot (0054): mart.v_security_attribute_snapshot exposes it.

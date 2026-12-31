@@ -51,7 +51,7 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `core.economic_series` | `series_id`; one row per FRED series, with its quote convention and `duk yc` tenor (0050) |
 | `core.economic_observation` | `(series_id, obs_date, vintage_date)`; a revision is a new vintage, never an update. `vintage_source`: `observed` (fafnir saw it published) or `estimated` (the next weekday, for a backfill) |
 | `landing.edgar_filing_header` | `(cik, accession_no)`; one SEC filing header read, with the SIC code it gives that CIK (0052) |
-| `landing.short_interest_file` | `file_id`; one FINRA short interest file, with the file itself in `content` (0076). The only sure copy: never delete a row |
+| `landing.short_interest_file` | `file_id`; one FINRA short interest file, with the file itself in `content` (0077). The only sure copy: never delete a row |
 | `landing.short_interest` | `(file_id, line_no)`; its rows, no `security_id` (the mart views match it) |
 | `core.security_attribute_snapshot` | `(security_id, snapshot_date)`; a row per change of the five attributes fafnir holds only as of today (0054, ADR 0030) |
 | `core.security_classification_history` | `(security_id, scheme, valid_from)`; SIC intervals, inclusive, never overlapping. `knowledge_source`: `filed` or `carried_back` (before the first matched filing; look-ahead, marked) |
@@ -124,7 +124,7 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.v_security_cik` | each security's CIK, the classification loader's rule (0054, ADR 0030) | live |
 | `mart.v_security_filing` | every landed EDGAR header, per security its CIK belongs to: what `panel_filings` reads (0054) | live |
 | `mart.v_security_attribute_snapshot` | exchange, vendor category, trading currency, fund flags, recorded as they change (0054) | live; history only from the first snapshot |
-| `mart.v_short_interest`, `mart.v_short_interest_versions` | FINRA short interest matched to securities: the latest version of each settlement date, and every version (0076) | live; filter on `settlement_date` or `symbol` |
+| `mart.v_short_interest`, `mart.v_short_interest_versions` | FINRA short interest matched to securities: the latest version of each settlement date, and every version (0077) | live; filter on `settlement_date` or `symbol` |
 | `mart.fn_short_interest_as_of(as_of)` | the same as known on a date: nothing published after it | live — **the backtest read** |
 | `mart.fn_total_return_panel(start, end, ids)` | per security and bar: raw and adjusted close, total return from the previous bar, `sessions_spanned`, market cap (0053, ADR 0025) | live — **the bulk price read**; a year of everything is tens of seconds |
 | `mart.fn_bars_panel(start, end, ids)` | per security and bar: adjusted open, high, low and close, the previous bar's adjusted close and `sessions_spanned` (`fn_total_return_panel`'s previous bar), `ohlc_degenerate` for a bar with no range (0056, ADR 0041) | once migration 0056 is applied (fafnir 3.23.0); what `duk panel bars` reads |

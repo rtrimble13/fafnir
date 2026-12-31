@@ -1,5 +1,5 @@
--- 0076_short_interest.down.sql
--- Reverse of 0076: drops the short interest archive and its reads.
+-- 0077_short_interest.down.sql
+-- Reverse of 0077: drops the short interest archive and its reads.
 --
 -- Refuses while the archive holds a file. FINRA keeps a limited history online, so a
 -- dropped file may not be there to download again. To roll back a database that holds
@@ -20,7 +20,7 @@ BEGIN
     SELECT count(*) INTO n_files FROM landing.short_interest_file;
     IF n_files > 0 THEN
         RAISE EXCEPTION
-            'cannot roll back 0076: the archive holds % short interest file(s), which '
+            'cannot roll back 0077: the archive holds % short interest file(s), which '
             'FINRA may no longer serve. Take a dump, then empty it by hand (see this '
             'file''s header).', n_files;
     END IF;

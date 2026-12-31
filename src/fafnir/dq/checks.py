@@ -3927,7 +3927,7 @@ CAP_CHECKS = {MARKET_CAP_JUMP_CHECK: check_market_cap_jump}
 
 
 # ---------------------------------------------------------------------------
-# FINRA short interest (landing.short_interest_file; migration 0076)
+# FINRA short interest (landing.short_interest_file; migration 0077)
 # ---------------------------------------------------------------------------
 #: Calendar days after a file's scheduled publication before its absence is flagged:
 #: FINRA uploads it up to a week later (``short_interest.FILE_LAG_DAYS``).
@@ -3935,7 +3935,7 @@ SHORT_INTEREST_GRACE_DAYS = 10
 
 
 def short_interest_tables_exist(db: Database) -> bool:
-    """Whether the short interest archive exists (migration 0076)."""
+    """Whether the short interest archive exists (migration 0077)."""
     return bool(
         db.fetchval("SELECT to_regclass('landing.short_interest_file') IS NOT NULL")
     )
@@ -4034,7 +4034,7 @@ def run_all(
     default, and ``""`` none). The market cap check's key follows it
     (``include_market_cap``, #515; ``market_cap_as_of`` ends its window, the latest
     bar by default). The short interest check's key is after it
-    (``include_short_interest``, migration 0076).
+    (``include_short_interest``, migration 0077).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -4090,7 +4090,7 @@ def run_all(
     # on the window ending ``market_cap_as_of``.
     for key, check in CAP_CHECKS.items():
         out[key] = check(db, market_cap_as_of) if include_market_cap else 0
-    # The short interest check's key comes last (0076).
+    # The short interest check's key comes last (0077).
     run_si = include_short_interest and short_interest_tables_exist(db)
     for key, check in SHORT_INTEREST_CHECKS.items():
         out[key] = check(db) if run_si else 0

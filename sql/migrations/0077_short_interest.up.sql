@@ -1,4 +1,4 @@
--- 0076_short_interest.up.sql
+-- 0077_short_interest.up.sql
 -- FINRA's equity short interest, archived as published (factor library FL-0).
 --
 -- FINRA publishes the short positions its members report, twice a month, one file

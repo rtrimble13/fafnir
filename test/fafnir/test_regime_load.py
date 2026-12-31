@@ -337,7 +337,7 @@ def test_a_composite_vintage_no_run_used_is_flagged_and_the_next_run_closes_it(
 
 def test_run_all_ends_with_the_regime_check_and_then_the_forecast_checks(db):
     out = checks.run_all(db)
-    # The corporate-action (#490), market cap (#515) and short interest (0076)
+    # The corporate-action (#490), market cap (#515) and short interest (0077)
     # checks' keys come after them.
     after = (
         len(checks.ACTION_CHECKS)

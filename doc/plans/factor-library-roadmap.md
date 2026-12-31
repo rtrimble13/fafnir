@@ -85,7 +85,7 @@ it through the workflow evaluates the candidate and gives R9 its evidence in one
 
 | ID | Milestone | Repository | Depends on | Status |
 |---|---|---|---|---|
-| FL-0 | Start-now items: archive FINRA short interest nightly; verify the definitions the research could not | fafnir, fu | — | archive built (3.95.0), its host step open; definitions not started |
+| FL-0 | Start-now items: archive FINRA short interest nightly; verify the definitions the research could not | fafnir, fu | — | archive built (3.96.0), its host step open; definitions not started |
 | FL-1 | Batch A: four new-style candidates and five descriptor variants from today's inputs; up to three styles promoted in a new model version | fu (host steps fafnir's) | M9 full history loaded; M10 nightly running | not started |
 | FL-2 | The data-layer extension: about 25 more statement items and daily open/high/low through `duk` and `fu.data` | fafnir, fu | M12 | not started |
 | FL-3 | Batch B: cash-flow value, cash-based profitability, investment detail, the payout redesign, range volatility; a new model version | fu | FL-1's version published; FL-2 | not started |
@@ -132,7 +132,7 @@ needed.
   (MYL, SYMC, CTL). Matching happens when the data is read, so a repair of the ticker
   history corrects it without a reload. FL-5 needs that repair for 2018 to 2020.
 
-The design is migration 0076's header; the steps are in
+The design is migration 0077's header; the steps are in
 [operations](../operations.md#the-short-interest-archive).
 
 ## FL-1: Batch A, quality and momentum from today's inputs
