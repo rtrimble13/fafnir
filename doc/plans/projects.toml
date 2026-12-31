@@ -157,6 +157,20 @@ milestone = '^PG-'
 labels = []
 title = '^\[?PG-\d+'
 
+[[project]]
+key = "lookthrough"
+name = "Fund look-through"
+state = "active"
+roadmap = "rtrimble13/fafnir:doc/plans/fund-look-through-roadmap.md"
+repo_roadmaps = []
+repos = ["fafnir", "portable", "alpha-tango"]
+# Its first input, VM-B4 (fund holdings), is the forecasts project's and is
+# labelled so. It is tracked there only.
+[project.infer]
+milestone = '^LT-'
+labels = []
+title = '^\[?LT-\d+'
+
 # The repositories, and how Stand-to reads the version deployed on the host.
 # `host_version` is the command the agent runs; the first X.Y.Z in its output is
 # the version. Repositories without one are not deployed to the host.

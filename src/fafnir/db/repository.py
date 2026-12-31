@@ -693,6 +693,9 @@ SECURITY_REFERENCES = {
     "core.cash_flow_statement": "moved by _move_statements",
     "core.security_classification_history": "moved, survivor's scheme wins",
     "core.security_attribute_snapshot": "dropped, the victim row's own history",
+    "core.fund_identity": "moved, survivor's links win",
+    "core.fund_holding": "moved",
+    "ref.holdings_fund": "moved, survivor's entry wins",
     "forecast.pending_target": "refused",
     "forecast.asset_class_def": "refused (proxy_security_id)",
     "core.security_vendor_rejection": "cascade",
@@ -764,6 +767,23 @@ def _fold_security_descriptions(db: Database, *, from_id: int, to_id: int) -> No
         "DELETE FROM core.security_attribute_snapshot WHERE security_id = %s",
         (from_id,),
     )
+    # Fund holdings (0076, ADR 0045): a position names the security it resolved to,
+    # and a followed fund's links to the SEC are one run of intervals, so the
+    # survivor's win where it has any.
+    db.execute(
+        "UPDATE core.fund_holding SET security_id = %s WHERE security_id = %s",
+        (to_id, from_id),
+    )
+    for table in ("core.fund_identity", "ref.holdings_fund"):
+        db.execute(
+            f"DELETE FROM {table} WHERE security_id = %s "
+            f"AND EXISTS (SELECT 1 FROM {table} WHERE security_id = %s)",
+            (from_id, to_id),
+        )
+        db.execute(
+            f"UPDATE {table} SET security_id = %s WHERE security_id = %s",
+            (to_id, from_id),
+        )
 
 
 def has_vendor_links(db: Database, security_id: int) -> bool:
@@ -13424,6 +13444,525 @@ def forecast_runs_still_scored(
             {"ids": list(run_ids), "since": since, "lookback": lookback_days},
         )
     }
+
+
+# ---------------------------------------------------------------------------
+# Fund holdings from Form N-PORT (ADR 0045, migration 0076)
+# ---------------------------------------------------------------------------
+def holdings_funds(db: Database) -> list[dict]:
+    """The funds whose holdings are loaded, and the stated exceptions, with each
+    one's symbol, name and resolved CIK (:func:`security_identities`)."""
+    rows = db.fetchall("""
+        SELECT f.security_id, s.primary_symbol AS symbol, f.purpose, f.files_nport,
+               f.note, f.added_by, f.added_at
+          FROM ref.holdings_fund f
+          JOIN core.security s USING (security_id)
+         ORDER BY f.purpose, s.primary_symbol, f.security_id
+        """)
+    who = security_identities(db, [r["security_id"] for r in rows])
+    for r in rows:
+        found = who.get(r["security_id"], {})
+        r["cik"] = found.get("cik")
+        r["name"] = found.get("company_name")
+    return rows
+
+
+def set_holdings_fund(
+    db: Database,
+    security_id: int,
+    *,
+    purpose: str,
+    files_nport: bool,
+    note: Optional[str],
+    added_by: str,
+) -> bool:
+    """Add a fund to the list, or change its entry. True when it was not there."""
+    row = db.fetchone(
+        """
+        INSERT INTO ref.holdings_fund
+            (security_id, purpose, files_nport, note, added_by)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (security_id) DO UPDATE
+           SET purpose = EXCLUDED.purpose, files_nport = EXCLUDED.files_nport,
+               note = EXCLUDED.note, added_by = EXCLUDED.added_by, added_at = now()
+        RETURNING (xmax = 0) AS inserted
+        """,
+        (security_id, purpose, files_nport, note, added_by),
+    )
+    return bool(row["inserted"])
+
+
+def remove_holdings_fund(db: Database, security_id: int) -> bool:
+    """Stop loading a fund. What was loaded for it stays."""
+    return bool(
+        db.execute(
+            "DELETE FROM ref.holdings_fund WHERE security_id = %s", (security_id,)
+        )
+    )
+
+
+def symbol_periods(db: Database, security_id: int) -> list[dict]:
+    """Every ticker a security traded under, ``symbol``, ``valid_from`` and
+    ``valid_to`` (inclusive; None while open)."""
+    return db.fetchall(
+        "SELECT symbol, valid_from, valid_to FROM core.symbol_xref "
+        "WHERE security_id = %s ORDER BY valid_from, symbol",
+        (security_id,),
+    )
+
+
+_NPORT_HEADER_COLUMNS = (
+    "accession_no, cik, form_type, filing_date, path, accepted_at, period_end, "
+    "series_id, series_name, classes"
+)
+
+
+def nport_filings(
+    db: Database,
+    *,
+    ciks: Optional[Sequence[str]] = None,
+    accessions: Optional[Sequence[str]] = None,
+    with_document: bool = False,
+) -> list[dict]:
+    """Landed N-PORT headers in filing order; ``has_document`` says whether the
+    report was landed too, and ``with_document`` keeps only those."""
+    return db.fetchall(
+        f"""
+        SELECT {_NPORT_HEADER_COLUMNS}, document_gz IS NOT NULL AS has_document
+          FROM landing.nport_filing
+         WHERE (%(ciks)s::text[] IS NULL OR cik = ANY(%(ciks)s::text[]))
+           AND (%(acc)s::text[] IS NULL OR accession_no = ANY(%(acc)s::text[]))
+           AND (NOT %(doc)s OR document_gz IS NOT NULL)
+         ORDER BY filing_date, accepted_at, accession_no
+        """,
+        {
+            "ciks": list(ciks) if ciks is not None else None,
+            "acc": list(accessions) if accessions is not None else None,
+            "doc": with_document,
+        },
+    )
+
+
+def land_nport_header(
+    db: Database, row: dict, *, ingestion_run_id: Optional[int]
+) -> bool:
+    """Store one N-PORT header; one already landed is left as it is."""
+    import json
+
+    return bool(
+        db.execute(
+            f"""
+            INSERT INTO landing.nport_filing
+                ({_NPORT_HEADER_COLUMNS}, ingestion_run_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+            ON CONFLICT (accession_no) DO NOTHING
+            """,
+            (
+                row["accession_no"],
+                row["cik"],
+                row["form_type"],
+                row["filing_date"],
+                row["path"],
+                row["accepted_at"],
+                row["period_end"],
+                row["series_id"],
+                row["series_name"],
+                json.dumps(row["classes"]),
+                ingestion_run_id,
+            ),
+        )
+    )
+
+
+def land_nport_document(
+    db: Database, accession_no: str, *, compressed: bytes, size: int, sha256: str
+) -> None:
+    db.execute(
+        "UPDATE landing.nport_filing SET document_gz = %s, document_bytes = %s, "
+        "document_sha256 = %s WHERE accession_no = %s",
+        (compressed, size, sha256, accession_no),
+    )
+
+
+def nport_document(db: Database, accession_no: str) -> Optional[bytes]:
+    """The landed report of a filing, still compressed."""
+    value = db.fetchval(
+        "SELECT document_gz FROM landing.nport_filing WHERE accession_no = %s",
+        (accession_no,),
+    )
+    return None if value is None else bytes(value)
+
+
+def fund_identity_rows(db: Database, security_id: int) -> list[dict]:
+    return db.fetchall(
+        """
+        SELECT security_id, valid_from, valid_to, fund_key, cik, series_id, class_id,
+               match_method, source_ref
+          FROM core.fund_identity WHERE security_id = %s ORDER BY valid_from
+        """,
+        (security_id,),
+    )
+
+
+def replace_fund_identity(
+    db: Database,
+    security_id: int,
+    rows: Sequence[dict],
+    *,
+    ingestion_run_id: Optional[int],
+) -> None:
+    """Write a security's whole run of links, in the caller's transaction."""
+    db.execute("DELETE FROM core.fund_identity WHERE security_id = %s", (security_id,))
+    db.executemany(
+        """
+        INSERT INTO core.fund_identity
+            (security_id, valid_from, valid_to, fund_key, cik, series_id, class_id,
+             match_method, source_ref, ingestion_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        [
+            (
+                security_id,
+                r["valid_from"],
+                r["valid_to"],
+                r["fund_key"],
+                r["cik"],
+                r["series_id"],
+                r["class_id"],
+                r["match_method"],
+                r["source_ref"],
+                ingestion_run_id,
+            )
+            for r in rows
+        ],
+    )
+
+
+def holding_candidates(
+    db: Database, *, cusips: Sequence[str], isins: Sequence[str]
+) -> dict[tuple[str, str], list[dict]]:
+    """The securities each identifier could be, by ``(how, identifier)``: ``cusip``
+    and ``isin`` against ``core.security``, ``vendor_cusip`` against the CUSIPs
+    Sharadar lists for a linked security (former ones included). Each candidate
+    carries its first and last trade date."""
+    rows = db.fetchall(
+        """
+        WITH hits AS (
+            SELECT 'cusip' AS how, upper(left(btrim(s.cusip), 9)) AS id, s.security_id
+              FROM core.security s
+             WHERE upper(left(btrim(s.cusip), 9)) = ANY(%(cusips)s::text[])
+            UNION
+            SELECT 'isin', upper(btrim(s.isin)), s.security_id
+              FROM core.security s
+             WHERE upper(btrim(s.isin)) = ANY(%(isins)s::text[])
+            UNION
+            SELECT 'vendor_cusip', upper(left(btrim(c.cusip), 9)), x.security_id
+              FROM core.vendor_security v
+             CROSS JOIN LATERAL unnest(v.cusips) AS c(cusip)
+              JOIN core.security_vendor_xref x
+                ON x.vendor = v.vendor AND x.vendor_key = v.vendor_key
+             WHERE upper(left(btrim(c.cusip), 9)) = ANY(%(cusips)s::text[])
+        )
+        SELECT h.how, h.id, h.security_id, p.first_trade_date, p.last_trade_date
+          FROM hits h
+          LEFT JOIN core.security_price_span p USING (security_id)
+         ORDER BY h.how, h.id, h.security_id
+        """,
+        {"cusips": list(cusips), "isins": list(isins)},
+    )
+    out: dict[tuple[str, str], list[dict]] = {}
+    for r in rows:
+        out.setdefault((r["how"], r["id"]), []).append(r)
+    return out
+
+
+def loaded_fund_reports(db: Database, accessions: Sequence[str]) -> set[str]:
+    return {
+        r["accession_no"]
+        for r in db.fetchall(
+            "SELECT accession_no FROM core.fund_report "
+            "WHERE accession_no = ANY(%s::text[])",
+            (list(accessions),),
+        )
+    }
+
+
+FUND_REPORT_COLUMNS = (
+    "accession_no",
+    "fund_key",
+    "cik",
+    "series_id",
+    "series_name",
+    "report_date",
+    "fiscal_year_end",
+    "is_amendment",
+    "filing_date",
+    "accepted_at",
+    "total_assets",
+    "total_liabilities",
+    "net_assets",
+    "positions",
+)
+
+FUND_HOLDING_COLUMNS = (
+    "line_no",
+    "security_id",
+    "resolution",
+    "name",
+    "title",
+    "lei",
+    "cusip",
+    "isin",
+    "ticker",
+    "other_id",
+    "balance",
+    "units",
+    "currency",
+    "exchange_rate",
+    "value_usd",
+    "weight_pct",
+    "payoff_profile",
+    "asset_category",
+    "issuer_category",
+    "country",
+    "is_restricted",
+    "fair_value_level",
+    "maturity_date",
+    "coupon_kind",
+    "coupon_rate",
+)
+
+
+def replace_fund_report(
+    db: Database,
+    report: dict,
+    holdings: Sequence[dict],
+    *,
+    ingestion_run_id: Optional[int],
+) -> None:
+    """Write one report and its positions whole, in the caller's transaction."""
+    accession = report["accession_no"]
+    db.execute("DELETE FROM core.fund_report WHERE accession_no = %s", (accession,))
+    db.execute(
+        f"INSERT INTO core.fund_report ({', '.join(FUND_REPORT_COLUMNS)}, "
+        f"ingestion_run_id) VALUES ({', '.join(['%s'] * len(FUND_REPORT_COLUMNS))}, "
+        "%s)",
+        [report[c] for c in FUND_REPORT_COLUMNS] + [ingestion_run_id],
+    )
+    with db.conn.cursor() as cur:
+        with cur.copy(
+            f"COPY core.fund_holding (accession_no, {', '.join(FUND_HOLDING_COLUMNS)}) "
+            "FROM STDIN"
+        ) as copy:
+            for h in holdings:
+                copy.write_row([accession] + [h[c] for c in FUND_HOLDING_COLUMNS])
+
+
+#: Below this share of agreeing positions an LEI is not linked to a CIK: one filer's
+#: slip must not break a link hundreds of positions show, nor make one.
+ISSUER_AGREEMENT_MIN = 0.9
+
+
+def refresh_issuers(db: Database, *, ingestion_run_id: Optional[int]) -> dict:
+    """Derive ``core.issuer_identifier`` again and set every position's
+    ``issuer_cik`` (ADR 0045 §5), in the caller's transaction.
+
+    A position's issuer is its security's CIK; else the CIK its LEI has on
+    positions that resolved; else that of the securities whose CUSIP starts with the
+    same six characters. A derivative has none. Returns the links and the positions
+    changed.
+    """
+    # The rule of mart.v_security_cik, read from core: fafnir_ingest has no grant on
+    # a mart view it does not own.
+    db.execute(f"""
+        CREATE TEMP TABLE _security_cik ON COMMIT DROP AS
+        SELECT security_id, coalesce(vendor_cik, master_cik) AS cik
+          FROM (SELECT s.security_id, {_resolved_cik_sql()}) c
+         WHERE coalesce(vendor_cik, master_cik) IS NOT NULL
+        """)
+    db.execute("ANALYZE _security_cik")
+    db.execute("DELETE FROM core.issuer_identifier")
+    links = db.execute(
+        """
+        INSERT INTO core.issuer_identifier
+            (scheme, identifier, cik, agreeing, observed, ingestion_run_id)
+        SELECT scheme, identifier, cik, agreeing, observed, %(run)s
+          FROM (
+            SELECT e.scheme, e.identifier, e.cik, count(*) AS agreeing,
+                   sum(count(*)) OVER (PARTITION BY e.scheme, e.identifier)
+                       AS observed
+              FROM (
+                SELECT 'lei' AS scheme, h.lei AS identifier, k.cik
+                  FROM core.fund_holding h JOIN _security_cik k USING (security_id)
+                 WHERE h.lei IS NOT NULL
+                UNION ALL
+                SELECT 'cusip6', upper(left(btrim(s.cusip), 6)), k.cik
+                  FROM core.security s JOIN _security_cik k USING (security_id)
+                 WHERE btrim(s.cusip) ~ '^[0-9A-Za-z]{9}$'
+                   AND btrim(s.cusip) !~ '^0+$'
+              ) e
+             GROUP BY e.scheme, e.identifier, e.cik
+          ) c
+         WHERE agreeing >= CASE scheme WHEN 'lei' THEN %(least)s ELSE 1 END * observed
+        """,
+        {"run": ingestion_run_id, "least": ISSUER_AGREEMENT_MIN},
+    )
+    changed = db.execute("""
+        UPDATE core.fund_holding t
+           SET issuer_cik = w.cik, issuer_method = w.method
+          FROM (
+            SELECT h.accession_no, h.line_no,
+                   coalesce(k.cik, l.cik, c.cik) AS cik,
+                   CASE WHEN k.cik IS NOT NULL THEN 'security'
+                        WHEN l.cik IS NOT NULL THEN 'lei'
+                        WHEN c.cik IS NOT NULL THEN 'cusip6' END AS method
+              FROM core.fund_holding h
+              LEFT JOIN _security_cik k ON k.security_id = h.security_id
+              LEFT JOIN core.issuer_identifier l
+                ON l.scheme = 'lei' AND l.identifier = h.lei
+               AND coalesce(h.asset_category, '') NOT IN
+                   ('DCO', 'DCR', 'DE', 'DFE', 'DIR', 'DO')
+              LEFT JOIN core.issuer_identifier c
+                ON c.scheme = 'cusip6' AND c.identifier = left(h.cusip, 6)
+               AND coalesce(h.asset_category, '') NOT IN
+                   ('DCO', 'DCR', 'DE', 'DFE', 'DIR', 'DO')
+          ) w
+         WHERE t.accession_no = w.accession_no AND t.line_no = w.line_no
+           AND (t.issuer_cik, t.issuer_method) IS DISTINCT FROM (w.cik, w.method)
+        """)
+    db.execute("DROP TABLE _security_cik")
+    return {"issuer_links": links, "positions_changed": changed}
+
+
+def fund_reports_filed(db: Database, start: date, end: date) -> list[dict]:
+    """The loaded reports filed in ``[start, end]``, each with what the trial
+    measures (ADR 0045 §7): weights in percent of net assets, long less short."""
+    return db.fetchall(
+        """
+        SELECT r.accession_no, r.fund_key, r.report_date, r.filing_date,
+               r.accepted_at, r.is_amendment, r.net_assets, r.positions,
+               n.document_bytes, octet_length(n.document_gz) AS stored_bytes,
+               h.weight, h.weight_resolved, h.us_equity_weight,
+               h.us_equity_resolved, h.unresolved, h.ambiguous,
+               h.corporate_weight, h.corporate_issuer_cik, h.corporate_issuer_any
+          FROM core.fund_report r
+          JOIN landing.nport_filing n USING (accession_no)
+         CROSS JOIN LATERAL (
+            SELECT coalesce(sum(x.weight_pct), 0) AS weight,
+                   coalesce(sum(x.weight_pct)
+                       FILTER (WHERE x.security_id IS NOT NULL), 0) AS weight_resolved,
+                   coalesce(sum(x.weight_pct)
+                       FILTER (WHERE x.asset_category = 'EC' AND x.country = 'US'), 0)
+                       AS us_equity_weight,
+                   coalesce(sum(x.weight_pct)
+                       FILTER (WHERE x.asset_category = 'EC' AND x.country = 'US'
+                                 AND x.security_id IS NOT NULL), 0)
+                       AS us_equity_resolved,
+                   coalesce(sum(x.weight_pct)
+                       FILTER (WHERE x.issuer_category = 'CORP'), 0)
+                       AS corporate_weight,
+                   coalesce(sum(x.weight_pct)
+                       FILTER (WHERE x.issuer_category = 'CORP'
+                                 AND x.issuer_cik IS NOT NULL), 0)
+                       AS corporate_issuer_cik,
+                   coalesce(sum(x.weight_pct)
+                       FILTER (WHERE x.issuer_category = 'CORP'
+                                 AND x.issuer_key IS NOT NULL), 0)
+                       AS corporate_issuer_any,
+                   count(*) FILTER (WHERE x.security_id IS NULL) AS unresolved,
+                   count(*) FILTER (WHERE x.resolution = 'ambiguous') AS ambiguous
+              FROM core.fund_holding x WHERE x.accession_no = r.accession_no
+         ) h
+         WHERE r.filing_date BETWEEN %s AND %s
+         ORDER BY r.fund_key, r.accepted_at
+        """,
+        (start, end),
+    )
+
+
+def fund_store_size(db: Database) -> dict:
+    """Rows and bytes of the holdings tables, indexes included."""
+    return db.fetchone("""
+        SELECT (SELECT count(*) FROM landing.nport_filing) AS filings_landed,
+               (SELECT count(*) FROM landing.nport_filing
+                 WHERE document_gz IS NOT NULL) AS documents_landed,
+               (SELECT count(*) FROM core.fund_report) AS reports,
+               (SELECT count(*) FROM core.fund_holding) AS holdings,
+               pg_total_relation_size('landing.nport_filing') AS landing_bytes,
+               pg_total_relation_size('core.fund_report')
+                 + pg_total_relation_size('core.fund_holding')
+                 + pg_total_relation_size('core.issuer_identifier') AS core_bytes
+        """)
+
+
+def fund_report_as_of(
+    db: Database,
+    security_id: int,
+    *,
+    report_date: Optional[date] = None,
+    known_by: Optional[datetime] = None,
+) -> Optional[dict]:
+    """A fund's report: the latest ``report_date`` (or the one named), as its last
+    filing accepted by ``known_by`` states it (now when None)."""
+    return db.fetchone(
+        """
+        SELECT r.accession_no, r.fund_key, r.series_name, r.report_date,
+               r.filing_date, r.accepted_at, r.is_amendment, r.net_assets, r.positions
+          FROM core.fund_report r
+         WHERE r.fund_key IN (SELECT i.fund_key FROM core.fund_identity i
+                               WHERE i.security_id = %(sid)s
+                                 AND r.filing_date >= i.valid_from
+                                 AND (i.valid_to IS NULL OR r.filing_date <= i.valid_to))
+           AND (%(day)s::date IS NULL OR r.report_date = %(day)s::date)
+           AND (%(known)s::timestamptz IS NULL
+                OR r.accepted_at <= %(known)s::timestamptz)
+         ORDER BY r.report_date DESC, r.accepted_at DESC, r.accession_no DESC
+         LIMIT 1
+        """,
+        {"sid": security_id, "day": report_date, "known": known_by},
+    )
+
+
+def fund_holdings_of(
+    db: Database, accession_no: str, *, limit: Optional[int] = None
+) -> list[dict]:
+    """A report's positions, largest weight first."""
+    return db.fetchall(
+        """
+        SELECT h.*, s.primary_symbol AS symbol
+          FROM core.fund_holding h
+          LEFT JOIN core.security s USING (security_id)
+         WHERE h.accession_no = %s
+         ORDER BY h.weight_pct DESC NULLS LAST, h.line_no
+         LIMIT %s
+        """,
+        (accession_no, limit),
+    )
+
+
+def fund_issuers_of(
+    db: Database, accession_no: str, *, limit: Optional[int] = None
+) -> list[dict]:
+    """A report's positions added up per issuer (``issuer_key``), largest weight
+    first. A position with no issuer (a derivative, cash) is left out."""
+    return db.fetchall(
+        """
+        SELECT h.issuer_key,
+               (array_agg(h.name ORDER BY h.weight_pct DESC NULLS LAST))[1] AS name,
+               count(*) AS positions,
+               count(*) FILTER (WHERE h.asset_category = 'DBT') AS bonds,
+               array_agg(DISTINCT s.primary_symbol)
+                   FILTER (WHERE s.primary_symbol IS NOT NULL) AS symbols,
+               sum(h.value_usd) AS value_usd, sum(h.weight_pct) AS weight_pct
+          FROM core.fund_holding h
+          LEFT JOIN core.security s USING (security_id)
+         WHERE h.accession_no = %s AND h.issuer_key IS NOT NULL
+         GROUP BY h.issuer_key
+         ORDER BY sum(h.weight_pct) DESC NULLS LAST, h.issuer_key
+         LIMIT %s
+        """,
+        (accession_no, limit),
+    )
 
 
 # ---------------------------------------------------------------------------

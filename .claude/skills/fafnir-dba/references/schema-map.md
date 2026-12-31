@@ -55,6 +55,11 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `landing.short_interest` | `(file_id, line_no)`; its rows, no `security_id` (the mart views match it) |
 | `core.security_attribute_snapshot` | `(security_id, snapshot_date)`; a row per change of the five attributes fafnir holds only as of today (0054, ADR 0030) |
 | `core.security_classification_history` | `(security_id, scheme, valid_from)`; SIC intervals, inclusive, never overlapping. `knowledge_source`: `filed` or `carried_back` (before the first matched filing; look-ahead, marked) |
+| `ref.holdings_fund` | `security_id`; the funds whose holdings are loaded, and the ones that file none (`files_nport` false, the reason in `note`) (0076, ADR 0045) |
+| `landing.nport_filing` | `accession_no`; one SEC Form N-PORT filing read: its fund, when it was accepted, and the compressed report for a followed fund |
+| `core.fund_identity` | `(security_id, valid_from)`; which SEC fund (`fund_key`) a security is, dated |
+| `core.fund_report`, `core.fund_holding` | `accession_no`; `(accession_no, line_no)`. A fund's report and its positions as filed, point in time by `accepted_at`; an amendment is another report. Group by `issuer_key` for issuer exposure |
+| `core.issuer_identifier` | `(scheme, identifier)`; the CIK an LEI or a CUSIP's first six characters belongs to |
 | `ref.industry_map_version`, `ref.industry_map` | `map_version`; `(map_version, scheme, code)`. SIC to Fama-French 49 and model industries; a version never changes |
 | `factor.run` | `run_id`; one row per run of `fu` loaded (M6), never deleted. `status` `promoted`, or `superseded` once a later run recomputed every session it held; `manifest` and `inputs` are the run's lineage |
 | `factor.current_run` | `(model_id, trade_date)`, NULLs equal: the run current for a model's session; `model_id` NULL is the descriptor set |

@@ -197,6 +197,12 @@ when its return is imputed, with the security's last industry in the run or in t
 stored file before it. No migration. A run it refused can be loaded as it was:
 the `us_equity_v1.4` history (2001 onward) was held on 122 of these.
 
+**v3.95.0** adds migration `0076_fund_holdings`, `fafnir ingest holdings` and
+`fafnir holdings` ([ADR 0045](adr/0045-fund-holdings-from-nport.md)). The migration is
+additive and every table starts empty. Nothing loads until the operator lists the
+funds and runs the one-quarter trial
+([operations.md](operations.md#the-one-quarter-trial)); the nightly is unchanged.
+
 **v3.89.0** adds migration `0075_composite_value_view_join`: one join condition in
 `mart.v_indicator_composite_value`, so an as-of read of a composite uses the vintage
 index (about a minute per date for `EI_COINCIDENT` before it). No row and no column

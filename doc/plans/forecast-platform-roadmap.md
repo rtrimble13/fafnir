@@ -113,7 +113,7 @@ platform's R1–R16:
 | VM-A14 | Phase A handover, fafnir side: docs gate, data dictionary, traceability (G6) | all of the above | RV8, RV11 | — | not started |
 | VM-B0 | Phase B readiness: fu M9 loaded, `duk factor` released at it, Phase B ADRs | fu M9 | RV14 | new at VM-B0 | not started |
 | VM-B1/B2/B3 | Storage for F(h), composed security variance and factor-implied returns (fafnir side) | VM-B0 | RV1, RV3, RV13 | new at VM-B0 | not started |
-| VM-B4 | SEC N-PORT holdings as a new fafnir source | VM-B0 | RV2, RV17 | new at VM-B4 | not started |
+| VM-B4 | SEC N-PORT holdings as a new fafnir source | VM-B0 | RV2, RV17 | 0045 | in progress, started ahead of VM-B0 by the owner on 2026-12-31 for the asset-class proxies and index trackers: the tables, the identity map, the loader and the trial's report built (3.95.0); the one-quarter trial on the host next, then its review, the read, the checks and the other quarters |
 | VM-B5 | ETF look-through, fafnir side: storage and reads | VM-B2, VM-B4 | RV1, RV13 | norn's at VM-B5 | not started |
 
 VM-A0, A1, A4, A5, A6 and A13 are other repositories' (master roadmap). fafnir
@@ -1651,8 +1651,9 @@ Two parts of it come before the full load (added 2026-12-22):
   have stopped trading, so the SEC's ticker file, which is current only, is not
   enough on its own; its yearly series and class lists are the candidate for the
   rest. An ETF with no link is counted, never guessed.
-- **A one-quarter trial.** One quarterly N-PORT data set is loaded and measured
-  first: the ETFs linked to a filing, the weight resolved to a `security_id` for
+- **A one-quarter trial.** One quarter of filings, for the funds followed, is loaded
+  and measured first (2026-12-31; it was one quarterly data set for every ETF, ADR 0045
+  §1): the ETFs linked to a filing, the weight resolved to a `security_id` for
   each US-equity ETF, how many reach the 95% that VM-B5 needs, and the rows and
   bytes stored. The owner reviews the result, recorded in the ADR, before the
   other quarters load.
@@ -1924,8 +1925,9 @@ Labels: `op-forecasts`, `milestone:VM-B1`. RV1, RV3, RV13. Blocked by: B0.1.
 
 **B4.1 — SEC N-PORT holdings as a fafnir source**
 Labels: `op-forecasts`, `milestone:VM-B4`. RV2, RV17. Blocked by: B0.1.
-- [ ] Landing and core tables, point in time by acceptance date, CUSIP and ISIN resolved; `panel_holdings` with lineage; DQ checks; additive migration.
-- [ ] Fund identity map: each ETF's `security_id` linked to its SEC series and class IDs, with dates, ETFs that have stopped trading included; the unlinked counted.
+- [x] Landing and core tables, point in time by acceptance date, CUSIP and ISIN resolved, each position's issuer named; additive migration (3.95.0, ADR 0045).
+- [ ] `panel_holdings` with lineage; DQ checks (after the trial).
+- [x] Fund identity map: each followed fund's `security_id` linked to its SEC series and class IDs, with dates; the unlinked counted (3.95.0). ETFs that have stopped trading join when the list does.
 - [ ] One-quarter trial before the full load: ETFs linked, weight resolved per US-equity ETF and how many reach 95%, rows and bytes stored; recorded in the ADR and reviewed by the owner.
 
 **B5.1 — ETF look-through storage and reads**

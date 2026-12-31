@@ -16,6 +16,8 @@
 # (Moody's terms; ADR 0034, amendment of 2026-12-09). NFCI stays the credit signal.
 # Since 2026-12-25, 6 inputs: DFII5, DFII7 and HQMCB7YR, which norn reads by vintage for the
 # expected returns of TIPS and US core bonds (norn#95). They are in no panel.
+# Since 2026-12-31, 7 inputs: CPIAUCNS, the index TIPS principal follows (Operation
+# Longevity Planning LP-5, #505), read as first published. It is in no panel.
 #
 # ADR 0031: this file is reviewed in a pull request; `fafnir indicators sync`
 # applies it to the registry (operator); doc/indicators/catalogue.md is generated from it
@@ -1030,3 +1032,23 @@ release_id = 402  # Corporate Bond Yield Curve (FRED)
 lag_rule_days = 63  # measure-lags on the host, 2026-12-28: longest first-release lag 51 d (2025-09-01, first valued 2025-11-20) + 7, rounded up to a week; n = 120 since ALFRED's first vintage 2016-12-05; median 10 d, p90 19 d. (2026-12-25's 91 counted from the month's start, not its end.)
 bounds = ["0", "21"]  # values 1.26 .. 14.20 (from 1984-01), widened by half the range
 note = "input only: the US Treasury's corporate yield curve, a monthly average, behind norn's US core bond assumption (norn#95)"
+
+[[series]]
+code = "CPIAUCNS"
+source = "fred"
+source_code = "CPIAUCNS"
+title = "Consumer Price Index for All Urban Consumers: All Items in U.S. City Average"
+frequency = "M"
+tier = "core"
+panel = "none"
+licence = "public"
+canonical = "the index of TIPS principal (31 CFR 356, Appendix B)"
+units = "Index 1982-1984=100"  # as FRED states them
+seasonal_adjustment = "NSA"  # as FRED states it
+release_id = 10  # Consumer Price Index (FRED)
+lag_rule_days = 42  # measured 2026-12-31 over ALFRED's 934 vintages: longest first-release lag 32 d (1964-01-01, first valued 1964-03-03; again 1995-12-01) + 7, rounded up to a week; n = 932 since 1949-03-24; median 20 d, p90 26 d
+bounds = ["0", "600"]  # every vintage's values 9.7 .. 345.8 (the high on the 1967=100 base), widened by half the range
+first_obs = "1913-01-01"
+alfred_from = "1949-03-24"
+vintages_measured = 934
+note = "input only: TIPS index ratios take each month as first published; BLS corrected Jan-Aug 2000 and May-Aug 2016 later, and never published October 2025 (#505)"
