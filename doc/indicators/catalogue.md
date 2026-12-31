@@ -62,6 +62,7 @@
 | `DFII5` | Market Yield on U.S. Treasury Securities at 5-Year Constant Maturity, Quoted on an Investment Basis, Inflation-Indexed | fred | D | none |  |  | — | — | — | — | public | input to norn's capital market assumptions | input only: the real yield curve behind norn's TIPS assumption (norn#95) |
 | `DFII7` | Market Yield on U.S. Treasury Securities at 7-Year Constant Maturity, Quoted on an Investment Basis, Inflation-Indexed | fred | D | none |  |  | — | — | — | — | public | input to norn's capital market assumptions | input only: the real yield curve behind norn's TIPS assumption (norn#95) |
 | `HQMCB7YR` | 7-Year High Quality Market (HQM) Corporate Bond Spot Rate | fred | M | none |  |  | — | — | — | — | public | input to norn's capital market assumptions | input only: the US Treasury's corporate yield curve, a monthly average, behind norn's US core bond assumption (norn#95) |
+| `CPIAUCNS` | Consumer Price Index for All Urban Consumers: All Items in U.S. City Average | fred | M | none |  |  | — | — | 1949-03-24 | 934 | public | the index of TIPS principal (31 CFR 356, Appendix B) | input only: TIPS index ratios take each month as first published; BLS corrected Jan-Aug 2000 and May-Aug 2016 later, and never published October 2025 (#505) |
 
 ## Composites (v1)
 
@@ -100,7 +101,7 @@ lagging composite. These are composites in the Conference Board's style, never i
 |---|---|
 | Core panel series | 26 (4 derived by fafnir) |
 | Core labels | 2 |
-| Core inputs (panel `none`) | 6 |
-| Fetched from FRED in v1 | 30 |
+| Core inputs (panel `none`) | 7 |
+| Fetched from FRED in v1 | 31 |
 | Composites | 3 |
 | Extended | 12 |
