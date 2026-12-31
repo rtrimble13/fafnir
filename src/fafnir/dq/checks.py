@@ -3926,6 +3926,65 @@ MARKET_CAP_JUMP_RECHECK_SQL = f"""
 CAP_CHECKS = {MARKET_CAP_JUMP_CHECK: check_market_cap_jump}
 
 
+# ---------------------------------------------------------------------------
+# FINRA short interest (landing.short_interest_file; migration 0077)
+# ---------------------------------------------------------------------------
+#: Calendar days after a file's scheduled publication before its absence is flagged:
+#: FINRA uploads it up to a week later (``short_interest.FILE_LAG_DAYS``).
+SHORT_INTEREST_GRACE_DAYS = 10
+
+
+def short_interest_tables_exist(db: Database) -> bool:
+    """Whether the short interest archive exists (migration 0077)."""
+    return bool(
+        db.fetchval("SELECT to_regclass('landing.short_interest_file') IS NOT NULL")
+    )
+
+
+def detect_short_interest_missing() -> str:
+    """A settlement date with no file, more than ``SHORT_INTEREST_GRACE_DAYS`` days
+    after FINRA's schedule expects it (``warn``), one flag per date.
+
+    Judged from the first settlement date held on: what FINRA no longer served when
+    the archive began is not a miss. An empty archive is not judged: loading it is a
+    step not taken (``fafnir ingest short-interest``)."""
+    return f"""
+        SELECT NULL::bigint AS security_id,
+               'landing.short_interest_file' AS table_name,
+               jsonb_build_object('settlement_date', s.settlement_date::text)
+                   AS record_key,
+               'warn' AS severity,
+               jsonb_build_object('expected_date', s.expected_date::text) AS detail
+          FROM (SELECT min(settlement_date) AS first_d
+                  FROM landing.short_interest_file) h
+         CROSS JOIN LATERAL mart.fn_short_interest_schedule(h.first_d, CURRENT_DATE) s
+         WHERE s.expected_date + {SHORT_INTEREST_GRACE_DAYS} < CURRENT_DATE
+           AND NOT EXISTS (SELECT 1 FROM landing.short_interest_file f
+                            WHERE f.settlement_date = s.settlement_date)
+        """
+
+
+def check_short_interest_missing(db: Database) -> int:
+    """:func:`detect_short_interest_missing`, written once per open condition."""
+    return _write_flags(
+        db,
+        "short_interest_missing",
+        detect_short_interest_missing(),
+        what="short interest files not received",
+    )
+
+
+#: The short interest check with its query, for ``dq recheck``.
+SHORT_INTEREST_DETECTORS = {
+    "short_interest_missing": detect_short_interest_missing,
+}
+
+#: The short interest check, as ``run_all`` runs it: its last key.
+SHORT_INTEREST_CHECKS = {
+    "short_interest_missing": check_short_interest_missing,
+}
+
+
 def run_all(
     db: Database,
     exchange_code: str = "NASDAQ",
@@ -3945,6 +4004,7 @@ def run_all(
     market: Optional[str] = None,
     include_market_cap: bool = True,
     market_cap_as_of: Optional[_dt.date] = None,
+    include_short_interest: bool = True,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -3973,7 +4033,8 @@ def run_all(
     is the ticker it reads the market's move from, dorq's ``[dq] dorq_market`` by
     default, and ``""`` none). The market cap check's key follows it
     (``include_market_cap``, #515; ``market_cap_as_of`` ends its window, the latest
-    bar by default).
+    bar by default). The short interest check's key is after it
+    (``include_short_interest``, migration 0077).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -4029,4 +4090,8 @@ def run_all(
     # on the window ending ``market_cap_as_of``.
     for key, check in CAP_CHECKS.items():
         out[key] = check(db, market_cap_as_of) if include_market_cap else 0
+    # The short interest check's key comes last (0077).
+    run_si = include_short_interest and short_interest_tables_exist(db)
+    for key, check in SHORT_INTEREST_CHECKS.items():
+        out[key] = check(db) if run_si else 0
     return out

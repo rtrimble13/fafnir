@@ -644,6 +644,7 @@ def test_run_all_runs_the_indicator_checks_last_and_only_when_asked(indicator_db
         + len(checks.FORECAST_CHECKS)
         + len(checks.ACTION_CHECKS)
         + len(checks.CAP_CHECKS)
+        + len(checks.SHORT_INTEREST_CHECKS)
     )
     assert list(out)[-n - r : -r] == list(checks.INDICATOR_CHECKS)
     assert out["indicator_out_of_range"] == 1

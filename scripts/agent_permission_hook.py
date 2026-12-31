@@ -191,6 +191,7 @@ FAFNIR: dict[str, object] = {
     "ingest rates": ROUTINE,
     "ingest securities": ROUTINE,
     "ingest sharadar": ROUTINE,
+    "ingest short-interest": ROUTINE,
     "ingest sharadar-actions": ROUTINE,
     "ingest sharadar-master": ROUTINE,
     "ingest sharadar-prices": ROUTINE,

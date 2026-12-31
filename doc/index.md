@@ -117,8 +117,8 @@ read through the `duk` CLI.
     estimates, growth, and what the backfill must measure
   - [Factor library expansion: roadmap](plans/factor-library-roadmap.md) — the
     follow-on to the factor expansion: candidate styles and descriptors in batches
-    FL-0 to FL-5, their order, dependencies and gates (**approved 2026-12-20**, not
-    started), with its [research report](plans/factor-library-research.md)
+    FL-0 to FL-5, their order, dependencies and gates (**approved 2026-12-20**,
+    FL-0 in progress), with its [research report](plans/factor-library-research.md)
   - [Schemas of the files exchanged with fu: the run manifest and the factor registry](schemas/README.md)
   - [Operation Fafnir: Economic Indicators — master roadmap](plans/operation-fafnir-indicators-master-roadmap.md)
     — leading, coincident and lagging indicators with every vintage, across fafnir,
