@@ -199,8 +199,12 @@ SELECT class, count(*), bool_and(verified), min(label_id), max(label_id)
 ```
 
 The second verification must agree on at least 90% of the units both judged. Below
-it, the cycle is not usable until the units named are re-verified (`--replace`, by a
-fresh agent). The freeze ends once both imports are verified.
+it, the cycle is not usable until the units named are re-verified by a fresh agent,
+which gets the blind worksheet rows, the brief and the cycle's rulings. Store a new
+first verdict with `--replace`; a new second verdict is sent again with `--second`
+alone (`--replace` is refused there) and overwrites the stored one, so keep the first
+file. Report the agreement at each stage. The freeze ends once both imports are
+verified.
 
 ## 8. The gate
 
@@ -228,7 +232,9 @@ $F dq compare --audit <bars-1> --audit <bars-2> --audit <bars-3> --pool   # bars
   ordinary nights, and second agreement of 90% or more. Tell the operator when it is.
 
 **Report**: draft the #267 comment (cycles, units, verdicts, the gate lines, the
-scope, what was ruled, the side findings) and **ask the operator before posting**.
+scope, what was ruled, the side findings) and **ask the operator before posting**. On
+statements, give the errors with and without the units whose only fault is
+`cash_and_equivalents` (owner, 2026-12-31); the gate itself is not changed.
 Then record the cycle in the plan's status table.
 
 ## 9. After the freeze

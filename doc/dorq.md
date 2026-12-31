@@ -687,7 +687,10 @@ statements, four rules decide verdicts the kinds above leave open:
 restricted cash or deposits is wrong; a null quarter is wrong only where the quarter
 can be derived from what was filed; a vendor's composite line matches when it sums to
 a line or subtotal the filing presents; and a Q4 built from a restated year less
-unrestated nine months is an error. Change a brief only between cycles, and say in the
+unrestated nine months is an error. The vendor's cash figure often breaks the first rule
+([fundamentals.md](fundamentals.md#the-rules-every-ratio-follows)), so a cycle's report counts its errors with
+and without the units whose only fault is cash; the gate still counts them all. Change a brief
+only between cycles, and say in the
 next cycle's `--note` which rules changed.
 
 A verdict becomes labels: verified, `source` `audit:<cycle>`, with `sample_id`,
