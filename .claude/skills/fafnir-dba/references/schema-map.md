@@ -50,6 +50,10 @@ Two rules about `mart` that matter when you are tempted to add a view:
 | `landing.sharadar_file` | `file_id`; one row per downloaded file (sha256 unique), the file itself on disk under `[sharadar] bulk_dir` |
 | `core.economic_series` | `series_id`; one row per FRED series, with its quote convention and `duk yc` tenor (0050) |
 | `core.economic_observation` | `(series_id, obs_date, vintage_date)`; a revision is a new vintage, never an update. `vintage_source`: `observed` (fafnir saw it published) or `estimated` (the next weekday, for a backfill) |
+| `core.tips_security`, `core.tips_auction` | `cusip`; `(cusip, issue_date)`: each TIPS' terms and its auctions, reopenings included (0078, ADR 0046) |
+| `core.tips_reference_cpi` | `index_date`; Treasury's daily reference CPI, from 2008-05-01 |
+| `core.tips_price` | `(cusip, price_date)`; Treasury's **actual** prices, only the days whose file was loaded |
+| `core.tips_price_estimate`, `core.tips_real_curve` | `(cusip, price_date, known_on)`; `(curve_date, known_on)`: prices **inferred** from the Fed's real yield curve, and the curve. A later version is a new row |
 | `landing.edgar_filing_header` | `(cik, accession_no)`; one SEC filing header read, with the SIC code it gives that CIK (0052) |
 | `landing.short_interest_file` | `file_id`; one FINRA short interest file, with the file itself in `content` (0077). The only sure copy: never delete a row |
 | `landing.short_interest` | `(file_id, line_no)`; its rows, no `security_id` (the mart views match it) |
@@ -120,6 +124,7 @@ The last one the nightly applied is in the `prices:nightly` run's `params.throug
 | `mart.security_fundamentals_latest` | each security's factors as of the last refresh, with symbol and name; screens opt into it by joining on `security_id` (#101) | **materialized, lagged** |
 | `mart.v_security_dq_open` | open flags: counts, keys, dates — **never `detail`** | live |
 | `mart.v_treasury_rate`, `mart.v_treasury_rate_vintage` | Treasury rates from FRED, percent per annum: the latest vintage of each observation, and every vintage (0050, ADR 0027) | live |
+| `mart.v_tips_security`, `mart.v_tips_auction`, `mart.v_tips_reference_cpi`, `mart.v_tips_price`, `mart.v_tips_price_estimate` | the TIPS tables, for `duk tips` (0078). Take the latest `known_on` of an estimate, and never call one a quote | live |
 | `mart.fn_treasury_rate_as_of(as_of)` | the curve as known on a date: nothing published after it | live — **the backtest read** |
 | `mart.fn_risk_free(start, end)` | per NYSE session, the 3-month bill rate published before it and the session's return; `rate_carried` marks an old rate, NULL means none was published | live |
 | `mart.v_treasury_rate_state` | per series, what it holds and the load behind it | live |

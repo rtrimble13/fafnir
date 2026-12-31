@@ -59,6 +59,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.vendor_security_event`](#corevendor_security_event--a-vendors-lifecycle-events-grain-vendor-vendor_key-event_date-action-contra_ticker) | table | `(vendor, vendor_key, event_date, action, contra_ticker)` | `ingest sharadar-master` | 154k |
 | [`core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement`](#coreincome_statement-corebalance_sheet-corecash_flow_statement) | tables | `(security_id, period_type, fiscal_date, version_no, loaded_at)` | `ingest fundamentals` | 1.29M, 1.04M, 1.22M |
 | [`core.economic_series`, `core.economic_observation`](#economic-series-migration-0050-adr-0027) | tables | `series_id`; `(series_id, obs_date, vintage_date)` | migration 0050; `ingest rates` | 12 series; observations not counted here |
+| [`core.tips_security`, `core.tips_auction`, `core.tips_reference_cpi`, `core.tips_price`, `core.tips_real_curve`, `core.tips_price_estimate`](#tips-migration-0078-adr-0046) | tables | `cusip`; `(cusip, issue_date)`; `index_date`; `(cusip, price_date)`; `(curve_date, known_on)`; `(cusip, price_date, known_on)` | `ingest tips`; `ingest tips-prices`; `ingest tips-estimates` | not loaded yet; 110 issues, 272 auctions and about 224,000 estimates on 2026-12-31 |
 | [`core.indicator_series` and its records, `core.indicator_vintage`, `landing.economic_payload`](#economic-indicators-migration-0057-adrs-00310032) | tables | `indicator_id`; a vintage per `(indicator_id, obs_date, realtime_start, derivation_version)` | `indicators sync`; `ingest indicators`, `indicators backfill` and `indicators calendar` (EI-3) | none: created by 0057 |
 | [`core.nber_turn_announcement`, `core.nber_turn_event`](#corenber_turn_announcement) | tables | `(turn_month, turn_type)`; `event_id` | `indicators nber-sync` | none loaded; the reviewed file lists 69 turns (12 announced, 57 stated) |
 | [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
@@ -88,6 +89,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`mart.v_dq_flag_bar`](#data-quality-flags-on-bars-view-function) | view | `dq_flag_id` on a bar, open or resolved | — | — |
 | [`mart.security_latest`](#martsecurity_latest--screening-snapshot-materialized-view) | materialized view | `security_id` | `db refresh-marts` | 33.9k |
 | [`mart.v_treasury_rate`, `mart.v_treasury_rate_vintage`, `mart.v_treasury_rate_state`](#treasury-rates-views-and-functions) | views | `(series_code, obs_date)`; `(series_code, obs_date, vintage_date)`; `series_code` | — | — |
+| [`mart.v_tips_security`, `mart.v_tips_auction`, `mart.v_tips_reference_cpi`, `mart.v_tips_price`, `mart.v_tips_price_estimate`, `mart.v_tips_state`, `mart.fn_tips_index_ratio`](#tips-views-and-function) | views and a function | their tables' | — | — |
 | [`mart.v_indicator_*`, `mart.v_nber_turn_announcement`, `mart.fn_indicator_*`](#economic-indicators-views-and-functions) | views and functions | see the section | — | — |
 | [`mart.v_security_attributes`](#martv_security_attributes--the-screeners-attributes-by-precedence-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_lineage`, `mart.v_statement_item_versions`, `mart.v_security_universe`, `mart.v_panel_input_state`](#the-bulk-panel-reads-views-and-function) | views | see the section | — | — |
@@ -818,6 +820,79 @@ to be on date D".
 
 **Privileges:** `fafnir_ingest` writes both tables; `fafnir_read` and `fafnir_ops`
 read them; `fafnir_app` reaches them only through mart.
+
+### TIPS (migration 0078, ADR 0046)
+
+Treasury inflation-protected securities
+([ADR 0046](adr/0046-tips-reference-data-and-prices.md),
+[ingestion.md](ingestion.md#tips-terms-reference-cpi-and-prices)). **Units:** rates in
+percent a year; prices per 100 of par, **clean and before inflation adjustment** unless a
+column says otherwise; par in US dollars. Every table also has `ingestion_run_id` and
+`loaded_at`. The first four are written once: a source that later sends another value is
+flagged (`tips_rejected`), not obeyed.
+
+**`core.tips_security`.** Grain: `cusip`; every issue since 1997, matured ones included.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `cusip` | TEXT PK | Nine characters. |
+| `security_type`, `original_term` | TEXT | `Note` or `Bond`; `5-Year` to `30-Year`, when first issued. |
+| `coupon_pct` | NUMERIC | The real coupon, paid semi-annually on indexed principal. |
+| `dated_date` | DATE | The **original** dated date: interest and indexation run from it. |
+| `original_issue_date`, `maturity_date` | DATE | When the first auction settled; when it matures. |
+| `ref_cpi_dated_date` | NUMERIC | The reference CPI on `dated_date`: the divisor of the issue's index ratios. |
+| `first_known_on` | DATE | The first auction's day; a read as of an earlier date leaves the issue out. |
+| `source` | TEXT | `fiscaldata`. |
+
+**`core.tips_auction`.** Grain: `(cusip, issue_date)`; one original auction per issue,
+the rest reopenings.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `issue_date` | DATE | When this auction settled. |
+| `announced_on`, `auction_date` | DATE | A reopening is known from `auction_date`. |
+| `is_reopening` | BOOLEAN | |
+| `high_yield_pct` | NUMERIC | The real yield the auction stopped at. |
+| `adjusted_price` | NUMERIC | Paid per 100 of par, clean, **after** inflation adjustment. |
+| `index_ratio` | NUMERIC | Treasury's, on `issue_date`. |
+| `par_awarded` | NUMERIC | US dollars. |
+
+**`core.tips_reference_cpi`.** Grain: `index_date`, every calendar day from 2008-05-01 to
+the end of the month after the last CPI release.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `ref_cpi` | NUMERIC | Five decimals, 1982-84 = 100, not seasonally adjusted. |
+| `published_on` | DATE | The day Treasury published it. |
+| `source_file` | TEXT | Treasury's file, `CPI_YYYYMMDD.xml`. |
+
+**`core.tips_price`.** Grain: `(cusip, price_date)`; Treasury's **actual** prices, only the
+days whose file a person loaded.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `buy`, `sell` | NUMERIC | What a government account pays, and is paid. NULL where Treasury posts 0. |
+| `end_of_day` | NUMERIC | The closing price; NULL until a file has it. |
+| `source`, `source_sha256` | TEXT | `fedinvest`; the file's SHA-256. |
+
+**`core.tips_real_curve`.** Grain: `(curve_date, known_on)`; the Federal Reserve Board's
+fitted zero-coupon real yield curve, as its parameters `beta0` to `beta3`, `tau1` and
+`tau2` (`beta3` and `tau2` are NULL before 2004). An input to the estimates; no view
+exposes it.
+
+**`core.tips_price_estimate`.** Grain: `(cusip, price_date, known_on)`; a price **inferred**
+from that curve for every issue outstanding on every business day since 1999-01-04. Not a
+quote. The latest `known_on` is the current estimate.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `price` | NUMERIC | Four decimals. |
+| `method` | TEXT, CHECK | `curve`: the Fed's curve for the day. `curve_shifted`: its last one, moved by Treasury's real yields since. |
+| `curve_date` | DATE | The day of the curve used. |
+| `known_on`, `known_on_source` | DATE, TEXT | When this version could first be read: `observed`, the night it was made; `estimated`, for the first load, the Tuesday the Fed's schedule would have posted it. On `core.tips_real_curve` too. |
+
+**Privileges:** `fafnir_ingest` writes them; `fafnir_read` and `fafnir_ops` read them;
+`fafnir_app` reaches them only through mart.
 
 ### Economic indicators (migration 0057, ADRs 0031–0032)
 
@@ -2057,6 +2132,20 @@ operations tier's (`forecast.run`), as `mart.v_factor_run` leaves them out.
 removed; `mart.v_forecast_run_partition` (migration 0071) lists every file, for a
 read pinned to one run, which refuses a removed one with its date. Units are the tables': see [Schema: `forecast`](#schema-forecast).
 
+### TIPS (VIEWS and FUNCTION)
+
+Migration 0078, [ADR 0046](adr/0046-tips-reference-data-and-prices.md). The read seam over
+the [TIPS tables](#tips-migration-0078-adr-0046), with their columns, grains and units;
+`duk tips` reads them.
+
+| Object | Grain | What |
+|---|---|---|
+| `mart.v_tips_security`, `mart.v_tips_auction`, `mart.v_tips_reference_cpi` | their tables' | Terms, auctions, the daily reference CPI. |
+| `mart.v_tips_price` | `(cusip, price_date)` | Treasury's actual prices. |
+| `mart.v_tips_price_estimate` | `(cusip, price_date, known_on)` | Every version of every estimate: take the latest `known_on`, or the latest up to a date. |
+| `mart.v_tips_state` | relation | Rows, highest run and latest load, for a lineage block. |
+| `mart.fn_tips_index_ratio(ref_cpi, ref_cpi_dated_date)` | a value | Treasury's index ratio: cut to six decimals, rounded to five. It may be below 1. |
+
 ### Treasury rates (VIEWS and FUNCTIONS)
 
 Migration 0050, [ADR 0027](adr/0027-treasury-rates-from-fred.md). The read seam over
@@ -2699,6 +2788,8 @@ A check marked † had written no row by 2026-10-31.
 | `fundamentals_unmapped_fields`† | `dq run` (no security) | `core.income_statement` | `field` |
 | `fundamentals_version_chain`† | `dq run` | the statement's table | the period |
 | `rate_gap`, `rate_out_of_range`, `rate_stale` (0050) | `dq run` (no security) | `core.economic_observation` | `series_code` with `from`, `to` (a stretch of sessions with no rate); with `obs_date`; alone |
+| `tips_stale` (0078) | `dq run` (no security) | `core.tips_reference_cpi`, `core.tips_price_estimate` | `last_index_date`; `last_price_date` |
+| `tips_rejected` (0078) | `ingest tips`, `ingest tips-prices` (no security) | the `core.tips_*` table | that table's key |
 | `rate_rejected` (0050) | `ingest rates` (no security) | `core.economic_observation` | `series_code`, `obs_date`: a value that was not a rate in percent, quarantined and not stored |
 | `indicator_rejected` (EI-3) | `ingest indicators`, `indicators backfill` (no security; error) | `core.indicator_vintage` | `series_code`, `obs_date`, `realtime_start`: the source sent another value under a key already stored (for a window read from the watermark, the period FRED clipped to start there, compared with the value held current then). Not written; the stored row is unchanged. `detail`: both texts, the stored `vintage_id`, the `landing_id` of the document, `reason` |
 | `indicator_metadata_drift` (EI-3) | `ingest indicators`, `indicators backfill` (no security; error) | `core.indicator_series` | `series_code`, `field` (`units`, `seasonal_adjustment`, `frequency`, `release` or `title`): the source describes the series otherwise than the registry. `detail`: `registry`, `source`, `refused` (true: the series was not loaded; false for `title`, which is flagged and loads) |
@@ -3714,6 +3805,14 @@ not: the `source = 'fmp'` securities with no feeding Sharadar link (`repo.fmp_fe
 | ACTIONS (splits, dividends) | `ingest sharadar-actions` | `core.corporate_action` (`source = 'sharadar'`) | (security_id, action_type, ex_date) |
 | SF1 (`fundamentals`) | `ingest fundamentals` | `core.income_statement`, `core.balance_sheet`, `core.cash_flow_statement` | (security_id, period_type, fiscal_date, version_no, loaded_at) |
 | SEP/SFP against FMP's bars | `vendor link`, `vendor correct` | `core.security_vendor_xref`; `core.daily_price` with `ops.vendor_correction` | — |
+
+**TIPS** (no key; no payload is landed):
+
+| Source | Command | Target | Grain |
+|---|---|---|---|
+| Treasury Fiscal Data: `treasury_securities_auctions_v2`, `tips_cpi_data_detail_v2`, `tips_cpi_data_detail` | `ingest tips` | `core.tips_security`, `core.tips_auction`, `core.tips_reference_cpi` (`source = 'fiscaldata'`) | cusip; (cusip, issue_date); index_date |
+| Federal Reserve Board: `feds200805.csv` | `ingest tips-estimates` | `core.tips_real_curve` (`source = 'fedcurve'`), `core.tips_price_estimate` | (curve_date, known_on); (cusip, price_date, known_on) |
+| Treasury FedInvest, a file saved by hand | `ingest tips-prices` | `core.tips_price` (`source = 'fedinvest'`) | (cusip, price_date) |
 
 **FRED** (through the `dismal` command; no payload is landed, and `dismal`'s version is on the run's `params`):
 

@@ -125,11 +125,17 @@ class BaseSource:
         self._session = requests.Session()
 
     def _get(
-        self, url: str, params: dict | None = None, headers: dict | None = None
+        self,
+        url: str,
+        params: dict | None = None,
+        headers: dict | None = None,
+        *,
+        raw: bool = False,
     ) -> tuple[Any, int, int]:
         """GET with throttle + exponential backoff on 429/5xx/timeouts.
 
-        Returns (parsed_json, http_status, nbytes). Raises SourceError on
+        Returns (parsed_json, http_status, nbytes), or with ``raw`` the body as
+        bytes in the first place. Raises SourceError on
         exhaustion. The API key in ``params`` never reaches a log, an exception
         message or a traceback -- see :func:`redact_secrets`.
         """
@@ -188,6 +194,8 @@ class BaseSource:
                     f"{self._redact(str(exc))}"
                 ) from None
 
+            if raw:
+                return resp.content, resp.status_code, nbytes
             try:
                 data = resp.json()
             except ValueError as exc:

@@ -1303,6 +1303,34 @@ loaded, 1 when one failed, and 75 when every failure was FRED being unreachable.
 `daily_update.sh` it is an upkeep step: a failure is reported and the marts are
 still refreshed. `rate_stale` flags a series that stops advancing.
 
+## TIPS: terms, reference CPI and prices
+
+Treasury inflation-protected securities, by three commands
+([ADR 0046](adr/0046-tips-reference-data-and-prices.md), migration 0078). None needs a
+key.
+
+| Command | Reads | Writes | When |
+|---|---|---|---|
+| `fafnir ingest tips` | Treasury's Fiscal Data API: every TIPS auction, and the reference CPI from the day after the last one held | `core.tips_security`, `core.tips_auction`, `core.tips_reference_cpi` | nightly |
+| `fafnir ingest tips-estimates` | the Federal Reserve Board's fitted real yield curve, and `DFII5`, `7`, `10`, `20`, `30` from `core.indicator_vintage` | `core.tips_real_curve`, `core.tips_price_estimate` | nightly, after `ingest indicators` |
+| `fafnir ingest tips-prices FILE` | one day's Treasury prices, from a page or CSV you saved | `core.tips_price` | by hand |
+
+Each takes `--dry-run`, which asks the source, runs every check and writes nothing, and
+`--json`. The first two load everything into an empty table and only what is new after
+that; `--backfill` compares or computes every day again.
+
+**The reference CPI is checked before it is stored.** Treasury repeats a day's figure on
+each outstanding issue's row, beside that issue's index ratio. Every ratio must be the
+one fafnir computes. The first day that fails, or is missing, stops the series there.
+
+**Nothing held is rewritten.** A source that later sends another value for a term, an
+auction, a reference CPI or a price is flagged (`tips_rejected`) and the held value
+stays. A curve or an estimate that changes is a new version under the day it was learnt.
+
+`ingest tips` exits 1 when anything was rejected. Both nightly commands exit 75 when the
+source could not be reached, and are upkeep steps in `daily_update.sh`: a failure is
+reported and the marts are still refreshed. `tips_stale` flags data running out.
+
 ## Economic indicators from dismal
 
 `fafnir ingest indicators` loads every series the [indicator
@@ -1539,8 +1567,8 @@ In Sharadar mode, production's since the cutover:
 ```
 ensure-horizon → ingest sharadar → ingest fundamentals
   → [fmp_secondary] ingest tracked, prices, actions --allow-secondary → adjust --changed
-  → ingest rates → ingest classification --nightly → ingest short-interest
-  → db refresh-marts → status
+  → ingest rates → ingest tips → ingest indicators → ingest tips-estimates
+  → ingest classification --nightly → ingest short-interest → db refresh-marts → status
 ```
 
 then, as its own job after the load, `dq run` (`fafnir-dq`). `ingest sharadar`

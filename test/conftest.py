@@ -136,6 +136,8 @@ CLEAN_TABLES = (
     "core.indicator_composite_computation",
     # The regime runs (0065), append-only the same way.
     "core.regime_probability", "core.regime_run", "core.regime_model",
+    # TIPS (0078): every other TIPS table references the issues.
+    "core.tips_security", "core.tips_reference_cpi", "core.tips_real_curve",
     # ref is otherwise kept (it is seeded reference data), but the declared
     # universe is per-test state, not reference data.
     "ref.tracked_symbol",

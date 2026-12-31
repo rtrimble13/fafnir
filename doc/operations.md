@@ -2096,6 +2096,90 @@ on its own (a value more than seven days old when first seen is `estimated`). To
 reload a span deliberately: `fafnir ingest rates --since 2026-11-01
 --estimate-vintage`.
 
+## TIPS
+
+Treasury inflation-protected securities (migration 0078,
+[ADR 0046](adr/0046-tips-reference-data-and-prices.md)): terms, auctions, the daily
+reference CPI, and a price for every issue every business day, estimated unless you saved
+Treasury's own. How the loaders work is in
+[ingestion.md](ingestion.md#tips-terms-reference-cpi-and-prices); what they store, in the
+[data dictionary](data_dictionary.md#tips-migration-0078-adr-0046).
+
+### The first load
+
+**Run it before spring 2027**, when Treasury retires the table that holds the reference
+CPI from 2008 to November 2026. The host needs outbound HTTPS to
+`api.fiscaldata.treasury.gov` and `www.federalreserve.gov`, and no key.
+
+```bash
+F="sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir"
+
+# 1. The tables (seconds; nothing existing changes)
+$F db migrate
+
+# 2. The indicators: CPIAUCNS, DFII10, DFII20, DFII30. The FRED key is in the
+#    nightly's environment file.
+sudo -u fafnir -H bash -c 'set -a; . /etc/fafnir/fafnir.env; set +a
+  cd /opt/fafnir
+  S=CPIAUCNS,DFII10,DFII20,DFII30
+  .venv/bin/fafnir indicators measure-lags --series $S   # lag rules 42, 21, 21, 21 hold?
+  .venv/bin/fafnir indicators sync --dry-run             # four series to add
+  .venv/bin/fafnir indicators sync --yes --pr N --reason "LP-5: TIPS inputs (#505)"
+  .venv/bin/fafnir indicators backfill --series $S --dry-run
+  .venv/bin/fafnir indicators backfill --series $S'
+
+# 3. TIPS terms, auctions and reference CPI (about 20 seconds each)
+$F ingest tips --dry-run
+$F ingest tips
+
+# 4. The price estimates since 1999 (about 30 seconds each)
+$F ingest tips-estimates --dry-run
+$F ingest tips-estimates
+```
+
+Then check it:
+
+- `ingest tips` reports 110 TIPS and 272 auctions or more, over 142,000 index ratios
+  checked, and nothing `REJECTED`.
+- `ingest tips-estimates` reports about 224,000 estimates, to the last business day FRED
+  has real yields for, and no note.
+- A second run of either writes 0 new.
+- `duk tips index -s 2026-12-31 -e 2026-12-31 --cusip 91282CRR4` gives an index ratio of
+  1.00926, the one Treasury printed for that day's settlement.
+
+If `measure-lags` proposes a longer lag rule than the inventory's, stop before the sync
+and change the inventory first.
+
+### Every night
+
+`scripts/daily_update.sh` runs `ingest tips` after `ingest rates`, and
+`ingest tips-estimates` after the indicators, both as upkeep. FRED has a day's real yields
+on the next business day, so an estimate for Monday arrives on Tuesday night. The Fed
+posts its curve about once a week; that night the week's estimates get a second version.
+
+| Symptom | Meaning | Do |
+|---|---|---|
+| Exit 75 | Treasury or the Fed could not be reached | Nothing: the next night catches up |
+| `no day after ...: DFII5, ... are not all held` | A real yield series is not synced, or its load failed | Step 2 above, or the last `indicators` run |
+| `REJECTED` lines, exit 1; `tips_rejected` | The source sent something that was not stored | [Playbook](../.claude/skills/fafnir-dba/references/dq-playbooks.md#tips_rejected--the-source-sent-something-that-was-not-stored-error) |
+| `tips_stale` | The reference CPI or the estimates are running out | [Playbook](../.claude/skills/fafnir-dba/references/dq-playbooks.md#tips_stale--tips-data-running-out-error) |
+
+### Loading Treasury's own prices
+
+An actual price takes an estimate's place in `duk tips prices`, and shows how far off the
+estimate was. Worth doing on a day you build or value a ladder, in the evening, once the
+closing price is posted:
+
+1. Open Treasury's
+   [price page](https://www.treasurydirect.gov/GA-FI/FedInvest/selectSecurityPriceDate) in
+   a browser, choose the day, and save the page (HTML) or its CSV.
+2. `fafnir ingest tips-prices FILE`, with `--date YYYY-MM-DD` for a CSV, which does not
+   say its day. `--dry-run` first checks it.
+
+Never script the page: its `robots.txt` asks automated readers to stay out. The saved
+page's form was checked against the page of 2026-12-30. The CSV's was not, so read the
+first one's dry run closely; a file in another form is refused, not guessed at.
+
 ## The indicator registry
 
 An agent on the host works these runbooks through the

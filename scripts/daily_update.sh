@@ -241,6 +241,13 @@ fi
 echo "==> Treasury rates (FRED)"
 upkeep fafnir ingest rates
 
+# TIPS from Treasury's open data (ADR 0046): new issues and reopenings, and on the
+# night of a CPI release the next month's reference CPI. Upkeep, as the rates are: a
+# failed night asks again the next, and tips_stale says so if the reference CPI runs
+# short. Its prices are estimated below, after the indicators they read.
+echo "==> TIPS (Treasury)"
+upkeep fafnir ingest tips
+
 # Economic indicators from FRED, through dismal (ADR 0035 §3): the new vintages of
 # every active registered series, from each one's watermark. The release calendar
 # is re-read first, over a window from five weeks back to about a year ahead: FRED
@@ -261,6 +268,12 @@ upkeep fafnir ingest indicators
 # it: a failed update leaves the composites a night older, and the next night
 # computes the dates it missed. With no composite registered it does nothing.
 upkeep fafnir indicators composite update
+
+# An estimated price for every TIPS (ADR 0046): from the Federal Reserve Board's
+# fitted real yield curve, which it posts about weekly, and until then from the daily
+# real yields just loaded. Upkeep: a failed night is computed the next.
+echo "==> TIPS price estimates (Federal Reserve Board)"
+upkeep fafnir ingest tips-estimates
 
 # Industry classification from SEC EDGAR filing headers (ADR 0028): the day's
 # index, and the header of each new filing by a known CIK that its quarter does

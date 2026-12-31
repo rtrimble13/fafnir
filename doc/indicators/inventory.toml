@@ -18,6 +18,8 @@
 # expected returns of TIPS and US core bonds (norn#95). They are in no panel.
 # Since 2026-12-31, 7 inputs: CPIAUCNS, the index TIPS principal follows (Operation
 # Longevity Planning LP-5, #505), read as first published. It is in no panel.
+# The same day, 10 inputs: DFII10, DFII20 and DFII30, which with DFII5 and DFII7 carry the
+# Fed's weekly TIPS curve to today for the price estimates (ADR 0046). In no panel.
 #
 # ADR 0031: this file is reviewed in a pull request; `fafnir indicators sync`
 # applies it to the registry (operator); doc/indicators/catalogue.md is generated from it
@@ -1052,3 +1054,54 @@ first_obs = "1913-01-01"
 alfred_from = "1949-03-24"
 vintages_measured = 934
 note = "input only: TIPS index ratios take each month as first published; BLS corrected Jan-Aug 2000 and May-Aug 2016 later, and never published October 2025 (#505)"
+
+[[series]]
+code = "DFII10"
+source = "fred"
+source_code = "DFII10"
+title = "Market Yield on U.S. Treasury Securities at 10-Year Constant Maturity, Quoted on an Investment Basis, Inflation-Indexed"
+frequency = "D"
+tier = "core"
+panel = "none"
+licence = "public"
+canonical = "input to the TIPS price estimates"
+units = "Percent"  # as FRED states them
+seasonal_adjustment = "NSA"  # as FRED states it
+release_id = 18  # H.15 Selected Interest Rates (FRED)
+lag_rule_days = 21  # DFII5's and DFII7's, the same H.15 release; to confirm with measure-lags on the host
+bounds = ["-4", "6"]  # today's values -1.19 .. 3.15 (from 2003-01-02), widened by half the range
+note = "input only: carries the Fed's TIPS curve to today (ADR 0046, #505)"
+
+[[series]]
+code = "DFII20"
+source = "fred"
+source_code = "DFII20"
+title = "Market Yield on U.S. Treasury Securities at 20-Year Constant Maturity, Quoted on an Investment Basis, Inflation-Indexed"
+frequency = "D"
+tier = "core"
+panel = "none"
+licence = "public"
+canonical = "input to the TIPS price estimates"
+units = "Percent"  # as FRED states them
+seasonal_adjustment = "NSA"  # as FRED states it
+release_id = 18  # H.15 Selected Interest Rates (FRED)
+lag_rule_days = 21  # DFII5's and DFII7's, the same H.15 release; to confirm with measure-lags on the host
+bounds = ["-3", "6"]  # today's values -0.76 .. 3.35 (from 2004-07-27), widened by half the range
+note = "input only: carries the Fed's TIPS curve to today (ADR 0046, #505)"
+
+[[series]]
+code = "DFII30"
+source = "fred"
+source_code = "DFII30"
+title = "Market Yield on U.S. Treasury Securities at 30-Year Constant Maturity, Quoted on an Investment Basis, Inflation-Indexed"
+frequency = "D"
+tier = "core"
+panel = "none"
+licence = "public"
+canonical = "input to the TIPS price estimates"
+units = "Percent"  # as FRED states them
+seasonal_adjustment = "NSA"  # as FRED states it
+release_id = 18  # H.15 Selected Interest Rates (FRED)
+lag_rule_days = 21  # DFII5's and DFII7's, the same H.15 release; to confirm with measure-lags on the host
+bounds = ["-3", "6"]  # today's values -0.59 .. 3.37 (from 2010-02-22), widened by half the range
+note = "input only: carries the Fed's TIPS curve to today (ADR 0046, #505)"

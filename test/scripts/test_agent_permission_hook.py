@@ -41,12 +41,8 @@ H = "/usr/local/sbin/fafnir-host"
 
 
 def _cli_commands() -> set[str]:
-    import fafnir.cli as cli
+    from fafnir.cli import main as root
 
-    root = max(
-        (v for v in vars(cli).values() if isinstance(v, click.Group)),
-        key=lambda g: len(g.commands),
-    )
     out: set[str] = set()
 
     def walk(cmd, path):

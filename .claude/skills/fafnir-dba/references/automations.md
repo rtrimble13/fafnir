@@ -23,14 +23,22 @@ incremental and idempotent — a missed day is caught up on the next run.
    ```
    ensure-horizon → ingest sharadar → ingest fundamentals
      → [fmp_secondary] ingest tracked, prices, actions --allow-secondary → adjust --changed
-     → ingest rates → ingest classification --nightly
-     → ingest attribute-snapshot → ingest short-interest → factor verify --prune-superseded --quick → db refresh-marts → status
+     → ingest rates → ingest tips → ingest indicators → ingest tips-estimates
+     → ingest classification --nightly → ingest attribute-snapshot → ingest short-interest
+     → factor verify --prune-superseded --quick → db refresh-marts → status
    ```
 
    `ingest rates` (0050, ADR 0027) loads the Treasury rates from FRED through the
    `dismal` command, in either mode. It is `upkeep`-wrapped: a missing key, a
    missing `dismal` or a FRED outage warns and never costs the night its marts.
    Its run is `ops.ingestion_run` with `source = 'fred'`, `endpoint = 'rates'`.
+   `ingest tips` (0078, ADR 0046) reads Treasury's Fiscal Data API for new TIPS
+   auctions and, on the night of a CPI release, the next month's reference CPI. Its run
+   is `source = 'fiscaldata'`, `endpoint = 'tips'`. `ingest tips-estimates` reads the
+   Federal Reserve Board's real yield curve and the real yields `ingest indicators` has
+   just loaded, and estimates a price for every TIPS. Its run is `source = 'fedcurve'`,
+   `endpoint = 'tips-estimates'`; a night that adds one day writes about 55 rows, and the
+   night after the Fed posts a week, about 300. Both `upkeep`-wrapped.
    `ingest classification --nightly` (0052, ADR 0028) reads the day's SEC EDGAR
    index and the headers of new filings by known CIKs, then rebuilds those
    securities' SIC intervals. `upkeep`-wrapped too: a missing `[edgar] user_agent`

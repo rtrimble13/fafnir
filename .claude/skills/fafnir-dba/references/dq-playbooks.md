@@ -60,6 +60,8 @@ and they are not interchangeable:
 | `gap`, `sparse_coverage`, `outlier`, `stale`, `security_duplicate_identity`, `security_missing_classification` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes — except `security_duplicate_identity` |
 | `balance_sheet_identity`, `cash_flow_tie`, `cash_balance_tie`, `fundamentals_gap`, `fundamentals_stale`, `fundamentals_currency_mismatch`, `fundamentals_coverage`, `fundamentals_ttm_incomplete`, `fundamentals_negative_impossible`, `fundamentals_suspicious_zero`, `fundamentals_implausible_filing_lag`, `fundamentals_ytd_suspect`, `fundamentals_version_chain` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes: the check's own query, run again (a flag at another severity, or keyed per version, closes) |
 | `rate_gap`, `rate_out_of_range`, `rate_stale` | nightly `dq run` | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes |
+| `tips_stale` | nightly `dq run` (migration 0078) | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes |
+| `tips_rejected` | `ingest tips`, `ingest tips-prices` | `add_dq_flag_once` | the next load, while the source still sends it | yes | no |
 | `indicator_release_missed`, `indicator_stale`, `indicator_out_of_range`, `indicator_rebased`, `indicator_vintage_chain`, `indicator_revision_outlier` | nightly `dq run` (migration 0057; EI-5) | `dq.checks` | the next `dq run`, if the condition still holds | yes | yes (the first two on the US Eastern date) |
 | `indicator_rejected`, `indicator_metadata_drift` | `ingest indicators`, `indicators backfill` (EI-3) | `add_dq_flag_once` | the next load of that series, while the source still sends it | yes | no |
 | `short_interest_missing` | nightly `dq run` (0077) | `dq.checks` | the next `dq run`, while the file is still missing | yes | yes |
@@ -2150,6 +2152,36 @@ risk-free return is being computed from an old rate.
 dated after the load. It was not stored. One or two are a bad row at the source;
 many at once mean `dismal`'s output changed shape, which is a code fix (a branch
 and a PR, standing rule 7), not a queue to clear.
+
+## The `tips_*` flags — Treasury inflation-protected securities
+
+Neither carries a `security_id` (migration 0078, ADR 0046).
+
+### `tips_stale` — TIPS data running out (`error`)
+
+`table_name` says which. Closed by **`dq recheck`** once newer data is stored.
+
+- **`core.tips_reference_cpi`** (`last_index_date`): under a week of reference CPI is
+  left. Treasury publishes a month of it with each CPI release, about the 12th. Check
+  whether the release was late (the Bureau of Labor Statistics' calendar), then the last
+  `fiscaldata`/`tips` run and any open `tips_rejected`; run `fafnir ingest tips`.
+- **`core.tips_price_estimate`** (`last_price_date`): the newest estimate is over a week
+  old. Run `fafnir ingest tips-estimates` and read its note. It names the missing real
+  yields (`ingest indicators` failed, or a `DFII` series is not synced), or the Fed has
+  posted no curve for 30 days: its page says whether it is delayed.
+
+### `tips_rejected` — the source sent something that was not stored (`error`)
+
+`detail.reason` says why; `held` and `sent` give both sides. Closed by hand.
+
+- **On `core.tips_reference_cpi`, "nothing from this day on was stored"**: a day is
+  missing or disagrees with a published index ratio. The next night asks again. If it
+  repeats, compare with Treasury's own page for the issue before anything else.
+- **"another value than the one held"**: Treasury corrected a figure, which it had not
+  done when this was built. Confirm it at the source. The held row stays until the owner
+  decides; changing it is a repair on the host with its reason recorded.
+- **On `core.tips_price`**: two saved files disagree about a day. Usually one was saved
+  from the wrong day. Keep the file whose page states the date.
 
 ## The `classification_*` flags — SIC history from EDGAR
 

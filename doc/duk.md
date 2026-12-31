@@ -100,6 +100,7 @@ listing, say) prints the candidates on stderr and exits 1. Pass the ticker inste
 | `th`, `ca`, `tc` (ticker history, corporate actions, calendar) | ✅ | ✖ db mode only | ✖ db mode only |
 | `sid:` (a warehouse `security_id`) | ✅ | ✖ the warehouse's own key | ✖ |
 | `yc` | ✅ the stored curve (FRED); ⤳ FMP's until the warehouse holds one | ✅ | ✖ no treasury data |
+| `tips` (inflation-protected Treasuries) | ✅ | ✖ the warehouse only | ✖ the warehouse only |
 | `rc`, `ti` | source-agnostic | source-agnostic | source-agnostic |
 
 `-S fred`, `-S bls` and `-S bea` serve `macro` and nothing else: any other command
@@ -179,6 +180,7 @@ with no database connection at all through the host's HTTP API
 | `panel NAME` | a bulk point-in-time read (`prices`, `statements`, `universe`, `classification`, `rates`, `filings`, `attribute-snapshots`, `bars`) as Parquet with its lineage block; [below](#panel--bulk-point-in-time-reads-with-a-lineage-block) | ✅ `mart.fn_total_return_panel` / `mart.v_statement_item_versions` / `mart.v_security_universe` / … | ✖ db only |
 | `factor NOUN` | factor data: `models`, `exposures`, `returns`, `specific`, `covariance`, `indices`, `runs`, `diagnostics`, each with a provenance block; [below](#factor--the-factor-api) | ✅ `mart.v_factor_*` and the factor store | ✖ db only |
 | `macro NOUN` | economic indicators: `series`, `panel`, `obs`, `vintages`, `calendar`, each with a lineage block; [below](#macro--economic-indicators) | ✅ `mart.fn_indicator_*` / `mart.v_indicator_*` | ✖ (`-S fred\|bls\|bea`: live through dismal) |
+| `tips NOUN` | inflation-protected Treasuries: `list` (terms), `index` (reference CPI and index ratios), `prices` (with real yields); [below](#tips--inflation-protected-treasuries) | ✅ `mart.v_tips_*` | ✖ db only |
 | `rc` | return calculations from an input file | source-agnostic | source-agnostic |
 | `ti` | technical indicators (sma/ema/rsi/macd) from a file | source-agnostic | source-agnostic |
 
@@ -1626,6 +1628,49 @@ before D, so it is known on D). There is no real-time mode. Its lineage block sa
 `probability: "filtered probability; not a forecast"`, the model version and hash,
 and the path; nothing in it projects the fitted transition probabilities forward
 ([indicators.md](indicators.md#regime-probabilities)).
+
+## `tips` — inflation-protected Treasuries
+
+Terms, index ratios, prices and real yields of Treasury inflation-protected securities
+([ADR 0046](adr/0046-tips-reference-data-and-prices.md)), for building and valuing a
+ladder. The warehouse only.
+
+```bash
+duk tips list                                             # what is outstanding, by maturity
+duk tips list --cusip 91282CRE3 --json
+duk tips index -s 2026-12-01 -e 2026-12-31 --cusip 91282CRE3
+duk tips prices                                           # the last day held, every issue
+duk tips prices -s 2026-01-01 -e 2026-12-31 --cusip 91282CRE3 --csv
+duk tips prices --actual-only                             # Treasury's own prices alone
+```
+
+| Noun | Rows | Options |
+|---|---|---|
+| `list` | an issue: coupon, dates, `ref_cpi_dated_date`, reopenings, par awarded | `--cusip`, `--include-matured`, `--as-of` |
+| `index` | a day: `ref_cpi`, `published_on`, and `index_ratio` with `--cusip` | `-s`, `-e`, `--cusip`, `--as-of` |
+| `prices` | an issue and a day: `price`, `price_from`, `real_yield_pct`, `index_ratio`, then `buy`, `sell`, `end_of_day`, `estimate`, `estimate_method` | `-s`, `-e`, `--cusip`, `--actual-only`, `--as-of` |
+
+**Read `price_from` before you use a price.** `end_of_day`, `buy` and `sell` are
+Treasury's own, held only for days whose file was loaded. `estimate` is **inferred** from
+the Federal Reserve Board's fitted real yield curve: right for valuing a holding or
+following it over time, typically within 0.2% to 0.4% and at worst a few percent. It is
+not a quote to trade on. It cannot say whether an issue is rich or cheap, and a real
+curve fitted to it gives back the Fed's: use `--actual-only` for either.
+
+**Dollars.** `price` is per 100 of par, clean, before inflation adjustment. The clean price
+in dollars is `price × index_ratio`. An index ratio may be below 1; at maturity Treasury
+repays no less than par, a floor to apply to the principal, not to the ratio.
+
+**Real yield** follows Treasury's auction rule (31 CFR 356, Appendix B), settling on the
+price date. In an issue's last year a small error in price is a large one in yield.
+
+**`--as-of`** reads what was known at the end of that day: an issue from its first
+auction, a reference CPI from its publication, an estimate from the day it was made.
+
+`--json` is one object, `lineage` and `rows`, with every rate and price as decimal text;
+`--csv` carries the same digits. `-o FILE` writes CSV with `FILE.lineage.json` beside it,
+or JSON with `--json`. The reads are `duk.datasource.db.tips_securities`, `tips_index` and
+`tips_prices`, over a DSN or the [HTTP API](#without-a-tunnel-the-http-api).
 
 ## Reading dead issuers
 

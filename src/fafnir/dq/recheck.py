@@ -63,6 +63,7 @@ from fafnir.dq.checks import (
     REGIME_DETECTORS,
     SHORT_INTEREST_DETECTORS,
     STALE_PAST_LAG_PARAMS,
+    TIPS_DETECTORS,
     delivery_lag_ctes,
     delivery_lag_params,
     gap_awaited_sql,
@@ -295,6 +296,7 @@ def _redetect_sql(check: str) -> str:
     detect = {
         **FUNDAMENTALS_DETECTORS,
         **RATE_DETECTORS,
+        **TIPS_DETECTORS,
         **CLASSIFICATION_DETECTORS,
         **ATTRIBUTE_DETECTORS,
         **SHORT_INTEREST_DETECTORS,
@@ -457,6 +459,11 @@ RECHECKABLE: dict[str, _Rule] = {
         _redetect_sql("rate_stale"),
         (),
         "the series has an observation within the allowed sessions again",
+    ),
+    "tips_stale": _Rule(
+        _redetect_sql("tips_stale"),
+        (),
+        "a later reference CPI or price estimate is stored",
     ),
     "classification_missing": _Rule(
         _redetect_sql("classification_missing"),

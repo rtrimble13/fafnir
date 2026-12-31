@@ -12,7 +12,7 @@ import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any, Iterable, NamedTuple, Optional, Sequence
+from typing import Any, Iterable, Mapping, NamedTuple, Optional, Sequence
 
 import psycopg
 
@@ -10410,6 +10410,328 @@ def write_economic_observations(
     # means the date was new, anything else that it was revised.
     new = sum(1 for r in written if r["vintages_before"] == 0)
     return ObservationCounts(new, len(written) - new, staged - len(written))
+
+
+# ---------------------------------------------------------------------------
+# Treasury inflation-protected securities (ADR 0046, migration 0078)
+# ---------------------------------------------------------------------------
+def tips_reference_cpi_last(db: Database) -> Optional[date]:
+    """The last day whose reference CPI is stored."""
+    return db.fetchval("SELECT max(index_date) FROM core.tips_reference_cpi")
+
+
+def tips_terms(db: Database) -> dict[str, dict]:
+    """Each TIPS held, by CUSIP, with what a price file is checked against."""
+    rows = db.fetchall(
+        "SELECT cusip, coupon_pct, maturity_date, original_issue_date, "
+        "first_known_on FROM core.tips_security"
+    )
+    return {r["cusip"]: r for r in rows}
+
+
+def tips_price_file_day(db: Database, sha256: str) -> Optional[date]:
+    """The day a price file with these bytes was loaded as."""
+    return db.fetchval(
+        "SELECT min(price_date) FROM core.tips_price WHERE source_sha256 = %s",
+        (sha256,),
+    )
+
+
+def _write_once(
+    db: Database,
+    table: str,
+    key: Sequence[str],
+    values: Sequence[str],
+    rows: Iterable[Sequence[Any]],
+    *,
+    source: str,
+    ingestion_run_id: Optional[int],
+) -> tuple[int, list[dict]]:
+    """Insert the rows ``table`` does not hold, and return how many, with every row
+    it holds at another value: its key, and both sides as JSON (``held``, ``sent``).
+    A held row is never changed. ``table`` and the columns are the caller's literals."""
+    columns = [*key, *values]
+    names = ", ".join(columns)
+    match = " AND ".join(f"t.{c} = s.{c}" for c in key)
+
+    def side(alias: str) -> str:
+        return "jsonb_build_object({})".format(
+            ", ".join(f"'{c}', {alias}.{c}::text" for c in values)
+        )
+
+    with db.transaction():
+        db.execute(f"""
+            CREATE TEMP TABLE _tips_stage ON COMMIT DROP AS
+            SELECT {names} FROM {table} WITH NO DATA
+            """)
+        with db.conn.cursor() as cur:
+            with cur.copy(f"COPY _tips_stage ({names}) FROM STDIN") as copy:
+                for row in rows:
+                    copy.write_row(row)
+        differ = db.fetchall(f"""
+            SELECT {", ".join(f"s.{c}" for c in key)},
+                   {side("t")} AS held, {side("s")} AS sent
+              FROM _tips_stage s JOIN {table} t ON {match}
+             WHERE ({", ".join(f"t.{c}" for c in values)})
+                   IS DISTINCT FROM ({", ".join(f"s.{c}" for c in values)})
+             ORDER BY {", ".join(f"s.{c}" for c in key)}
+            """)
+        written = db.fetchall(
+            f"""
+            INSERT INTO {table} ({names}, source, ingestion_run_id)
+            SELECT {names}, %s, %s FROM _tips_stage
+            ON CONFLICT ({", ".join(key)}) DO NOTHING
+            RETURNING 1 AS one
+            """,
+            (source, ingestion_run_id),
+        )
+        db.execute("DROP TABLE _tips_stage")
+    return len(written), differ
+
+
+def write_tips_securities(
+    db: Database, issues: Sequence[dict], **lineage
+) -> tuple[int, list[dict]]:
+    """Store the issues not held (:func:`_write_once`)."""
+    values = (
+        "security_type",
+        "original_term",
+        "coupon_pct",
+        "dated_date",
+        "original_issue_date",
+        "maturity_date",
+        "ref_cpi_dated_date",
+        "first_known_on",
+    )
+    rows = [[i["cusip"], *(i[v] for v in values)] for i in issues]
+    return _write_once(db, "core.tips_security", ("cusip",), values, rows, **lineage)
+
+
+def write_tips_auctions(
+    db: Database, auctions: Sequence[Any], **lineage
+) -> tuple[int, list[dict]]:
+    """Store the auctions not held (:func:`_write_once`)."""
+    key = ("cusip", "issue_date")
+    values = (
+        "announced_on",
+        "auction_date",
+        "is_reopening",
+        "high_yield_pct",
+        "adjusted_price",
+        "index_ratio",
+        "par_awarded",
+    )
+    rows = [[getattr(a, c) for c in (*key, *values)] for a in auctions]
+    return _write_once(db, "core.tips_auction", key, values, rows, **lineage)
+
+
+def write_tips_reference_cpi(
+    db: Database, days: Sequence[Any], **lineage
+) -> tuple[int, list[dict]]:
+    """Store the days not held (:func:`_write_once`)."""
+    values = ("ref_cpi", "published_on", "source_file")
+    rows = [[getattr(d, c) for c in ("index_date", *values)] for d in days]
+    return _write_once(
+        db, "core.tips_reference_cpi", ("index_date",), values, rows, **lineage
+    )
+
+
+class TipsPriceCounts(NamedTuple):
+    new: int
+    filled: int  # a price missing from an earlier file of the day
+    unchanged: int
+    differ: list[dict]  # held at another value: left as it is
+
+
+def write_tips_prices(
+    db: Database,
+    price_date: date,
+    rows: Sequence[Any],
+    *,
+    source: str,
+    sha256: str,
+    ingestion_run_id: Optional[int],
+) -> TipsPriceCounts:
+    """Store one day's prices. A held price is never changed; one that is NULL is
+    filled when the file agrees with the rest of the row."""
+    held = {
+        r["cusip"]: r
+        for r in db.fetchall(
+            "SELECT cusip, buy, sell, end_of_day FROM core.tips_price "
+            "WHERE price_date = %s",
+            (price_date,),
+        )
+    }
+    prices = ("buy", "sell", "end_of_day")
+    new = filled = unchanged = 0
+    differ = []
+    for row in rows:
+        now = held.get(row.cusip)
+        sent = {p: getattr(row, p) for p in prices}
+        if now is not None:
+            if any(
+                now[p] is not None and sent[p] is not None and now[p] != sent[p]
+                for p in prices
+            ):
+                differ.append(
+                    {
+                        "cusip": row.cusip,
+                        "held": {
+                            p: None if now[p] is None else str(now[p]) for p in prices
+                        },
+                        "sent": {
+                            p: None if sent[p] is None else str(sent[p]) for p in prices
+                        },
+                    }
+                )
+                continue
+            if all(now[p] is not None or sent[p] is None for p in prices):
+                unchanged += 1
+                continue
+            filled += 1
+        else:
+            new += 1
+        db.execute(
+            """
+            INSERT INTO core.tips_price AS t
+                (cusip, price_date, buy, sell, end_of_day, source, source_sha256,
+                 ingestion_run_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (cusip, price_date) DO UPDATE
+               SET buy = coalesce(t.buy, EXCLUDED.buy),
+                   sell = coalesce(t.sell, EXCLUDED.sell),
+                   end_of_day = coalesce(t.end_of_day, EXCLUDED.end_of_day),
+                   source_sha256 = EXCLUDED.source_sha256,
+                   ingestion_run_id = EXCLUDED.ingestion_run_id,
+                   loaded_at = now()
+            """,
+            (
+                row.cusip,
+                price_date,
+                row.buy,
+                row.sell,
+                row.end_of_day,
+                source,
+                sha256,
+                ingestion_run_id,
+            ),
+        )
+    return TipsPriceCounts(new, filled, unchanged, differ)
+
+
+def tips_estimates_exist(db: Database) -> bool:
+    """Whether any TIPS price estimate is stored."""
+    return db.fetchval("SELECT EXISTS (SELECT FROM core.tips_price_estimate)")
+
+
+def real_yields_since(
+    db: Database, series: Mapping[int, str], since: date
+) -> dict[date, dict[int, Decimal]]:
+    """The latest vintage of these indicator series, keyed as ``series`` is, on each
+    day from ``since`` on which every one of them has a value."""
+    keys = {code: key for key, code in series.items()}
+    days: dict[date, dict[int, Decimal]] = {}
+    for r in db.fetchall(
+        """
+        SELECT DISTINCT ON (s.code, v.obs_date) s.code, v.obs_date, v.value
+          FROM core.indicator_series s
+          JOIN core.indicator_vintage v USING (indicator_id)
+         WHERE s.code = ANY(%s) AND v.obs_date >= %s
+         ORDER BY s.code, v.obs_date, v.realtime_start DESC, v.vintage_id DESC
+        """,
+        (list(keys), since),
+    ):
+        if r["value"] is not None:
+            days.setdefault(r["obs_date"], {})[keys[r["code"]]] = r["value"]
+    return {d: v for d, v in days.items() if len(v) == len(keys)}
+
+
+def _write_versions(
+    db: Database,
+    table: str,
+    key: Sequence[str],
+    values: Sequence[str],
+    rows: Iterable[Sequence[Any]],
+    *,
+    extra: Mapping[str, Any],
+) -> list[dict]:
+    """Insert, under its ``known_on``, each row whose ``values`` are not those of the
+    latest version ``table`` holds for ``key``, and return the keys written. A row
+    whose ``known_on`` is not after the latest version's waits for a later run, so no
+    version is ever replaced. ``table`` and the columns are the caller's literals."""
+    columns = [*key, "known_on", "known_on_source", *values]
+    names = ", ".join(columns)
+    latest = " AND ".join(f"t.{c} = s.{c}" for c in key)
+    with db.transaction():
+        db.execute(f"""
+            CREATE TEMP TABLE _tips_stage ON COMMIT DROP AS
+            SELECT {names} FROM {table} WITH NO DATA
+            """)
+        with db.conn.cursor() as cur:
+            with cur.copy(f"COPY _tips_stage ({names}) FROM STDIN") as copy:
+                for row in rows:
+                    copy.write_row(row)
+        db.execute("ANALYZE _tips_stage")
+        written = db.fetchall(
+            f"""
+            INSERT INTO {table} ({names}, {", ".join(extra)})
+            SELECT {", ".join(f"s.{c}" for c in columns)}, {", ".join(["%s"] * len(extra))}
+              FROM _tips_stage s
+              LEFT JOIN LATERAL (
+                    SELECT t.* FROM {table} t WHERE {latest}
+                     ORDER BY t.known_on DESC LIMIT 1) h ON true
+             WHERE h.known_on IS NULL
+                OR (h.known_on < s.known_on
+                    AND ({", ".join(f"h.{c}" for c in values)})
+                        IS DISTINCT FROM ({", ".join(f"s.{c}" for c in values)}))
+            RETURNING {", ".join(key)}
+            """,
+            tuple(extra.values()),
+        )
+        db.execute("DROP TABLE _tips_stage")
+    return written
+
+
+def write_tips_real_curve(
+    db: Database,
+    days: Iterable[tuple[Any, date, str]],
+    *,
+    source: str,
+    ingestion_run_id: Optional[int],
+) -> list[date]:
+    """Store the curve days that are new or revised, each ``(day, known_on,
+    known_on_source)``, and return their dates."""
+    values = ("beta0", "beta1", "beta2", "beta3", "tau1", "tau2")
+    rows = (
+        (c.curve_date, known_on, how, *(getattr(c, v) for v in values))
+        for c, known_on, how in days
+    )
+    written = _write_versions(
+        db,
+        "core.tips_real_curve",
+        ("curve_date",),
+        values,
+        rows,
+        extra={"source": source, "ingestion_run_id": ingestion_run_id},
+    )
+    return [r["curve_date"] for r in written]
+
+
+def write_tips_price_estimates(
+    db: Database, rows: Iterable[Sequence[Any]], *, ingestion_run_id: Optional[int]
+) -> int:
+    """Store the estimates that are new or differ from the latest version held, each
+    ``(cusip, price_date, known_on, known_on_source, price, method, curve_date)``."""
+    return len(
+        _write_versions(
+            db,
+            "core.tips_price_estimate",
+            ("cusip", "price_date"),
+            ("price", "method", "curve_date"),
+            rows,
+            extra={"ingestion_run_id": ingestion_run_id},
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
