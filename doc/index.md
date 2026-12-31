@@ -149,6 +149,10 @@ read through the `duk` CLI.
     plan, with four model portfolios as benchmarks; milestones PG-0 to PG-7, privacy
     rules and the test each skill must pass (**approved 2026-12-30**; PG-0 and PG-1
     done, the pilot case in progress)
+  - [Fund look-through: roadmap](plans/fund-look-through-roadmap.md) — what the funds
+    hold added to the stocks held directly, so that exposure is known by issuer, across
+    fafnir, portable and alpha-tango; milestones LT-0 to LT-8, five decisions and the
+    dependency on VM-B4 (**draft 2026-12-31**, for the owner's review)
 - Architecture Decision Records:
   - [ADR 0001 — Raw prices + adjustment factors](adr/0001-raw-prices-plus-adjustment-factors.md)
   - [ADR 0002 — Surrogate security_id & bitemporal readiness](adr/0002-surrogate-security-id-and-bitemporal-readiness.md)

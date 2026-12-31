@@ -54,8 +54,9 @@ Every open issue and pull request in a repository the registry names carries:
 - **exactly one `project:<key>` label**, for the project it moves forward
   (`project:factors`, `project:indicators`, `project:forecasts`,
   `project:dorq-efficacy`, `project:portable`, `project:longevity`,
-  `project:sops`, `project:blog`, `project:proving`), or `project:none` when it moves
-  no active project forward. No project label means "not yet triaged", never "none";
+  `project:sops`, `project:blog`, `project:proving`, `project:lookthrough`), or
+  `project:none` when it moves no active project forward. No project label means "not
+  yet triaged", never "none";
 - **`owner:operator`** as well, when the work has to happen on the host: a
   migration, an install, a backfill, a timer, a publication, a review the owner
   holds. This is what both reports call "server work".
