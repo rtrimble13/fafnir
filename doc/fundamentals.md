@@ -231,6 +231,13 @@ SELECT * FROM mart.fn_fundamental_snapshot('2020-06-15');
   statement figure to the price is NULL, as are enterprise value and the Altman Z.
 - **Enterprise value** is market cap plus total debt less cash. It leaves out minority interest
   and preferred stock: SF1 carries no balance for either.
+- **Cash can include restricted cash.** `cash_and_equivalents` is SF1's `cashneq` as given. For
+  some filers it equals the balance sheet's cash and cash equivalents line; for others it equals
+  the cash-flow statement's total, which adds restricted cash, or includes deposits shown
+  elsewhere. It differed from the balance sheet's line in 46 of the 170 periods of the
+  `2026-12-30-st` audit cycle, a sample that over-draws flagged periods, so not a rate for the
+  warehouse. Where it is too high, enterprise value, invested capital and net debt are too low,
+  and the ratios built on them are affected. Check the filing before relying on one name's.
 
 ### Definitions
 

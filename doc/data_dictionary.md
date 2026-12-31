@@ -706,7 +706,7 @@ splits are NULL on a balance sheet that is not classified.
 
 | Column | SF1 | FMP | Class | Σ | Meaning |
 |---|---|---|---|---|---|
-| `cash_and_equivalents` | `cashneq` | `cashAndCashEquivalents` | stock | | Cash and cash equivalents |
+| `cash_and_equivalents` | `cashneq` | `cashAndCashEquivalents` | stock | | Cash and cash equivalents, as the vendor gives it: it can include restricted cash or deposits that the balance sheet shows on other lines ([fundamentals.md](fundamentals.md#the-rules-every-ratio-follows)) |
 | `investments_current` | `investmentsc` | `shortTermInvestments` | stock | | Current investments |
 | `investments_noncurrent` | `investmentsnc` | `longTermInvestments` | stock | | Non-current investments |
 | `investments_total` | `investments` | `totalInvestments` | stock | Σ | Current and non-current |
