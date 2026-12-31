@@ -13772,10 +13772,14 @@ def refresh_issuers(db: Database, *, ingestion_run_id: Optional[int]) -> dict:
     same six characters. A derivative has none. Returns the links and the positions
     changed.
     """
-    db.execute(
-        "CREATE TEMP TABLE _security_cik ON COMMIT DROP AS "
-        "SELECT security_id, cik FROM mart.v_security_cik"
-    )
+    # The rule of mart.v_security_cik, read from core: fafnir_ingest has no grant on
+    # a mart view it does not own.
+    db.execute(f"""
+        CREATE TEMP TABLE _security_cik ON COMMIT DROP AS
+        SELECT security_id, coalesce(vendor_cik, master_cik) AS cik
+          FROM (SELECT s.security_id, {_resolved_cik_sql()}) c
+         WHERE coalesce(vendor_cik, master_cik) IS NOT NULL
+        """)
     db.execute("ANALYZE _security_cik")
     db.execute("DELETE FROM core.issuer_identifier")
     links = db.execute(
