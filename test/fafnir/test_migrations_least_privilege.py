@@ -393,6 +393,12 @@ FORBIDDEN_TO_APP = (
     # mart.v_classification_history exposes the intervals.
     "core.security_classification_history",
     "landing.edgar_filing_header",
+    # The fund holdings (0076): no mart view exposes them yet (ADR 0045 §8).
+    "landing.nport_filing",
+    "core.fund_identity",
+    "core.fund_report",
+    "core.fund_holding",
+    "core.issuer_identifier",
     # The attribute snapshot (0054): mart.v_security_attribute_snapshot exposes it.
     "core.security_attribute_snapshot",
     # The indicator registry (0057): its reads are mart objects (EI-4), never the
@@ -1266,6 +1272,37 @@ def test_fafnir_ingest_writes_the_forecast_schema_as_a_login(least_privilege_dsn
         ingest.execute("DELETE FROM forecast.aggregate_def")
         with pytest.raises(Exception, match="permission denied"):
             ingest.execute("CREATE TABLE forecast.privilege_probe (i int)")
+
+
+def test_fafnir_ingest_loads_and_derives_the_fund_holdings_as_a_login(
+    least_privilege_dsn,
+):
+    """The holdings loader's writes and its issuer step (0076, ADR 0045 §5) need
+    nothing beyond fafnir_ingest: no mart view, and a temporary table."""
+    from fafnir.db import repository as repo
+
+    m.migrate(least_privilege_dsn)
+    role, password = "fafnir_ingest_member_test", "ingest_member_test_password"
+    with _admin() as admin:
+        if admin.fetchval("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)):
+            admin.execute(f"ALTER ROLE {role} LOGIN PASSWORD '{password}'")
+            admin.execute(f"GRANT fafnir_ingest TO {role}")
+        else:
+            admin.execute(
+                f"CREATE ROLE {role} LOGIN PASSWORD '{password}' IN ROLE fafnir_ingest"
+            )
+    with Database(least_privilege_dsn, autocommit=True) as owner:
+        owner.execute(f"GRANT CONNECT ON DATABASE {LP_DB} TO fafnir_ingest")
+    parts = conninfo_to_dict(least_privilege_dsn)
+    parts.update(user=role, password=password)
+    with Database(make_conninfo(**parts)) as ingest:
+        repo.holdings_funds(ingest)
+        repo.nport_filings(ingest, with_document=True)
+        repo.holding_candidates(ingest, cusips=["11111A107"], isins=["US11111A1079"])
+        with ingest.transaction():
+            done = repo.refresh_issuers(ingest, ingestion_run_id=None)
+        assert done == {"issuer_links": 0, "positions_changed": 0}
+        ingest.rollback()
 
 
 def test_the_forecast_views_have_definer_rights_and_hide_the_manifest(
