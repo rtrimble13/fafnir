@@ -172,6 +172,38 @@ def warehouse(db):
         "'0000900107-24-000001', '10-K', '2024-02-01', '5961', 'bracketed')"
     )
     repo.write_attribute_snapshot(db, today - timedelta(days=500), None)
+    # One TIPS (0078), SYNTHETIC: its auctions, a week of reference CPI, Treasury's
+    # price for a day and an estimate for the next.
+    db.execute(
+        "INSERT INTO core.tips_security (cusip, security_type, original_term, "
+        "coupon_pct, dated_date, original_issue_date, maturity_date, "
+        "ref_cpi_dated_date, first_known_on, source) VALUES ('ZZTIPS001', 'Note', "
+        "'10-Year', 1.125, '2023-01-15', '2023-01-31', '2033-01-15', 300.12345, "
+        "'2023-01-19', 'fiscaldata')"
+    )
+    db.execute(
+        "INSERT INTO core.tips_auction (cusip, issue_date, announced_on, auction_date, "
+        "is_reopening, high_yield_pct, adjusted_price, index_ratio, par_awarded, source) "
+        "VALUES ('ZZTIPS001', '2023-01-31', '2023-01-12', '2023-01-19', false, 1.2, 99.5, "
+        "1.001, 15000000000, 'fiscaldata'), ('ZZTIPS001', '2023-03-31', '2023-03-16', "
+        "'2023-03-23', true, 1.3, 98.5, 1.004, 14000000000, 'fiscaldata')"
+    )
+    db.execute(
+        "INSERT INTO core.tips_reference_cpi (index_date, ref_cpi, published_on, "
+        "source_file, source) SELECT d, 310.5, '2023-12-12', 'CPI_20231212.xml', "
+        "'fiscaldata' FROM generate_series(date '2024-01-01', '2024-01-07', '1 day') d"
+    )
+    db.execute(
+        "INSERT INTO core.tips_price (cusip, price_date, buy, sell, end_of_day, source, "
+        "source_sha256) VALUES ('ZZTIPS001', '2024-01-02', 95.5, 95.4, NULL, "
+        "'fedinvest', 'ab')"
+    )
+    db.execute(
+        "INSERT INTO core.tips_price_estimate (cusip, price_date, known_on, "
+        "known_on_source, price, method, curve_date) VALUES ('ZZTIPS001', '2024-01-02', "
+        "'2024-01-09', 'estimated', 95.4321, 'curve', '2024-01-02'), ('ZZTIPS001', "
+        "'2024-01-03', '2024-01-04', 'observed', 95.5, 'curve_shifted', '2024-01-02')"
+    )
     maintenance.refresh_marts(db)
     return {"sid": sid, "secondary": secondary, "today": today}
 
@@ -294,6 +326,25 @@ def _cases(w) -> list[tuple[str, dict]]:
         ("rates", {"start_date": "2024-01-02", "end_date": "2024-01-05"}),
         ("classification", {}),
         ("classification", {"as_of": date(2024, 3, 31), "security_ids": [sid]}),
+        # TIPS (0078): dates, decimals and a list of dates in a row.
+        ("tips_securities", {"include_matured": True}),
+        (
+            "tips_index",
+            {
+                "start_date": "2024-01-02",
+                "end_date": date(2024, 1, 5),
+                "cusip": "zztips001",
+            },
+        ),
+        ("tips_prices", {}),
+        (
+            "tips_prices",
+            {
+                "start_date": "2024-01-02",
+                "end_date": "2024-01-03",
+                "as_of": "2024-01-31",
+            },
+        ),
         # The bulk panel reads (0053): an Arrow table and a lineage block each.
         (
             "panel_prices",
@@ -477,7 +528,8 @@ def test_every_read_answers_the_same_over_the_api_as_over_a_dsn(
         over_api = read(dsn=address, **kwargs)
         if gate:
             assert [w["code"] for w in over_api.lineage["withheld"]] == ["SYNTP"]
-        if name in ("rates", "classification") or isinstance(over_dsn, Panel):
+        blocks = ("rates", "classification", "tips_securities", "tips_index")
+        if name in (*blocks, "tips_prices") or isinstance(over_dsn, Panel):
             # A lineage or provenance block is stamped with the time of its own
             # read: the two reads differ there by construction, and nowhere else.
             for answer in (over_dsn, over_api):

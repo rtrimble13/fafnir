@@ -2086,6 +2086,60 @@ def check_rate_stale(db: Database) -> int:
     )
 
 
+#: The reference CPI is published through the end of the month after the release, so
+#: with this many days of it left the next month's is overdue.
+TIPS_STALE_DAYS = 7
+#: The newest TIPS price estimate is normally one business day old: more than this many
+#: days is a source that has stopped.
+TIPS_ESTIMATE_STALE_DAYS = 7
+
+
+def tips_tables_exist(db: Database) -> bool:
+    """Whether migration 0078 has run."""
+    return db.fetchval("SELECT to_regclass('core.tips_reference_cpi')") is not None
+
+
+def detect_tips_stale() -> str:
+    """The stored reference CPI ends within ``TIPS_STALE_DAYS`` days, or the newest
+    price estimate is more than ``TIPS_ESTIMATE_STALE_DAYS`` days old (``error``).
+
+    Treasury publishes a month of it on the day of each CPI release, about the 12th,
+    through the end of the next month, so there are normally two weeks or more in
+    hand. Fewer means the load is failing, a day was rejected, or the release is
+    late. An estimate stops when the Fed's curve does and Treasury's real yields no
+    longer carry it on. A table that holds nothing is not judged: it has not been
+    loaded yet.
+    """
+    return f"""
+        SELECT NULL::bigint AS security_id,
+               'core.tips_reference_cpi' AS table_name,
+               jsonb_build_object('last_index_date', l.last_d::text) AS record_key,
+               'error' AS severity,
+               jsonb_build_object('last_index_date', l.last_d::text) AS detail
+          FROM (SELECT max(index_date) AS last_d FROM core.tips_reference_cpi) l
+         WHERE l.last_d < CURRENT_DATE + {TIPS_STALE_DAYS}
+        UNION ALL
+        SELECT NULL::bigint, 'core.tips_price_estimate',
+               jsonb_build_object('last_price_date', l.last_d::text), 'error',
+               jsonb_build_object('last_price_date', l.last_d::text)
+          FROM (SELECT max(price_date) AS last_d FROM core.tips_price_estimate) l
+         WHERE l.last_d < CURRENT_DATE - {TIPS_ESTIMATE_STALE_DAYS}
+        """
+
+
+def check_tips_stale(db: Database) -> int:
+    """:func:`detect_tips_stale`, written once per open condition."""
+    return _write_flags(
+        db, "tips_stale", detect_tips_stale(), what="TIPS data running out"
+    )
+
+
+#: The TIPS check and the query that detects it. ``tips_rejected`` is the loader's
+#: (``fafnir ingest tips``, ``tips-prices``) and is closed by hand.
+TIPS_DETECTORS = {"tips_stale": detect_tips_stale}
+TIPS_CHECKS = {"tips_stale": check_tips_stale}
+
+
 #: The rate checks with the query that detects each, for ``dq recheck``.
 RATE_DETECTORS = {
     "rate_gap": detect_rate_gap,
@@ -3945,6 +3999,7 @@ def run_all(
     market: Optional[str] = None,
     include_market_cap: bool = True,
     market_cap_as_of: Optional[_dt.date] = None,
+    include_tips: bool = True,
 ) -> dict:
     """Run every check and return a summary dict of NEW flag counts.
 
@@ -3973,7 +4028,8 @@ def run_all(
     is the ticker it reads the market's move from, dorq's ``[dq] dorq_market`` by
     default, and ``""`` none). The market cap check's key follows it
     (``include_market_cap``, #515; ``market_cap_as_of`` ends its window, the latest
-    bar by default).
+    bar by default). The TIPS check's key is the last (``include_tips``, migration
+    0078).
     """
     out = {
         "gaps": check_gaps(db, exchange_code),
@@ -4029,4 +4085,8 @@ def run_all(
     # on the window ending ``market_cap_as_of``.
     for key, check in CAP_CHECKS.items():
         out[key] = check(db, market_cap_as_of) if include_market_cap else 0
+    # The TIPS check's key comes last (0078). 0 without ``include_tips`` or the table.
+    run_tips = include_tips and tips_tables_exist(db)
+    for key, check in TIPS_CHECKS.items():
+        out[key] = check(db) if run_tips else 0
     return out

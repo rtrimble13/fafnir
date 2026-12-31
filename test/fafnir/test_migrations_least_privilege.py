@@ -327,6 +327,13 @@ CLIENT_MART_RELATIONS = (
     "mart.v_regime_run",
     "mart.v_regime_probability",
     "mart.v_regime_realtime",
+    # TIPS (0078, ADR 0046): `duk tips` reads them.
+    "mart.v_tips_security",
+    "mart.v_tips_auction",
+    "mart.v_tips_reference_cpi",
+    "mart.v_tips_price",
+    "mart.v_tips_price_estimate",
+    "mart.v_tips_state",
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -357,6 +364,8 @@ RATE_FUNCTIONS = (
     "mart.fn_bars_panel(current_date - 30, current_date)",
     # The data-quality flags on bars, open or resolved (0066, ADR 0042 §1).
     "mart.fn_dq_flags_panel(current_date - 30, current_date)",
+    # Treasury's index ratio (0078).
+    "mart.fn_tips_index_ratio(2, 1)",
 )
 
 # What the seam must NOT reach. core.daily_price is the one that matters most: it
@@ -413,6 +422,11 @@ FORBIDDEN_TO_APP = (
     "core.regime_model",
     "core.regime_run",
     "core.regime_probability",
+    # TIPS (0078): mart.v_tips_* expose them, but for the curve, an input only.
+    "core.tips_security",
+    "core.tips_price",
+    "core.tips_price_estimate",
+    "core.tips_real_curve",
 )
 
 
@@ -520,7 +534,7 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
                AND p.proname IN ('fn_treasury_rate_as_of', 'fn_risk_free',
                                  'fn_classification_as_of',
                                  'fn_total_return_panel', 'fn_bars_panel',
-                                 'fn_dq_flags_panel')
+                                 'fn_dq_flags_panel', 'fn_tips_index_ratio')
             """)
         assert len(rows) == len(RATE_FUNCTIONS)
         assert all(r["app_can"] and not r["public_can"] for r in rows), rows
@@ -531,6 +545,7 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
              WHERE n.nspname = 'mart'
                AND (left(c.relname, 15) = 'v_treasury_rate'
                     OR left(c.relname, 16) = 'v_classification'
+                    OR left(c.relname, 7) = 'v_tips_'
                     OR c.relname IN ('v_industry_map_version',
                                      'v_daily_price_lineage',
                                      'v_statement_item_versions',

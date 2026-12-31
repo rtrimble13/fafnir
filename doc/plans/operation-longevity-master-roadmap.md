@@ -5,15 +5,16 @@
   alpha-tango roadmaps, and every milestone has its issue. `spend budget`
   shipped in portable 0.36.0 (LP-1,
   [portable#131](https://github.com/rtrimble13/portable/pull/131)). Next in portable
-  is LP-2 ([portable#125](https://github.com/rtrimble13/portable/issues/125)); LP-3,
-  LP-5 and LP-6 can start beside it.
+  is LP-2 ([portable#125](https://github.com/rtrimble13/portable/issues/125)); LP-3
+  and LP-6 can start beside it. LP-5 was built on 2026-12-31 and waits for its load on
+  the host.
 - This is the one document that covers the whole project. Each repository has its
   own roadmap with the detail:
 
   | Repository | Its roadmap | Its ADRs |
   |---|---|---|
   | `rtrimble13/portable` | `docs/roadmap.md` | [`docs/adr/0068`](https://github.com/rtrimble13/portable/blob/main/docs/adr/0068-spend-the-arva-budget.md) (LP-0) |
-  | `rtrimble13/fafnir` (this one) | this document, until LP-5 has its own plan | one for the TIPS dataset, at LP-5 |
+  | `rtrimble13/fafnir` (this one) | this document, until LP-5 has its own plan | [ADR 0046](../adr/0046-tips-reference-data-and-prices.md), the TIPS dataset (LP-5) |
   | `rtrimble13/fit` | `docs/ROADMAP.md` (M3, inflation-linked bonds) | one for inflation-linked bonds, at LP-6 |
   | `rtrimble13/beans` | none; LP-3 is [beans#56](https://github.com/rtrimble13/beans/issues/56) | none expected |
   | `rtrimble13/alpha-tango` | `docs/roadmap.md` (the portfolio-management domain) | one for the skill, at LP-9 |
@@ -141,7 +142,7 @@ beans, fit and fafnir.
 | LP-2 ([portable#125](https://github.com/rtrimble13/portable/issues/125)) | The ladder outside the policy: `po`'s allocation policy over the sleeve, the ladder held to maturity and never traded by `po rebalance` or `po propose` | portable | LP-1 | R3 |
 | LP-3 ([beans#56](https://github.com/rtrimble13/beans/issues/56)) | beans' schedule, built once with the financial plan's need, want and wish: `beans economic` writes a per-year schedule in JSON, in today's dollars, essential and discretionary spending apart, rates as decimal text | beans | LP-0 | R5 |
 | LP-4 ([portable#126](https://github.com/rtrimble13/portable/issues/126)) | The floor: `spend` reads beans' schedule (and fit's ladder once LP-6 exists, a stated schedule before), computes the floor gap and the ladder target, and the sleeve as the `.port`'s value less the ladder and any legacy reserve | portable | LP-1, LP-3 | R1, R5 |
-| LP-5 ([fafnir#505](https://github.com/rtrimble13/fafnir/issues/505)) | TIPS data in fafnir: `CPIAUCNS` through the add-series workflow, as first published with release dates; TIPS reference data, daily prices and real yields; the `duk` reads; its ADR | fafnir | LP-0 | R8 |
+| LP-5 (built 2026-12-31, not yet loaded; [fafnir#505](https://github.com/rtrimble13/fafnir/issues/505)) | TIPS data in fafnir: `CPIAUCNS` through the add-series workflow, as first published with release dates; TIPS reference data, daily prices (estimated from the Fed's real yield curve, Treasury's own where a file was saved) and real yields; `duk tips`; [ADR 0046](../adr/0046-tips-reference-data-and-prices.md) | fafnir | LP-0 | R8 |
 | LP-6 ([fit#12](https://github.com/rtrimble13/fit/issues/12)) | fit's inflation-linked bonds and ladder builder: the index ratio with lag and interpolation, real yield, adjusted accrued interest and settlement, a real curve, and a ladder built to a schedule | fit | LP-0; LP-5 for data (CSV from `duk` until then) | R9 |
 | LP-7 ([portable#127](https://github.com/rtrimble13/portable/issues/127)) | TIPS in the book: inflation-indexed bonds in portable in `Decimal` (a migration), accretion in the tax engine, replay and the rebuild test, Treasury's index ratios as goldens, the cross-check against fit; `spend` reads the ladder from holdings | portable | LP-5, LP-6 | R4, R9 |
 | LP-8 ([portable#128](https://github.com/rtrimble13/portable/issues/128)) | Confidence and `d` from fafnir: `d` read from `duk forecast cma`; a block bootstrap of the sleeve's history; the average and worst withdrawal at a confidence; the split for a target minimum and average, and the four TIPS-yield cases; horizons from a mortality table | portable | LP-1; Operation Fafnir forecasts VM-A11 (G5) for the CMAs | R2, R6 |
@@ -176,8 +177,8 @@ from the owner's own spending. LP-3, LP-5 and LP-6 can run beside portable's wor
 
 - Extend the beans economic document with the essential and discretionary split,
   once LP-3 is released.
-- On the fafnir host: add `CPIAUCNS` and load the TIPS dataset (LP-5), each a
-  `owner:operator` issue.
+- On the fafnir host: add `CPIAUCNS` and load the TIPS dataset (LP-5), by
+  [operations.md](../operations.md#tips), before spring 2027.
 - Install a fit release with inflation-linked bonds wherever the skill runs (LP-6).
 - After G3: record TIPS in the `.port` as inflation-indexed bonds, correcting any
   entered earlier as plain bonds.

@@ -184,6 +184,7 @@ read through the `duk` CLI.
   - [ADR 0034 — Indicator sources: FRED first, agencies only where FRED lacks a series, a licence on every series](adr/0034-indicator-sources-precedence-and-licensing.md)
   - [ADR 0035 — Indicator loading, data quality and operations](adr/0035-indicator-loading-dq-and-operations.md)
   - [ADR 0036 — Regime probabilities estimated by fu, loaded from its run artifacts](adr/0036-regime-probabilities-from-fu-artifacts.md)
+  - [ADR 0046 — TIPS: Treasury's terms and index ratios as published, prices estimated daily](adr/0046-tips-reference-data-and-prices.md)
 
 ## Reference
 

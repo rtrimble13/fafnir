@@ -31,6 +31,8 @@ one upstream.
      │      daily_price (raw OHLCV), corporate_action, adjustment_factor,
      │      income_statement, balance_sheet, cash_flow_statement (versioned, ADR 0018)
      │      economic_series, economic_observation (Treasury rates, ADR 0027)
+     │      tips_security, tips_auction, tips_reference_cpi, tips_price,
+     │      tips_real_curve, tips_price_estimate (TIPS, ADR 0046)
      │      indicator_series and its records, indicator_vintage (economic
      │      indicators, ADRs 0031–0032; registry only until EI-3 loads vintages)
      ▼
@@ -255,6 +257,9 @@ fafnir stores and serves the result
  ops.vendor_correction ◄── replaced rows landing.sharadar_file ◄── Sharadar files on disk
 
  core.economic_series ──► core.economic_observation   (Treasury rates, ADR 0027)
+
+ core.tips_security ◄── core.tips_auction, core.tips_price, core.tips_price_estimate
+ (TIPS, ADR 0046)       core.tips_reference_cpi, core.tips_real_curve stand alone
 
  core.indicator_release ◄── core.indicator_series ──► core.indicator_lifecycle
         │                        │       │      └───► core.indicator_classification

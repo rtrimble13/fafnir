@@ -6116,6 +6116,11 @@ from duk.macro_cli import macro as _macro_group  # noqa: E402
 
 main.add_command(_macro_group)
 
+# `duk tips`: inflation-protected Treasuries (fafnir ADR 0046), likewise.
+from duk.tips_cli import tips as _tips_group  # noqa: E402
+
+main.add_command(_tips_group)
+
 
 if __name__ == "__main__":
     main(obj={})

@@ -717,6 +717,7 @@ def test_run_all_runs_the_rate_checks_and_only_when_asked(db):
         + len(checks.FORECAST_CHECKS)
         + len(checks.ACTION_CHECKS)
         + len(checks.CAP_CHECKS)
+        + len(checks.TIPS_CHECKS)
     )
     assert keys[-3 - tail : -tail] == ["rate_gap", "rate_out_of_range", "rate_stale"]
     assert out["rate_out_of_range"] == 1 and out["rate_stale"] == 1

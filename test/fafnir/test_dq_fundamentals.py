@@ -144,6 +144,7 @@ def test_run_all_keeps_its_keys_and_adds_one_per_check(db):
         + list(checks.FORECAST_CHECKS)
         + list(checks.ACTION_CHECKS)
         + list(checks.CAP_CHECKS)
+        + list(checks.TIPS_CHECKS)
     )
     assert len(checks.FUNDAMENTALS_CHECKS) == 14
     assert all(isinstance(v, int) for v in out.values())

@@ -66,10 +66,12 @@ FMP_NIGHT = [
     "adjust --changed",
     # Treasury rates are neither vendor's: every night loads them (ADR 0027).
     "ingest rates",
+    "ingest tips",
     # Economic indicators, the calendar first (ADR 0035 §3).
     CALENDAR,
     "ingest indicators",
     "indicators composite update",
+    "ingest tips-estimates",
     # Nor is the SEC's classification (ADR 0028).
     "ingest classification --nightly",
     # The attributes held only as of today, recorded as they change (ADR 0030).
@@ -92,10 +94,12 @@ SHARADAR_NIGHT = [
     "adjust --changed",
     # Treasury rates are neither vendor's: every night loads them (ADR 0027).
     "ingest rates",
+    "ingest tips",
     # Economic indicators, the calendar first (ADR 0035 §3).
     CALENDAR,
     "ingest indicators",
     "indicators composite update",
+    "ingest tips-estimates",
     # Nor is the SEC's classification (ADR 0028).
     "ingest classification --nightly",
     # The attributes held only as of today, recorded as they change (ADR 0030).
@@ -178,10 +182,12 @@ def test_sharadar_mode_without_fmp(tmp_path):
         # What FMP alone fed is frozen, not stale (ADR 0020); FMP's loaders do not run.
         "security freeze --unfed --yes",
         "ingest rates",
+        "ingest tips",
         # Economic indicators, the calendar first (ADR 0035 §3).
         CALENDAR,
         "ingest indicators",
         "indicators composite update",
+        "ingest tips-estimates",
         "ingest classification --nightly",
         "ingest attribute-snapshot",
         "factor verify --prune-superseded --quick",
@@ -475,12 +481,14 @@ def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
     for code in (1, 75):
         done, calls = _night(tmp_path, "sharadar", fail="ingest rates", fail_code=code)
         assert done.returncode == 0, done.stderr
-        assert calls[-9:] == [
+        assert calls[-11:] == [
             "ingest rates",
+            "ingest tips",
             # Economic indicators, the calendar first (ADR 0035 §3).
             CALENDAR,
             "ingest indicators",
             "indicators composite update",
+            "ingest tips-estimates",
             "ingest classification --nightly",
             "ingest attribute-snapshot",
             "factor verify --prune-superseded --quick",
@@ -504,11 +512,13 @@ def test_a_failed_indicator_step_does_not_cost_the_night_its_marts(tmp_path, ste
             fail = _calendar_call()
         done, calls = _night(tmp_path, "sharadar", fail=fail, fail_code=code)
         assert done.returncode == 0, done.stderr
-        assert calls[-9:] == [
+        assert calls[-11:] == [
             "ingest rates",
+            "ingest tips",
             CALENDAR,
             "ingest indicators",
             "indicators composite update",
+            "ingest tips-estimates",
             "ingest classification --nightly",
             "ingest attribute-snapshot",
             "factor verify --prune-superseded --quick",

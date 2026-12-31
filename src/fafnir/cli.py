@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import datetime as dt
 import time
+from pathlib import Path
 from typing import Optional
 
 import click
@@ -1654,6 +1655,185 @@ def ingest_rates(ctx, series, since, backfill, estimate_vintage, dry_run, as_jso
                 f"FRED could not be reached for {len(result.failed)} series"
             )
         raise click.exceptions.Exit(1)
+
+
+def _echo_tips_rejected(rejected: list[dict]) -> None:
+    for r in rejected:
+        key = ", ".join(
+            f"{k} {r[k]}"
+            for k in ("cusip", "issue_date", "index_date", "price_date")
+            if k in r
+        )
+        click.echo(f"  REJECTED {r['table']} {key}: {r['reason']}")
+
+
+@ingest.command("tips")
+@click.option(
+    "--backfill",
+    is_flag=True,
+    help="Read the reference CPI from its first day (2008-05-01) whatever is stored, "
+    "and compare every held day with the source.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Ask Treasury, check, and write nothing at all."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_tips(ctx, backfill, dry_run, as_json):
+    """Load TIPS terms, auctions and reference CPI from Treasury (ADR 0046).
+
+    \b
+      fafnir ingest tips --dry-run     # the first load, rehearsed
+      fafnir ingest tips               # the first load, and nightly: what is new
+
+    A table that holds no reference CPI is loaded from 2008-05-01. Needs no key.
+    Prices are not here: see `fafnir ingest tips-prices`.
+
+    Exits 1 if anything was rejected, 75 if Treasury could not be reached.
+    """
+    import json as _json
+
+    from fafnir.ingest import tips
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fiscaldata import FiscalDataClient
+
+    with Database(ctx.obj["config"].dsn) as database:
+        try:
+            result = tips.load_tips(
+                database, FiscalDataClient(), backfill=backfill, dry_run=dry_run
+            )
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except SourceError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+    else:
+        span = (
+            f"{result.index_first} .. {result.index_last}"
+            if result.index_first
+            else "nothing newer published"
+        )
+        click.echo(
+            f"{'Dry run: nothing written.' if dry_run else 'Loaded.'} "
+            f"{result.securities} TIPS ({result.new_securities} new), "
+            f"{result.auctions} auctions ({result.new_auctions} new); reference CPI "
+            f"{span}: {result.index_days} new days, {result.index_ratios_checked} "
+            "index ratios checked."
+        )
+        _echo_tips_rejected(result.rejected)
+    if result.rejected:
+        raise click.exceptions.Exit(1)
+
+
+@ingest.command("tips-prices")
+@click.argument("file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--date",
+    "day",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="The day the prices are for. Required for a CSV, which does not say; a "
+    "saved page states its own.",
+)
+@click.option("--dry-run", is_flag=True, help="Check the file and write nothing.")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_tips_prices(ctx, file, day, dry_run, as_json):
+    """Load one day's TIPS prices from a file you saved (ADR 0046).
+
+    \b
+      fafnir ingest tips-prices prices-2026-12-30.html
+      fafnir ingest tips-prices prices-2026-12-30.csv --date 2026-12-30
+
+    Open https://www.treasurydirect.gov/GA-FI/FedInvest/selectSecurityPriceDate,
+    pick a day, and save the page or its CSV. fafnir does not fetch it: the site
+    asks automated readers to stay out. Save it in the evening for the closing price;
+    a file saved earlier has only the buy and sell prices, and a later one for the
+    same day fills the rest in.
+    """
+    import json as _json
+
+    from fafnir.ingest import tips
+    from fafnir.sources import fedinvest
+    from fafnir.sources.base import SourceError
+
+    try:
+        prices = fedinvest.parse(
+            file.read_bytes(), price_date=day.date() if day else None
+        )
+        with Database(ctx.obj["config"].dsn) as database:
+            result = tips.load_prices(database, prices, dry_run=dry_run)
+    except (SourceError, ValueError) as exc:
+        raise click.ClickException(f"{file}: {exc}") from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+    else:
+        click.echo(
+            f"{'Dry run: nothing written.' if dry_run else 'Loaded.'} "
+            f"{result.price_date}: {result.tips} TIPS of {result.securities_in_file} "
+            f"securities; {result.new} new, {result.filled} filled in, "
+            f"{result.unchanged} unchanged."
+        )
+        if result.missing:
+            click.echo(f"  no price in the file for {', '.join(result.missing)}")
+        _echo_tips_rejected(result.rejected)
+    if result.rejected:
+        raise click.exceptions.Exit(1)
+
+
+@ingest.command("tips-estimates")
+@click.option(
+    "--backfill",
+    is_flag=True,
+    help="Compute every day since 1999 again, not only the recent and revised ones.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Ask the Fed, compute, and write nothing at all."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_tips_estimates(ctx, backfill, dry_run, as_json):
+    """Infer a price for every TIPS on every business day (ADR 0046).
+
+    \b
+      fafnir ingest tips-estimates --dry-run   # the first load, rehearsed
+      fafnir ingest tips-estimates             # the first load, and nightly
+
+    From the Federal Reserve Board's fitted real yield curve, and for the days it has
+    not posted yet from Treasury's daily real yields (DFII5, 7, 10, 20 and 30 in the
+    indicator registry). An estimate, never a quote; `ingest tips-prices` loads
+    Treasury's own prices, and a read prefers them.
+
+    A table that holds none is loaded from 1999. Needs no key. Exits 75 if the Fed
+    could not be reached.
+    """
+    import json as _json
+
+    from fafnir.ingest import tips_estimates
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.fedcurve import FedCurveClient
+
+    with Database(ctx.obj["config"].dsn) as database:
+        try:
+            result = tips_estimates.load_estimates(
+                database, FedCurveClient(), backfill=backfill, dry_run=dry_run
+            )
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except (SourceError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+        return
+    click.echo(
+        f"{'Dry run: nothing written.' if dry_run else 'Loaded.'} The Fed's curve to "
+        f"{result.curve_last} ({result.new_curve_days} days new or revised); estimates "
+        f"to {result.last_day}: {result.new_estimates} new of {result.estimates} "
+        "computed."
+    )
+    if result.note:
+        click.echo(f"  {result.note}")
 
 
 @ingest.command("attribute-snapshot")
