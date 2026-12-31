@@ -1657,6 +1657,92 @@ def ingest_rates(ctx, series, since, backfill, estimate_vintage, dry_run, as_jso
         raise click.exceptions.Exit(1)
 
 
+@ingest.command("short-interest")
+@click.option(
+    "--backfill",
+    is_flag=True,
+    help="Ask for every settlement date the archive does not hold, from the first "
+    "FINRA could serve.",
+)
+@click.option(
+    "--since",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Backfill from this settlement date on.",
+)
+@click.option(
+    "--from-dir",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Read files saved earlier (shrtYYYYMMDD.csv or .csv.gz) instead of FINRA; "
+    "fills only the dates the archive does not hold.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Download and read the files; write nothing."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_short_interest(ctx, backfill, since, from_dir, dry_run, as_json):
+    """Archive FINRA's twice-monthly equity short interest files.
+
+    \b
+      fafnir ingest short-interest --from-dir DIR   # the files saved 2026-12-31
+      fafnir ingest short-interest --backfill       # what FINRA still serves
+      fafnir ingest short-interest                  # nightly: what is new
+
+    Each file is kept as published (landing.short_interest_file) with its rows
+    typed beside it, dated by the day it became public, not by its settlement
+    date. An empty archive is loaded whole. A date FINRA has no file for is not an
+    error; short_interest_missing (dq run) flags one that is late.
+
+    Exits 1 if any file failed, 75 if FINRA could not be reached.
+    """
+    import json as _json
+
+    from fafnir.ingest import short_interest
+    from fafnir.sources.finra import FinraClient
+
+    if from_dir and backfill:
+        raise click.UsageError("--from-dir reads the directory; drop --backfill.")
+    cfg = ctx.obj["config"]
+    with Database(cfg.dsn) as database:
+        try:
+            result = short_interest.load_short_interest(
+                database,
+                None if from_dir else FinraClient(),
+                backfill=backfill,
+                since=since.date() if since else None,
+                from_dir=from_dir,
+                dry_run=dry_run,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(_json.dumps(result.as_dict(), default=str, sort_keys=True))
+    else:
+        click.echo("Dry run: nothing written." if dry_run else "Loaded.")
+        for one in result.of("stored", "replaced"):
+            click.echo(
+                f"  {one.settlement_date} {one.outcome}: {one.rows} rows, "
+                f"{one.rejected} rejected, published {one.published_date} "
+                f"({one.published_source})"
+            )
+        for one in result.failed:
+            click.echo(f"  {one.settlement_date} FAILED: {one.error}")
+        absent = result.of("not_found")
+        if absent:
+            click.echo(
+                f"  not at FINRA: {len(absent)} settlement date(s), "
+                f"{absent[0].settlement_date} .. {absent[-1].settlement_date}"
+            )
+        click.echo(f"  unchanged: {len(result.of('unchanged'))}")
+    if result.failed:
+        if all(one.transient for one in result.failed):
+            raise VendorUnavailable(
+                f"FINRA could not be reached for {len(result.failed)} file(s)"
+            )
+        raise click.exceptions.Exit(1)
+
+
 def _echo_tips_rejected(rejected: list[dict]) -> None:
     for r in rejected:
         key = ", ".join(

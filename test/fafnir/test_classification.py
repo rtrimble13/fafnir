@@ -1166,6 +1166,7 @@ def test_the_classification_checks_find_what_they_say_and_recheck_closes_them(db
         + len(checks.FORECAST_CHECKS)
         + len(checks.ACTION_CHECKS)
         + len(checks.CAP_CHECKS)
+        + len(checks.SHORT_INTEREST_CHECKS)
         + len(checks.TIPS_CHECKS)
     )
     n = len(checks.CLASSIFICATION_CHECKS)

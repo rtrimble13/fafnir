@@ -123,7 +123,7 @@ CLEAN_TABLES = (
     "core.security_vendor_xref", "core.security_vendor_rejection",
     "core.vendor_security",
     "core.vendor_security_event",
-    "landing.fmp_raw", "landing.sharadar_file",
+    "landing.fmp_raw", "landing.sharadar_file", "landing.short_interest_file",
     # The indicator registry (0057) and the NBER audit (0058). Append-only by
     # trigger, which TRUNCATE does not fire: a test starts empty.
     "core.indicator_vintage", "landing.economic_payload",

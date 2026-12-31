@@ -337,10 +337,15 @@ def test_a_composite_vintage_no_run_used_is_flagged_and_the_next_run_closes_it(
 
 def test_run_all_ends_with_the_regime_check_and_then_the_forecast_checks(db):
     out = checks.run_all(db)
-    # The corporate-action check's key comes after them (#490), then the market cap
-    # check's (#515) and the TIPS check's (0078).
-    after = (checks.ACTION_CHECKS, checks.CAP_CHECKS, checks.TIPS_CHECKS)
-    keys = list(out)[: -sum(map(len, after))]
+    # The corporate-action (#490), market cap (#515), short interest (0077) and TIPS
+    # (0078) checks' keys come after them.
+    after = (
+        len(checks.ACTION_CHECKS)
+        + len(checks.CAP_CHECKS)
+        + len(checks.SHORT_INTEREST_CHECKS)
+        + len(checks.TIPS_CHECKS)
+    )
+    keys = list(out)[:-after]
     tail = len(checks.FORECAST_CHECKS)
     n = len(checks.REGIME_CHECKS)
     assert keys[-n - tail : -tail] == list(checks.REGIME_CHECKS)

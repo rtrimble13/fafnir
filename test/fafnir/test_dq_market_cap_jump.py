@@ -220,7 +220,8 @@ def test_recheck_closes_a_jump_whose_count_was_repaired(db):
     assert len(res.stale_flag_ids) == 2
 
 
-def test_run_all_runs_the_market_cap_check_before_the_tips_check(db):
+def test_run_all_ends_with_the_market_cap_check_short_interest_then_tips(db):
     out = checks.run_all(db, market_cap_as_of=AS_OF)
-    assert list(out)[-2:] == [*checks.CAP_CHECKS, *checks.TIPS_CHECKS]
+    last = [*checks.CAP_CHECKS, *checks.SHORT_INTEREST_CHECKS, *checks.TIPS_CHECKS]
+    assert list(out)[-len(last) :] == last
     assert checks.run_all(db, include_market_cap=False)[CHECK] == 0

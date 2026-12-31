@@ -1524,6 +1524,42 @@ Derivatives are matched to neither.
 The command exits 0 when it finished, 1 on a refusal, and 75 when EDGAR could not be
 reached. Filings EDGAR did not answer for are listed as `unanswered`.
 
+## Short interest from FINRA
+
+`fafnir ingest short-interest` archives FINRA's equity short interest: the shares held
+short in each security, as its members report them twice a month (factor library
+[FL-0](plans/factor-library-roadmap.md#fl-0-start-now-items), migration 0077,
+[data dictionary](data_dictionary.md#short-interest-migration-0077)). It is neither
+vendor's step: every night runs it.
+
+| | |
+|---|---|
+| Source | `https://cdn.finra.org/equity/otcmarket/biweekly/shrtYYYYMMDD.csv`, one public file per settlement date (`fafnir.sources.finra`). No key. |
+| Target | `landing.short_interest_file` (the file itself, gzipped) and `landing.short_interest` (its rows) |
+| Window | The settlement dates `mart.fn_short_interest_schedule` gives. Nightly: those of the last 370 days not held, and again those published in the last 45, in case FINRA replaced one (a conditional request, so an unchanged file is not downloaded). An empty archive, or `--backfill`: every one from 2017-12-29, the first FINRA served on 2026-12-31. `--since D`: from a date. |
+| Idempotent | A file held is not stored again. A file FINRA replaced is a second version; the first stays. |
+| Lineage | `ops.ingestion_run` (`source = 'finra'`, `endpoint = 'short-interest'`): `params.outcomes` counts the dates stored, replaced, unchanged, not found and failed. `ops.load_watermark('finra', 'short-interest', 0)` is the latest settlement date held. |
+| Validation | A file without FINRA's columns, with no readable row, or describing another date than its name is refused whole. A row that cannot be read is left out, with one `short_interest_rejected` flag per file; it stays in the stored file. |
+
+**Published, not settled.** A position is dated by the day it became public:
+
+- `scheduled`: the seventh session after the settlement date, FINRA's published
+  schedule. The usual case. FINRA shows the figures that day and uploads the file up to
+  a week after, on a Monday, so the day the file was first seen is not the day it was
+  published;
+- `observed`: the load's date (US Eastern), for a file a nightly first saw more than ten
+  days after its scheduled day, and for one that replaces a file already held.
+
+`--from-dir DIR` reads files saved earlier (`shrtYYYYMMDD.csv` or `.csv.gz`, checked
+against a `manifest.csv` when there is one) for dates FINRA no longer serves. It never
+adds a second version of a date already held. `--dry-run` downloads and reads the
+files and writes nothing.
+
+One file failing does not stop the others. The command exits 0 when none failed, 1 when
+one did, and 75 when every failure was FINRA being unreachable. A date FINRA has no file
+for is not a failure; `short_interest_missing` flags one more than ten days late. In
+`daily_update.sh` it is an upkeep step.
+
 ## Order of operations (daily)
 
 In Sharadar mode, production's since the cutover:
@@ -1532,7 +1568,7 @@ In Sharadar mode, production's since the cutover:
 ensure-horizon → ingest sharadar → ingest fundamentals
   → [fmp_secondary] ingest tracked, prices, actions --allow-secondary → adjust --changed
   → ingest rates → ingest tips → ingest indicators → ingest tips-estimates
-  → ingest classification --nightly → db refresh-marts → status
+  → ingest classification --nightly → ingest short-interest → db refresh-marts → status
 ```
 
 then, as its own job after the load, `dq run` (`fafnir-dq`). `ingest sharadar`
@@ -1564,6 +1600,7 @@ feed that is not fetched one security at a time. Corporate actions use both halv
 | `('sharadar', 'SF1:<dimension>', <id>)` | the latest `reportperiod` of this SF1 dimension (ARQ, ARY, MRQ, MRY) applied to this security (#90) |
 | `('edgar', 'filing-headers', 0)` | EDGAR's quarterly indexes and their headers have been read whole through this quarter's last day |
 | `('edgar', 'daily-index', 0)` | EDGAR's daily indexes have been read through this date |
+| `('finra', 'short-interest', 0)` | the latest settlement date whose short interest file is held |
 
 The per-security row is a *presence* flag as much as a date — its absence is what puts
 a newly minted security on the full-history path — so it is stamped with the run date

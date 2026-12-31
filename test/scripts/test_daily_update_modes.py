@@ -76,6 +76,7 @@ FMP_NIGHT = [
     "ingest classification --nightly",
     # The attributes held only as of today, recorded as they change (ADR 0030).
     "ingest attribute-snapshot",
+    "ingest short-interest",
     # The factor store's retention (ADR 0026 §7).
     "factor verify --prune-superseded --quick",
     "db refresh-marts",
@@ -104,6 +105,7 @@ SHARADAR_NIGHT = [
     "ingest classification --nightly",
     # The attributes held only as of today, recorded as they change (ADR 0030).
     "ingest attribute-snapshot",
+    "ingest short-interest",
     # The factor store's retention (ADR 0026 §7).
     "factor verify --prune-superseded --quick",
     "db refresh-marts",
@@ -190,6 +192,7 @@ def test_sharadar_mode_without_fmp(tmp_path):
         "ingest tips-estimates",
         "ingest classification --nightly",
         "ingest attribute-snapshot",
+        "ingest short-interest",
         "factor verify --prune-superseded --quick",
         "db refresh-marts",
         "status",
@@ -481,7 +484,7 @@ def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
     for code in (1, 75):
         done, calls = _night(tmp_path, "sharadar", fail="ingest rates", fail_code=code)
         assert done.returncode == 0, done.stderr
-        assert calls[-11:] == [
+        assert calls[-12:] == [
             "ingest rates",
             "ingest tips",
             # Economic indicators, the calendar first (ADR 0035 §3).
@@ -491,6 +494,7 @@ def test_a_failed_rates_load_does_not_cost_the_night_its_marts(tmp_path):
             "ingest tips-estimates",
             "ingest classification --nightly",
             "ingest attribute-snapshot",
+            "ingest short-interest",
             "factor verify --prune-superseded --quick",
             "db refresh-marts",
             "status",
@@ -512,7 +516,7 @@ def test_a_failed_indicator_step_does_not_cost_the_night_its_marts(tmp_path, ste
             fail = _calendar_call()
         done, calls = _night(tmp_path, "sharadar", fail=fail, fail_code=code)
         assert done.returncode == 0, done.stderr
-        assert calls[-11:] == [
+        assert calls[-12:] == [
             "ingest rates",
             "ingest tips",
             CALENDAR,
@@ -521,6 +525,7 @@ def test_a_failed_indicator_step_does_not_cost_the_night_its_marts(tmp_path, ste
             "ingest tips-estimates",
             "ingest classification --nightly",
             "ingest attribute-snapshot",
+            "ingest short-interest",
             "factor verify --prune-superseded --quick",
             "db refresh-marts",
             "status",
@@ -558,9 +563,10 @@ def test_a_failed_classification_load_does_not_cost_the_night_its_marts(tmp_path
             fail_code=code,
         )
         assert done.returncode == 0, done.stderr
-        assert calls[-5:] == [
+        assert calls[-6:] == [
             "ingest classification --nightly",
             "ingest attribute-snapshot",
+            "ingest short-interest",
             "factor verify --prune-superseded --quick",
             "db refresh-marts",
             "status",
@@ -575,8 +581,9 @@ def test_a_failed_attribute_snapshot_does_not_cost_the_night_its_marts(tmp_path)
         tmp_path, "sharadar", fail="ingest attribute-snapshot", fail_code=1
     )
     assert done.returncode == 0, done.stderr
-    assert calls[-4:] == [
+    assert calls[-5:] == [
         "ingest attribute-snapshot",
+        "ingest short-interest",
         "factor verify --prune-superseded --quick",
         "db refresh-marts",
         "status",

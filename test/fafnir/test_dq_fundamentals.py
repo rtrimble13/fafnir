@@ -131,7 +131,8 @@ def test_run_all_keeps_its_keys_and_adds_one_per_check(db):
     # classification checks' (0052), the attribute snapshot's (0054), the factor
     # checks' (0049, M6), the indicator checks' (0057, EI-5), and the regime check's
     # comes after them (0065, EI-14), then the forecast checks (0059, VM-A10), and
-    # the corporate-action check comes last (#490).
+    # the corporate-action check (#490), the market cap check (#515) and the short
+    # interest check, last (0077).
     assert list(out) == (
         OLD_KEYS
         + list(checks.FUNDAMENTALS_CHECKS)
@@ -144,6 +145,7 @@ def test_run_all_keeps_its_keys_and_adds_one_per_check(db):
         + list(checks.FORECAST_CHECKS)
         + list(checks.ACTION_CHECKS)
         + list(checks.CAP_CHECKS)
+        + list(checks.SHORT_INTEREST_CHECKS)
         + list(checks.TIPS_CHECKS)
     )
     assert len(checks.FUNDAMENTALS_CHECKS) == 14
