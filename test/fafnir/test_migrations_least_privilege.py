@@ -393,6 +393,12 @@ FORBIDDEN_TO_APP = (
     # mart.v_classification_history exposes the intervals.
     "core.security_classification_history",
     "landing.edgar_filing_header",
+    # The fund holdings (0076): no mart view exposes them yet (ADR 0045 §8).
+    "landing.nport_filing",
+    "core.fund_identity",
+    "core.fund_report",
+    "core.fund_holding",
+    "core.issuer_identifier",
     # The attribute snapshot (0054): mart.v_security_attribute_snapshot exposes it.
     "core.security_attribute_snapshot",
     # The indicator registry (0057): its reads are mart objects (EI-4), never the

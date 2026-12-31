@@ -1,7 +1,7 @@
 """
 SEC EDGAR: form indexes and filing headers, for the SIC code history (ADR 0028).
 
-Two kinds of read, both public files under ``https://www.sec.gov/Archives/edgar/``:
+Four kinds of read, all public files under ``https://www.sec.gov/Archives/edgar/``:
 
 ``full-index/YYYY/QTRn/form.gz``
     Every filing of a quarter, by form type: form, company, CIK, filing date and
@@ -15,6 +15,9 @@ Two kinds of read, both public files under ``https://www.sec.gov/Archives/edgar/
     first few kilobytes: the client asks for a byte range and stops reading at
     the header's end tag either way, so a server that ignores the range costs a
     connection closed early, not the file.
+``data/<cik>/<accession without dashes>/<name>``
+    One document of a submission, whole: a fund's N-PORT report (ADR 0045,
+    :mod:`fafnir.sources.nport`).
 
 A header names one or more parties (``FILER``, ``SUBJECT COMPANY``, ``FILED BY``,
 ``REPORTING-OWNER``), each a ``COMPANY DATA`` block with its own CIK and, for a
@@ -423,6 +426,19 @@ class EdgarClient:
         except EdgarNotFound:
             return None
         return parse_header(raw.decode("latin-1"), entry.cik)
+
+    def header_text(self, entry: IndexEntry) -> str:
+        """The SGML header of ``entry``'s submission, as written. Raises
+        EdgarNotFound when the submission is not on EDGAR."""
+        url = f"{self.base_url}/{entry.path.removeprefix('edgar/')}"
+        return self._get(url, header_only=True).decode("latin-1")
+
+    def filing_document(self, entry: IndexEntry, name: str) -> bytes:
+        """One document of ``entry``'s submission, whole, from the filing's own
+        folder: ``data/<cik>/<accession without dashes>/<name>``."""
+        folder = entry.path.removeprefix("edgar/").rsplit("/", 1)[0]
+        accession = entry.accession_no.replace("-", "")
+        return self._get(f"{self.base_url}/{folder}/{accession}/{name}")
 
     # -- transport ------------------------------------------------------------
     def _get(self, url: str, *, header_only: bool = False) -> bytes:
