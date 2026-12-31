@@ -156,6 +156,11 @@ FAFNIR: dict[str, object] = {
     "forecast runs": READ,
     "forecast status": READ,
     "forecast verify": ROUTINE,
+    "holdings funds add": WRITE,
+    "holdings funds list": READ,
+    "holdings funds remove": WRITE,
+    "holdings show": READ,
+    "holdings trial": READ,
     "indicators add": WRITE,
     "indicators backfill": WRITE,
     "indicators calendar": ROUTINE,
@@ -178,6 +183,9 @@ FAFNIR: dict[str, object] = {
     "ingest classification": ROUTINE,
     "ingest delisted": ROUTINE,
     "ingest fundamentals": ROUTINE,
+    # Not in the nightly, and a quarter past the first waits for the owner's review
+    # of the trial (ADR 0045 §8).
+    "ingest holdings": WRITE,
     "ingest indicators": ROUTINE,
     "ingest prices": ROUTINE,
     "ingest rates": ROUTINE,

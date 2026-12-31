@@ -1497,6 +1497,33 @@ code is carried back to its first trade date and marked `carried_back`.
 The command exits 0 when it finished, 1 on a refusal (a bad index, no user agent),
 and 75 when EDGAR could not be reached. In `daily_update.sh` it is an upkeep step.
 
+## Fund holdings from Form N-PORT
+
+`fafnir ingest holdings --quarter YYYYQn` loads what the followed funds held, from the
+reports they file with the SEC ([ADR 0045](adr/0045-fund-holdings-from-nport.md),
+[data dictionary](data_dictionary.md#fund-holdings-migration-0076-adr-0045)). It is
+run by hand, one quarter of filings at a time; it is not in the nightly. How to run
+the first quarter is in [operations.md](operations.md#fund-holdings).
+
+| | |
+|---|---|
+| Source | EDGAR's public files, through the classification loader's client and its request limit: the quarter's form index, the header of every `NPORT-P` and `NPORT-P/A` filing of the followed funds' trusts, and `primary_doc.xml` of the followed funds' own. |
+| Which funds | `ref.holdings_fund`: `fafnir holdings funds add\|remove\|list`. A fund that files no N-PORT is listed with the reason and never looked for. |
+| Which quarter | The quarter the report was **filed** in. Each fund files one public report a quarter, for the last month of its own fiscal quarter, so one filing quarter holds one report per fund with different report dates. |
+| Target | `landing.nport_filing`, then `core.fund_identity`, `core.fund_report`, `core.fund_holding` and `core.issuer_identifier` |
+| Idempotent | A filing already landed or loaded is not read again. A run that stopped is finished by running the quarter again. `--rebuild` writes every report again from the landed documents and reads nothing from EDGAR. |
+| Lineage | `ops.ingestion_run` (`source = 'edgar'`, `endpoint = 'nport'`), its counts in `params.result`. No watermark: a quarter is named. |
+| Validation | A header with no acceptance time, or naming more than one fund, is refused; so is a report whose amounts do not read, that lists no position, or that names another fund than its header. A refused filing is counted (the run is `partial`), and its document is kept. |
+
+**Which security, which issuer.** A position is matched to a security by CUSIP, then
+ISIN, then the CUSIPs Sharadar lists, and kept unmatched otherwise. Its issuer is
+the security's CIK, else its LEI's, else that of its CUSIP's first six characters. A
+company's share classes and bonds therefore add up under one `issuer_key`.
+Derivatives are matched to neither.
+
+The command exits 0 when it finished, 1 on a refusal, and 75 when EDGAR could not be
+reached. Filings EDGAR did not answer for are listed as `unanswered`.
+
 ## Order of operations (daily)
 
 In Sharadar mode, production's since the cutover:

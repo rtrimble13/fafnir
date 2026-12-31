@@ -3233,6 +3233,65 @@ fund or ETF by today's flags, with a bar and a market cap on the session. The ga
 itself, 95% of **estimation-universe** cap on every month-end from 1999, needs `fu`'s
 estimation universe: `fu industries census` (fu 0.13.0) reports it.
 
+## Fund holdings
+
+What the asset-class proxies and the index trackers held, from SEC Form N-PORT
+(migration 0076, [ADR 0045](adr/0045-fund-holdings-from-nport.md)). How the loader
+works is in [ingestion.md](ingestion.md#fund-holdings-from-form-n-port).
+**One quarter is loaded first, and no other quarter until the owner has reviewed it**
+(ADR 0045 §8).
+
+The host needs migration 0076 (`fafnir db migrate`, an operator step; additive, every
+table starts empty), and the `[edgar] user_agent` and HTTPS to `www.sec.gov` the
+classification loader already uses. Run it outside the nightly window (22:30 to about
+00:45 Eastern): the nightly reads EDGAR too, and the SEC's limit is per host.
+
+### The one-quarter trial
+
+```bash
+F="sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir"
+
+# 1. The list: eight proxies, eight trackers, two exceptions.
+$F holdings funds add VTI EFA EEM IEI AGG BIL TIP MUB --purpose asset_class_proxy
+$F holdings funds add SPY QQQ DIA IJH IWM VEA VWO BND --purpose index_tracker
+$F holdings funds add DBC --purpose asset_class_proxy --no-nport \
+    --note "commodity pool: files no Form N-PORT"
+$F holdings funds add GLD --purpose other --no-nport \
+    --note "grantor trust holding gold: files no Form N-PORT"
+$F holdings funds list
+
+# 2. Rehearse on one fund: reads the SEC, writes nothing.
+$F ingest holdings --quarter 2026Q4 --fund SPY --dry-run
+
+# 3. Load the quarter, and keep the report.
+$F ingest holdings --quarter 2026Q4
+$F holdings trial 2026Q4
+$F holdings trial 2026Q4 --json > /tmp/holdings-trial-2026Q4.json
+$F holdings show VTI --by-issuer
+$F holdings show AGG --by-issuer
+```
+
+Step 3 reads one header for every filing of the funds' trusts. iShares Trust files
+several hundred a quarter, so allow some minutes.
+
+**Reading the trial.** `loaded`: the fund's report is stored. `no_filing`: the fund is
+linked and filed nothing in the quarter. `unlinked`: no filing states the fund's
+ticker under its CIK; look at the trust's rows in `landing.nport_filing`. `exception`:
+it files none. RESOLVED is the share of net assets in positions fafnir holds as a
+security: near 100 is expected for a US stock fund, and near 0 for a bond fund, since
+fafnir holds no bonds. COMPANIES WITH A CIK is what counts there: the corporate
+weight whose issuer is known, bonds included.
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `unanswered` | EDGAR did not answer for some filings | Run the quarter again; it reads only those |
+| `refused` | A filing did not read; its document is landed | Report it. After a fix: `ingest holdings --rebuild` |
+| `WEIGHT %` far from 100 | Derivatives or securities lending, or a misread | Compare with the filing on EDGAR before trusting it |
+| Exit 75 | EDGAR is down or refusing | Try later |
+
+To undo the trial while 0076 is still the last migration, `fafnir db rollback --steps 1`
+drops its tables with everything loaded.
+
 ## The attribute snapshot
 
 `fafnir ingest attribute-snapshot` records, per security, the exchange, the vendor

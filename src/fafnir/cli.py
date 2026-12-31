@@ -2039,6 +2039,104 @@ def ingest_classification(
         click.echo(f"  watermark     {out['watermark']}")
 
 
+@ingest.command("holdings")
+@click.option(
+    "--quarter", metavar="YYYYQn", help="The quarter the reports were filed in."
+)
+@click.option("--fund", "funds", help="Only these funds, comma-separated tickers.")
+@click.option(
+    "--rebuild",
+    is_flag=True,
+    help="Write every report again from its landed document; read nothing from EDGAR.",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Read EDGAR, report, and write nothing at all."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def ingest_holdings(ctx, quarter, funds, rebuild, dry_run, as_json):
+    """What the followed funds held, from SEC Form N-PORT (ADR 0045).
+
+    \b
+      fafnir ingest holdings --quarter 2026Q4 --fund IEI --dry-run   # rehearse
+      fafnir ingest holdings --quarter 2026Q4
+      fafnir ingest holdings --rebuild              # from what is landed
+
+    One quarter of filings at a time, for the funds `fafnir holdings funds list`
+    shows. Each filing of their trusts has its header read once (iShares Trust
+    files several hundred a quarter); a followed fund's report is read whole. A
+    second run of a quarter reads only what the first did not get.
+
+    Needs [edgar] user_agent and outbound access to www.sec.gov. Exits 75 if EDGAR
+    could not be reached.
+    """
+    import json as _json
+
+    from fafnir.ingest import holdings as hld
+    from fafnir.ingest.classification import parse_quarter
+    from fafnir.sources.base import SourceError, TransientSourceError
+    from fafnir.sources.edgar import EdgarClient
+
+    cfg = ctx.obj["config"]
+    if rebuild == bool(quarter):
+        raise click.UsageError("say which: --quarter YYYYQn, or --rebuild")
+    if rebuild and funds:
+        raise click.UsageError("--fund is for --quarter")
+    try:
+        q = parse_quarter(quarter) if quarter else None
+        client = (
+            None
+            if rebuild
+            else EdgarClient(cfg.edgar_user_agent, rate_per_sec=cfg.edgar_rate_per_sec)
+        )
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    with Database(cfg.dsn) as database:
+        ids = [_holdings_fund_id(database, s) for s in _split_symbols(funds)] or None
+        try:
+            result = (
+                hld.rebuild_holdings(database, dry_run=dry_run)
+                if rebuild
+                else hld.load_holdings(
+                    database, client, q, security_ids=ids, dry_run=dry_run
+                )
+            )
+        except TransientSourceError as exc:
+            raise VendorUnavailable(str(exc)) from exc
+        except (SourceError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
+    out = result.as_dict()
+    if as_json:
+        click.echo(_json.dumps(out, default=str, sort_keys=True))
+        return
+    head = "Dry run: nothing written. " if dry_run else ""
+    click.echo(f"{head}{'Rebuild' if rebuild else 'Filed in ' + out['quarter']}.")
+    if not rebuild:
+        click.echo(
+            f"  headers       {out['index_filings']} N-PORT filings of "
+            f"{out['trusts']} trusts, {out['headers_already_landed']} already landed, "
+            f"{out['headers_landed']} landed"
+        )
+    click.echo(
+        f"  reports       {out['reports_written']} written with "
+        f"{out['holdings_written']} positions, {out['reports_already_loaded']} "
+        "already loaded"
+    )
+    for label, names in (
+        ("no CIK", out["without_cik"]),
+        ("unlinked", out["unlinked"]),
+        ("refused", out["refused"]),
+        ("unanswered", out["unanswered"]),
+    ):
+        if names:
+            click.echo(f"  {label:<13} {len(names)}: {'; '.join(names[:10])}")
+    if out["unanswered"]:
+        click.echo("  EDGAR left those unanswered: run the quarter again to read them.")
+    if out["trial"]:
+        click.echo()
+        _echo_holdings_trial(out["trial"])
+
+
 @ingest.command("sharadar-universe")
 @click.option(
     "--since",
@@ -13653,6 +13751,322 @@ def forecast_purge(ctx, name, version, dry_run, yes, as_json):
     origins the files hold: a backfill cannot recreate a live row.
     """
     _forecast_version_command(ctx, "purge", name, version, dry_run, yes, as_json)
+
+
+# ---------------------------------------------------------------------------
+# Fund holdings (ADR 0045)
+# ---------------------------------------------------------------------------
+def _holdings_fund_id(database, symbol: str) -> int:
+    """The security a ticker or ``sid:N`` names."""
+    from fafnir.db import repository as repo
+
+    if symbol.lower().startswith("sid:"):
+        if not symbol[4:].isdigit():
+            raise click.UsageError(f"not a security id: {symbol}")
+        sid = int(symbol[4:])
+        if not database.fetchval(
+            "SELECT 1 FROM core.security WHERE security_id = %s", (sid,)
+        ):
+            raise click.ClickException(f"no security {sid}")
+        return sid
+    sid = repo.resolve_security_id(database, symbol.upper())
+    if sid is None:
+        raise click.ClickException(f"no security trades or traded as {symbol}")
+    return sid
+
+
+def _pct(value) -> str:
+    return "-" if value is None else f"{value:.2f}"
+
+
+def _echo_holdings_trial(found: dict) -> None:
+    """The trial's table (ADR 0045 §7): one line per followed fund."""
+    rows = []
+    for f in found["funds"]:
+        loaded = f["status"] == "loaded"
+        rows.append(
+            [
+                f["symbol"],
+                f["status"] + (" (amended)" if loaded and f["is_amendment"] else ""),
+                str(f["report_date"]) if loaded else "-",
+                str(f["days_to_public"]) if loaded else "-",
+                str(f["positions"]) if loaded else "-",
+                _pct(f["weight"]) if loaded else "-",
+                _pct(f["weight_resolved"]) if loaded else "-",
+                (
+                    f"{_pct(f['corporate_issuer_cik'])} of "
+                    f"{_pct(f['corporate_weight'])}"
+                    if loaded
+                    else (f["note"] or "")
+                ),
+            ]
+        )
+    _echo_table(
+        [
+            "FUND",
+            "STATUS",
+            "AS OF",
+            "DAYS",
+            "POSITIONS",
+            "WEIGHT %",
+            "RESOLVED %",
+            "COMPANIES WITH A CIK %",
+        ],
+        rows,
+        right={3, 4, 5, 6},
+    )
+    size = found["size"]
+    mb = 1024 * 1024
+    click.echo()
+    click.echo(
+        f"  {found['loaded']} loaded, {found['linked']} linked, "
+        f"{found['unlinked']} unlinked, {found['exceptions']} filing no N-PORT"
+    )
+    click.echo(
+        f"  US-equity funds at {found['covered_min_pct']}% resolved: "
+        f"{found['us_equity_covered']} of {found['us_equity_funds']}"
+    )
+    click.echo(
+        f"  stored in all: {size['filings_landed']} headers, {size['reports']} "
+        f"reports, {size['holdings']} positions; "
+        f"{size['landing_bytes'] / mb:.1f} MB landed, {size['core_bytes'] / mb:.1f} "
+        "MB in core"
+    )
+
+
+@main.group()
+def holdings():
+    """What funds held, from SEC Form N-PORT (ADR 0045)."""
+
+
+@holdings.group("funds")
+def holdings_funds():
+    """The funds whose holdings are loaded."""
+
+
+@holdings_funds.command("list")
+@click.option("--json", "as_json", is_flag=True, help="The list as JSON.")
+@click.pass_context
+def holdings_funds_list(ctx, as_json):
+    """Every fund followed, and the stated exceptions."""
+    import json
+
+    from fafnir.db import repository as repo
+
+    with Database(ctx.obj["config"].dsn) as database:
+        rows = repo.holdings_funds(database)
+    if as_json:
+        click.echo(json.dumps(rows, default=str))
+        return
+    if not rows:
+        click.echo("no fund is followed: `fafnir holdings funds add`")
+        return
+    _echo_table(
+        ["FUND", "ID", "PURPOSE", "N-PORT", "CIK", "NAME", "NOTE"],
+        [
+            [
+                r["symbol"],
+                str(r["security_id"]),
+                r["purpose"],
+                "yes" if r["files_nport"] else "no",
+                r["cik"] or "-",
+                (r["name"] or "-")[:32],
+                r["note"] or "",
+            ]
+            for r in rows
+        ],
+        right={1},
+    )
+
+
+@holdings_funds.command("add")
+@click.argument("symbols", nargs=-1, required=True)
+@click.option(
+    "--purpose",
+    required=True,
+    type=click.Choice(["asset_class_proxy", "index_tracker", "other"]),
+    help="Why the fund is followed.",
+)
+@click.option(
+    "--no-nport",
+    is_flag=True,
+    help="The fund files no Form N-PORT: list it as an exception (needs --note).",
+)
+@click.option("--note", help="Free text; the reason, with --no-nport.")
+@click.option("--by", "added_by", help="Who  [default: the OS user]")
+@click.pass_context
+def holdings_funds_add(ctx, symbols, purpose, no_nport, note, added_by):
+    """Follow funds, by ticker or sid:N; one already followed is changed.
+
+    \b
+      fafnir holdings funds add VTI EFA EEM --purpose asset_class_proxy
+      fafnir holdings funds add DBC --purpose asset_class_proxy --no-nport \\
+          --note "commodity pool: files no Form N-PORT"
+
+    Nothing is loaded: `fafnir ingest holdings` does that.
+    """
+    import getpass
+
+    from fafnir.db import repository as repo
+
+    if no_nport and not (note or "").strip():
+        raise click.UsageError("--no-nport needs --note: why the fund is an exception")
+    with Database(ctx.obj["config"].dsn) as database:
+        ids = [(s.upper(), _holdings_fund_id(database, s)) for s in symbols]
+        with database.transaction():
+            for symbol, sid in ids:
+                new = repo.set_holdings_fund(
+                    database,
+                    sid,
+                    purpose=purpose,
+                    files_nport=not no_nport,
+                    note=note,
+                    added_by=added_by or getpass.getuser(),
+                )
+                click.echo(
+                    f"{symbol} (security {sid}): {'added' if new else 'changed'}"
+                )
+        database.commit()
+
+
+@holdings_funds.command("remove")
+@click.argument("symbols", nargs=-1, required=True)
+@click.pass_context
+def holdings_funds_remove(ctx, symbols):
+    """Stop following funds. What was loaded for them stays."""
+    from fafnir.db import repository as repo
+
+    with Database(ctx.obj["config"].dsn) as database:
+        for symbol in symbols:
+            sid = _holdings_fund_id(database, symbol)
+            gone = repo.remove_holdings_fund(database, sid)
+            click.echo(
+                f"{symbol.upper()} (security {sid}): "
+                + ("removed" if gone else "was not followed")
+            )
+        database.commit()
+
+
+@holdings.command("trial")
+@click.argument("quarter", metavar="YYYYQn")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def holdings_trial(ctx, quarter, as_json):
+    """What a loaded quarter gave each followed fund: the one-quarter trial.
+
+    Reads the warehouse alone. RESOLVED is the share of net assets in positions
+    that are a security fafnir holds; COMPANIES WITH A CIK, the share of net assets
+    in corporate positions whose issuer is known by CIK, bonds included.
+    """
+    import json
+
+    from fafnir.ingest import holdings as hld
+    from fafnir.ingest.classification import parse_quarter
+
+    try:
+        q = parse_quarter(quarter)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    with Database(ctx.obj["config"].dsn) as database:
+        found = hld.trial(database, q)
+    if as_json:
+        click.echo(json.dumps(found, default=str))
+        return
+    _echo_holdings_trial(found)
+
+
+@holdings.command("show")
+@click.argument("symbol")
+@click.option(
+    "--date",
+    "report_date",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="The report as of this date  [default: the latest]",
+)
+@click.option(
+    "--known-by",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    help="As known at the end of this day (US Eastern): filings accepted by then.",
+)
+@click.option("--by-issuer", is_flag=True, help="Add the positions up per issuer.")
+@click.option("--top", type=click.IntRange(min=1), default=25, show_default=True)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+@click.pass_context
+def holdings_show(ctx, symbol, report_date, known_by, by_issuer, top, as_json):
+    """Print a fund's largest positions, or its largest issuers.
+
+    \b
+      fafnir holdings show VTI
+      fafnir holdings show VTI --by-issuer          # GOOG and GOOGL are one line
+      fafnir holdings show AGG --known-by 2026-06-30
+    """
+    import json
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from fafnir.db import repository as repo
+
+    known = (
+        (known_by + timedelta(days=1)).replace(tzinfo=ZoneInfo("America/New_York"))
+        - timedelta(microseconds=1)
+        if known_by
+        else None
+    )
+    with Database(ctx.obj["config"].dsn) as database:
+        sid = _holdings_fund_id(database, symbol)
+        report = repo.fund_report_as_of(
+            database,
+            sid,
+            report_date=report_date.date() if report_date else None,
+            known_by=known,
+        )
+        if report is None:
+            raise click.ClickException(
+                f"no report loaded for {symbol.upper()} (security {sid})"
+                + (" with those dates" if report_date or known_by else "")
+            )
+        read = repo.fund_issuers_of if by_issuer else repo.fund_holdings_of
+        rows = read(database, report["accession_no"], limit=top)
+    if as_json:
+        click.echo(json.dumps({"report": report, "rows": rows}, default=str))
+        return
+    click.echo(
+        f"{symbol.upper()}: {report['series_name'] or report['fund_key']}, as of "
+        f"{report['report_date']}, public {report['accepted_at']:%Y-%m-%d}, "
+        f"{report['positions']} positions ({report['accession_no']})"
+    )
+    if by_issuer:
+        _echo_table(
+            ["WEIGHT %", "ISSUER", "NAME", "POSITIONS", "BONDS", "SYMBOLS"],
+            [
+                [
+                    _pct(r["weight_pct"]),
+                    r["issuer_key"],
+                    (r["name"] or "-")[:32],
+                    str(r["positions"]),
+                    str(r["bonds"]),
+                    " ".join(r["symbols"] or []),
+                ]
+                for r in rows
+            ],
+            right={0, 3, 4},
+        )
+        return
+    _echo_table(
+        ["WEIGHT %", "SYMBOL", "CUSIP", "KIND", "VALUE USD", "NAME"],
+        [
+            [
+                _pct(r["weight_pct"]),
+                r["symbol"] or "-",
+                r["cusip"] or r["isin"] or "-",
+                r["asset_category"] or "-",
+                "-" if r["value_usd"] is None else f"{r['value_usd']:,.0f}",
+                r["title"] or r["name"] or "-",
+            ]
+            for r in rows
+        ],
+        right={0, 4},
+    )
 
 
 @main.group()

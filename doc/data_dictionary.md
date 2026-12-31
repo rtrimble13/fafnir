@@ -64,6 +64,9 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`core.nber_turn_announcement`, `core.nber_turn_event`](#corenber_turn_announcement) | tables | `(turn_month, turn_type)`; `event_id` | `indicators nber-sync` | none loaded; the reviewed file lists 69 turns (12 announced, 57 stated) |
 | [`core.security_classification_history`](#classification-history-migration-0052-adr-0028) | table | `(security_id, scheme, valid_from)` | `ingest classification` | not loaded yet |
 | [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
+| [`core.fund_identity`, `core.fund_report`, `core.fund_holding`, `core.issuer_identifier`](#fund-holdings-migration-0076-adr-0045) | tables | `(security_id, valid_from)`; `accession_no`; `(accession_no, line_no)`; `(scheme, identifier)` | `ingest holdings` | not loaded yet |
+| [`landing.nport_filing`](#fund-holdings-migration-0076-adr-0045) | table | `accession_no` | `ingest holdings` | not loaded yet |
+| [`ref.holdings_fund`](#fund-holdings-migration-0076-adr-0045) | table | `security_id` | `holdings funds add\|remove` | empty until the operator lists the funds |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
 | [`core.security_attribute_snapshot`](#attribute-snapshot-migration-0054-adr-0030) | table | `(security_id, snapshot_date)` | `ingest attribute-snapshot` | not run yet |
 | [`core.v_security_classification`](#corev_security_classification--the-classification-readers-see-view) | view | `security_id` | — | — |
@@ -1350,6 +1353,121 @@ the data library to check them.
 **Privileges:** `fafnir_ingest` writes all four tables; `fafnir_read` reads the core
 and ref ones, `fafnir_ops` all; `fafnir_app` reads the map (in ref) and reaches the
 history only through mart.
+
+### Fund holdings (migration 0076, ADR 0045)
+
+What a fund held, as it reported it to the SEC on Form N-PORT, for the funds listed
+in `ref.holdings_fund`. Written by `fafnir ingest holdings`
+([ingestion.md](ingestion.md#fund-holdings-from-form-n-port),
+[ADR 0045](adr/0045-fund-holdings-from-nport.md)). No `mart` view exposes these
+tables yet: the read follows the one-quarter trial. A report is public about 60 days
+after its date.
+
+#### `ref.holdings_fund`
+
+**Grain:** `security_id`. The funds followed, and the exceptions.
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id` | BIGINT PK, FK → `core.security` | |
+| `purpose` | TEXT NOT NULL, CHECK | `asset_class_proxy`, `index_tracker` or `other`. |
+| `files_nport` | BOOLEAN NOT NULL | False for a fund that files no Form N-PORT (DBC, a commodity pool; GLD, a grantor trust). It is listed and never looked for. |
+| `note` | TEXT | Required, as the reason, where `files_nport` is false. |
+| `added_by`, `added_at` | TEXT, TIMESTAMPTZ | Who and when. |
+
+#### `landing.nport_filing`
+
+**Grain:** `accession_no`. Every N-PORT filing of a followed fund's trust, by its
+header; for a followed fund, the report too. Never rewritten.
+
+| Column | Type | Notes |
+|---|---|---|
+| `accession_no` | TEXT PK, CHECK | |
+| `cik` | TEXT NOT NULL, CHECK | The filer: the trust, which may hold hundreds of funds. |
+| `form_type` | TEXT NOT NULL, CHECK | `NPORT-P`, or `NPORT-P/A` for an amendment. |
+| `filing_date`, `path` | DATE, TEXT NOT NULL | As the EDGAR index lists it. |
+| `accepted_at` | TIMESTAMPTZ NOT NULL | When the SEC accepted it: when the holdings became known. |
+| `period_end` | DATE | The header's period of report. |
+| `series_id`, `series_name` | TEXT | The fund. NULL for a filer with no series (SPY). |
+| `classes` | JSONB NOT NULL | The share classes: `[{"class_id", "name", "ticker"}]`. |
+| `document_gz` | BYTEA | The report (`primary_doc.xml`), gzip-compressed. NULL for a fund not followed. |
+| `document_bytes`, `document_sha256` | INTEGER, TEXT | Its size and digest before compression. |
+| `fetched_at`, `ingestion_run_id` | TIMESTAMPTZ, BIGINT FK | Lineage. |
+
+#### `core.fund_identity`
+
+**Grain:** `(security_id, valid_from)`; one open row per security. Which SEC fund a
+security is, over time, from what filings state.
+
+| Column | Type | Notes |
+|---|---|---|
+| `security_id` | BIGINT FK → `core.security` | |
+| `valid_from`, `valid_to` | DATE | Inclusive; the filing date that first states the link, to the day before one that states another. NULL while open. |
+| `fund_key` | TEXT NOT NULL, CHECK | What `core.fund_report` is keyed by: the series ID, or `cik:<CIK>` for a filer with no series. |
+| `cik`, `series_id`, `class_id` | TEXT | The trust, the fund and the share class. |
+| `match_method` | TEXT NOT NULL, CHECK | `class_ticker`: one class has the ticker the security traded under that day. `cik`: the filer has no series, and one followed fund has its CIK. |
+| `source_ref` | TEXT NOT NULL | The filing that first states it. |
+| `ingestion_run_id`, `loaded_at` | BIGINT FK, TIMESTAMPTZ | Lineage. |
+
+#### `core.fund_report`
+
+**Grain:** `accession_no`. One portfolio report. An amendment is another row; as of a
+time, the report of a fund and date is the one accepted last before it.
+
+| Column | Type | Notes |
+|---|---|---|
+| `accession_no` | TEXT PK | |
+| `fund_key`, `cik`, `series_id`, `series_name` | TEXT | The fund. |
+| `report_date` | DATE NOT NULL | What the holdings are as of. |
+| `fiscal_year_end` | DATE | |
+| `is_amendment` | BOOLEAN NOT NULL | |
+| `filing_date`, `accepted_at` | DATE, TIMESTAMPTZ NOT NULL | When it became known. |
+| `total_assets`, `total_liabilities`, `net_assets` | NUMERIC | US dollars, the whole series: every share class. |
+| `positions` | INTEGER NOT NULL | Its rows in `core.fund_holding`. |
+| `source` | TEXT NOT NULL, CHECK | `nport`. |
+| `ingestion_run_id`, `loaded_at` | BIGINT FK, TIMESTAMPTZ | Lineage. |
+
+#### `core.fund_holding`
+
+**Grain:** `(accession_no, line_no)`. One position, as filed. A report may hold
+several lines of one security.
+
+| Column | Type | Notes |
+|---|---|---|
+| `accession_no`, `line_no` | TEXT FK, INTEGER | The report and the position's place in it, from 1. |
+| `security_id` | BIGINT FK → `core.security` | The security it is; NULL when none, or more than one, matches. |
+| `resolution` | TEXT NOT NULL, CHECK | `cusip`, `isin`, `vendor_cusip` (a CUSIP Sharadar lists, former ones included), `ambiguous` or `none`. |
+| `name`, `title` | TEXT | The issuer's name and the issue's. |
+| `lei` | TEXT | The issuer's Legal Entity Identifier. NULL when the filing gives none, which happens for large companies too. |
+| `cusip`, `isin`, `ticker`, `other_id` | TEXT | As filed; NULL for a placeholder. |
+| `balance`, `units` | NUMERIC, TEXT | The amount, in `NS` shares, `PA` principal or `NC` contracts, or the filing's own unit. |
+| `currency`, `exchange_rate` | TEXT, NUMERIC | The rate is given for a position not in US dollars. |
+| `value_usd` | NUMERIC | |
+| `weight_pct` | NUMERIC | Percent of the fund's net assets: 7.05 is 7.05%. Negative for a short. |
+| `payoff_profile` | TEXT | `Long` or `Short`. |
+| `asset_category`, `issuer_category` | TEXT | N-PORT's codes: `EC` common stock, `DBT` debt, `STIV` cash vehicle, `D*` derivatives; `CORP`, `UST`, `MUN` and others. |
+| `country` | TEXT | Two letters. |
+| `is_restricted`, `fair_value_level` | BOOLEAN, TEXT | |
+| `maturity_date`, `coupon_kind`, `coupon_rate` | DATE, TEXT, NUMERIC | Debt only; the rate is percent a year. |
+| `issuer_cik` | TEXT | The issuer. It adds up with a directly held stock's CIK (`mart.v_security_cik`). As known at the last load, not dated. |
+| `issuer_method` | TEXT, CHECK | `security`: the CIK of `security_id`. `lei`, `cusip6`: through `core.issuer_identifier`. |
+| `issuer_key` | TEXT, generated | What to group by: `cik:…`, else `lei:…`, else `cusip6:…`, else `isin:…`. NULL for a derivative. |
+
+#### `core.issuer_identifier`
+
+**Grain:** `(scheme, identifier)`. The issuer an LEI, or a CUSIP's first six
+characters, belongs to. Derived whole at each load.
+
+| Column | Type | Notes |
+|---|---|---|
+| `scheme` | TEXT, CHECK | `lei`: from positions that resolved to a security; kept when 90% of them agree. `cusip6`: from `core.security.cusip`; kept when all agree. |
+| `identifier`, `cik` | TEXT | |
+| `agreeing`, `observed` | INTEGER | The observations that give this CIK, of all. |
+| `ingestion_run_id`, `loaded_at` | BIGINT FK, TIMESTAMPTZ | Lineage. |
+
+**Privileges:** the schemas' defaults. `fafnir_ingest` writes all six; `fafnir_read`
+reads the core and ref ones, `fafnir_ops` all; `fafnir_app` reads only
+`ref.holdings_fund`.
 
 ### Attribute snapshot (migration 0054, ADR 0030)
 
@@ -3649,12 +3767,13 @@ turn announcement dates (`core.nber_turn_announcement`, `core.nber_turn_event`)
 are written from [`nber_turns.toml`](indicators/nber_turns.toml) by `fafnir
 indicators nber-sync`.
 
-**SEC EDGAR** (public files; each header read is landed in `landing.edgar_filing_header`):
+**SEC EDGAR** (public files; a header read is landed in `landing.edgar_filing_header`, an N-PORT filing in `landing.nport_filing`):
 
 | EDGAR file | Command | Target | Grain |
 |---|---|---|---|
 | `full-index/YYYY/QTRn/form.gz`, `daily-index/YYYY/QTRn/form.YYYYMMDD.idx` (else `company.gz`, `company.YYYYMMDD.idx`) | `ingest classification` | which filings to read (not stored) | — |
 | `data/<cik>/<accession>.txt` (its header) | `ingest classification` | `landing.edgar_filing_header`, then `core.security_classification_history` (`source = 'edgar'`) | (cik, accession_no); (security_id, scheme, valid_from) |
+| `full-index/YYYY/QTRn/form.gz`; `data/<cik>/<accession>.txt` (its header) and `data/<cik>/<accession>/primary_doc.xml`, forms `NPORT-P` and `NPORT-P/A` | `ingest holdings` | `landing.nport_filing`, then `core.fund_identity`, `core.fund_report`, `core.fund_holding` | accession_no; (security_id, valid_from); accession_no; (accession_no, line_no) |
 
 **FMP** (`stable/` endpoints; payloads in `landing.fmp_raw`):
 

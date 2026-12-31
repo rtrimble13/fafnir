@@ -277,6 +277,10 @@ fafnir stores and serves the result
                                                          factor_covariance
 
  landing.edgar_filing_header ──► core.security_classification_history ──► ref.industry_map
+
+ ref.holdings_fund ──► core.fund_identity ──► core.fund_report ──► core.fund_holding
+ landing.nport_filing ──────┴──────────────────────┘                     │
+                                              core.issuer_identifier ◄────┘
 ```
 
 A vendor's view of a security never overwrites `core.security` (ADR 0015): it lives
