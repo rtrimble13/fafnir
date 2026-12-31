@@ -108,6 +108,18 @@ labels = []
 title = '^\[?LP-\d+'
 
 [[project]]
+key = "factor-library"
+name = "Factor library expansion"
+state = "active"
+roadmap = "rtrimble13/fafnir:doc/plans/factor-library-roadmap.md"
+repo_roadmaps = ["rtrimble13/fu:ROADMAP.md"]
+repos = ["fafnir", "fu"]
+[project.infer]
+milestone = '^FL-'
+labels = []
+title = '^\[?FL-\d+'
+
+[[project]]
 key = "sops"
 name = "RIA standard operating procedures"
 state = "active"

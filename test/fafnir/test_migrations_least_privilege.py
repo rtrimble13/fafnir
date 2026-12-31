@@ -327,6 +327,11 @@ CLIENT_MART_RELATIONS = (
     "mart.v_regime_run",
     "mart.v_regime_probability",
     "mart.v_regime_realtime",
+    # FINRA short interest (0076): the files held, their rows matched to securities,
+    # and the latest version of each settlement date.
+    "mart.v_short_interest_file",
+    "mart.v_short_interest_versions",
+    "mart.v_short_interest",
 )
 
 # The statement functions (0036, #95) and the factor panel's (0037, #100). Not
@@ -357,6 +362,9 @@ RATE_FUNCTIONS = (
     "mart.fn_bars_panel(current_date - 30, current_date)",
     # The data-quality flags on bars, open or resolved (0066, ADR 0042 §1).
     "mart.fn_dq_flags_panel(current_date - 30, current_date)",
+    # FINRA short interest (0076): the schedule, and what was known on a date.
+    "mart.fn_short_interest_schedule(current_date - 30, current_date)",
+    "mart.fn_short_interest_as_of(current_date)",
 )
 
 # What the seam must NOT reach. core.daily_price is the one that matters most: it
@@ -393,6 +401,9 @@ FORBIDDEN_TO_APP = (
     # mart.v_classification_history exposes the intervals.
     "core.security_classification_history",
     "landing.edgar_filing_header",
+    # The short interest archive (0076): mart.v_short_interest* expose it.
+    "landing.short_interest_file",
+    "landing.short_interest",
     # The attribute snapshot (0054): mart.v_security_attribute_snapshot exposes it.
     "core.security_attribute_snapshot",
     # The indicator registry (0057): its reads are mart objects (EI-4), never the
@@ -520,7 +531,9 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
                AND p.proname IN ('fn_treasury_rate_as_of', 'fn_risk_free',
                                  'fn_classification_as_of',
                                  'fn_total_return_panel', 'fn_bars_panel',
-                                 'fn_dq_flags_panel')
+                                 'fn_dq_flags_panel',
+                                 'fn_short_interest_schedule',
+                                 'fn_short_interest_as_of')
             """)
         assert len(rows) == len(RATE_FUNCTIONS)
         assert all(r["app_can"] and not r["public_can"] for r in rows), rows
@@ -537,7 +550,10 @@ def test_fafnir_app_can_call_the_rate_functions_and_public_cannot(
                                      'v_security_universe', 'v_panel_input_state',
                                      'v_security_cik', 'v_security_filing',
                                      'v_security_attribute_snapshot',
-                                     'v_factor_model_config', 'v_dq_flag_bar'))
+                                     'v_factor_model_config', 'v_dq_flag_bar',
+                                     'v_short_interest_file',
+                                     'v_short_interest_versions',
+                                     'v_short_interest'))
                AND coalesce(c.reloptions::text, '') LIKE '%security_invoker=true%'
             """)
         assert not invoker, invoker

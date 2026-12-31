@@ -278,6 +278,15 @@ upkeep fafnir ingest classification --nightly
 echo "==> Attribute snapshot"
 upkeep fafnir ingest attribute-snapshot
 
+# FINRA's short interest (factor library FL-0): the file of a new settlement date,
+# twice a month, and a replacement of a recent one. FINRA drops old files, and a
+# position counts as known from the day its file is first seen, so it asks every
+# night. Upkeep: FINRA being down must not cost the night its marts; the next night
+# asks again, and short_interest_missing says so when a file is late. An empty archive
+# is loaded whole, about ten minutes.
+echo "==> Short interest (FINRA)"
+upkeep fafnir ingest short-interest
+
 # The factor store's retention (ADR 0026 §7): the files of runs superseded more
 # than 30 days ago, and loaded run artifacts older than [factor]
 # artifact_retention_days. Footers only (--quick): the checksums are `fafnir factor

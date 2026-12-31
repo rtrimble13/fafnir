@@ -65,6 +65,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`landing.edgar_filing_header`](#classification-history-migration-0052-adr-0028) | table | `(cik, accession_no)` | `ingest classification` | not loaded yet |
 | [`ref.industry_map_version`, `ref.industry_map`](#classification-history-migration-0052-adr-0028) | tables | `map_version`; `(map_version, scheme, code)` | `classification map load` | none loaded |
 | [`core.security_attribute_snapshot`](#attribute-snapshot-migration-0054-adr-0030) | table | `(security_id, snapshot_date)` | `ingest attribute-snapshot` | not run yet |
+| [`landing.short_interest_file`, `landing.short_interest`](#short-interest-migration-0076) | tables | `file_id`; `(file_id, line_no)` | `ingest short-interest` | not loaded yet; 216 files and 4.1M rows on 2026-12-31 |
 | [`core.v_security_classification`](#corev_security_classification--the-classification-readers-see-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_raw`](#martv_daily_price_raw--unadjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
 | [`mart.v_daily_price_adjusted`](#martv_daily_price_adjusted--adjusted-ohlcv-view) | view | `(security_id, trade_date)` | — | — |
@@ -87,6 +88,7 @@ count, the planner's estimate otherwise. They are not maintained.
 | [`mart.v_indicator_*`, `mart.v_nber_turn_announcement`, `mart.fn_indicator_*`](#economic-indicators-views-and-functions) | views and functions | see the section | — | — |
 | [`mart.v_security_attributes`](#martv_security_attributes--the-screeners-attributes-by-precedence-view) | view | `security_id` | — | — |
 | [`mart.v_daily_price_lineage`, `mart.v_statement_item_versions`, `mart.v_security_universe`, `mart.v_panel_input_state`](#the-bulk-panel-reads-views-and-function) | views | see the section | — | — |
+| [`mart.v_short_interest`, `mart.v_short_interest_versions`, `mart.v_short_interest_file`](#short-interest-views-and-functions) | views | a row of a file; `file_id` | — | — |
 | [`ref.exchange`](#refexchange--grain-exchange_code) | table | `exchange_code` | seed `0001_exchanges.sql` | 8 |
 | [`ref.tracked_symbol`](#reftracked_symbol--declared-universe-grain-source-symbol) | table | `(source, symbol)` | `track add\|rm` | 7 |
 | [`ref.sector`, `ref.industry`](#refsector--refindustry--the-sector-and-industry-names) | tables | `sector_id`; `industry_id` | security-master loads | 11; 111 |
@@ -119,8 +121,8 @@ The mart functions are `mart.fn_statements_as_of` (two forms),
 `mart.fn_fundamentals_ttm`, `mart.fn_fundamental_panel`,
 `mart.fn_fundamental_snapshot`, `mart.fn_ratio`, `mart.fn_growth`,
 `mart.fn_security_betas`, `mart.fn_daily_market_cap`,
-`mart.fn_total_return_panel`, `mart.fn_bars_panel` and `mart.fn_dq_flags_panel`,
-described with the views they serve.
+`mart.fn_total_return_panel`, `mart.fn_bars_panel`, `mart.fn_dq_flags_panel`,
+`mart.fn_short_interest_schedule` and `mart.fn_short_interest_as_of`, described with the views they serve.
 
 ## Roles and privileges
 
@@ -2229,6 +2231,26 @@ Definer-rights views, never `security_invoker`, granted to the three read roles.
 
 ---
 
+### Short interest (VIEWS and FUNCTIONS)
+
+Migration 0076. The reads over [the archive](#short-interest-migration-0076).
+Definer-rights views, never `security_invoker`, granted to the three read roles.
+
+| Object | One row per | What it gives |
+|---|---|---|
+| `mart.v_short_interest` | row of the latest version of each settlement date | `settlement_date`, `published_date`, `published_source`, `security_id`, `symbol`, `issue_name`, `exchange_code`, `market_class`, `short_position`, `previous_short_position`, `average_daily_volume`, `days_to_cover`, `is_split`, `is_revised`, `file_id`, `line_no`, `ingestion_run_id`. Today's knowledge, **not for backtests** |
+| `mart.v_short_interest_versions` | row of every version | the same columns |
+| `mart.fn_short_interest_as_of(as_of)` | row, of the version of each settlement date known on `as_of` | the same columns: nothing published after the date. **The backtest read** |
+| `mart.v_short_interest_file` | `file_id` | the files held, without `content` |
+| `mart.fn_short_interest_schedule(from, to)` | settlement date | `settlement_date` (the last session on or before the 15th, and the month's last) and `expected_date`, the seventh session after. It gives exactly the dates of the 216 files FINRA served on 2026-12-31 |
+
+`security_id` is worked out when the view is read: the security that held the symbol on
+the settlement date (`core.symbol_xref`, the rule of `repository.AS_OF_RESOLVE_SQL`). Where
+none held it as FINRA writes it, a share class is tried, since FINRA drops the
+punctuation: `BRKB` is `BRK.B` or `BRK-B`. NULL where fafnir holds no such security: most
+over-the-counter issues, preferreds, warrants and units. Filter on `settlement_date` or
+`symbol`; a read of `security_id` over the whole history resolves four million symbols.
+
 ## Schema: `ref`
 
 ### `ref.exchange` — **Grain:** `exchange_code`.
@@ -2575,6 +2597,8 @@ A check marked † had written no row by 2026-10-31.
 | `classification_stale` (0052) | `dq run` | `landing.edgar_filing_header` | `cik`: a live security whose latest landed header is over six quarters old |
 | `classification_disagrees` (0052) | `dq run` | `core.security_classification_history` | `scheme`, `edgar`, `sharadar`: today's filed code differs from Sharadar's row (info) |
 | `security_cik_conflict` (#319) | `dq run` | `core.security` | `master_cik`, `sharadar_cik`: the master's CIK is not the one on the security's Sharadar row (info). `detail.sharadar_name`. With the classification checks; `dq recheck` closes it once they agree |
+| `short_interest_rejected` (0076) | `ingest short-interest` (no security; warn) | `landing.short_interest` | `file_name`: rows of a file that could not be read. `detail`: `rows`, and the `first` five with their line, reason and text |
+| `short_interest_missing` (0076) | `dq run` (no security; warn) | `landing.short_interest_file` | `settlement_date`: no file more than ten days after its scheduled publication (`detail.expected_date`). Judged from the first date held on; an empty archive is not judged |
 | `attribute_snapshot_stale` (0054) | `dq run` (no security) | `core.security_attribute_snapshot` | `step`: the snapshot has begun and has not succeeded for more than four days (warn). A warehouse where it has never recorded a row is not judged |
 | `factor_coverage` (M6) | `factor load` (a loaded run's warnings; an error refuses the load and is recorded on its `ops.ingestion_run`), `dq run` | `factor.run` (no security) | `run_id` with `date` (a session with no exposure rows, error), `summary` (the files' counts are not the manifest's, error) or `security_id` with `last_missing` (a hole in one security's coverage, warn; the last session it misses); on the nightly `model` in place of `run_id`. A nightly key written before 3.90.1 also holds the span judged (`from`, `to`) and no `last_missing`. Judged on `factor.run` and its exposure files |
 | `factor_estu_size` (M6) | `factor load`, `dq run` (as above) | `factor.run` (no security) | `run_id` (or `model`) with `date`: `n_estu` more than 25% from its trailing 63-session median (warn). Judged on `factor.regression_stat` |
@@ -2838,6 +2862,43 @@ Described with the [economic indicators](#landingeconomic_payload--dismals-docum
 (migration 0057). The Treasury loader lands nothing; the indicator loader (EI-3)
 lands every document it reads, before parsing it, and parses only the landed copy.
 A dry run lands nothing.
+
+### Short interest (migration 0076)
+
+FINRA's equity short interest, archived as published (factor library
+[FL-0](plans/factor-library-roadmap.md#fl-0-start-now-items)); written by
+[`fafnir ingest short-interest`](ingestion.md#short-interest-from-finra). FINRA may drop
+old files, so the archive is their only sure copy: its rows are never deleted, and 0076's
+down migration refuses while it holds one.
+
+**`landing.short_interest_file`.** **Grain:** `file_id`; one row per
+`(source, settlement_date, sha256)`. Unlike `landing.sharadar_file`, it holds the file, so
+the database's dumps carry it: 139 MB for the 216 files of 2026-12-31, and about
+18 MB a year. `landing.short_interest` was 769 MB with its indexes.
+
+| Column | Type | Notes |
+|---|---|---|
+| `settlement_date` | DATE | The day the positions describe |
+| `published_date` | DATE CHECK | The day they became public. **What a point-in-time read cuts on** |
+| `published_source` | TEXT CHECK | `scheduled` (FINRA's schedule) or `observed` (the day a load saw a late or replacing file) |
+| `file_name` / `sha256` / `bytes` | | The file as downloaded |
+| `content` | BYTEA | The file, gzipped |
+| `rows` / `rows_rejected` | INTEGER | Rows stored; rows that could not be read (they stay in `content`) |
+| `columns` | TEXT[] | The header as found |
+| `last_modified` | TIMESTAMPTZ | When FINRA last uploaded it. Later than the publication, by years for the files uploaded again on 2023-07-27 |
+| `fetched_at` / `ingestion_run_id` | | When, and the run |
+
+**`landing.short_interest`.** **Grain:** `(file_id, line_no)`. FINRA's columns, typed. No
+`security_id`: the [views](#short-interest-views-and-functions) match it when read.
+
+| Column | FINRA's column | Notes |
+|---|---|---|
+| `symbol` | `symbolCode` | No punctuation: `BRKB`, `BACPRL` |
+| `issue_name`, `exchange_code`, `market_class` | `issueName`, `issuerServicesGroupExchangeCode`, `marketClassCode` | `market_class` is `NYSE`, `NNM` and `SC` (Nasdaq), `AMEX`, `ARCA`, `BZX`, `IEX`, `TXSE`, `OTC`, `OTCBB` |
+| `short_position` | `currentShortPositionQuantity` | Shares |
+| `previous_short_position` | `previousShortPositionQuantity` | As this file states it, so after a split or a revision it is not what the previous file said |
+| `average_daily_volume`, `days_to_cover` | `averageDailyVolumeQuantity`, `daysToCoverQuantity` | FINRA writes `days_to_cover` as 1 for less than a day and 999.99 at most, or for no volume. Compute it from the two quantities instead |
+| `is_split`, `is_revised` | `stockSplitFlag`, `revisionFlag` | |
 
 ### `landing.sharadar_file` — the Sharadar file ledger. **Grain:** `file_id`.
 One row per file downloaded from Sharadar (migration 0030, plan v2). The file is
@@ -3556,6 +3617,12 @@ indicators nber-sync`.
 |---|---|---|---|
 | `full-index/YYYY/QTRn/form.gz`, `daily-index/YYYY/QTRn/form.YYYYMMDD.idx` (else `company.gz`, `company.YYYYMMDD.idx`) | `ingest classification` | which filings to read (not stored) | — |
 | `data/<cik>/<accession>.txt` (its header) | `ingest classification` | `landing.edgar_filing_header`, then `core.security_classification_history` (`source = 'edgar'`) | (cik, accession_no); (security_id, scheme, valid_from) |
+
+**FINRA** (public files; each is kept whole):
+
+| FINRA file | Command | Target | Grain |
+|---|---|---|---|
+| `equity/otcmarket/biweekly/shrtYYYYMMDD.csv` | `ingest short-interest` | `landing.short_interest_file`, `landing.short_interest` | (settlement_date, sha256); (file_id, line_no) |
 
 **FMP** (`stable/` endpoints; payloads in `landing.fmp_raw`):
 

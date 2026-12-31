@@ -15,7 +15,7 @@ incremental and idempotent — a missed day is caught up on the next run.
    ensure-horizon → ingest symbol-changes → ingest securities → ingest tracked
      → ingest delisted → ingest prices → vendor link --new → ingest actions
      → adjust --changed → ingest rates → ingest classification --nightly
-     → ingest attribute-snapshot → factor verify --prune-superseded --quick → db refresh-marts → status
+     → ingest attribute-snapshot → ingest short-interest → factor verify --prune-superseded --quick → db refresh-marts → status
    ```
 
    Sharadar mode, from the cutover:
@@ -24,7 +24,7 @@ incremental and idempotent — a missed day is caught up on the next run.
    ensure-horizon → ingest sharadar → ingest fundamentals
      → [fmp_secondary] ingest tracked, prices, actions --allow-secondary → adjust --changed
      → ingest rates → ingest classification --nightly
-     → ingest attribute-snapshot → factor verify --prune-superseded --quick → db refresh-marts → status
+     → ingest attribute-snapshot → ingest short-interest → factor verify --prune-superseded --quick → db refresh-marts → status
    ```
 
    `ingest rates` (0050, ADR 0027) loads the Treasury rates from FRED through the
@@ -42,6 +42,10 @@ incremental and idempotent — a missed day is caught up on the next run.
    and `attribute_snapshot_stale` flags a snapshot stopped for over four days. Its
    run is `ops.ingestion_run` with `source = 'fafnir'`,
    `endpoint = 'attribute-snapshot'`.
+   `ingest short-interest` (0076, factor library FL-0) archives FINRA's twice-monthly
+   short interest files; on most nights it finds nothing new. `upkeep`-wrapped: FINRA
+   being down warns, and `short_interest_missing` flags a file over ten days late. Its
+   run is `ops.ingestion_run` with `source = 'finra'`, `endpoint = 'short-interest'`.
    `factor verify --prune-superseded --quick` (M6, ADR 0026 §7) removes the factor
    store's files of runs superseded more than `[factor] artifact_retention_days`
    ago, and loaded run artifacts that old; it checks the store against

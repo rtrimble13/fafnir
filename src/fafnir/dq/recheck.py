@@ -61,6 +61,7 @@ from fafnir.dq.checks import (
     NAV_PRICED_PREDICATE,
     RATE_DETECTORS,
     REGIME_DETECTORS,
+    SHORT_INTEREST_DETECTORS,
     STALE_PAST_LAG_PARAMS,
     delivery_lag_ctes,
     delivery_lag_params,
@@ -296,6 +297,7 @@ def _redetect_sql(check: str) -> str:
         **RATE_DETECTORS,
         **CLASSIFICATION_DETECTORS,
         **ATTRIBUTE_DETECTORS,
+        **SHORT_INTEREST_DETECTORS,
         **INDICATOR_DETECTORS,
         **REGIME_DETECTORS,
         **FORECAST_DETECTORS,
@@ -499,6 +501,11 @@ RECHECKABLE: dict[str, _Rule] = {
         _redetect_sql("attribute_snapshot_stale"),
         (),
         "the snapshot has succeeded within the allowed days",
+    ),
+    "short_interest_missing": _Rule(
+        _redetect_sql("short_interest_missing"),
+        (),
+        "the settlement date's file has been loaded",
     ),
     "fundamentals_gap": _Rule(
         _redetect_sql("fundamentals_gap"),

@@ -13424,3 +13424,110 @@ def forecast_runs_still_scored(
             {"ids": list(run_ids), "since": since, "lookback": lookback_days},
         )
     }
+
+
+# ---------------------------------------------------------------------------
+# FINRA short interest (0076)
+# ---------------------------------------------------------------------------
+def short_interest_schedule(db: Database, start: date, end: date) -> dict[date, date]:
+    """The settlement dates FINRA collects short interest for in a range, each with
+    the day its file is expected (``mart.fn_short_interest_schedule``)."""
+    return {
+        r["settlement_date"]: r["expected_date"]
+        for r in db.fetchall(
+            "SELECT * FROM mart.fn_short_interest_schedule(%s, %s)", (start, end)
+        )
+    }
+
+
+class ShortInterestVersion(NamedTuple):
+    """One version held of a settlement date's file."""
+
+    sha256: str
+    last_modified: Optional[datetime]
+
+
+def short_interest_held(db: Database) -> dict[date, list[ShortInterestVersion]]:
+    """Every short interest file held, by settlement date, the version in force
+    last."""
+    out: dict[date, list[ShortInterestVersion]] = {}
+    for r in db.fetchall(
+        "SELECT settlement_date, sha256, last_modified "
+        "FROM landing.short_interest_file "
+        "ORDER BY settlement_date, published_date, file_id"
+    ):
+        out.setdefault(r["settlement_date"], []).append(
+            ShortInterestVersion(r["sha256"], r["last_modified"])
+        )
+    return out
+
+
+SHORT_INTEREST_COLUMNS = (
+    "line_no",
+    "symbol",
+    "issue_name",
+    "exchange_code",
+    "market_class",
+    "short_position",
+    "previous_short_position",
+    "average_daily_volume",
+    "days_to_cover",
+    "is_split",
+    "is_revised",
+)
+
+
+def write_short_interest_file(
+    db: Database,
+    *,
+    settlement_date: date,
+    published_date: date,
+    published_source: str,
+    file_name: str,
+    sha256: str,
+    nbytes: int,
+    content_gz: bytes,
+    rows: Sequence[tuple],
+    rows_rejected: int,
+    columns: Sequence[str],
+    last_modified: Optional[datetime],
+    ingestion_run_id: Optional[int],
+) -> int:
+    """Store one short interest file and its rows (tuples in the order of
+    ``SHORT_INTEREST_COLUMNS``), whole or not at all; returns its ``file_id``."""
+    with db.transaction():
+        file_id = int(
+            db.fetchval(
+                """
+                INSERT INTO landing.short_interest_file
+                    (settlement_date, published_date, published_source, file_name,
+                     sha256, bytes, content, rows, rows_rejected, columns,
+                     last_modified, ingestion_run_id)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                RETURNING file_id
+                """,
+                (
+                    settlement_date,
+                    published_date,
+                    published_source,
+                    file_name,
+                    sha256,
+                    nbytes,
+                    content_gz,
+                    len(rows),
+                    rows_rejected,
+                    list(columns),
+                    last_modified,
+                    ingestion_run_id,
+                ),
+            )
+        )
+        with db.conn.cursor() as cur:
+            with cur.copy(
+                "COPY landing.short_interest (file_id, "
+                + ", ".join(SHORT_INTEREST_COLUMNS)
+                + ") FROM STDIN"
+            ) as copy:
+                for row in rows:
+                    copy.write_row((file_id, *row))
+    return file_id

@@ -1,7 +1,8 @@
 # Factor library expansion: roadmap
 
-- Status (2026-12-20): **approved by the owner 2026-12-20; not started.** FL-0 can
-  start at any time. FL-1 starts once the factor expansion's full history is loaded
+- Status (2026-12-31): **approved by the owner 2026-12-20; FL-0 in progress.** Its
+  short-interest archive is built and waits for its host step; its second item, the
+  definitions FL-1 needs, is open. FL-1 starts once the factor expansion's full history is loaded
   and its nightly runs (M9, M10 of the
   [master roadmap](operation-fafnir-master-roadmap.md)). Everything after FL-1 follows
   the factor expansion's handover (M12).
@@ -15,9 +16,7 @@
 - Repositories: `rtrimble13/fu` (descriptors, evaluation, model versions; its
   `ROADMAP.md` carries fu's part) and `rtrimble13/fafnir` (the data each batch reads,
   the host steps).
-- Not yet in [projects.toml](projects.toml). The project is added there, as
-  `factor-library` with milestones prefixed `FL-`, in the pull request that starts its
-  first milestone, so that the reports count it from then on.
+- In [projects.toml](projects.toml) as `factor-library`, its milestones prefixed `FL-`.
 
 ## Contents
 
@@ -50,9 +49,9 @@ costs something:
    biased by exchange. The pilot year (2025) cannot show it; the review decides whether
    the full backfill needs a rule first. Added to the pilot review in the
    [master roadmap](operation-fafnir-master-roadmap.md#gates) and fu's `ROADMAP.md`.
-2. **FL-0's short-interest archive.** FINRA's free files reach back only a few rolling
-   years, so every month of delay is a month of point-in-time history lost at the far
-   end. It is small, cloud-built work. Its one host step (deploy, timer) waits until the
+2. **FL-0's short-interest archive.** FINRA was thought to keep only a few rolling
+   years online; it serves nine ([measured](#fl-0-start-now-items)), and may drop any
+   of them without notice. It is small, cloud-built work. Its one host step (deploy, timer) waits until the
    host is not gating the factor expansion.
 
 **The first FL-1 candidate can also close a factor-expansion requirement.** The master
@@ -86,12 +85,12 @@ it through the workflow evaluates the candidate and gives R9 its evidence in one
 
 | ID | Milestone | Repository | Depends on | Status |
 |---|---|---|---|---|
-| FL-0 | Start-now items: archive FINRA short interest nightly; verify the definitions the research could not | fafnir, fu | — | not started |
+| FL-0 | Start-now items: archive FINRA short interest nightly; verify the definitions the research could not | fafnir, fu | — | archive built (3.95.0), its host step open; definitions not started |
 | FL-1 | Batch A: four new-style candidates and five descriptor variants from today's inputs; up to three styles promoted in a new model version | fu (host steps fafnir's) | M9 full history loaded; M10 nightly running | not started |
 | FL-2 | The data-layer extension: about 25 more statement items and daily open/high/low through `duk` and `fu.data` | fafnir, fu | M12 | not started |
 | FL-3 | Batch B: cash-flow value, cash-based profitability, investment detail, the payout redesign, range volatility; a new model version | fu | FL-1's version published; FL-2 | not started |
 | FL-4 | The engine's lookback raised to about 1,260 sessions; Long-Term Reversal and the full-window descriptors | fu | FL-3; an ADR; a memory budget inside the daily 2 GB cap | not started |
-| FL-5 | Short Interest style; an implied-volatility descriptor with the options expansion | fafnir, fu | FL-0's history (about three years); the options expansion | not started |
+| FL-5 | Short Interest style; an implied-volatility descriptor with the options expansion | fafnir, fu | FL-0's history (nine years, once loaded); the options expansion | not started |
 
 ```
 M9 full history + M10 ──► FL-1 ──────────────┐
@@ -109,11 +108,32 @@ Neither blocks nor waits on anything.
 
 | Item | Repository | Done when |
 |---|---|---|
-| **FINRA short-interest archive**: a landing table and `fafnir ingest short-interest` reading FINRA's twice-monthly equity short-interest files through its free API; every file kept as published, dated by its publication day (not the settlement day), matched to securities point in time; the history FINRA still serves backfilled once; a nightly (or twice-monthly) step | fafnir | the files from the earliest FINRA serves are landed, with a DQ check for a missing publication |
+| **FINRA short-interest archive**: a landing table and `fafnir ingest short-interest` reading FINRA's twice-monthly equity short-interest files; every file kept as published, dated by its publication day (not the settlement day), matched to securities point in time; the history FINRA still serves backfilled once; a nightly (or twice-monthly) step | fafnir | the files from the earliest FINRA serves are landed, with a DQ check for a missing publication |
 | **Verify the flagged definitions** in the report's [verification section](factor-library-research.md#verify-these-before-writing-a-descriptor) that FL-1 needs: the accrual, SUE and residual-momentum formulas; Barra's Industry Momentum and Earnings Variability definitions; the Avramov-Kaplanski-Subrahmanyam MAD construction | fu | each FL-1 specification cites the primary source it was checked against |
 
-FINRA's own pages disagree on how much history is online (five rolling years or one
-year plus archives). The first task is to measure that.
+**What FINRA has online, measured 2026-12-31.** Its pages disagreed (five rolling
+years, or one year plus archives, or over-the-counter issues only before 2021). The
+files themselves settle it: 216, one for every settlement date from 2017-12-29 to
+2026-12-15 with none missing, 4,107,122 rows. Every one covers exchange-listed
+securities as well as over-the-counter ones. Nothing earlier is there. No API or key is
+needed.
+
+- **Dates.** FINRA publishes on the seventh session after the settlement date, and
+  uploads the file up to a week later. The archive dates a position by the first
+  (`published_date`) and keeps the evidence of the second (`last_modified`).
+- **Uploaded again.** FINRA re-uploaded every file up to mid-2023 on 2023-07-27. Whether
+  it changed any is not known. Over five pairs of consecutive files, 96,700 rows, each
+  file's "previous position" equals the position in the file before it in all but 21,
+  20 of them flagged by FINRA as a revision or a split.
+- **Matching.** Of the exchange-listed rows, the ones fafnir's ticker history matches
+  hold 95.4% of the shares short on 2017-12-29, 99.0% on 2021-06-15 and 99.7% on
+  2026-12-15. The rest are preferreds, warrants and units, which the model does not
+  cover, and in the early years companies whose old ticker the history does not hold
+  (MYL, SYMC, CTL). Matching happens when the data is read, so a repair of the ticker
+  history corrects it without a reload. FL-5 needs that repair for 2018 to 2020.
+
+The design is migration 0076's header; the steps are in
+[operations](../operations.md#the-short-interest-archive).
 
 ## FL-1: Batch A, quality and momentum from today's inputs
 
@@ -211,8 +231,9 @@ conflicts.
 ## FL-5: New data
 
 - **Short Interest style** (days to cover, short ratio, change in short interest) from
-  FL-0's archive. It starts when about three years have accrued. The style has a birth
-  date and is absent before it, never zero-filled.
+  FL-0's archive. The plan was to wait for about three years to accrue; the archive
+  opens with nine, so the wait no longer applies. The style has a birth date (January
+  2018, the first publication) and is absent before it, never zero-filled.
 - **Implied-volatility level and the variance risk premium** as Residual Volatility
   descriptors, when the options expansion (a separate project, out of scope for the
   factor expansion) lands. Coverage is optionable names only, so expect imputation for

@@ -3178,6 +3178,37 @@ started_at DESC LIMIT 3`.
 `scripts/measure_estu_attributes.py --snapshot`, the measurement the M9 pilot review
 reads.
 
+## The short interest archive
+
+`fafnir ingest short-interest` keeps every equity short interest file FINRA publishes
+([ingestion](ingestion.md#short-interest-from-finra)). After migration 0076, load the
+history once, outside the nightly window:
+
+```bash
+F=/opt/fafnir/.venv/bin/fafnir
+sudo -u fafnir -H $F ingest short-interest --backfill --dry-run    # downloads and reads; writes nothing
+sudo -u fafnir -H $F ingest short-interest --backfill              # about two minutes, 0.9 GB of database
+psql "$FAFNIR_DSN" -c "SELECT count(*), sum(rows), sum(rows_rejected), min(settlement_date),
+                              max(settlement_date) FROM mart.v_short_interest_file"
+```
+
+On 2026-12-31 that was 216 files, 4,107,122 rows, none rejected, from 2017-12-29 to
+2026-12-15. The backfill lists any date FINRA no longer serves as `not at FINRA`. Those files were
+saved on 2026-12-31, in the project's shared files as
+`short-interest/finra-short-interest-2026-12-31.tar`, with their hashes: unpack it on the
+host and run `$F ingest short-interest --from-dir DIR`. The host needs outbound HTTPS to
+`cdn.finra.org`.
+
+The nightly does the rest: a new file twice a month. If the history was never loaded, the
+first night loads it.
+
+| Symptom | Meaning | Do |
+|---|---|---|
+| `not at FINRA: 1 settlement date(s)` for the latest date | Not uploaded yet: up to a week after its publication | Nothing |
+| `short_interest_missing` | A file more than ten days late | Look for it on FINRA's [files page](https://www.finra.org/finra-data/browse-catalog/equity-short-interest/files); the nightly takes it when it appears |
+| `FAILED: no column ...` | FINRA changed the layout | A code change (`fafnir.sources.finra`). The nightly asks again for a year |
+| `<date> replaced` | FINRA uploaded a changed file | Nothing: both versions are kept |
+
 ## The factor registry
 
 The factor platform ([master roadmap](plans/operation-fafnir-master-roadmap.md)) is

@@ -140,6 +140,16 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.95.0** adds migration `0076_short_interest`: the archive of FINRA's short interest
+files (two empty tables, three views, two functions, and a small index on
+`core.symbol_xref`), and a nightly step that fills it. Apply it after the pull, outside
+the nightly window: `sudo -u fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`. It is
+quick. Until it is applied the nightly's step fails and warns, and the night goes on.
+Then load the history, two minutes and 0.9 GB
+([operations](operations.md#the-short-interest-archive)); a night that finds the archive
+empty loads it itself. The permission hook (`scripts/agent_permission_hook.py`) classifies
+the new command as routine: reinstall it as [agent.md](agent.md) says.
+
 **v3.86.0** holds SF1 share corrections of 5× or more (#515). A vendor correction of
 a filed version that moves a held share count 5× or more either way keeps the held
 count, writes the row's other values and flags `fundamentals_share_correction_held`
