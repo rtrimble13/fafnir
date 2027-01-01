@@ -383,8 +383,9 @@ def test_a_currency_mismatch_is_kept_and_counted(universe):
 
 def test_todays_dq_queue_screens_only_the_latest(db, universe):
     today = date.today()
+    filed = today - timedelta(days=90)  # the year before it had ended, in January too
     for key in ("A", "D"):
-        _year(db, universe[key], today.year - 1, today - timedelta(days=90))
+        _year(db, universe[key], filed.year - 1, filed)
         _price(db, universe[key], today - timedelta(days=1), 10)
     maintenance.refresh_marts(db, views=["mart.security_fundamentals_latest"])
     found = ds_db.cross_section(dsn=DSN, universe={"exclude_dq": True})

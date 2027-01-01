@@ -194,9 +194,10 @@ def test_the_tool_returns_what_duk_sc_reads(db):
 
     dsn = os.environ["FAFNIR_TEST_DSN"]
     today = date.today()
+    filed = today - timedelta(days=90)  # the year before it had ended, in January too
     for i, symbol in enumerate(("ZZMA", "ZZMB", "ZZMC")):
         sid = _security(db, symbol)
-        _year(db, sid, today.year - 1, today - timedelta(days=90), net_income=100 + i)
+        _year(db, sid, filed.year - 1, filed, net_income=100 + i)
         _price(db, sid, today - timedelta(days=1), 10 + i)
     maintenance.refresh_marts(
         db, views=["mart.fundamental_panel", "mart.security_fundamentals_latest"]
