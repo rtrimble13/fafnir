@@ -101,6 +101,17 @@ case "$*" in
 esac
 """
 
+# The worker runs to the last complete quarter. It asks the year and the month on
+# their own: answer those as of 2026-12, the loader's 2026Q3 above, and pass every
+# other question to the real date.
+DATE = """#!/bin/sh
+case "$*" in
+  "-u +%Y") echo 2026 ;;
+  "-u +%m") echo 12 ;;
+  *) PATH="$REAL_PATH" exec date "$@" ;;
+esac
+"""
+
 SUDO = """#!/bin/sh
 [ "$1" = -u ] && shift 2
 [ "$1" = -H ] && shift
@@ -117,6 +128,7 @@ def env(tmp_path):
         ("py", DBREAD),
         ("systemctl", SYSTEMCTL),
         ("sudo", SUDO),
+        ("date", DATE),
     ):
         p = bin_dir / name
         p.write_text(body)
@@ -126,6 +138,8 @@ def env(tmp_path):
     e = dict(os.environ)
     e.update(
         MOCK=str(tmp_path),
+        REAL_PATH=e["PATH"],
+        PATH=f"{bin_dir}{os.pathsep}{e['PATH']}",
         CB_FAFNIR=str(bin_dir / "fafnir"),
         CB_PY=str(bin_dir / "py"),
         CB_SYSTEMCTL=str(bin_dir / "systemctl"),
