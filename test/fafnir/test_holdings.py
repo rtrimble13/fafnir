@@ -352,6 +352,78 @@ def test_an_lei_the_positions_disagree_on_links_nothing(world):
     assert (row["issuer_cik"], row["issuer_key"]) == (None, f"lei:{ALPHA_LEI}")
 
 
+def _foreign_issuer(edgar):
+    """A foreign company's shares (an LEI, no CUSIP) in one fund, its dollar bond
+    (both) in the other. Neither position is a security fafnir holds."""
+    edgar.add(
+        7,
+        UIT,
+        D(2026, 9, 25),
+        header(),
+        report(
+            position("Beta ord", isin="GB00ZZZZZZ11", lei=BETA_LEI, pct="60")
+            + position("Beta 2035", cusip="22222BAD9", lei=BETA_LEI, cat="DBT")
+            + position("Swap on Beta", lei=BETA_LEI, cat="DE", pct="1"),
+            series=None,
+        ),
+    )
+    return "0009000002-26-000007"
+
+
+@pytest.mark.integration
+def test_foreign_shares_and_dollar_bonds_of_one_lei_are_one_issuer(world):
+    db, ids, edgar = world
+    accession = _foreign_issuer(edgar)
+    _load(db, edgar)
+    rows = _rows(db, accession)
+    assert {n: (r["issuer_key"], r["issuer_method"]) for n, r in rows.items()} == {
+        "Beta ord": ("cik:0000000222", "lei"),
+        "Beta 2035": ("cik:0000000222", "lei"),
+        "Swap on Beta": (None, None),
+    }
+    # And in the other fund, where the bond's own CUSIP says nothing.
+    gamma = _rows(db, "0009000001-26-000002")["Gamma 2029"]
+    assert gamma["issuer_key"] == "cik:0000000222"
+
+
+@pytest.mark.integration
+def test_a_bought_companys_bonds_do_not_name_the_buyers(world):
+    """Its old bonds carry the buyer's LEI: they keep their own issuer, and the
+    buyer's positions do not take it."""
+    db, ids, edgar = world
+    db.execute(
+        "UPDATE core.security SET is_actively_trading = false WHERE security_id = %s",
+        (ids["BET"],),
+    )
+    accession = _foreign_issuer(edgar)
+    _load(db, edgar)
+    rows = _rows(db, accession)
+    assert rows["Beta ord"]["issuer_key"] == f"lei:{BETA_LEI}"
+    assert (rows["Beta 2035"]["issuer_cik"], rows["Beta 2035"]["issuer_method"]) == (
+        "0000000222",
+        "cusip6",
+    )
+
+
+@pytest.mark.integration
+def test_a_resolved_position_outweighs_what_a_cusip_shows(world):
+    """Alpha's LEI is on its shares; a bond with Beta's CUSIP and that LEI changes
+    nothing, however many there are."""
+    db, ids, edgar = world
+    bonds = "".join(
+        position(f"Odd {i}", cusip=f"22222BA{i}0", lei=ALPHA_LEI, cat="DBT", pct="1")
+        for i in range(9)
+    )
+    edgar.add(7, UIT, D(2026, 9, 25), header(), report(bonds, series=None))
+    _load(db, edgar)
+    link = db.fetchone(
+        "SELECT cik, agreeing, observed FROM core.issuer_identifier "
+        "WHERE scheme = 'lei' AND identifier = %s",
+        (ALPHA_LEI,),
+    )
+    assert (link["cik"], link["agreeing"]) == ("0000000111", link["observed"])
+
+
 @pytest.mark.integration
 def test_a_cusip_on_two_securities_is_settled_by_trading_dates_or_not_at_all(world):
     db, ids, edgar = world

@@ -14092,6 +14092,10 @@ def replace_fund_report(
 #: slip must not break a link hundreds of positions show, nor make one.
 ISSUER_AGREEMENT_MIN = 0.9
 
+#: N-PORT's derivative asset categories. Such a position's identifiers are the
+#: contract's: it has no issuer, and shows none.
+_DERIVATIVE_CATEGORIES_SQL = "('DCO', 'DCR', 'DE', 'DFE', 'DIR', 'DO')"
+
 
 def refresh_issuers(db: Database, *, ingestion_run_id: Optional[int]) -> dict:
     """Derive ``core.issuer_identifier`` again and set every position's
@@ -14101,13 +14105,20 @@ def refresh_issuers(db: Database, *, ingestion_run_id: Optional[int]) -> dict:
     positions that resolved; else that of the securities whose CUSIP starts with the
     same six characters. A derivative has none. Returns the links and the positions
     changed.
+
+    An LEI that no resolved position shows takes the CIK its positions get by CUSIP,
+    so that a foreign company's shares (an LEI, no CUSIP) and its dollar bonds (both)
+    are one issuer. Only a company that still trades counts there: the old bonds of
+    one that was bought can carry the buyer's LEI, and would name the buyer's
+    positions after it.
     """
     # The rule of mart.v_security_cik, read from core: fafnir_ingest has no grant on
     # a mart view it does not own.
     db.execute(f"""
         CREATE TEMP TABLE _security_cik ON COMMIT DROP AS
-        SELECT security_id, coalesce(vendor_cik, master_cik) AS cik
-          FROM (SELECT s.security_id, {_resolved_cik_sql()}) c
+        SELECT security_id, coalesce(vendor_cik, master_cik) AS cik, trading
+          FROM (SELECT s.security_id, s.is_actively_trading AS trading,
+                       {_resolved_cik_sql()}) c
          WHERE coalesce(vendor_cik, master_cik) IS NOT NULL
         """)
     db.execute("ANALYZE _security_cik")
@@ -14116,28 +14127,50 @@ def refresh_issuers(db: Database, *, ingestion_run_id: Optional[int]) -> dict:
         """
         INSERT INTO core.issuer_identifier
             (scheme, identifier, cik, agreeing, observed, ingestion_run_id)
-        SELECT scheme, identifier, cik, agreeing, observed, %(run)s
+        SELECT 'cusip6', identifier, min(cik), count(*), count(*), %s
           FROM (
-            SELECT e.scheme, e.identifier, e.cik, count(*) AS agreeing,
-                   sum(count(*)) OVER (PARTITION BY e.scheme, e.identifier)
-                       AS observed
-              FROM (
-                SELECT 'lei' AS scheme, h.lei AS identifier, k.cik
-                  FROM core.fund_holding h JOIN _security_cik k USING (security_id)
-                 WHERE h.lei IS NOT NULL
-                UNION ALL
-                SELECT 'cusip6', upper(left(btrim(s.cusip), 6)), k.cik
-                  FROM core.security s JOIN _security_cik k USING (security_id)
-                 WHERE btrim(s.cusip) ~ '^[0-9A-Za-z]{9}$'
-                   AND btrim(s.cusip) !~ '^0+$'
-              ) e
-             GROUP BY e.scheme, e.identifier, e.cik
+            SELECT upper(left(btrim(s.cusip), 6)) AS identifier, k.cik
+              FROM core.security s JOIN _security_cik k USING (security_id)
+             WHERE btrim(s.cusip) ~ '^[0-9A-Za-z]{9}$'
+               AND btrim(s.cusip) !~ '^0+$'
+          ) e
+         GROUP BY identifier
+        HAVING min(cik) = max(cik)
+        """,
+        (ingestion_run_id,),
+    )
+    links += db.execute(
+        f"""
+        INSERT INTO core.issuer_identifier
+            (scheme, identifier, cik, agreeing, observed, ingestion_run_id)
+        WITH resolved AS (
+            SELECT h.lei, k.cik
+              FROM core.fund_holding h JOIN _security_cik k USING (security_id)
+             WHERE h.lei IS NOT NULL
+        ), by_cusip AS (
+            SELECT h.lei, c.cik
+              FROM core.fund_holding h
+              JOIN core.issuer_identifier c
+                ON c.scheme = 'cusip6' AND c.identifier = left(h.cusip, 6)
+             WHERE h.lei IS NOT NULL
+               AND coalesce(h.asset_category, '') NOT IN {_DERIVATIVE_CATEGORIES_SQL}
+               AND c.cik IN (SELECT cik FROM _security_cik WHERE trading)
+               AND NOT EXISTS (SELECT 1 FROM resolved r WHERE r.lei = h.lei)
+        )
+        SELECT 'lei', lei, cik, agreeing, observed, %(run)s
+          FROM (
+            SELECT lei, cik, count(*) AS agreeing,
+                   sum(count(*)) OVER (PARTITION BY lei) AS observed
+              FROM (SELECT lei, cik FROM resolved
+                    UNION ALL
+                    SELECT lei, cik FROM by_cusip) e
+             GROUP BY lei, cik
           ) c
-         WHERE agreeing >= CASE scheme WHEN 'lei' THEN %(least)s ELSE 1 END * observed
+         WHERE agreeing >= %(least)s * observed
         """,
         {"run": ingestion_run_id, "least": ISSUER_AGREEMENT_MIN},
     )
-    changed = db.execute("""
+    changed = db.execute(f"""
         UPDATE core.fund_holding t
            SET issuer_cik = w.cik, issuer_method = w.method
           FROM (
@@ -14151,11 +14184,11 @@ def refresh_issuers(db: Database, *, ingestion_run_id: Optional[int]) -> dict:
               LEFT JOIN core.issuer_identifier l
                 ON l.scheme = 'lei' AND l.identifier = h.lei
                AND coalesce(h.asset_category, '') NOT IN
-                   ('DCO', 'DCR', 'DE', 'DFE', 'DIR', 'DO')
+                   {_DERIVATIVE_CATEGORIES_SQL}
               LEFT JOIN core.issuer_identifier c
                 ON c.scheme = 'cusip6' AND c.identifier = left(h.cusip, 6)
                AND coalesce(h.asset_category, '') NOT IN
-                   ('DCO', 'DCR', 'DE', 'DFE', 'DIR', 'DO')
+                   {_DERIVATIVE_CATEGORIES_SQL}
           ) w
          WHERE t.accession_no = w.accession_no AND t.line_no = w.line_no
            AND (t.issuer_cik, t.issuer_method) IS DISTINCT FROM (w.cik, w.method)
