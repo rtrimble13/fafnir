@@ -140,6 +140,11 @@ version's hash) are the agent's to run, as below.
 
 ### Upgrade notes
 
+**v3.98.1** changes how a fund's positions are tied to issuers (ADR 0045 §5). Where
+holdings are loaded, write them again once after the pull: `sudo -u fafnir -H
+/opt/fafnir/.venv/bin/fafnir ingest holdings --rebuild`. It reads the filings already
+landed, nothing from EDGAR, and takes minutes. No migration.
+
 **v3.98.0** adds migration `0079_hand_loaded_funds` (three empty tables and two views) and
 the `fafnir fund` commands: mutual funds loaded by hand. Apply it after the pull: `sudo -u
 fafnir -H /opt/fafnir/.venv/bin/fafnir db migrate`. It is quick, and nothing in the nightly

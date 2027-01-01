@@ -72,6 +72,11 @@ fund, nine carry none.
      position's LEI; else that of its CUSIP's first six characters, the issuer's
      part. The LEI links are derived from positions that did resolve, and need 90%
      of them to agree. `issuer_method` says which rule applied.
+   - An LEI that no resolved position shows is linked by its positions' CUSIPs, with
+     the same 90% (added after the trial). Without it a foreign company was two
+     issuers: its shares by LEI, its dollar bonds by CIK. Only a company that still
+     trades counts, because the old bonds of one that was bought can carry the
+     buyer's LEI.
    - `issuer_key` groups every position, with a CIK or without: the CIK, else the
      LEI, else the CUSIP's issuer part, else the ISIN.
    - A derivative gets neither. Its identifiers are the contract's.
@@ -93,8 +98,32 @@ fund, nine carry none.
 
 ### The trial's result
 
-Not run yet. It runs on the warehouse host
-([operations](../operations.md#fund-holdings)).
+Run on the warehouse host on 2027-01-01, on the filings of 2026 Q4, and accepted by
+the owner the same day.
+
+- All 16 funds linked and loaded: 55,861 positions from 536 filing headers, 3.7 MB
+  landed and 24.7 MB in core. DBC and GLD read as filing none.
+- Reports became public 52 to 61 days after their date. The dates run from
+  2026-08-31 to 2026-10-31.
+- All six US stock funds are over the 95% VM-B5 needs (99.1% to 99.97% resolved).
+
+| Fund | Weight % | Resolved to a security % | Companies with a CIK, of all companies % |
+|---|---|---|---|
+| SPY, VTI, QQQ, DIA | 99.95 to 100.48 | 99.85 to 99.97 | 99.99 to 100 of each fund's |
+| IJH, IWM | 103.63, 111.93 | 99.79, 99.14 | 99.79 of 99.79, 99.10 of 99.24 |
+| AGG, BND | 101.92, 99.75 | 0, 0 | 17.24 of 24.95, 17.96 of 28.36 |
+| EFA, VEA | 99.94, 100.52 | 5.48, 11.48 | 8.40 of 98.55, 13.72 of 99.37 |
+| EEM, VWO | 102.07, 103.59 | 2.22, 1.68 | 19.54 of 98.76, 20.27 of 99.53 |
+| IEI, BIL, TIP, MUB | 99.54 to 100.91 | 0 to 1.10 | no companies |
+
+- **A fault found.** 51 LEIs were two issuers, HSBC, Alibaba and Toyota among them:
+  the shares by LEI, the bonds by CIK. The rule added in §5 joins them. Learning from
+  every CUSIP would have joined three to the wrong company (Equity Residential's
+  operating company to AvalonBay, Santander Holdings USA to Webster Financial, First
+  Citizens to CIT), which is why only companies that still trade count.
+- **Left as it is:** a bought company's own old bonds keep its CIK, and a subsidiary
+  with its own LEI stays apart from its parent. Both are the look-through project's
+  LT-4.
 
 ## Consequences
 

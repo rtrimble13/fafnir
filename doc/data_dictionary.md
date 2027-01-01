@@ -1465,7 +1465,7 @@ characters, belongs to. Derived whole at each load.
 
 | Column | Type | Notes |
 |---|---|---|
-| `scheme` | TEXT, CHECK | `lei`: from positions that resolved to a security; kept when 90% of them agree. `cusip6`: from `core.security.cusip`; kept when all agree. |
+| `scheme` | TEXT, CHECK | `lei`: from positions that resolved to a security, else from those a `cusip6` link names, where that company still trades; kept when 90% of them agree. `cusip6`: from `core.security.cusip`; kept when all agree. |
 | `identifier`, `cik` | TEXT | |
 | `agreeing`, `observed` | INTEGER | The observations that give this CIK, of all. |
 | `ingestion_run_id`, `loaded_at` | BIGINT FK, TIMESTAMPTZ | Lineage. |
